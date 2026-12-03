@@ -1,0 +1,8 @@
+{
+  "name": "WhatsAds V2.3",
+  "description": "Plateforme AdTech internationale de mise en relation annonceurs-éditeurs, ciblage conforme, Live Ad Preview, Campaign Forecast, Revenue Simulator, Tracking WhatsAds et ledger financier à double entrée.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

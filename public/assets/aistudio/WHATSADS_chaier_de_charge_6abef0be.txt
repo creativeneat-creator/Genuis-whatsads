@@ -1,0 +1,192 @@
+DOCUMENT 1 : CAHIER DES CHARGES FONCTIONNEL ET TECHNIQUE MA�TRE � WHATSADS V2.0
+Nature du document : Sp�cifications g�n�rales, fonctionnelles, techniques, financi�res et op�rationnelles 
+Version : 2.0 (Harmonis�e � Conception Greenfield � partir de z�ro) 
+Produit : WhatsAds 
+Positionnement : Plateforme AdTech de mise en relation, de distribution publicitaire, de mesure de performance et de mon�tisation des audiences 
+March� : International � architecture multi-pays, multilingue et multi-devises 
+Concurrents analys�s et surpass�s : WhatsPAY, WhatsMart, Spreda, SixPods, Hawkit 
+Document de r�f�rence : Base de conception et de d�veloppement du produit 
+1. PR�SENTATION G�N�RALE
+1.1. Vision du projet
+WhatsAds est une plateforme AdTech destin�e � permettre aux entreprises, commer�ants, marques, annonceurs et agences de promouvoir leurs produits et services aupr�s d'audiences d�tenues ou anim�es par des �diteurs, cr�ateurs de contenu, particuliers, communaut�s et propri�taires de canaux de communication. 
+La plateforme permet aux �diteurs de valoriser leurs audiences et leurs espaces de diffusion, de recevoir des propositions publicitaires adapt�es et de g�n�rer des revenus gr�ce � des campagnes conformes aux r�gles des canaux utilis�s. 
+WhatsAds ne doit pas �tre une simple application de partage de publicit�s. Elle constitue un v�ritable �cosyst�me publicitaire unifi� int�grant : 
+* La cr�ation et la gestion de campagnes (en Mode Express 3 Minutes ou en Mode Avanc�). 
+* La recherche et la s�lection d'audiences. 
+* Le ciblage g�ographique et contextuel conforme. 
+* La mise en relation intelligente entre annonceurs et �diteurs. 
+* La cr�ation et l'optimisation des contenus publicitaires assist�es par IA sobre. 
+* La pr�visualisation en direct des annonces avant lancement (Live Ad Preview). 
+* La pr�vision des r�sultats et la boucle d'apprentissage Forecast ? R�alit�. 
+* La simulation interactive des revenus des �diteurs et de la rentabilit� des annonceurs (Revenue Simulator). 
+* Le suivi propri�taire des performances et des conversions (WORTH TRACK & Preuve d'Impact Hybride). 
+* La gestion financi�re par ledger � double entr�e avec cantonnements et litiges cibl�s. 
+* La lutte contre la fraude et le scoring de qualit� explicable des �diteurs. 
+* L'analyse et l'am�lioration continue des performances. 
+* La gestion de plusieurs canaux publicitaires. 
+* La commercialisation de services publicitaires � destination des entreprises et agences. 
+WhatsAds est pens�e d�s sa conception pour fonctionner dans plusieurs pays, avec diff�rentes monnaies, langues, r�glementations, m�thodes de paiement et caract�ristiques de march�. 
+1.2. Proposition de valeur et avantage concurrentiel
+WhatsAds d�passe les limites des plateformes existantes (WhatsPAY, WhatsMart, Spreda, SixPods, Hawkit) en fusionnant la simplicit� d'ex�cution locale avec la rigueur d'une infrastructure AdTech internationale : 
+* Pour les annonceurs : Trouver facilement des audiences pertinentes ; comprendre o� et comment la publicit� sera diffus�e ; pr�visualiser l'annonce en direct avant de payer ; lancer une campagne locale en 3 minutes (Mode Express) ou piloter une strat�gie granulaire (Mode Avanc�) ; estimer les r�sultats et simuler le ROI/ROAS avant engagement ; ne payer que sur des bases claires et v�rifiables (clics valides, leads confirm�s, conversions attribu�es ou forfaits encadr�s). 
+* Pour les �diteurs : Mon�tiser leurs audiences sociales sans risque de blocage de compte ; d�couvrir des campagnes compatibles ; simuler leurs gains nets avant acceptation ; valoriser leur s�rieux gr�ce � un Score de Confiance & R�putation explicable qui d�bloque des campagnes mieux r�mun�r�es et le statut Premium Publishers ; b�n�ficier d'une protection financi�re o� seul un litige sp�cifique peut bloquer le montant concern� et non l'int�gralit� du portefeuille. 
+* Pour les agences : G�rer plusieurs clients et annonceurs ; cr�er et suivre plusieurs campagnes ; contr�ler les budgets ; acc�der � des rapports consolid�s ; g�rer finement les autorisations de leurs collaborateurs. 
+* Pour WhatsAds : Percevoir des commissions et frais configurables ; commercialiser des services premium ; d�velopper un r�seau international fiable d'annonceurs et d'�diteurs ; ma�triser les co�ts d'infrastructure et d'IA. 
+1.3. Principes fondamentaux
+WhatsAds respecte strictement les principes suivants :
+* Transparence totale sur les r�sultats, les frais et les revenus. 
+* S�paration stricte entre donn�es v�rifi�es, d�clar�es, estim�es et hypoth�tiques. 
+* Aucune promesse de revenu garanti. 
+* Aucune g�n�ration artificielle de statistiques pr�sent�es comme r�elles. 
+* Protection des donn�es personnelles et minimisation des donn�es collect�es. 
+* Respect strict des conditions d'utilisation des plateformes tierces (aucune automatisation clandestine de WhatsApp). 
+* Contr�le des campagnes et mod�ration des contenus publicitaires. 
+* Tra�abilit� int�grale des op�rations financi�res via un ledger immuable � double entr�e. 
+* S�curit� des comptes, des API et des transactions. 
+* Architecture modulaire unifi�e (aucune duplication d'infrastructure entre les modules standards et les innovations). 
+* Exp�rience simple et rapide pour les utilisateurs non techniques, optimis�e pour les t�l�phones modestes et connexions faibles. 
+* Optimisation stricte des co�ts d'exploitation et des appels IA. 
+2. UTILISATEURS ET R�LES
+2.1. Annonceur
+L'annonceur peut :
+* Cr�er un compte personnel ou professionnel, ou cr�er/rejoindre une organisation. 
+* Ajouter une entreprise et son identit� visuelle, et v�rifier son identit� selon les r�gles applicables. 
+* Alimenter son portefeuille. 
+* Cr�er des campagnes via le Mode Express 3 Minutes (parcours simplifi� pour commer�ants et besoins rapides) ou le Mode Avanc� (ciblage complet, variantes multiples, sc�narios). 
+* Importer ses m�dias publicitaires et utiliser le Smart Creative Studio. 
+* D�finir ses objectifs et son ciblage, pr�visualiser ses publicit�s en direct (Live Ad Preview), consulter les pr�visions (Campaign Forecast) et simuler sa rentabilit� (Revenue Simulator). 
+* S�lectionner des �diteurs manuellement sur la Marketplace ou utiliser le matching automatique. 
+* Lancer, suspendre, modifier ou terminer une campagne selon les r�gles. 
+* Suivre les r�sultats r�els compar�s aux pr�visions initiales, t�l�charger des rapports et g�rer ses factures et paiements. 
+2.2. �diteur
+Un �diteur peut �tre un particulier, cr�ateur de contenu, influenceur, administrateur de communaut�, commer�ant disposant d'une audience, propri�taire de site/application, organisation ou m�dia. Il peut : 
+* Cr�er son profil �diteur, d�clarer ses canaux, langues, cat�gories de contenu, horaires de disponibilit� et pr�f�rences publicitaires. 
+* D�clarer des informations d'audience facultatives (clairement distingu�es des m�triques v�rifi�es). 
+* Consulter les campagnes compatibles, recevoir des propositions, simuler ses revenus nets et accepter ou refuser les offres. 
+* Pr�visualiser les contenus, effectuer une publication assist�e et d�clarer une publication lorsque la v�rification automatique n'est pas possible. 
+* Suivre ses performances, son Score de Confiance & R�putation, ses revenus en attente/disponibles et demander des retraits. 
+* Contester une d�cision ou signaler un probl�me via le centre de litiges. 
+2.3. Agence
+L'espace agence permet la cr�ation d'une organisation, la gestion de plusieurs clients, l'ajout de collaborateurs avec attribution de r�les, la gestion des budgets autoris�s, la cr�ation/suivi de campagnes, l'acc�s aux rapports clients autoris�s et la facturation. Une agence n'acc�de jamais aux informations priv�es d'un client sans autorisation explicite. 
+2.4. Administrateur
+Le back-office centralis� g�re les utilisateurs, �diteurs, annonceurs, agences, organisations, campagnes, annonces, m�dias, canaux, cat�gories, ciblages, paiements, retraits, commissions, litiges, signalements, v�rifications, fraudes, abonnements, services premium, param�tres globaux, politiques de conformit�, rapports financiers, statistiques, notifications, int�grations externes et journaux d'audit. 
+R�les s�par�s : super-administrateur, administrateur op�rationnel, responsable financier, mod�rateur, support, analyste et responsable conformit�. Les actions sensibles exigent des permissions sp�cifiques et, selon le risque, une double validation. 
+3. PLATEFORMES ET ENVIRONNEMENTS
+* Applications pr�vues : Portail web responsive, espace annonceur, espace �diteur, espace agence, back-office administrateur, application Android, application iOS et API centralis�e versionn�e (/api/v1). 
+* Distribution mobile :
+o Android : APK sign� depuis le site officiel et AAB pour Google Play, avec v�rification d'int�grit� et mises � jour s�curis�es. 
+o iOS : Distribution de test via TestFlight et publication sur l'App Store dans le strict respect des r�gles Apple (l'IPA n'est pas pr�sent� comme �quivalent de l'APK pour distribution libre). 
+* Exp�rience utilisateur : Interface moderne, rapide, responsive, multilingue, optimis�e pour les connexions lentes et t�l�phones modestes, avec sauvegarde automatique des brouillons sur tous les formulaires longs. 
+4. IDENTIT�, INSCRIPTION ET S�CURIT� DES COMPTES
+Inscription par email et t�l�phone (avec v�rification OTP), connexion s�curis�e, r�initialisation de mot de passe, gestion des sessions et appareils avec d�connexion � distance, MFA obligatoire pour les profils sensibles/administrateurs, r�cup�ration de compte, gestion versionn�e et horodat�e des consentements, historique des modifications importantes, export des donn�es et demande de suppression de compte. 
+5. PROFIL �DITEUR, AUDIENCE INTELLIGENCE ET SCORE DE CONFIANCE
+5.1. Profil �diteur
+Comprend l'identit� publique, pays/zone d�clar�s, langues, cat�gories, canaux, formats accept�s, disponibilit�s, fr�quence de publication, pr�f�rences/refus publicitaires, audience facultative, historique, performances v�rifi�es, Score de Confiance & R�putation et statut de v�rification. 
+5.2. Audience Intelligence
+Analyse la taille d'audience d�clar�e, couverture g�ographique, langues, int�r�ts non sensibles, fr�quence, disponibilit�s, performances historiques v�rifi�es, coh�rence des informations et niveau de confiance des donn�es. Chaque donn�e porte sa source explicite (D�clar�e par l'�diteur, V�rifi�e par int�gration autoris�e, Mesur�e par WhatsAds, Estim�e par mod�le, Import�e avec autorisation). 
+5.3. Score de Confiance & R�putation �diteur (Innovation P0/P1)
+Syst�me m�ritocratique transparent calcul� � partir de crit�res objectifs et auditables :
+* Fiabilit� des informations d�clar�es. 
+* Respect des d�lais et engagements de campagne. 
+* Qualit� des publications et taux d'annulation. 
+* Volume et ratio de clics valides, leads accept�s et conversions confirm�es. 
+* Absence de fraude ou de signalements justifi�s. R�gles : Le score est expliqu� � l'�diteur (facteurs positifs et axes d'am�lioration), auditable, contestable, et conditionne l'acc�s aux campagnes prioritaires, au statut Premium Publishers et � des d�lais de validation r�duits. Il n'utilise jamais de donn�es sensibles ou interdites. 
+6. MOTEUR DE CIBLAGE AVANC�
+* Logique : Constructeur visuel supportant AND, OR, NOT, groupes imbriqu�s, inclusions/exclusions et traduction automatique de la r�gle finale en langage naturel compr�hensible par l'annonceur. 
+* Crit�res autoris�s :
+o G�ographie hi�rarchique : Pays ? R�gion ? D�partement/Province ? Ville/Commune ? Arrondissement ? Quartier (lorsque le r�f�rentiel est fiable), avec recherche, s�lection sur carte et estimation de couverture. La g�olocalisation continue n'est pas activ�e par d�faut et l'adresse pr�cise de l'�diteur n'est jamais expos�e. 
+o �ge : Tranches configurables (18�24, 25�34, 35�44, 45�54, 55+) respectant les lois locales sur la majorit� et les mineurs, sans inf�rence � partir de photo ou nom. 
+o Sexe/Genre : Uniquement si l�galement autoris�, d�clar� volontairement et pertinent pour le secteur (sans inf�rence). 
+o Langues, Familles professionnelles g�n�rales, Niveau d'�tudes facultatif et Centres d'int�r�t non sensibles d�clar�s volontairement. 
+* Crit�res strictement interdits : Ethnie, religion, classe sociale, revenu ou patrimoine individuel inf�r�, ainsi que tout contournement par proxys (quartier, langue, nom, photo). 
+* Seuils de confidentialit� et validation serveur : Blocage automatique des estimations d�taill�es et �largissement sugg�r� si une audience cibl�e est trop restreinte pour pr�server l'anonymat. Validation obligatoire c�t� serveur avec politiques versionn�es par pays/secteur/canal. 
+7. ESPACE ANNONCEUR ET CR�ATION DE CAMPAGNES (MODES EXPRESS & AVANC�)
+7.1. Double parcours unifi�
+Pour allier la simplicit� des applications grand public � la puissance d'une r�gie AdTech, WhatsAds propose deux modes reposant sur le m�me moteur backend et le m�me ledger :
+1. Mode Express 3 Minutes (Commer�ants & Lancements rapides) : Cr�ation en 4 �tapes ultra-fluides : Objectif ? Visuel + Texte + Aper�u en direct ? Zone locale (Ville/Quartier) + Budget ? Paiement et lancement. 
+2. Mode Avanc� (Marques, Performance & Agences) : Cr�ation compl�te en 15 �tapes avec variantes cr�atives multiples, r�gles de ciblage imbriqu�es (AND/OR/NOT), s�lection manuelle d'�diteurs, comparaison de sc�narios et attribution avanc�e. Dans les deux modes, la sauvegarde automatique des brouillons est active � chaque �tape. 
+7.2. Objectifs, Formats et Gestion des M�dias
+* Objectifs : Visibilit�, Trafic, G�n�ration de prospects (Leads), Vente, Installation, Engagement, Notori�t� locale, Promotion d'�v�nement, Prise de rendez-vous, R�servation, Acquisition de clients. 
+* Formats : Image, Vid�o, Audio, Texte, Texte + Image/Vid�o, Banni�re, Story/Statut, Publication sociale, Lien sponsoris�, QR code, Formats natifs. Activ�s uniquement si le canal s�lectionn� les supporte. 
+* M�dias : Import s�curis�, contr�le MIME/taille, analyse antivirus, transcodage, compression, miniatures, stockage objet (Cloudflare R2 / S3), URLs temporaires sign�es, mod�ration et gestion du cycle de vie. 
+7.3. Smart Creative Studio (IA Sobre & Ma�tris�e)
+Assistance IA ex�cut�e c�t� serveur avec quotas et mise en cache : suggestions de titres, reformulation, correction linguistique, g�n�ration de 2 � 3 variantes, suggestions de CTA, adaptation aux formats/langues, contr�le de coh�rence annonce/destination et d�tection pr�ventive de contenu interdit. Validation humaine obligatoire par l'annonceur. 
+8. LIVE AD PREVIEW � APER�U PUBLICITAIRE EN DIRECT
+Interface synchronis�e en deux colonnes sur ordinateur (configuration � gauche, rendu instantan� � droite sans rechargement) et accessible en un clic sur mobile. 
+* Modes : Smartphone, Desktop, Image, Vid�o, Story/Statut, Publication sociale, Banni�re, Variante linguistique. 
+* Contr�le qualit� automatique : D�tection en temps r�el de r�solution insuffisante, mauvais ratio, vid�o trop lourde, texte trop long, CTA absent, URL invalide, contraste faible ou zone de s�curit� non respect�e, en distinguant erreurs bloquantes et recommandations. 
+* Transparence : Indique explicitement les limites de simulation pour les canaux externes comme WhatsApp. 
+9. CAMPAIGN FORECAST & BOUCLE DE RETOUR R�EL
+9.1. Pr�vision avant paiement
+Calcule trois sc�narios (Prudent, Central, Optimiste) selon l'objectif : audience potentielle, port�e estim�e, impressions mesurables, clics valides, leads, conversions, CPC/CPL/CPA estim�s, d�penses pr�vues et ROAS estim�. 
+Chaque pr�vision affiche sa date, la version du mod�le, le nombre de campagnes comparables, les hypoth�ses et un badge de niveau de confiance. En cas d'historique insuffisant sur un pays ou une cat�gorie, le syst�me l'affiche explicitement et recommande un budget test limit� sans jamais inventer de statistiques. 
+9.2. Boucle de Retour R�el (Forecast ? R�alit�)
+Pendant et apr�s chaque campagne, le tableau de bord compare c�te � c�te : Pr�vision initiale vs Pr�vision actualis�e vs R�sultat r�ellement observ�, avec calcul de l'�cart et explication des facteurs (disponibilit� �diteurs, qualit� cr�ative, saisonnalit�) afin d'am�liorer progressivement les mod�les. 
+10. REVENUE SIMULATOR � SIMULATEUR INTERACTIF
+* Simulateur �diteur : Permet d'ajuster audience d�clar�e, canaux, formats, disponibilit�s, volume de campagnes et tarifs pour visualiser le revenu brut estim�, les commissions/frais, le revenu net estim� et le d�lai estim� de validation. 
+* Simulateur Annonceur : Permet de simuler selon budget, prix de vente, marge, valeur client et taux de conversion : clics, leads, conversions, co�t par r�sultat, chiffre d'affaires/b�n�fice attribuable, ROAS, ROI et seuil de rentabilit�. 
+* Comparateur multi-sc�narios & S�paration financi�re : Comparaison c�te � c�te de plusieurs budgets, zones et dur�es. Une simulation ne cr�dite jamais un portefeuille et ne g�n�re aucune �criture comptable. 
+11. SMART MATCHING ET MARKETPLACE DES �DITEURS
+* Smart Matching : Mode automatique (recommandation class�e avec explication claire des crit�res : zone, langue, cat�gorie, disponibilit�, Score de Confiance, budget) et mode manuel. 
+* Marketplace des �diteurs : Catalogue filtrable par pays/ville/quartier, langue, cat�gorie, format, disponibilit�, fourchette tarifaire, Score de Confiance et statistiques v�rifi�es agr�g�es, avec favoris, comparateur et demande directe de collaboration, sans exposer les donn�es personnelles priv�es. 
+12. DISTRIBUTION, PUBLICATION ASSIST�E ET PREUVE D'IMPACT HYBRIDE
+12.1. R�servation et gestion des capacit�s
+Gestion des offres, acceptations, refus, d�lais, quotas, emplacements et budgets r�serv�s. Aucun �diteur ne peut �tre r�serv� au-del� de sa capacit� disponible. 
+12.2. Publication assist�e WhatsApp & respect des r�gles tierces
+WhatsAds pr�pare les m�dias, textes et liens track�s, puis ouvre le m�canisme natif de partage autoris� afin que l'�diteur v�rifie et confirme lui-m�me la publication. 
+Interdictions absolues : Lire les conversations priv�es, collecter les num�ros des spectateurs de statuts, utiliser une API non officielle pour publier des statuts personnels ou inventer des statistiques de vues. 
+12.3. Preuve d'Impact Hybride (Innovation cl� anti-litige)
+Pour pallier l'absence d'API publique sur les vues de statuts personnels WhatsApp tout en garantissant la confiance des annonceurs : 
+1. D�claration horodat�e de diffusion (et preuve de publication encadr�e lorsqu'autoris�e). 
+2. Mesure objective par WORTH TRACK (clics uniques valid�s, leads confirm�s, conversions attribu�es via lien d�di� ou QR code). 
+3. Facturation transparente : Les vues non v�rifiables par API ne sont jamais vendues comme impressions certifi�es ; la facturation repose sur des actions v�rifiables (CPC, CPL, CPA) ou des forfaits/CPD clairement d�finis. 
+12.4. Multi-channel Hub
+Connecteurs d�di�s et conformes aux API officielles pour Facebook, Instagram, Telegram, sites web et applications partenaires. 
+13. WORTH TRACK � TRACKING ET ATTRIBUTION PROPRI�TAIRE
+Liens uniques par campagne/�diteur/placement, redirections s�curis�es, UTM, QR codes, suivi des clics avec d�duplication et d�tection de bots/trafic anormal, suivi des leads, postbacks sign�s pour conversions/ventes, mod�les d'attribution configurables (dernier clic, premier clic, fen�tre d'attribution) et idempotence des �v�nements (Re�u ? En attente ? Valide / Rejet� / Contest�). 
+14. MOD�LES DE FACTURATION ET ARCHITECTURE FINANCI�RE (WALLET & LEDGER)
+14.1. Mod�les commerciaux
+Support de : CPM (uniquement sur canaux avec impressions mesurables ou preuve contractuelle accept�e), CPC (clics valides uniquement), CPL, CPA, CPD, Forfait et Hybride, avec tarification versionn�e par pays/canal/cat�gorie. 
+14.2. Ledger � double entr�e et Cantonnements financiers
+* Principe comptable : Ledger immuable � double entr�e ; tous les montants sont stock�s en unit�s mon�taires mineures enti�res (jamais en flottants). Idempotence, webhooks sign�s, r�conciliation automatique et annulations uniquement par �critures compensatoires. 
+* Cantonnements des portefeuilles :
+o Annonceur : Disponible | R�serv� (cantonn� pour campagnes actives) | D�pens� | En litige/remboursement. 
+o �diteur : En attente de validation | Disponible pour retrait | Bloqu� (uniquement sur litige cibl�) | Pay�. 
+o Plateforme : Commissions | Frais | Ajustements | Remboursements. 
+* Litiges cibl�s : En cas de contestation sur une action ou une publication, seul le montant concern� est cantonn� temporairement, sans geler l'ensemble du compte utilisateur. 
+14.3. Prestataires de paiement et retraits
+* FeexPay : Int�gr� via une couche d'adaptation modulaire (abstraction fournisseur) apr�s v�rification des pays couverts, moyens de collecte/d�caissement, frais, limites et webhooks officiels. 
+* Crypto / Portefeuilles Web3 (ex. Trust Wallet via WalletConnect) : Uniquement si conforme � la r�glementation locale, avec v�rification on-chain (cha�ne, token, contrat, destinataire, montant, hash, confirmations) et sans jamais demander de seed phrase ou cl� priv�e. 
+* Retraits : Soumis aux seuils, frais, devises, v�rifications KYC/AML applicables par pays et double validation administrative pour les montants �lev�s. 
+15. MODULES COMMERCIAUX ET D'INNOVATION UNIFI�S
+Tous les modules suivants r�utilisent les services centraux (Campagnes, Ciblage, Tracking, Wallet/Ledger) sans infrastructure dupliqu�e : 
+1. Local Business Ads : Interface simplifi�e pour commer�ants de proximit� (ciblage ville/quartier, offres flash, bouton appel/WhatsApp/itin�raire, QR code en boutique). 
+2. Agency Center : Gestion multi-clients, �quipes, permissions et facturation consolid�e. 
+3. Affiliate Network : Liens partenaires et r�mun�ration � la performance (CPL/CPA). 
+4. Live Campaigns : Campagnes �v�nementielles et offres limit�es dans le temps avec contr�le strict des quotas. 
+5. Premium Publishers : Programme r�compensant les �diteurs � haut Score de Confiance (acc�s prioritaire, outils avanc�s). 
+6. Smart Budget Planner : Recommandation de budget expliqu�e selon l'objectif, la zone et les donn�es disponibles. 
+7. Brand Safety Center : Listes d'exclusion, cat�gories interdites, contr�le des URLs de destination et mod�ration. 
+8. WhatsAds Business Intelligence : Tableaux de bord analytiques par pays, canal, campagne et rentabilit�. 
+9. Publisher Growth Assistant & Campaign Optimizer : Recommandations actionnables et sobres pour am�liorer les profils �diteurs et la rentabilit� des campagnes (avec accord explicite de l'utilisateur). 
+16. NOTIFICATIONS (Z�RO FIREBASE), MOD�RATION, SUPPORT ET PARRAINAGE
+* Notifications sans Firebase : Interdiction absolue d'utiliser Firebase (Auth, Firestore, FCM, Storage, Analytics). Architecture par adaptateurs : Notifications In-App (WebSocket/SSE), Email transactionnel, SMS via prestataire local/international, Web Push (VAPID), APNs (iOS) et solution Android native/ind�pendante (ex. UnifiedPush / WebSocket background service). 
+* Mod�ration, Anti-fraude et Support : D�tection de clics invalides/bots/doublons, mod�ration des annonces et destinations, centre de tickets avec pi�ces jointes et gestion des litiges cantonn�s. 
+* Parrainage : Liens et codes tra�ables avec contr�le anti-auto-parrainage ; les bonus de parrainage sont comptabilis�s s�par�ment des revenus publicitaires. 
+17. ARCHITECTURE TECHNIQUE, S�CURIT� ET CO�TS
+* Architecture : Monolithe modulaire �volutif au d�marrage (�vitant la complexit� et le co�t de microservices pr�matur�s), d�coup� en domaines m�tier isol�s. 
+* Stack de r�f�rence :
+o Backend : NestJS (TypeScript) ou Laravel (PHP) � un seul framework principal. 
+o Base de donn�es : PostgreSQL (avec indexation stricte et migrations versionn�es). 
+o Cache & Files asynchrones : Redis + BullMQ (ou file �quivalente). 
+o Frontend Web : Next.js / React (responsive, l�ger, SSR/CSR optimis�). 
+o Mobile : Kotlin / Jetpack Compose (Android) et Swift / SwiftUI (iOS), ou architecture multiplateforme justifi�e. 
+o Stockage m�dias : Cloudflare R2 ou stockage compatible S3 avec CDN. 
+o Temps r�el & API : Socket.IO / WebSocket, API REST /api/v1 document�e en OpenAPI. 
+o H�bergement : Railway ou Render (environnements Dev, Staging, Production s�par�s). 
+* S�curit� & Conformit� : HTTPS obligatoire, RBAC strict c�t� serveur, MFA administrateur, chiffrement des secrets/donn�es sensibles, rate limiting, protection XSS/CSRF/injections, v�rification des signatures webhooks, sauvegardes automatis�es et matrice de conformit� par pays (KYC/AML, protection des mineurs, secteurs r�glement�s). 
+18. FEUILLE DE ROUTE PRIORIS�E ET CRIT�RES DE RECETTE
+* P0 � Noyau vital (MVP exploitable de bout en bout) : Identit�/RBAC, Profils Annonceur/�diteur, Cr�ation de campagne (Express & Avanc�) + Live Ad Preview, Ciblage conforme + Matching de base, R�servation + Publication assist�e + WORTH TRACK (clics/leads/conversions), Wallet + Ledger � double entr�e + FeexPay (adaptateur) + Retraits + Back-office + Notifications sans Firebase. 
+* P1 � Diff�renciation majeure : Campaign Forecast + Boucle Forecast ? R�alit�, Revenue Simulator, Score de Confiance & R�putation �diteur, Marketplace des �diteurs, Smart Creative Studio, Local Business Ads, Smart Budget Planner, Agency Center, Brand Safety Center. 
+* P2 / P3 � Expansion : Affiliate Network, Live Campaigns, Premium Publishers, Multi-channel Hub �largi, BI avanc�e et optimisation adaptative. 
+* Recette obligatoire : Validation compl�te du parcours financier et op�rationnel (Annonceur ? Cr�ation ? Aper�u ? Ciblage ? Pr�vision ? Simulation ? Paiement ? Matching ? R�servation ? Publication ? WORTH TRACK ? Validation ? Ledger ? Retrait

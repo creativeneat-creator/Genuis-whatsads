@@ -1,0 +1,102 @@
+import { enqueueOfflineAction } from './pwaManager';
+
+// Bearer token kept strictly in JS memory (never localStorage or sessionStorage)
+let memoryToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  memoryToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return memoryToken;
+}
+
+export class ApiError extends Error {
+  status: number;
+  data: Record<string, unknown>;
+
+  constructor(message: string, status: number, data: Record<string, unknown> = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
+export async function apiRequest<T = unknown>(
+  path: string,
+  options: {
+    method?: string;
+    body?: unknown;
+    headers?: Record<string, string>;
+    offlineQueueable?: boolean;
+    offlineLabel?: string;
+  } = {}
+): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'WhatsAds-SPA',
+    ...(options.headers || {}),
+  };
+  if (memoryToken) {
+    headers['Authorization'] = `Bearer ${memoryToken}`;
+  }
+
+  const canQueueOffline =
+    Boolean(options.offlineQueueable) &&
+    (method === 'POST' || method === 'PUT' || method === 'PATCH');
+
+  if (canQueueOffline && typeof navigator !== 'undefined' && !navigator.onLine) {
+    await enqueueOfflineAction({
+      url: path,
+      method,
+      body: options.body,
+      label: options.offlineLabel,
+    });
+    return {
+      queuedOffline: true,
+      message: 'Enregistré hors-ligne : envoi automatique dès le retour de la connexion.',
+    } as unknown as T;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      credentials: 'include',
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch (err) {
+    if (canQueueOffline) {
+      await enqueueOfflineAction({
+        url: path,
+        method,
+        body: options.body,
+        label: options.offlineLabel,
+      });
+      return {
+        queuedOffline: true,
+        message: 'Réseau indisponible : action mise en file d’attente et synchronisée automatiquement dès reconnexion.',
+      } as unknown as T;
+    }
+    throw err;
+  }
+
+  const text = await res.text();
+  let data: unknown = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: text };
+  }
+
+  if (!res.ok) {
+    const obj = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
+    const errMsg = typeof obj.error === 'string' && obj.error ? obj.error : `Erreur HTTP ${res.status}`;
+    throw new ApiError(errMsg, res.status, obj);
+  }
+
+  return data as T;
+}

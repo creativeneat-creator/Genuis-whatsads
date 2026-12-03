@@ -1,0 +1,1057 @@
+import { useState } from 'react';
+import {
+  BookOpen,
+  MousePointerClick,
+  UserPlus,
+  ShoppingBag,
+  ShieldCheck,
+  Sparkles,
+  Eye,
+  MessageCircle,
+  Radio,
+  Globe,
+  CheckCircle2,
+  Ban,
+  ArrowRight,
+  Layers,
+} from 'lucide-react';
+import { useTheme } from '../lib/theme.ts';
+import { useSiteConfig } from '../lib/siteConfig.ts';
+import { formatSmartMoney } from '../lib/formatters.ts';
+import type { BillingModel, ChannelType, UserRole } from '../types/whatsads.ts';
+
+type GuidePerspective = 'advertiser' | 'publisher' | 'agency' | 'admin';
+
+interface BillingModelsGuidePageProps {
+  userRole?: UserRole | string;
+}
+
+interface ChannelDetail {
+  id: ChannelType;
+  label: string;
+  shortLabel: string;
+  formatSummary: string;
+  viewsMechanism: string;
+  clicksMechanism: string;
+  cpmAllowed: boolean;
+  cpmPolicyNote: string;
+  recommendedModels: BillingModel[];
+  concreteExample: {
+    scenario: string;
+    budget: string;
+    outcome: string;
+  };
+  advantagesByRole: Record<GuidePerspective, string[]>;
+}
+
+const CHANNEL_DETAILS: ChannelDetail[] = [
+  {
+    id: 'whatsapp_status',
+    label: 'Statut WhatsApp (Publication assistée & Protocole WhatsAds P3)',
+    shortLabel: 'Statut WhatsApp',
+    formatSummary: 'Visuel officiel attribué par WhatsAds ou vidéo courte (24h, renouvelable) accompagné d’un texte d’accroche et d’un lien d’action personnel.',
+    viewsMechanism:
+      'WhatsApp ne fournit aucune API publique permettant de lire automatiquement les vues d’un statut privé. Grâce au protocole WhatsAds Proof Intelligence, l’éditeur télécharge son visuel officiel et soumet aux jalons (T+6h, T+18h, T+24h) une capture originale associée à un code session éphémère. Les vues validées sont classées strictement en « Vues documentées (Niveau P3) » — jamais « vues certifiées » — afin de sécuriser le CPV ou le CPM encadré.',
+    clicksMechanism:
+      'Chaque contact qui appuie sur le lien tracké ou scanne le QR code du statut passe par notre redirection sécurisée (/t/...). Ces clics, contacts (CPL) et ventes (CPA) constituent la preuve d’interaction vérifiée de Niveau P4 après filtrage du trafic invalide.',
+    cpmAllowed: true,
+    cpmPolicyNote:
+      'Sur Statut WhatsApp, le CPV (Coût par Vue Documentée) et le CPM encadré fonctionnent exclusivement sous séquestre WhatsAds P3 Escrow : seules les preuves originales validées (Décisions A/B) déclenchent la facturation incrémentale.',
+    recommendedModels: ['CPC', 'CPV', 'CPD', 'FORFAIT', 'HYBRIDE', 'CPL', 'CPA'],
+    concreteExample: {
+      scenario: 'Campagne boutique e-commerce au Bénin en CPV WhatsAds P3 (plancher 2,5 XOF / vue documentée) avec budget de 25 000 XOF',
+      budget: '25 000 XOF bloqués sous Reçu de Séquestre #ESC-…',
+      outcome:
+        '10 éditeurs publient le visuel officiel WhatsAds attribué et soumettent 3 captures originales horodatées : 10 000 vues documentées P3 validées (≥ 1 XOF net / vue reversé à l’éditeur) + clics P4 gratuits.',
+    },
+    advantagesByRole: {
+      advertiser: [
+        'Taux d’attention très élevé : vos publicités s’affichent dans le cercle de confiance des contacts de l’éditeur.',
+        'En CPV ou CPM WhatsAds P3, vous ne payez que l’incrément de vues documentées ayant passé nos contrôles automatisés d’authenticité et de cohérence.',
+        'Séparation honnête P1–P4 : vous visualisez séparément les publications déclarées (P1), preuves authentiques (P2), vues documentées (P3) et clics/ventes (P4).',
+      ],
+      publisher: [
+        'Monétisez vos vues WhatsApp en CPV/CPM WhatsAds P3 ou vos clics/ventes en CPC/CPL/CPA sans aucune API complexe.',
+        'Rémunération incrémentale directe dès validation automatique (Décisions A/B) et droit de recours en 1 clic si une preuve est mise en revue.',
+        'Plus vos captures originales sont nettes, ponctuelles et cohérentes avec vos clics, plus votre indice de fiabilité ouvre l’accès aux campagnes premium.',
+      ],
+      agency: [
+        'Déploiement local massif par ville, langue et tranche d’âge pour vos clients PME et grandes marques avec synthèse P1–P4 transparente.',
+        'Protection contractuelle : aucun procédé interne de vérification ni capture privée n’est exposé hors conformité ; seul le niveau P1–P4 et les motifs généraux sont partagés.',
+      ],
+      admin: [
+        'WhatsAds Control Room à coût API quasi nul ($0.00 local-first) : forensics binaire, vérification WhatsAds Mark et détection de collusion réservées aux administrateurs.',
+        'Gel ciblé automatique par dossier (Décision D) sans bloquer le reste du portefeuille éditeur ou annonceur.',
+      ],
+    },
+  },
+  {
+    id: 'whatsapp_channel',
+    label: 'Chaîne WhatsApp',
+    shortLabel: 'Chaîne WhatsApp',
+    formatSummary: 'Diffusion de masse auprès d’abonnés opt-in d’une chaîne thématique avec lien cliquable intégré et aperçu riche.',
+    viewsMechanism:
+      'Les chaînes WhatsApp affichent publiquement le compteur de vues sous chaque message. L’éditeur rapporte ce compteur exact avec capture, et le modèle CPM (1 000 vues) est autorisé pour les campagnes de notoriété.',
+    clicksMechanism:
+      'Le lien d’action WhatsAds placé directement dans le message de la chaîne enregistre chaque clic unique, contact reçu ou commande confirmée en temps réel.',
+    cpmAllowed: true,
+    cpmPolicyNote:
+      'Tous les modèles (CPC, CPL, CPA, FORFAIT, HYBRIDE et CPM aux 1 000 vues) sont autorisés sur les Chaînes WhatsApp.',
+    recommendedModels: ['CPC', 'FORFAIT', 'CPM', 'HYBRIDE'],
+    concreteExample: {
+      scenario: 'Lancement d’application mobile via 5 Chaînes Tech/Emploi en mode Hybride ou Forfait',
+      budget: '75 000 XOF réservés',
+      outcome:
+        '42 000 abonnés exposés, 1 400 clics qualifiés et suivi exact du coût par installation ou inscription.',
+    },
+    advantagesByRole: {
+      advertiser: [
+        'Audience thématique déjà abonnée (actualités, bons plans, emploi, sport, mode) avec fort volume de portée.',
+        'Possibilité de choisir entre la performance pure (CPC/CPL/CPA) ou la visibilité de masse (Forfait/CPM).',
+      ],
+      publisher: [
+        'Monétisation directe de vos abonnés sans perturber votre vie privée ni votre répertoire personnel.',
+        'Éligible aux forfaits encadrés et aux bonus Hybrides grâce aux volumes élevés générés par les chaînes.',
+      ],
+      agency: [
+        'Idéal pour les campagnes nationales de notoriété et les lancements produits à forte portée instantanée.',
+      ],
+      admin: [
+        'Compteur de vues facilement vérifiable sur les captures de chaîne publique et filtrage anti-bot des clics.',
+      ],
+    },
+  },
+  {
+    id: 'facebook',
+    label: 'Facebook (Pages, Groupes & Stories)',
+    shortLabel: 'Facebook',
+    formatSummary: 'Publication sponsorisée sur Page créateur, Groupe local actif ou Story Facebook avec bouton d’action tracké.',
+    viewsMechanism:
+      'Les statistiques intégrées de la Page/Story permettent à l’éditeur de fournir la portée exacte (vues/impressions). Les modèles CPM et Forfait cohabitent avec CPC, CPL, CPA et Hybride.',
+    clicksMechanism:
+      'Le lien court WhatsAds placé en légende, commentaire épinglé ou sticker lien mesure les clics réels et filtre les clics automatisés.',
+    cpmAllowed: true,
+    cpmPolicyNote: 'Tous les modèles (CPC, CPL, CPA, FORFAIT, CPD, HYBRIDE, CPM) sont disponibles sur Facebook.',
+    recommendedModels: ['CPC', 'CPD', 'CPL', 'CPA', 'FORFAIT'],
+    concreteExample: {
+      scenario: 'Campagne de génération de prospects immobiliers en CPL (Paiement par contact reçu)',
+      budget: '100 000 XOF réservés',
+      outcome:
+        'L’annonceur paie uniquement les formulaires/contacts qualifiés reçus ; l’exposition sur les pages locales reste gratuite.',
+    },
+    advantagesByRole: {
+      advertiser: [
+        'Format idéal pour les descriptions détaillées, témoignages et formulaires de prise de contact (CPL/CPA).',
+        'Suivi unifié dans WhatsAds sans avoir à gérer des comptes publicitaires complexes.',
+      ],
+      publisher: [
+        'Rentabilisez vos pages communautaires et groupes locaux même avec des liens d’affiliation CPA ou CPL.',
+      ],
+      agency: [
+        'Complément parfait au Statut WhatsApp pour élargir la couverture multi-canal sur un même budget client.',
+      ],
+      admin: [
+        'Traçabilité complète du trafic provenant de Facebook dans la Carte des Visites et le funnel BI.',
+      ],
+    },
+  },
+  {
+    id: 'instagram',
+    label: 'Instagram (Stories & Bio / Reels)',
+    shortLabel: 'Instagram',
+    formatSummary: 'Story interactive avec sticker lien WhatsAds, Reel sponsorisé ou mise en avant produit visuelle.',
+    viewsMechanism:
+      'Instagram fournit le nombre exact de vues de Story ou de lectures Reel que l’éditeur peut joindre en capture justificative pour valider la portée et calculer le CTR.',
+    clicksMechanism:
+      'Le sticker lien ou lien en bio pointe vers votre lien court WhatsAds (/t/...), mesurant clics, prises de contact et ventes réalisées.',
+    cpmAllowed: true,
+    cpmPolicyNote: 'Tous les modèles (CPC, CPL, CPA, FORFAIT, HYBRIDE, CPM) sont pris en charge sur Instagram.',
+    recommendedModels: ['HYBRIDE', 'FORFAIT', 'CPA', 'CPC'],
+    concreteExample: {
+      scenario: 'Marque de cosmétiques avec Micro-Créateurs en mode Hybride (Clic + Vente)',
+      budget: '120 000 XOF réservés',
+      outcome:
+        'Les créateurs touchent un fixe par clic envoyé et une prime motivante sur chaque commande validée.',
+    },
+    advantagesByRole: {
+      advertiser: [
+        'Fort impact visuel pour la mode, la beauté, la restauration, le tourisme et le lifestyle.',
+        'Le mode Hybride ou Forfait valorise la création de contenu tout en récompensant la conversion.',
+      ],
+      publisher: [
+        'Valorisez votre statut Micro-Créateur ou Influenceur Certifié avec des tarifs majorés jusqu’à +30/+60 %.',
+      ],
+      agency: [
+        'Combinaison fluide entre créateurs Instagram et relais WhatsApp pour maximiser le réachat.',
+      ],
+      admin: [
+        'Vérification facilitée via captures d’Insights Instagram et suivi des conversions attribuées.',
+      ],
+    },
+  },
+  {
+    id: 'tiktok',
+    label: 'TikTok (OAuth Proof P3, Vidéos 9:16 & Lien en bio)',
+    shortLabel: 'TikTok',
+    formatSummary:
+      'Vidéo verticale courte (15s à 60s) associée par OAuth officiel TikTok Login Kit ou lien public, marquée par WhatsAds TikTok Mark avec lien court /t/... en bio et QR Code incrusté.',
+    viewsMechanism:
+      'Via connexion OAuth autorisée (Display API v2) et relevés périodiques, WhatsAds collecte les compteurs TikTok rapportés (view_count, like_count, comment_count, share_count, follower_count) complétés par WhatsAds TikTok Mark et captures Analytics optionnelles. Ces compteurs restent strictement libellés « Vues TikTok rapportées » (jamais certifiées comme spectateurs humains uniques).',
+    clicksMechanism:
+      'Chaque visiteur qui appuie sur le lien en bio TikTok, sur le sticker Lien ou scanne le QR Code affiché dans la vidéo est suivi séparément par WhatsAds Attribution (/t/...), avec filtrage anti-bot, prospects (CPL), ventes (CPA) et gestion des remboursements/annulations.',
+    cpmAllowed: true,
+    cpmPolicyNote:
+      'Les campagnes CPV et CPM sur TikTok sont encadrées par le protocole WhatsAds TikTok Proof P3 : règlement strictement incrémental (delta entre deux relevés validés), contrôle antifraude local et plafonnement par le budget séquestre.',
+    recommendedModels: ['FORFAIT', 'CPC', 'CPV', 'CPM', 'HYBRIDE', 'CPL', 'CPA'],
+    concreteExample: {
+      scenario: 'Campagne vidéo 9:16 avec 6 créateurs TikTok connectés en CPV/CPM WhatsAds P3 ou Hybride (Clic + Vente)',
+      budget: '90 000 XOF réservés',
+      outcome:
+        'Les relevés API Display + TikTok Mark valident 45 000 vues documentées incrémentales (séparées des 820 clics et ventes mesurés par WhatsAds Attribution).',
+    },
+    advantagesByRole: {
+      advertiser: [
+        'Séparation honnête des 3 familles : données API TikTok rapportées, preuves complémentaires (Mark + captures R2) et interactions WhatsAds Attribution.',
+        'En CPC, CPL, CPA ou Hybride, l’exposition vidéo obtenue sans clic reste gratuite ; en CPV/CPM, seules les vues incrémentales validées sont réglées.',
+        'Une variation d’abonnés du compte créateur est affichée comme croissance nette globale du compte, sans attribution abusive.',
+      ],
+      publisher: [
+        'Connectez votre compte créateur en un clic via TikTok Login Kit et associez directement vos vidéos avec code WhatsAds TikTok Mark.',
+        'Monétisez vos vues documentées (CPV/CPM P3), vos vidéos au Forfait ou vos clics & ventes en Hybride.',
+      ],
+      agency: [
+        'Connectez uniquement les comptes explicitement mandatés par client, avec cloisonnement strict entre clients et créateurs tiers.',
+      ],
+      admin: [
+        'Supervision unifiée dans la WhatsAds Control Room : comptes autorisés, snapshots API, signaux TikTok Fraud AI et reversals d’attribution.',
+      ],
+    },
+  },
+  {
+    id: 'youtube',
+    label: 'YouTube Power-Boost (Vues ≥ 30s, Abonnés 30j & Actions Certifiées)',
+    shortLabel: 'YouTube',
+    formatSummary:
+      'Promotion ciblée de vidéos YouTube, Shorts ou chaînes pour générer des vues qualifiées (≥ 30 secondes de lecture réelle) et des actions certifiées (Abonnements, Likes, Commentaires).',
+    viewsMechanism:
+      'Distinction stricte obligatoire : le CPV YouTube mesure exclusivement les vues sur la vidéo YouTube (Proof-of-Watch ≥ 30s) et n’est jamais lié aux vues sur le Statut WhatsApp. Chaque capture ou relevé passe par l’intégralité du moteur WhatsAds Proof P3 (SHA-256, dHash, anti-retouche IA et Control Room).',
+    clicksMechanism:
+      'Les clics vers votre offre en description YouTube ou QR Code sont suivis par WhatsAds Attribution (/t/...). Les actions d’abonnement (CPA) activent un verrou anti-triche de 30 jours : tout désabonnement dans les 30 jours entraîne une rétrogradation du Score de Confiance (-15 pts) et la récupération intégrale des gains.',
+    cpmAllowed: true,
+    cpmPolicyNote:
+      'YouTube Power-Boost supporte CPV (≥ 30s sur vidéo YouTube uniquement), CPM P3, CPA (Abonnés verrouillés 30j / Ventes), CPL (Likes/Commentaires/Contacts), CPC, FORFAIT, HYBRIDE et CPD.',
+    recommendedModels: ['CPV', 'CPA', 'HYBRIDE', 'CPC', 'FORFAIT'],
+    concreteExample: {
+      scenario: 'Lancement chaîne & vidéo produit en CPV YouTube P3 (≥ 30s) + Pack Abonnement verrouillé 30 jours',
+      budget: '150 000 XOF bloqués sous Séquestre #ESC',
+      outcome:
+        'Vues vidéo YouTube ≥ 30s documentées P3 (indépendantes du Statut WhatsApp) + abonnements vérifiés sous verrou 30j avec récupération automatique en cas de désabonnement.',
+    },
+    advantagesByRole: {
+      advertiser: [
+        'Vues réelles sur YouTube ≥ 30s (le CPV YouTube ne compte jamais de vues Statut WhatsApp) et protection complète P1–P4.',
+        'Garantie Anti-Triche 30 jours : si un utilisateur se désabonne avant 30 jours, ses gains sont automatiquement récupérés et son Score de Confiance est sanctionné.',
+      ],
+      publisher: [
+        'Rémunération claire sur les campagnes YouTube terminées et validées (vues ≥ 30s, abonnements maintenus 30j, likes, clics).',
+        'Suivi transparent de la date de déblocage du verrou 30 jours et des preuves P3 validées dans votre espace.',
+      ],
+      agency: [
+        'Déploiement multi-pays pour vos clients créateurs, artistes, e-commerçants et marques lançant des vidéos ou chaînes YouTube.',
+      ],
+      admin: [
+        'Supervision dédiée dans la Control Room (onglet YouTube Protection 30j) : contrôle Proof-of-Watch ≥ 30s, audits captures P3 et clawback comptable équilibré en 1 clic.',
+      ],
+    },
+  },
+  {
+    id: 'telegram',
+    label: 'Telegram (Canaux & Communautés)',
+    shortLabel: 'Telegram',
+    formatSummary: 'Message formaté avec bouton d’action cliquable directement sous le visuel dans les canaux Telegram.',
+    viewsMechanism:
+      'Telegram affiche automatiquement le compteur de vues en bas de chaque message publié. Ce volume sert d’indicateur de portée et de preuve transparente, et permet le CPM.',
+    clicksMechanism:
+      'Taux de clic élevé grâce aux boutons natifs sans friction ; chaque appui sur le bouton passe par le tracking WhatsAds.',
+    cpmAllowed: true,
+    cpmPolicyNote: 'Tous les modèles de facturation sont supportés sur les canaux Telegram.',
+    recommendedModels: ['CPC', 'CPA', 'CPM', 'FORFAIT'],
+    concreteExample: {
+      scenario: 'Formation en ligne ou service SaaS promu sur des canaux Business/Tech en CPA ou CPC',
+      budget: '60 000 XOF réservés',
+      outcome: 'Audience tech réactive, fort CTR (4 % à 9 %) et mesure instantanée des inscriptions.',
+    },
+    advantagesByRole: {
+      advertiser: [
+        'Trafic très réactif pour les services numériques, formations, offres B2B et e-commerce.',
+        'Compteur de vues public natif facilement vérifiable.',
+      ],
+      publisher: [
+        'Intégration instantanée du lien tracké sur vos canaux existants et gains rapides en CPC/CPA/Forfait.',
+      ],
+      agency: [
+        'Excellent levier pour cibler des niches précises (finance, tech, études, opportunités professionnelles).',
+      ],
+      admin: [
+        'Filtrage rigoureux des bots automatisés souvent présents sur les réseaux messagerie.',
+      ],
+    },
+  },
+  {
+    id: 'web_partner',
+    label: 'Sites & Applications Partenaires',
+    shortLabel: 'Sites & Apps',
+    formatSummary: 'Bannières natives, articles sponsorisés et emplacements in-app chez nos éditeurs médias partenaires.',
+    viewsMechanism:
+      'Les impressions web sont comptabilisées avec précision, ce qui permet d’utiliser le CPM (1 000 vues) aussi bien que les modèles à la performance (CPC, CPL, CPA, Hybride, Forfait).',
+    clicksMechanism:
+      'Chaque bannière ou bouton utilise l’URL trackée WhatsAds avec attribution multi-critères et protection anti-clic frauduleux.',
+    cpmAllowed: true,
+    cpmPolicyNote: 'Tous les modèles sont compatibles (CPV/CPM, CPC, CPL, CPA, FORFAIT, CPD et HYBRIDE).',
+    recommendedModels: ['CPM', 'CPC', 'CPD', 'CPL', 'CPA'],
+    concreteExample: {
+      scenario: 'Campagne de notoriété bancaire en CPM + CPC sur des sites d’actualités régionales',
+      budget: '250 000 XOF réservés',
+      outcome: 'Visibilité continue sur desktop et mobile avec suivi géographique par ville et appareil.',
+    },
+    advantagesByRole: {
+      advertiser: [
+        'Couverture média classique à grande échelle combinée au même portefeuille que vos campagnes WhatsApp.',
+      ],
+      publisher: [
+        'Monétisez vos blogs, médias en ligne et applications mobiles avec paiement sécurisé multi-devises.',
+      ],
+      agency: [
+        'Pilotage centralisé de la notoriété web et de la conversion conversationnelle WhatsApp.',
+      ],
+      admin: [
+        'Télémétrie complète : navigateur, appareil, ville, source de trafic et taux de rejet automatisé.',
+      ],
+    },
+  },
+];
+
+interface BillingModelDetail {
+  code: BillingModel;
+  title: string;
+  subtitle: string;
+  icon: typeof MousePointerClick;
+  trigger: string;
+  viewsRole: string;
+  howItWorks: string;
+  advertiserPros: string[];
+  publisherPros: string[];
+  agencyAdminNote: string;
+  bestFor: string;
+  whatsappStatusAllowed: boolean;
+}
+
+const BILLING_MODEL_DETAILS: BillingModelDetail[] = [
+  {
+    code: 'CPC',
+    title: 'Paiement par clic (CPC)',
+    subtitle: 'Facturation exacte à chaque visiteur réel envoyé vers votre offre',
+    icon: MousePointerClick,
+    trigger: '1 clic humain unique validé sur le lien/bouton d’action de la campagne (après filtrage anti-bot et dédoublonnage horaire).',
+    viewsRole: 'Les vues obtenues (déclarées ou estimées) sont 100 % gratuites pour l’annonceur et servent à mesurer la notoriété et le CTR (Clics ÷ Vues).',
+    howItWorks:
+      'Le budget total est réservé dans le portefeuille de l’annonceur au lancement. Chaque fois qu’un spectateur clique sur le lien personnel de l’éditeur, le serveur vérifie que ce n’est ni un robot ni un clic répété abusif, puis débite le tarif CPC du budget réservé et crédite instantanément la part nette de l’éditeur.',
+    advertiserPros: [
+      'Vous ne payez jamais pour des contacts passifs qui regardent sans cliquer : la visibilité est gratuite.',
+      'Maîtrise totale du budget : vous connaissez exactement le coût de chaque visiteur envoyé sur votre site ou WhatsApp.',
+      'Protection anti-fraude intégrée : les rafales de clics et robots sont bloqués et jamais facturés.',
+    ],
+    publisherPros: [
+      'Modèle simple et transparent : chaque clic réel généré est rémunéré immédiatement dans votre portefeuille.',
+      'Fonctionne très bien dès que vous avez une audience réactive, même de taille moyenne.',
+      'Aucun risque de dépendre du tunnel de vente final de l’annonceur.',
+    ],
+    agencyAdminNote:
+      'Modèle recommandé par défaut sur Statut WhatsApp. Offre le meilleur équilibre entre volume d’éditeurs disponibles et coût maîtrisé pour les clients.',
+    bestFor: 'Générer du trafic vers un site, un catalogue, un profil ou une discussion WhatsApp.',
+    whatsappStatusAllowed: true,
+  },
+  {
+    code: 'CPL',
+    title: 'Paiement par contact reçu (CPL)',
+    subtitle: 'Facturation uniquement lorsqu’un prospect laisse ses coordonnées',
+    icon: UserPlus,
+    trigger: '1 événement « lead » validé (formulaire rempli, prise de rendez-vous, inscription confirmée).',
+    viewsRole: 'Les vues ET même les simples clics de curieux qui ne laissent pas leurs coordonnées ne sont pas facturés à l’annonceur.',
+    howItWorks:
+      'L’éditeur diffuse l’annonce avec son lien de suivi. Quand un visiteur clique puis soumet ses coordonnées sur la page de destination (remonté via le suivi de conversion / postback WhatsAds), le lead est validé et déclenche le paiement unitaire du CPL.',
+    advertiserPros: [
+      'Budget concentré à 100 % sur l’acquisition de vrais prospects exploitables (nom, téléphone, e-mail).',
+      'Zéro dépense sur les clics non qualifiés ou les visiteurs qui quittent la page sans agir.',
+      'Coût d’acquisition prospect connu et plafonné à l’avance.',
+    ],
+    publisherPros: [
+      'Tarif par contact nettement supérieur à celui d’un simple clic.',
+      'Valorise les créateurs et communautés de confiance dont l’audience passe facilement à l’action.',
+    ],
+    agencyAdminNote:
+      'Idéal pour l’immobilier, l’éducation, les services B2B et la prise de rendez-vous. Nécessite un formulaire ou suivi de lead connecté côté client.',
+    bestFor: 'Collecter des demandes de devis, inscriptions ou contacts qualifiés.',
+    whatsappStatusAllowed: true,
+  },
+  {
+    code: 'CPA',
+    title: 'Paiement par vente réalisée (CPA)',
+    subtitle: 'Facturation à la performance pure sur commande ou achat confirmé',
+    icon: ShoppingBag,
+    trigger: '1 événement « conversion / achat » validé via retour sécurisé (postback HMAC) de la boutique ou du système vendeur.',
+    viewsRole: 'Toutes les vues, tous les clics et même les prospects indécis restent gratuits tant qu’aucune vente n’est finalisée.',
+    howItWorks:
+      'Le lien tracké associe la commande finale à l’éditeur d’origine. Dès que l’annonceur ou sa boutique confirme la transaction (paiement/commande validée), la plateforme prélève le montant CPA réservé pour rémunérer l’éditeur.',
+    advertiserPros: [
+      'Risque financier minimal : vous ne payez qu’après avoir généré une véritable vente.',
+      'Retour sur investissement (ROI) mathématiquement garanti tant que votre marge couvre le CPA.',
+      'Visibilité et trafic gratuits en bonus sur tout le réseau d’éditeurs.',
+    ],
+    publisherPros: [
+      'La prime unitaire la plus élevée de tous les modèles WhatsAds.',
+      'Très rentable pour les éditeurs influents capables de prescrire et convaincre leur audience d’acheter.',
+    ],
+    agencyAdminNote:
+      'Exige une remontée fiable des ventes (postback API ou validation e-commerce) pour garantir l’équité envers les éditeurs.',
+    bestFor: 'Boutiques e-commerce, produits à forte marge, abonnements et offres digitales.',
+    whatsappStatusAllowed: true,
+  },
+  {
+    code: 'FORFAIT',
+    title: 'Forfait diffusion encadrée (FORFAIT)',
+    subtitle: 'Prix fixe garanti pour une diffusion complète sur la durée prévue',
+    icon: ShieldCheck,
+    trigger: 'Acceptation de la mission + diffusion maintenue sur la durée convenue (avec preuve et complétion de campagne).',
+    viewsRole: 'Les vues et clics sont mesurés et affichés dans les rapports pour contrôler l’impact réel de chaque diffuseur, sans modifier le prix fixé.',
+    howItWorks:
+      'L’annonceur alloue un montant fixe par créneau/éditeur. Le budget est bloqué en sécurité. L’éditeur publie le visuel pendant toute la durée prévue (avec renouvellement auto 24h si campagne multi-jours), déclare sa diffusion et ses vues. À la complétion, le montant forfaitaire réservé est versé à l’éditeur (net de commission).',
+    advertiserPros: [
+      'Coût fixe connu au franc près dès la création : aucune variation de budget possible.',
+      'Parfait pour la notoriété, les événements locaux, ouvertures de boutique ou lancements de marque.',
+      'Visibilité transparente sur les vues déclarées et clics obtenus pour évaluer chaque éditeur.',
+    ],
+    publisherPros: [
+      'Revenu garanti dès lors que la diffusion encadrée est bien effectuée et justifiée.',
+      'Valorise votre audience et votre temps de présence sur statut/chaîne, indépendamment du taux d’achat.',
+    ],
+    agencyAdminNote:
+      'Très apprécié des agences pour vendre des packs de visibilité mensuels ou événementiels à prix prévisible pour leurs clients.',
+    bestFor: 'Notoriété de marque, lancement produit, promotion d’événement local.',
+    whatsappStatusAllowed: true,
+  },
+  {
+    code: 'HYBRIDE',
+    title: 'Modèle Hybride : Clic + Vente (HYBRIDE)',
+    subtitle: 'Combine une base sécurisée au clic et un bonus à la vente réalisée',
+    icon: Sparkles,
+    trigger: '1 petit paiement à chaque clic validé + 1 prime complémentaire lorsqu’une vente est confirmée.',
+    viewsRole: 'Les vues restent gratuites en visibilité et permettent de calculer l’efficacité de la création (CTR) et de la transformation.',
+    howItWorks:
+      'À chaque clic réel, une fraction modérée du budget récompense immédiatement l’éditeur pour le trafic envoyé. Lorsqu’un visiteur finalise un achat, une seconde écriture déclenche la prime de conversion.',
+    advertiserPros: [
+      'Attire beaucoup plus rapidement des éditeurs de qualité qu’un CPA pur, car leur effort au clic est reconnu.',
+      'La majeure partie du budget reste orientée vers le chiffre d’affaires réel (ventes).',
+    ],
+    publisherPros: [
+      'Double sécurité : vous gagnez déjà sur chaque clic envoyé et vous encaissez un gros bonus dès qu’une vente aboutit.',
+      'Modèle le plus équilibré pour maximiser vos revenus sur des produits attractifs.',
+    ],
+    agencyAdminNote:
+      'Idéal pour lancer de nouvelles offres e-commerce où les éditeurs veulent une garantie minimale tout en étant motivés par la vente.',
+    bestFor: 'Lancements e-commerce, offres promotionnelles limitées et réseaux d’influenceurs.',
+    whatsappStatusAllowed: true,
+  },
+  {
+    code: 'CPV',
+    title: 'Paiement par Vue Documentée WhatsAds P3 (CPV)',
+    subtitle: 'Facturation à la vue sur Statut WhatsApp, TikTok et YouTube (≥ 30s sur vidéo YouTube uniquement)',
+    icon: Eye,
+    trigger: '1 vue documentée incrémentale validée (Niveau P3, Décision A ou B) après soumission de capture originale WhatsApp, relevé TikTok ou Proof-of-Watch YouTube ≥ 30s. Volume minimum officiel : 1 000 vues.',
+    viewsRole: 'Sur YouTube, le CPV porte exclusivement sur les vues de la vidéo YouTube (≥ 30s), sans aucun lien avec les vues du Statut WhatsApp. Aucune vue P3 n’est présentée à tort comme spectateur humain certifié.',
+    howItWorks:
+      'Sur Statut WhatsApp, l’éditeur publie le visuel officiel et soumet des captures originales aux jalons programmés. Sur TikTok, la vidéo reçoit un WhatsAds Mark et des relevés Display API. Sur YouTube Power-Boost, la lecture vidéo ≥ 30s et les captures sont contrôlées par le même moteur anti-fraude P3 (SHA-256, dHash, anti-retouche) et tout abonnement rémunéré inclut un verrou anti-désabonnement de 30 jours. Toute commande CPV impose un minimum officiel de 1 000 vues.',
+    advertiserPros: [
+      'Vous payez strictement les vues documentées P3 validées incrémentalement (aucune double facturation entre deux relevés).',
+      'Sur YouTube, vous êtes garanti que le CPV finance uniquement des vues sur votre vidéo YouTube (≥ 30s), jamais des vues Statut WhatsApp.',
+      'Transparence P1–P4 : vous distinguez clairement les vues rapportées/observées, les vues documentées P3 et les clics WhatsAds Attribution P4.',
+    ],
+    publisherPros: [
+      'Monétisez directement votre audience Statut WhatsApp, TikTok ou YouTube même lorsque les spectateurs regardent sans cliquer.',
+      'Rémunération automatique rapide sur les preuves propres (Décisions A/B) et droit de recours intégré (Décision C/D).',
+    ],
+    agencyAdminNote:
+      'Protocole WhatsAds V1 unifié : WhatsApp Statut + TikTok + YouTube Proof vérifiés dans la même Control Room à coût API quasi nul.',
+    bestFor: 'Campagnes de visibilité locale, notoriété marque, lancement de vidéos YouTube et événements sur Statut WhatsApp, TikTok et YouTube.',
+    whatsappStatusAllowed: true,
+  },
+  {
+    code: 'CPM',
+    title: 'Paiement pour 1 000 vues (CPM · WhatsAds P3 Escrow sur Statut WA, TikTok & YouTube)',
+    subtitle: 'Facturation par tranche de 1 000 impressions ou vues documentées P3 sous séquestre',
+    icon: Eye,
+    trigger: 'Tranche de 1 000 impressions mesurées (Chaînes/Web/FB/IG/Telegram) ou vues documentées P3 sous séquestre WhatsAds (Statut WhatsApp, TikTok & YouTube). Volume minimum officiel : 1 000 vues.',
+    viewsRole: 'La vue est ici l’unité facturée principale, complétée par le suivi des clics P4 pour évaluer l’engagement.',
+    howItWorks:
+      'Disponible sur Chaîne WhatsApp, Facebook, Instagram, Telegram et Sites & Apps partenaires, et activable sur Statut WhatsApp, TikTok et YouTube sous protocole WhatsAds P3 Escrow (règlement incrémental basé uniquement sur captures originales, relevés API ou Proof-of-Watch ≥ 30s validés), avec un minimum officiel de 1 000 vues sur tous les réseaux.',
+    advertiserPros: [
+      'Idéal pour maximiser la répétition et la mémorisation d’une marque à faible coût unitaire.',
+      'Sur Statut WhatsApp, TikTok et YouTube, le mode WhatsAds P3 Escrow bloque toute facturation sans preuve ou relevé validé.',
+    ],
+    publisherPros: [
+      'Monétise efficacement les grands statuts WhatsApp, comptes TikTok, chaînes YouTube et sites à fort trafic.',
+    ],
+    agencyAdminNote:
+      'Sur Statut WhatsApp, TikTok et YouTube, bascule automatiquement en mode WHATSADS P3 Escrow avec contrôle qualité et gel ciblé en cas d’anomalie.',
+    bestFor: 'Campagnes branding grand public sur Statuts WhatsApp, TikTok, YouTube (WhatsAds P3), Chaînes, réseaux sociaux et médias web.',
+    whatsappStatusAllowed: true,
+  },
+  {
+    code: 'CPD',
+    title: 'Paiement par Jour de diffusion (CPD · Coût par Jour)',
+    subtitle: 'Forfait journalier 24h déclenché automatiquement sur preuve de diffusion valide',
+    icon: ShieldCheck,
+    trigger: '1 journée complète de présence active (24h écoulées) validée par preuve de diffusion conforme (Statut WA ou API sociale).',
+    viewsRole: 'Les vues documentées et clics générés durant la journée servent à valider la présence réelle sans plafonner les interactions bonus.',
+    howItWorks:
+      'L’annonceur réserve un budget multi-jours au tarif journalier CPD fixé par pays et canal (ex. dès 2 500 XOF/jour). Chaque tranche de 24 heures confirmée par une preuve valide libère automatiquement la rémunération nette garantie de l’éditeur.',
+    advertiserPros: [
+      'Visibilité continue multi-jours à coût journalier fixe connu d’avance, sans surprise d’enchères.',
+      'Sécurité séquestre #ESC : une journée n’est réglée à l’éditeur que si sa preuve de diffusion est validée.',
+    ],
+    publisherPros: [
+      'Rémunération journalière nette garantie pour chaque tranche de 24 heures complète validée.',
+      'Idéal pour les campagnes hebdomadaires ou mensuelles récurrentes avec revenu quotidien prévisible.',
+    ],
+    agencyAdminNote:
+      'Géré automatiquement par le moteur quotidien (processCampaignAutoRenewals) : aucune journée sans preuve conforme n’est débitée.',
+    bestFor: 'Campagnes multi-jours, lancements commerciaux, promotions week-end et présence continue locale.',
+    whatsappStatusAllowed: true,
+  },
+];
+
+const ROLE_LABELS: Record<GuidePerspective, string> = {
+  advertiser: 'Vue Annonceur',
+  publisher: 'Vue Éditeur',
+  agency: 'Vue Agence',
+  admin: 'Vue Administrateur',
+};
+
+function normalizePerspective(role?: UserRole | string): GuidePerspective {
+  if (role === 'publisher') return 'publisher';
+  if (role === 'agency') return 'agency';
+  if (role && (role.includes('admin') || ['financier', 'superviseur', 'moderator', 'analyst', 'support', 'compliance_officer'].includes(role))) {
+    return 'admin';
+  }
+  return 'advertiser';
+}
+
+export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps) {
+  const { isDark } = useTheme();
+  const { pricing } = useSiteConfig();
+  const [perspective, setPerspective] = useState<GuidePerspective>(() => normalizePerspective(userRole));
+  const [selectedChannel, setSelectedChannel] = useState<ChannelType>('whatsapp_status');
+
+  const formatGuideText = (raw: string): string => {
+    const scaleXofAmount = (xof: number) =>
+      formatSmartMoney(Math.round((xof / 25000) * pricing.sampleBudgetMinor), pricing.currency);
+    return raw
+      .replace(/au Bénin/g, `(${pricing.countryName})`)
+      .replace(/2,5 XOF/g, pricing.formatted.minCpv)
+      .replace(/1 XOF/g, pricing.formatted.minPublisherNetCpv)
+      .replace(/2 500 XOF/g, pricing.formatted.minCpd)
+      .replace(/25 000 XOF/g, pricing.formatted.sampleBudget)
+      .replace(/(\d[\d\s\u00A0]*)\s*XOF/g, (_m, numStr) => {
+        const parsed = Number(String(numStr).replace(/[\s\u00A0]/g, ''));
+        return Number.isFinite(parsed) && parsed > 0 ? scaleXofAmount(parsed) : _m;
+      });
+  };
+
+  const activeChannel = CHANNEL_DETAILS.find((c) => c.id === selectedChannel) || CHANNEL_DETAILS[0];
+
+  const cardClass = `rounded-2xl border transition-colors ${
+    isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+  }`;
+
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-600';
+
+  return (
+    <div className="space-y-6 pb-8">
+      {/* Top Editorial Header + Role Perspective Switcher */}
+      <div className={`${cardClass} p-5 sm:p-6 space-y-5`}>
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1.5 max-w-3xl">
+            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              <BookOpen className="w-4 h-4 shrink-0" />
+              <span>Référentiel Officiel WhatsAds</span>
+              <span aria-hidden="true">·</span>
+              <span>Vues, Clics &amp; Facturation</span>
+            </div>
+            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+              Explication des modèles de facturation par canal de diffusion
+            </h2>
+            <p className={`text-xs sm:text-sm leading-relaxed ${mutedText}`}>
+              Comprenez précisément comment les vues et les clics sont mesurés sur chaque canal, ce qui déclenche la
+              rémunération de l’éditeur, ce que l’annonceur reçoit gratuitement en visibilité et les avantages de chaque
+              modèle.
+            </p>
+          </div>
+
+          <div
+            className={`inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border shrink-0 ${
+              isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'
+            }`}
+            role="tablist"
+            aria-label="Adapter l’explication selon le profil"
+          >
+            {(Object.keys(ROLE_LABELS) as GuidePerspective[]).map((roleKey) => {
+              const active = perspective === roleKey;
+              return (
+                <button
+                  key={roleKey}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setPerspective(roleKey)}
+                  className={`px-3 py-2 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? isDark
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'bg-white text-slate-900 shadow-xs'
+                      : isDark
+                      ? 'text-slate-400 hover:text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {ROLE_LABELS[roleKey]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Core Principle: Views vs Clicks & Escrow Budget */}
+        <div
+          className={`grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t ${
+            isDark ? 'border-slate-800' : 'border-slate-100'
+          }`}
+        >
+          <div className="space-y-1">
+            <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Eye className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>1. Vues &amp; Preuves WhatsAds P1–P4</span>
+            </div>
+            <p className={`text-xs leading-relaxed ${mutedText}`}>
+              WhatsAds distingue strictement P1 (déclaratif), P2 (authenticité média), P3 (vues documentées sur Statut
+              WhatsApp, jamais qualifiées de « certifiées ») et P4 (clics, leads, ventes mesurés).
+            </p>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <MousePointerClick className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>2. Clics &amp; Actions (Mesure objective)</span>
+            </div>
+            <p className={`text-xs leading-relaxed ${mutedText}`}>
+              Chaque éditeur dispose d’un lien court personnel et d’un QR code. Les clics sur le bouton d’action, contacts
+              (CPL) et ventes (CPA) sont mesurés en temps réel après blocage des robots et clics répétés.
+            </p>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>3. Budget réservé &amp; Partage équitable</span>
+            </div>
+            <p className={`text-xs leading-relaxed ${mutedText}`}>
+              Le budget de l’annonceur est bloqué en sécurité au lancement. L’éditeur touche son gain net à chaque action
+              validée (ou à la clôture d’un Forfait) ; tout budget non consommé reste protégé.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Section 1: Detailed Explanation by Diffusion Channel */}
+      <div className={`${cardClass} p-5 sm:p-6 space-y-5`}>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Radio className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Fonctionnement détaillé par canal de diffusion</span>
+            </h3>
+            <p className={`text-xs mt-0.5 ${mutedText}`}>
+              Sélectionnez un canal pour voir comment se mesurent les vues, les clics et les avantages pour votre profil.
+            </p>
+          </div>
+        </div>
+
+        {/* Channel Selector Buttons */}
+        <div className="flex flex-wrap gap-2">
+          {CHANNEL_DETAILS.map((ch) => {
+            const isSelected = ch.id === selectedChannel;
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => setSelectedChannel(ch.id)}
+                className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  isSelected
+                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                    : isDark
+                    ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                {ch.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Active Channel Deep-Dive Panel */}
+        <div
+          className={`rounded-2xl border p-4 sm:p-5 space-y-5 ${
+            isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50/70 border-slate-200'
+          }`}
+        >
+          <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+            <div className="space-y-1">
+              <h4 className="text-base font-extrabold text-slate-900 dark:text-white">{activeChannel.label}</h4>
+              <p className={`text-xs leading-relaxed ${mutedText}`}>{activeChannel.formatSummary}</p>
+            </div>
+            <div className="text-xs font-semibold shrink-0 flex items-center gap-1.5">
+              {activeChannel.cpmAllowed ? (
+                <span className="text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Tous les modèles compatibles (CPD &amp; CPM inclus)</span>
+                </span>
+              ) : (
+                <span className="text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
+                  <Ban className="w-4 h-4 shrink-0" />
+                  <span>CPM bloqué par sécurité (5 modèles actifs)</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div
+              className={`rounded-xl border p-4 space-y-1.5 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Eye className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Comment sont suivies les vues sur ce canal</span>
+              </div>
+              <p className={`leading-relaxed ${mutedText}`}>{activeChannel.viewsMechanism}</p>
+            </div>
+
+            <div
+              className={`rounded-xl border p-4 space-y-1.5 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <MousePointerClick className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Comment sont mesurés les clics &amp; actions</span>
+              </div>
+              <p className={`leading-relaxed ${mutedText}`}>{activeChannel.clicksMechanism}</p>
+            </div>
+          </div>
+
+          {/* Role-Specific Highlights & Concrete Example */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+            <div
+              className={`lg:col-span-7 rounded-xl border p-4 space-y-2.5 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className="font-bold text-slate-900 dark:text-white">
+                Avantages clés sur {activeChannel.shortLabel} · {ROLE_LABELS[perspective]}
+              </div>
+              <ul className={`space-y-2 ${mutedText}`}>
+                {activeChannel.advantagesByRole[perspective].map((adv, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{adv}</span>
+                  </li>
+                ))}
+              </ul>
+              <div
+                className={`pt-2 border-t text-[11px] flex flex-wrap items-center gap-2 ${
+                  isDark ? 'border-slate-800 text-slate-400' : 'border-slate-100 text-slate-500'
+                }`}
+              >
+                <span className="font-semibold text-slate-800 dark:text-slate-200">Modèles recommandés :</span>
+                <span>{activeChannel.recommendedModels.join(' · ')}</span>
+              </div>
+            </div>
+
+            <div
+              className={`lg:col-span-5 rounded-xl border p-4 space-y-2 ${
+                isDark ? 'bg-emerald-950/30 border-emerald-800/60' : 'bg-emerald-50/60 border-emerald-200'
+              }`}
+            >
+              <div className="font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>Cas concret · {activeChannel.shortLabel}</span>
+              </div>
+              <div className="font-semibold text-slate-900 dark:text-white leading-snug">
+                {formatGuideText(activeChannel.concreteExample.scenario)}
+              </div>
+              <div className="font-mono tabular-nums text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                {formatGuideText(activeChannel.concreteExample.budget)}
+              </div>
+              <p className={`leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                {formatGuideText(activeChannel.concreteExample.outcome)}
+              </p>
+              <p className={`text-[11px] pt-1 ${mutedText}`}>{activeChannel.cpmPolicyNote}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Section 2: Detailed Breakdown of Each Billing Model & Advantages */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div>
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Layers className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>Détail complet des 8 formats &amp; modèles de facturation (CPD inclus)</span>
+            </h3>
+            <p className={`text-xs mt-0.5 ${mutedText}`}>
+              Chaque modèle précise l’événement qui déclenche le paiement, le niveau de preuve P1–P4 associé et ce qu’y
+              gagnent l’Annonceur et l’Éditeur.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {BILLING_MODEL_DETAILS.map((model) => {
+            const Icon = model.icon;
+            return (
+              <article key={model.code} className={`${cardClass} p-5 space-y-4 flex flex-col justify-between`}>
+                <div className="space-y-3">
+                  {/* Model Header */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div
+                        className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                          isDark
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        }`}
+                      >
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug">
+                          {model.title}
+                        </h4>
+                        <p className={`text-xs mt-0.5 ${mutedText}`}>{model.subtitle}</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Metadata line (No pill clutter) */}
+                  <div
+                    className={`flex flex-wrap items-center gap-2 text-[11px] font-medium pb-3 border-b ${
+                      isDark ? 'border-slate-800 text-slate-400' : 'border-slate-100 text-slate-500'
+                    }`}
+                  >
+                    <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{model.code}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {model.code === 'CPM'
+                        ? 'Actif sur Chaînes/FB/IG/TG/Web et sous WhatsAds P3 Escrow sur Statut WA & TikTok P3'
+                        : model.code === 'CPV'
+                        ? 'Spécial Statut WhatsApp & TikTok WhatsAds P3 (vues documentées & incrémentales)'
+                        : 'Actif sur Statut WhatsApp, TikTok et tous les canaux'}
+                    </span>
+                  </div>
+
+                  {/* Trigger & Views */}
+                  <div className="space-y-2 text-xs">
+                    <div>
+                      <span className="font-bold text-slate-900 dark:text-white">Déclencheur du paiement : </span>
+                      <span className={mutedText}>{model.trigger}</span>
+                    </div>
+                    <div>
+                      <span className="font-bold text-slate-900 dark:text-white">Place des vues : </span>
+                      <span className={mutedText}>{model.viewsRole}</span>
+                    </div>
+                    <p className={`leading-relaxed pt-1 ${mutedText}`}>{formatGuideText(model.howItWorks)}</p>
+                  </div>
+
+                  {/* Highlighted Advantages: Advertiser vs Publisher */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-xs">
+                    <div
+                      className={`rounded-xl border p-3.5 space-y-2 ${
+                        perspective === 'advertiser' || perspective === 'agency'
+                          ? isDark
+                            ? 'bg-emerald-950/30 border-emerald-700/60'
+                            : 'bg-emerald-50/70 border-emerald-300'
+                          : isDark
+                          ? 'bg-slate-950/70 border-slate-800'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="font-bold text-slate-900 dark:text-white">Avantages Annonceur &amp; Agence</div>
+                      <ul className={`space-y-1.5 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                        {model.advertiserPros.map((pro, i) => (
+                          <li key={i} className="flex items-start gap-1.5">
+                            <ArrowRight className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                            <span className="leading-snug">{pro}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div
+                      className={`rounded-xl border p-3.5 space-y-2 ${
+                        perspective === 'publisher'
+                          ? isDark
+                            ? 'bg-emerald-950/30 border-emerald-700/60'
+                            : 'bg-emerald-50/70 border-emerald-300'
+                          : isDark
+                          ? 'bg-slate-950/70 border-slate-800'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="font-bold text-slate-900 dark:text-white">Avantages Éditeur</div>
+                      <ul className={`space-y-1.5 ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                        {model.publisherPros.map((pro, i) => (
+                          <li key={i} className="flex items-start gap-1.5">
+                            <ArrowRight className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                            <span className="leading-snug">{pro}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Footer Guidance */}
+                <div
+                  className={`pt-3 border-t text-[11px] space-y-1 ${
+                    isDark ? 'border-slate-800 text-slate-400' : 'border-slate-100 text-slate-600'
+                  }`}
+                >
+                  <div>
+                    <strong className="text-slate-900 dark:text-slate-200">Idéal pour :</strong> {model.bestFor}
+                  </div>
+                  {(perspective === 'agency' || perspective === 'admin') && (
+                    <div>
+                      <strong className="text-slate-900 dark:text-slate-200">Note pilotage :</strong>{' '}
+                      {model.agencyAdminNote}
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Section 3: Cross-Channel Comparison Matrix */}
+      <div className={`${cardClass} p-5 sm:p-6 space-y-4`}>
+        <div>
+          <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <Globe className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Tableau récapitulatif : Disponibilité &amp; Bénéfices par canal</span>
+          </h3>
+          <p className={`text-xs mt-0.5 ${mutedText}`}>
+            Comparez d’un coup d’œil ce qui déclenche la facturation et comment les vues complètent les clics sur tous
+            les canaux.
+          </p>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr
+                className={`border-b ${
+                  isDark ? 'border-slate-800 bg-slate-950/60 text-slate-300' : 'border-slate-200 bg-slate-50 text-slate-700'
+                }`}
+              >
+                <th className="py-3 px-3 font-bold">Modèle</th>
+                <th className="py-3 px-3 font-bold">Statut WA, TikTok &amp; YouTube</th>
+                <th className="py-3 px-3 font-bold">Chaîne / Telegram / FB / IG / Web</th>
+                <th className="py-3 px-3 font-bold">Vues obtenues</th>
+                <th className="py-3 px-3 font-bold">Gain principal Annonceur</th>
+                <th className="py-3 px-3 font-bold">Gain principal Éditeur</th>
+              </tr>
+            </thead>
+            <tbody className={`divide-y ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
+              <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">CPC</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className={`py-3 px-3 ${mutedText}`}>100 % gratuites (preuve + CTR)</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Paie uniquement le trafic réel</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Payé à chaque clic validé</td>
+              </tr>
+              <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">CPL</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Vues &amp; clics curieux gratuits</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Paie uniquement les contacts reçus</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Tarif plus élevé par prospect</td>
+              </tr>
+              <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">CPA</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé (Abonné YT 30j inclus)</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Vues, clics &amp; leads gratuits</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Paie uniquement sur vente / abonné 30j</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Prime la plus forte par action</td>
+              </tr>
+              <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">FORFAIT</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Suivies pour contrôle d’impact</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Coût fixe &amp; visibilité garantie</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Montant garanti après diffusion</td>
+              </tr>
+              <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">HYBRIDE</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className={`py-3 px-3 ${mutedText}`}>100 % gratuites (suivi CTR)</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Attire plus d’éditeurs + ROI vente</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Base au clic + bonus par vente</td>
+              </tr>
+              <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">CPV (WhatsAds P3)</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé WA, TikTok &amp; YT (≥ 30s vidéo)</td>
+                <td className="py-3 px-3 text-slate-500">Sur Statut WA, TikTok &amp; Vidéo YouTube</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Vues documentées P3 (YT ≠ Statut WA)</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Paie uniquement les vues prouvées &amp; plafonnées</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Monétise l’audience même sans clic</td>
+              </tr>
+              <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">CPM</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">WhatsAds P3 sur WA, TikTok &amp; YT</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Tranche de 1 000 vues min. (plancher {pricing.formatted.minCpm})</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Notoriété massive à faible coût</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Rémunération nette dès {pricing.formatted.minPublisherNetCpv}/vue</td>
+              </tr>
+              <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">CPD (Par Jour)</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé (preuve 24h)</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Vues &amp; clics mesurés sur 24h</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Présence journalière garantie sans enchère</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Tarif net journalier garanti</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

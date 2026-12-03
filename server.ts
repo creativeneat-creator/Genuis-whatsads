@@ -1,0 +1,603 @@
+import 'dotenv/config';
+import express from 'express';
+import http from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs';
+import { WebSocketServer } from 'ws';
+import { runMigrations } from './server/db/migrations.ts';
+import { seedReferenceData } from './server/db/seed.ts';
+import { seedTemporaryTestAccounts } from './server/modules/identity/testAccounts.seed.ts';
+import {
+  flushPostgresSyncNow,
+  restoreDatabaseFromPostgresIfNeeded,
+  schedulePostgresAutoSync,
+  syncDatabaseToPostgres,
+  syncReferenceAggregates,
+} from './server/db/sync.service.ts';
+import { getDb, repairDatabaseIfMalformed } from './server/db/client.ts';
+import { extractSessionTokenFromRequest } from './server/modules/identity/auth.middleware.ts';
+import { hashToken } from './server/modules/identity/auth.service.ts';
+import { registerUserSocket, unregisterUserSocket } from './server/modules/notifications/notifications.service.ts';
+import { processCampaignAutoRenewals } from './server/modules/campaigns/renewal.service.ts';
+import { processScheduledAutoPayouts } from './server/modules/finance/payments.service.ts';
+import { inspectTreasuryAnomalies } from './server/modules/finance/anomaly.service.ts';
+import { recordTrackingEvent } from './server/modules/tracking/tracking.service.ts';
+import {
+  detectCountryFromHeaders,
+  registerCalibrationVisit,
+  renderCalibrationPageHtml,
+} from './server/modules/targeting/audienceLearning.service.ts';
+import { authRouter } from './server/modules/identity/auth.routes.ts';
+import { campaignsRouter } from './server/routes/campaigns.routes.ts';
+import { publishersRouter } from './server/routes/publishers.routes.ts';
+import { financeRouter } from './server/routes/finance.routes.ts';
+import { workspaceRouter } from './server/routes/workspace.routes.ts';
+import { worthRouter } from './server/routes/worth.routes.ts';
+import { tiktokRouter } from './server/routes/tiktok.routes.ts';
+import { youtubeRouter } from './server/routes/youtube.routes.ts';
+import { socialRouter } from './server/routes/social.routes.ts';
+import { communityRouter } from './server/routes/community.routes.ts';
+import { complianceRouter } from './server/routes/compliance.routes.ts';
+import { advisorRouter } from './server/routes/advisor.routes.ts';
+import { trackingAndDocsRouter } from './server/routes/openapi.ts';
+import { renderRobotsTxt, renderSitemapXml, resolvePublicBaseUrl } from './server/modules/site/siteConfig.service.ts';
+import {
+  detectSearchBot,
+  ensureTodayAuditAndBaselineSeeds,
+  getIndexNowKey,
+  logBotCrawl,
+  renderBotHomepageSsrHtml,
+  renderCertifiedBadgeSvg,
+  renderCreatorShowcaseSsrHtml,
+  renderProgrammaticGeoChannelHtml,
+  runDailySeoAudit,
+} from './server/modules/seo/seoEngine.service.ts';
+
+// 1x1 transparent GIF for real campaign impression pixel tracking (/i/:code.gif)
+const TRANSPARENT_1X1_GIF = Buffer.from(
+  'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+  'base64'
+);
+
+// 1. Initialize Relational Database, Restore from PostgreSQL/Supabase if fresh container, Seed & Sync
+async function initializePersistenceAndSeeds() {
+  runMigrations();
+  let restoreConnectionError = false;
+  if (process.env.DATABASE_URL?.trim()) {
+    const restoreRes = await restoreDatabaseFromPostgresIfNeeded();
+    restoreConnectionError = Boolean(restoreRes.connectionError);
+    if (restoreRes.restored) {
+      console.log(`[WhatsAds DB] ${restoreRes.reason}`);
+    }
+  }
+  seedReferenceData();
+  seedTemporaryTestAccounts();
+  syncReferenceAggregates(true);
+  try {
+    getDb().exec('PRAGMA wal_checkpoint(PASSIVE);');
+  } catch {}
+  processCampaignAutoRenewals();
+  setInterval(() => {
+    try {
+      const renewed = processCampaignAutoRenewals();
+      if (renewed && (Number((renewed as { renewedCount?: number }).renewedCount || 0) > 0 || Number((renewed as { cpdSettledCount?: number }).cpdSettledCount || 0) > 0)) {
+        schedulePostgresAutoSync();
+      }
+      inspectTreasuryAnomalies();
+    } catch {}
+    void processScheduledAutoPayouts()
+      .then((res) => {
+        if (res.triggered > 0) schedulePostgresAutoSync();
+      })
+      .catch(() => {});
+  }, 5 * 60 * 1000).unref();
+  setInterval(() => {
+    try {
+      getDb().exec('PRAGMA wal_checkpoint(PASSIVE);');
+    } catch {}
+  }, 30 * 1000).unref();
+  if (process.env.DATABASE_URL?.trim() && !restoreConnectionError) {
+    syncDatabaseToPostgres().catch((err) => {
+      console.warn('Startup PostgreSQL/Supabase sync deferred:', err instanceof Error ? err.message : err);
+    });
+  }
+  try {
+    ensureTodayAuditAndBaselineSeeds();
+  } catch {}
+  setInterval(() => {
+    try {
+      runDailySeoAudit('daily_scheduler');
+    } catch {}
+  }, 24 * 60 * 60 * 1000).unref();
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(self)');
+  next();
+});
+app.use(
+  express.json({
+    limit: '45mb',
+    verify: (req, _res, buf) => {
+      (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+    },
+  })
+);
+
+// Bounded sliding-window rate limiter with periodic expired bucket cleanup
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const MAX_RATE_BUCKETS = 10000;
+function pruneRateBuckets(now: number): void {
+  for (const [k, v] of rateBuckets.entries()) {
+    if (v.resetAt < now) {
+      rateBuckets.delete(k);
+    }
+  }
+  if (rateBuckets.size > MAX_RATE_BUCKETS) {
+    const excess = rateBuckets.size - MAX_RATE_BUCKETS;
+    let deleted = 0;
+    for (const k of rateBuckets.keys()) {
+      rateBuckets.delete(k);
+      deleted += 1;
+      if (deleted >= excess) break;
+    }
+  }
+}
+setInterval(() => pruneRateBuckets(Date.now()), 60_000).unref();
+
+function rateLimit(maxRequests: number, windowMs: number) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+    const key = `${req.ip}:${req.baseUrl}`;
+    const now = Date.now();
+    if (rateBuckets.size >= MAX_RATE_BUCKETS) {
+      pruneRateBuckets(now);
+    }
+    const bucket = rateBuckets.get(key);
+    if (!bucket || bucket.resetAt < now) {
+      rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    if (bucket.count >= maxRequests) {
+      res.status(429).json({ error: 'Trop de requêtes. Veuillez patienter quelques instants.' });
+      return;
+    }
+    bucket.count += 1;
+    next();
+  };
+}
+
+// Auto-sync mutations to Supabase/PostgreSQL in background (non-blocking, debounced)
+app.use('/api/v1', (req, res, next) => {
+  if (
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
+    !req.path.startsWith('/admin/database-sync') &&
+    !req.path.includes('/pricing/resolve') &&
+    !req.path.includes('/targeting/validate') &&
+    !req.path.includes('/simulate/')
+  ) {
+    res.on('finish', () => {
+      if (res.statusCode < 400) {
+        schedulePostgresAutoSync();
+      }
+    });
+  }
+  next();
+});
+
+// 2. Centralized Versioned API (/api/v1)
+app.use('/api/v1/auth', rateLimit(40, 60_000), authRouter);
+app.use('/api/v1/campaigns', campaignsRouter);
+app.use('/api/v1/publishers', publishersRouter);
+app.use('/api/v1/finance/withdraw', rateLimit(10, 60_000));
+app.use('/api/v1/finance', financeRouter);
+app.use('/api/v1/tracking', rateLimit(120, 60_000), trackingAndDocsRouter);
+app.use('/api/v1/worth', rateLimit(60, 60_000), worthRouter);
+app.use('/api/v1/public/contact', rateLimit(10, 60_000));
+app.use('/api/v1/public/analytics', rateLimit(60, 60_000));
+app.use('/api/v1/tiktok', tiktokRouter);
+app.use('/api/v1/youtube', youtubeRouter);
+app.use('/api/v1/social', socialRouter);
+app.use('/api/v1/community', communityRouter);
+app.use('/api/v1/compliance', complianceRouter);
+app.use('/api/v1/advisor', advisorRouter);
+app.use('/api/v1', trackingAndDocsRouter);
+app.use('/api/v1', workspaceRouter);
+
+// Health endpoint
+app.get('/api/v1/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    version: '1.0.0',
+    firebase: false,
+    cloudflare: true,
+    mediaProvider: 'cloudflare_r2',
+    trackingModule: 'Tracking WhatsAds',
+    persistentDatabaseConfigured: Boolean(process.env.DATABASE_URL?.trim()),
+  });
+});
+
+// 3. Tracking WhatsAds Redirect Endpoint (/t/:code)
+app.get('/t/:code', rateLimit(30, 60_000), (req, res) => {
+  try {
+    const detectedCountry = detectCountryFromHeaders(req.headers);
+    const result = recordTrackingEvent({
+      trackingCode: req.params.code,
+      eventType: 'click',
+      ip: req.ip || '0.0.0.0',
+      userAgent: req.headers['user-agent'] || '',
+      headers: req.headers,
+      countryCode: detectedCountry,
+      variantId: typeof req.query.v === 'string' ? req.query.v : null,
+    });
+
+    // Validate destination URL protocol to prevent javascript:/data: open redirect abuse
+    let safeRedirect = 'https://whatsads.app';
+    try {
+      const parsed = new URL(result.destinationUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        safeRedirect = parsed.toString();
+      }
+    } catch {
+      safeRedirect = '/';
+    }
+
+    if (!result.deduplicated) {
+      schedulePostgresAutoSync();
+    }
+
+    if (req.query.format === 'json') {
+      res.json(result);
+      return;
+    }
+    res.redirect(302, safeRedirect);
+  } catch (err: unknown) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Lien introuvable.' });
+  }
+});
+
+// 3a. Tracking WhatsAds Impression Pixel Endpoint (/i/:code.gif)
+app.get('/i/:code.gif', rateLimit(120, 60_000), (req, res) => {
+  try {
+    const detectedCountry = detectCountryFromHeaders(req.headers);
+    const result = recordTrackingEvent({
+      trackingCode: req.params.code,
+      eventType: 'impression',
+      ip: req.ip || '0.0.0.0',
+      userAgent: req.headers['user-agent'] || '',
+      headers: req.headers,
+      countryCode: detectedCountry,
+    });
+    if (!result.deduplicated) {
+      schedulePostgresAutoSync();
+    }
+  } catch {
+    // Always return valid 1x1 transparent pixel even for expired/unknown codes
+  }
+  res.status(200);
+  res.setHeader('Content-Type', 'image/gif');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.send(TRANSPARENT_1X1_GIF);
+});
+
+// 3b. WhatsApp Status Calibration Link Endpoint (/c/:token)
+app.get('/c/:token', rateLimit(40, 60_000), (req, res) => {
+  const detectedCountry = detectCountryFromHeaders(req.headers);
+  const pub = registerCalibrationVisit({
+    token: req.params.token,
+    ip: req.ip || '0.0.0.0',
+    userAgent: req.headers['user-agent'] || '',
+    detectedCountry,
+  });
+
+  if (!pub) {
+    res.status(404).send('<html><body style="font-family:sans-serif;padding:32px;text-align:center;"><h2>Lien de calibrage WhatsAds introuvable.</h2></body></html>');
+    return;
+  }
+
+  schedulePostgresAutoSync();
+
+  if (req.query.format === 'json') {
+    res.json({ ok: true, publisherId: pub.id, detectedCountry });
+    return;
+  }
+
+  res
+    .status(200)
+    .type('html')
+    .send(
+      renderCalibrationPageHtml({
+        token: req.params.token,
+        publicName: pub.public_name,
+        city: pub.city,
+        defaultCountryCode: detectedCountry || pub.country_code || 'BJ',
+      })
+    );
+});
+
+// Dynamic SEO endpoints (/robots.txt & /sitemap.xml) configured via Admin Site Settings
+app.get('/robots.txt', (req, res) => {
+  const baseUrl = resolvePublicBaseUrl(req);
+  res.type('text/plain; charset=utf-8').send(renderRobotsTxt(baseUrl));
+});
+
+app.get('/sitemap.xml', (req, res) => {
+  const baseUrl = resolvePublicBaseUrl(req);
+  res.type('application/xml; charset=utf-8').send(renderSitemapXml(baseUrl));
+});
+
+// IndexNow sovereign verification key file
+app.get('/:key.txt', (req, res, next) => {
+  const expectedKey = getIndexNowKey();
+  if (req.params.key === expectedKey) {
+    res.type('text/plain; charset=utf-8').send(expectedKey);
+    return;
+  }
+  next();
+});
+
+// Programmatic Geo x Channel SEO Landing Pages (/pub/:country/:channel)
+app.get('/pub/:country/:channel', (req, res) => {
+  const start = Date.now();
+  const baseUrl = resolvePublicBaseUrl(req);
+  const html = renderProgrammaticGeoChannelHtml({
+    baseUrl,
+    countrySlug: req.params.country,
+    channelSlug: req.params.channel,
+  });
+  const ua = String(req.headers['user-agent'] || '');
+  const bot = detectSearchBot(ua);
+  if (!html) {
+    if (bot) {
+      logBotCrawl({ botName: bot, path: req.originalUrl, countryCode: req.params.country.toUpperCase(), statusCode: 404, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
+    }
+    res.status(404).send('Page locale introuvable.');
+    return;
+  }
+  if (bot) {
+    logBotCrawl({
+      botName: bot,
+      path: req.originalUrl,
+      countryCode: req.params.country.toUpperCase(),
+      statusCode: 200,
+      renderMs: Date.now() - start,
+      renderedSsr: true,
+      userAgent: ua,
+    });
+  }
+  res.type('html; charset=utf-8').send(html);
+});
+
+// Embeddable SVG Certified Badge (/badge/:slug.svg)
+app.get('/badge/:slug.svg', (req, res) => {
+  const svg = renderCertifiedBadgeSvg(String(req.params.slug || ''));
+  if (!svg) {
+    res.status(404).type('text/plain').send('Badge introuvable');
+    return;
+  }
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.type('image/svg+xml; charset=utf-8').send(svg);
+});
+
+// Public Creator Showcase SSR for Bots (/createur/:slug) -> falls through to SPA for interactive browsers
+app.get('/createur/:slug', (req, res, next) => {
+  const start = Date.now();
+  const ua = String(req.headers['user-agent'] || '');
+  const bot = detectSearchBot(ua);
+  if (!bot) {
+    next();
+    return;
+  }
+  const baseUrl = resolvePublicBaseUrl(req);
+  const html = renderCreatorShowcaseSsrHtml(baseUrl, String(req.params.slug || ''));
+  if (!html) {
+    logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 404, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
+    res.status(404).send('Vitrine introuvable.');
+    return;
+  }
+  logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 200, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
+  res.type('html; charset=utf-8').send(html);
+});
+
+// Dynamic Bot SSR Middleware for Homepage & Public Views (Googlebot, Bingbot, WhatsApp, GPTBot, etc.)
+app.get('/', (req, res, next) => {
+  const ua = String(req.headers['user-agent'] || '');
+  const bot = detectSearchBot(ua);
+  if (!bot) {
+    next();
+    return;
+  }
+  const start = Date.now();
+  const baseUrl = resolvePublicBaseUrl(req);
+  const html = renderBotHomepageSsrHtml(baseUrl, req.originalUrl || '/');
+  logBotCrawl({
+    botName: bot,
+    path: req.originalUrl || '/',
+    countryCode: detectCountryFromHeaders(req.headers),
+    statusCode: 200,
+    renderMs: Date.now() - start,
+    renderedSsr: true,
+    userAgent: ua,
+  });
+  res.type('html; charset=utf-8').send(html);
+});
+
+// Global sanitized API error handler with automated SQLite index self-repair
+app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const errMsg = err instanceof Error ? err.message : String(err);
+  const errCode = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  if (
+    errMsg.includes('malformed') ||
+    errMsg.includes('ERR_SQLITE_ERROR') ||
+    errMsg.includes('SQLITE_CORRUPT') ||
+    errCode === 'ERR_SQLITE_ERROR'
+  ) {
+    console.warn('[WhatsAds DB] Malformed database error detected in request, executing self-healing database repair...');
+    repairDatabaseIfMalformed();
+  }
+  console.error('Unhandled API error:', err);
+  res.status(500).json({ error: 'Erreur interne du serveur WhatsAds.' });
+});
+
+async function startServer() {
+  await initializePersistenceAndSeeds();
+  const server = http.createServer(app);
+
+  // 4. WebSocket Server for Real-time In-App Notifications (Zero Firebase FCM)
+  const wss = new WebSocketServer({ noServer: true });
+  wss.on('error', (err) => {
+    console.error('WebSocketServer error:', err);
+  });
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const parsed = new URL(req.url || '/', 'http://localhost');
+      if (parsed.pathname === '/ws/notifications') {
+        const originHeader = String(req.headers.origin || '').trim();
+        if (originHeader) {
+          let originAllowed = false;
+          try {
+            const originUrl = new URL(originHeader);
+            const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+              .split(',')[0]
+              .trim()
+              .toLowerCase();
+            originAllowed =
+              (expectedHost.length > 0 && originUrl.host.toLowerCase() === expectedHost) ||
+              originUrl.hostname === 'localhost' ||
+              originUrl.hostname === '127.0.0.1' ||
+              originUrl.hostname.endsWith('.run.app');
+          } catch {
+            originAllowed = false;
+          }
+          if (!originAllowed) {
+            socket.destroy();
+            return;
+          }
+        }
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws, req);
+        });
+      }
+    } catch {
+      // Ignore malformed upgrade URLs; Vite handles its own /__vite_ws upgrades
+    }
+  });
+  wss.on('connection', (ws, req) => {
+    try {
+      const url = new URL(req.url || '', 'http://localhost');
+      const queryToken = url.searchParams.get('token');
+      const visitorId = url.searchParams.get('visitorId');
+      const cookieFallback = extractSessionTokenFromRequest({
+        headers: { cookie: req.headers.cookie },
+      });
+      const token = queryToken || cookieFallback.token;
+      if (!token) {
+        if (visitorId && /^visitor_[a-zA-Z0-9_-]{6,64}$/.test(visitorId)) {
+          registerUserSocket(visitorId, ws);
+          ws.send(JSON.stringify({ type: 'connection:ready', visitorId }));
+          ws.on('close', () => {
+            unregisterUserSocket(visitorId, ws);
+          });
+          return;
+        }
+        ws.close(4001, 'Token requis');
+        return;
+      }
+      const db = getDb();
+      const session = db
+        .prepare(`
+          SELECT s.user_id, s.expires_at, s.revoked_at, s.mfa_verified, u.status, u.mfa_enabled
+          FROM sessions s
+          JOIN users u ON u.id = s.user_id
+          WHERE s.token_hash = ?
+        `)
+        .get(hashToken(token)) as
+        | {
+            user_id: string;
+            expires_at: string;
+            revoked_at: string | null;
+            mfa_verified: number;
+            status: string;
+            mfa_enabled: number;
+          }
+        | undefined;
+
+      if (
+        !session ||
+        session.revoked_at ||
+        new Date(session.expires_at).getTime() < Date.now() ||
+        session.status !== 'active' ||
+        (session.mfa_enabled === 1 && session.mfa_verified !== 1)
+      ) {
+        ws.close(4003, 'Session invalide');
+        return;
+      }
+
+      registerUserSocket(session.user_id, ws);
+      ws.send(JSON.stringify({ type: 'connection:ready', userId: session.user_id }));
+
+      ws.on('close', () => {
+        unregisterUserSocket(session.user_id, ws);
+      });
+    } catch {
+      ws.close(4000, 'Erreur WebSocket');
+    }
+  });
+
+  // 5. Vite Middleware in Dev / Static Serving in Production
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ws: { server, path: '/__vite_ws' },
+        hmr: false,
+        watch: null,
+        allowedHosts: true,
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build frontend introuvable.');
+      }
+    });
+  }
+
+  const port = process.env.NODE_ENV === 'production' ? Number(process.env.PORT || 3000) : 3000;
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`WhatsAds server v1.0.0 listening on http://0.0.0.0:${port}`);
+  });
+
+  const gracefulShutdown = async () => {
+    await flushPostgresSyncNow().catch(() => {});
+    try {
+      const db = getDb();
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      db.close();
+    } catch {}
+    process.exit(0);
+  };
+  process.once('SIGINT', gracefulShutdown);
+  process.once('SIGTERM', gracefulShutdown);
+}
+
+startServer().catch((err) => {
+  console.error('Fatal startup error:', err);
+  process.exit(1);
+});

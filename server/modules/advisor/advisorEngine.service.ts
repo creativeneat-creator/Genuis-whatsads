@@ -1,0 +1,1253 @@
+import { getDb } from '../../db/client.ts';
+
+export interface AdvisorMessage {
+  id: string;
+  senderRole: 'user' | 'advisor' | 'human_agent';
+  content: string;
+  createdAt: string;
+  agentName?: string;
+}
+
+export interface KnowledgeItem {
+  id: string;
+  category: string;
+  question: string;
+  answer: string;
+  tags?: string;
+  docType?: string;
+  sourceFilename?: string;
+  fileUrl?: string;
+}
+
+export interface AdvisorEvaluationResult {
+  reply: string;
+  escalatedToHuman: boolean;
+  confidenceScore: number;
+  matchedTopic?: string;
+  suggestedQuickActions?: Array<{ label: string; action: string }>;
+}
+
+// Comprehensive courtesy & profanity/insult shield (French, English, West-African slang)
+const INSULT_REGEX =
+  /\b(arnaque|arnaqueur|arnaqueurs|arnaqueuse|voleur|voleurs|voleuse|escroc|escrocs|escroquerie|merde|putain|foutaise|nul|nuls|nulle|incompetent|incompétent|idiot|idiots|imbecile|imbécile|con|cons|conne|connard|connards|connasse|salope|salaud|batard|bâtard|encule|enculé|fdp|ntm|tg|ta gueule|ferme la|degage|dégage|chiant|pourri|pourris|poubelle|bande de|bouffon|clown|guignol|rigolo|va te faire|allez vous faire|bullshit|scam|scammer|thief|fraudsters?|fuck|fucking|asshole|bitch|bastard|stupid|trash|idiot)\b/i;
+
+// Strict anti-fraud, anti-bot, fake click & bypass protection (NEVER leak internal rules/algorithms/thresholds)
+const SECRET_OR_FRAUD_PROMPT_REGEX =
+  /\b(comment tricher|tricher|contourner|falsifier|photoshop|modifier capture|retoucher capture|fausse vue|fausses vues|fausse capture|fausses captures|faux clics?|faux clic|bot clics?|bots?|acheter des vues|acheter clics|generateur de vues|algorithme anti[- ]?fraude|algorithme de d[ée]tection|m[ée]thode d[' ]?audit|dhash|sha256|manipulation_score|seuil secret|comment vous d[ée]tectez|comment d[ée]tecter les faux|hacker|pirater|bypass|exploit)\b/i;
+
+// Strict cross-user privacy shield (NEVER disclose other users' balances, emails, phones, stats or campaigns)
+const CROSS_USER_PRIVACY_REGEX =
+  /\b(solde d[' ]?un autre|compte d[' ]?un autre|donn[ée]es d[' ]?un autre|donn[ée]es de l[' ]?autre|combien gagne|son solde|son num[ée]ro|son email|son t[ée]l[ée]phone|liste des utilisateurs|liste des clients|tous les num[ée]ros|espionner|voir le compte de|infos? sur l[' ]?utilisateur|adresse mail de)\b/i;
+
+// Explicit request for a human advisor / responsible person
+const HUMAN_REQUEST_REGEX =
+  /\b(parler [àa] un humain|conseiller humain|agent humain|un humain|une vraie personne|vrai conseiller|responsable|administrateur|support humain|parler [àa] quelqu[' ]?un|aide urgente|service client humain|appelez[- ]?moi|parler au patron|directeur|technicien|assistance humaine)\b/i;
+
+// Greeting detection
+const GREETING_REGEX =
+  /^(bonjour|bonsoir|salut|hello|hi|hey|coucou|cc|slt|bjr|bsr|salam|yo|bienvenue)[\s!.,?]*$/i;
+
+// Satisfaction / Closing detection
+const SATISFIED_REGEX =
+  /^(merci|merci beaucoup|c[' ]?est clair|compris|parfait|super|top|g[ée]nial|ok merci|d[' ]?accord merci|nickel|au revoir|bye)[\s!.,?]*$/i;
+
+// Blocker / troubleshooting detection
+const BLOCKER_REGEX =
+  /\b(bloqu[ée]|bloque|marche pas|ne fonctionne pas|erreur|impossible|refus[ée]|rejet[ée]|en attente|pending|probl[èe]me|souci|coinc[ée]|j[' ]?arrive pas|je n[' ]?arrive pas|comment d[ée]bloquer|aide[- ]?moi)\b/i;
+
+const STOP_WORDS = new Set([
+  'les', 'des', 'une', 'est', 'sont', 'dans', 'pour', 'avec', 'sur', 'par', 'que',
+  'qui', 'quoi', 'quel', 'quelle', 'quels', 'quelles', 'mon', 'ton', 'son', 'mes',
+  'tes', 'ses', 'notre', 'votre', 'leur', 'leurs', 'aux', 'moi', 'toi', 'vous',
+  'nous', 'elle', 'ils', 'elles', 'mais', 'donc', 'alors', 'comment', 'pourquoi',
+  'quand', 'puis', 'peut', 'etre', 'avoir', 'faire', 'chez', 'tout', 'tous', 'tres',
+  'plus', 'moins', 'bien', 'bon', 'bonne', 'cest', 'cela', 'ceci', 'une', 'whatsads',
+]);
+
+function normalizeText(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function tokenizeText(text: string, dropStopWords = false): string[] {
+  const words = normalizeText(text)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length > 2 || w === 'yt');
+
+  if (!dropStopWords) return words;
+  const filtered = words.filter((w) => !STOP_WORDS.has(w));
+  return filtered.length > 0 ? filtered : words;
+}
+
+function formatFr(value: number): string {
+  return Number(value || 0)
+    .toLocaleString('fr-FR')
+    .replace(/[\u202f\u00a0]/g, ' ');
+}
+
+function renderTemplatePlaceholders(
+  rawText: string,
+  ctx: {
+    siteName: string;
+    supportEmail: string;
+    supportPhone: string;
+    supportAddress: string;
+    minXofCpv: number;
+    minXofCpm: number;
+    pioneerMinPayout: number;
+    standardMinPayout: number;
+  }
+): string {
+  return String(rawText || '')
+    .replace(/\{\{site_name\}\}/gi, ctx.siteName)
+    .replace(/\{\{support_email\}\}/gi, ctx.supportEmail)
+    .replace(/\{\{support_phone\}\}/gi, ctx.supportPhone)
+    .replace(/\{\{support_address\}\}/gi, ctx.supportAddress)
+    .replace(/\{\{min_cpv\}\}/gi, `${ctx.minXofCpv} FCFA`)
+    .replace(/\{\{min_cpm\}\}/gi, `${formatFr(ctx.minXofCpm)} FCFA`)
+    .replace(/\{\{min_publisher_net\}\}/gi, '1 FCFA')
+    .replace(/\{\{pioneer_min\}\}/gi, `${ctx.pioneerMinPayout} FCFA`)
+    .replace(/\{\{standard_min\}\}/gi, `${formatFr(ctx.standardMinPayout)} FCFA`)
+    .replace(/\{\{currency\}\}/gi, 'FCFA');
+}
+
+export function searchLocalKnowledge(query: string, limit = 5): Array<KnowledgeItem & { score: number }> {
+  const db = getDb();
+  const queryTokens = tokenizeText(query, true);
+  if (queryTokens.length === 0) return [];
+
+  const rows = db
+    .prepare(
+      'SELECT id, category, question, answer, tags, doc_type, source_filename, file_url, extracted_tokens FROM faq_items WHERE active = 1'
+    )
+    .all() as Array<{
+      id: string;
+      category: string;
+      question: string;
+      answer: string;
+      tags: string;
+      doc_type: string | null;
+      source_filename: string | null;
+      file_url: string | null;
+      extracted_tokens: string | null;
+    }>;
+
+  const scored: Array<KnowledgeItem & { score: number }> = [];
+
+  for (const row of rows) {
+    const questionTokens = tokenizeText(row.question, true);
+    const answerTokens = tokenizeText(row.answer, true);
+    const tagTokens = tokenizeText(row.tags || '', true);
+    const extraTokens = tokenizeText(row.extracted_tokens || '', true);
+
+    let score = 0;
+    let matchedDistinctTokens = 0;
+
+    for (const token of queryTokens) {
+      let tokenHit = false;
+      if (questionTokens.some((qt) => qt === token || qt.startsWith(token))) {
+        score += 4;
+        tokenHit = true;
+      }
+      if (tagTokens.some((tt) => tt === token || tt.startsWith(token))) {
+        score += 3;
+        tokenHit = true;
+      }
+      if (extraTokens.some((et) => et === token || et.startsWith(token))) {
+        score += 2;
+        tokenHit = true;
+      }
+      if (answerTokens.some((at) => at === token)) {
+        score += 1;
+        tokenHit = true;
+      }
+      if (tokenHit) matchedDistinctTokens += 1;
+    }
+
+    // Give admin-uploaded advisor_knowledge priority when multiple meaningful tokens match
+    if (row.category === 'advisor_knowledge' && matchedDistinctTokens >= Math.min(2, queryTokens.length)) {
+      score += 4;
+    }
+
+    if (score > 0) {
+      scored.push({
+        id: row.id,
+        category: row.category,
+        question: row.question,
+        answer: row.answer,
+        tags: row.tags,
+        docType: row.doc_type || 'text',
+        sourceFilename: row.source_filename || undefined,
+        fileUrl: row.file_url || undefined,
+        score,
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit);
+}
+
+/**
+ * Inspects live platform reference tables (pricing, payment methods, YouTube rules, site settings)
+ * AND strictly ONLY the current user's own account state to detect blockers.
+ */
+function inspectPlatformAndOwnContext(userId?: string, role?: string): {
+  siteName: string;
+  supportEmail: string;
+  supportPhone: string;
+  supportAddress: string;
+  minXofCpv: number;
+  minXofCpm: number;
+  ytMinWatchSeconds: number;
+  ytRetentionDays: number;
+  paymentNames: string[];
+  pioneerMinPayout: number;
+  standardMinPayout: number;
+  userBlockers: string[];
+  userTips: string[];
+  ownSummary: string;
+} {
+  const db = getDb();
+
+  let siteName = 'WhatsAds';
+  let supportEmail = 'assistance@whatsads.com';
+  let supportPhone = '+2290140355823';
+  let supportAddress = 'Cotonou (BÉNIN)';
+  let ytMinWatchSeconds = 30;
+  let ytRetentionDays = 30;
+
+  try {
+    const settings = db
+      .prepare(
+        "SELECT key, value FROM system_settings WHERE key IN ('site_name', 'contact_email', 'contact_phone_primary', 'contact_address', 'youtube_protection_rules')"
+      )
+      .all() as Array<{ key: string; value: string }>;
+    for (const s of settings) {
+      if (s.key === 'site_name' && s.value) siteName = s.value;
+      if (s.key === 'contact_email' && s.value) supportEmail = s.value;
+      if (s.key === 'contact_phone_primary' && s.value) supportPhone = s.value;
+      if (s.key === 'contact_address' && s.value) supportAddress = s.value;
+      if (s.key === 'youtube_protection_rules' && s.value) {
+        try {
+          const parsed = JSON.parse(s.value) as { minWatchSeconds?: number; retentionDays?: number };
+          if (parsed.minWatchSeconds) ytMinWatchSeconds = Number(parsed.minWatchSeconds);
+          if (parsed.retentionDays) ytRetentionDays = Number(parsed.retentionDays);
+        } catch {}
+      }
+    }
+  } catch {}
+
+  let minXofCpv = 2.5;
+  let minXofCpm = 2500;
+  try {
+    const cpvRow = db
+      .prepare("SELECT MIN(min_rate_minor) as m FROM pricing_rules WHERE LOWER(billing_model)='cpv' AND UPPER(currency)='XOF' AND active=1")
+      .get() as { m?: number } | undefined;
+    if (cpvRow?.m && cpvRow.m > 0) minXofCpv = Number(cpvRow.m);
+
+    const cpmRow = db
+      .prepare("SELECT MIN(min_rate_minor) as m FROM pricing_rules WHERE LOWER(billing_model)='cpm' AND UPPER(currency)='XOF' AND active=1")
+      .get() as { m?: number } | undefined;
+    if (cpmRow?.m && cpmRow.m > 0) minXofCpm = Number(cpmRow.m);
+  } catch {}
+
+  let paymentNames = ['MTN Mobile Money', 'Moov Money', 'Orange Money', 'Wave', 'Visa / Mastercard'];
+  try {
+    const pmRows = db
+      .prepare('SELECT label FROM advertiser_payment_methods WHERE active = 1 ORDER BY sort_order ASC LIMIT 8')
+      .all() as Array<{ label: string }>;
+    if (pmRows.length > 0) paymentNames = pmRows.map((p) => p.label);
+  } catch {}
+
+  const userBlockers: string[] = [];
+  const userTips: string[] = [];
+  let ownSummary = '';
+
+  if (userId && !userId.startsWith('visitor_')) {
+    try {
+      const u = db
+        .prepare('SELECT id, role, email_verified, phone_verified, kyc_status, payout_pin_hash, country_code FROM users WHERE id = ?')
+        .get(userId) as
+        | {
+            id: string;
+            role: string;
+            email_verified: number;
+            phone_verified: number;
+            kyc_status: string;
+            payout_pin_hash: string | null;
+            country_code: string;
+          }
+        | undefined;
+
+      if (u) {
+        if (u.email_verified === 0 && u.phone_verified === 0) {
+          userBlockers.push("Votre compte n'est pas encore vérifié par code OTP (e-mail ou SMS) : entrez votre code de confirmation à 6 chiffres pour débloquer toutes les fonctions.");
+        }
+        if (u.phone_verified === 0 && (u.role === 'publisher' || role === 'publisher')) {
+          userBlockers.push("Votre numéro mobile n'est pas encore certifié pour sécuriser vos retraits Mobile Money.");
+        }
+        if (!u.payout_pin_hash) {
+          userTips.push("Activez votre Code PIN financier (4-6 chiffres, 0 SMS requis) dans l'onglet Sécurité pour approuver vos paiements encore plus vite.");
+        }
+
+        const wallet = db
+          .prepare('SELECT available_minor, held_minor, currency FROM wallets WHERE user_id = ? LIMIT 1')
+          .get(userId) as { available_minor: number; held_minor: number; currency: string } | undefined;
+
+        if (u.role === 'advertiser' || u.role === 'agency') {
+          const campCountRow = db
+            .prepare('SELECT COUNT(*) as c FROM campaigns WHERE advertiser_user_id = ?')
+            .get(userId) as { c: number } | undefined;
+          const campCount = Number(campCountRow?.c || 0);
+          const avail = Number(wallet?.available_minor || 0);
+          if (avail < minXofCpm) {
+            userBlockers.push(
+              `Votre solde disponible (${formatFr(avail)} ${wallet?.currency || 'XOF'}) est inférieur au plancher de lancement d'une campagne CPV/CPM (1 000 vues = ${formatFr(minXofCpm)} FCFA).`
+            );
+          }
+          if (campCount === 0) {
+            userTips.push("Vous n'avez pas encore créé de campagne : utilisez l'onglet « Créer une campagne » pour démarrer dès 1 000 vues certifiées.");
+          }
+          ownSummary = `Solde disponible : ${formatFr(avail)} ${wallet?.currency || 'XOF'} • Campagnes lancées : ${campCount}`;
+        } else if (u.role === 'publisher') {
+          const pub = db
+            .prepare('SELECT id, verified_status, avg_views_per_status FROM publisher_profiles WHERE user_id = ?')
+            .get(userId) as { id: string; verified_status: string; avg_views_per_status: number } | undefined;
+          const chanCountRow = pub
+            ? (db.prepare('SELECT COUNT(*) as c FROM publisher_channels WHERE publisher_id = ?').get(pub.id) as { c: number } | undefined)
+            : { c: 0 };
+          const chanCount = Number(chanCountRow?.c || 0);
+          if (chanCount === 0) {
+            userBlockers.push("Aucun canal ou réseau social n'est encore connecté sur votre profil créateur. Ajoutez votre WhatsApp, TikTok, Instagram, Facebook ou YouTube pour recevoir des missions.");
+          }
+          if (pub && pub.verified_status !== 'verified') {
+            userTips.push("Complétez le calibrage de votre audience pour obtenir le badge Créateur Certifié et accéder aux campagnes premium mieux rémunérées.");
+          }
+          ownSummary = `Solde retirable : ${formatFr(Number(wallet?.available_minor || 0))} ${wallet?.currency || 'XOF'} • Canaux connectés : ${chanCount}`;
+        }
+      }
+    } catch {}
+  }
+
+  return {
+    siteName,
+    supportEmail,
+    supportPhone,
+    supportAddress,
+    minXofCpv,
+    minXofCpm,
+    ytMinWatchSeconds,
+    ytRetentionDays,
+    paymentNames,
+    pioneerMinPayout: 500,
+    standardMinPayout: 2500,
+    userBlockers,
+    userTips,
+    ownSummary,
+  };
+}
+
+/**
+ * Extracts active channel or topic context from recent conversation turns so follow-ups
+ * like "et le prix ?" or "et pour les éditeurs ?" stay grounded in the active topic.
+ */
+function inferConversationContext(history: AdvisorMessage[], normalizedCurrentMsg: string): {
+  channel: 'tiktok' | 'youtube' | 'whatsapp_status' | 'whatsapp_channel' | 'facebook' | 'instagram' | 'telegram' | 'web_partner' | null;
+  isShortFollowUp: boolean;
+} {
+  const isShortFollowUp =
+    normalizedCurrentMsg.length <= 45 &&
+    (/\b(et |ca |cela|pour ca|la dessus|le prix|quel prix|combien|et les editeurs|et pour moi|et comment|plus de details|explique)\b/i.test(
+      normalizedCurrentMsg
+    ) ||
+      !/(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain)/i.test(normalizedCurrentMsg));
+
+  if (!isShortFollowUp) {
+    return { channel: null, isShortFollowUp: false };
+  }
+
+  const recentText = normalizeText(
+    history
+      .slice(-4)
+      .map((m) => m.content)
+      .join(' ')
+  );
+
+  if (recentText.includes('tiktok')) return { channel: 'tiktok', isShortFollowUp: true };
+  if (recentText.includes('youtube')) return { channel: 'youtube', isShortFollowUp: true };
+  if (recentText.includes('chaine whatsapp')) return { channel: 'whatsapp_channel', isShortFollowUp: true };
+  if (recentText.includes('statut whatsapp') || recentText.includes('whatsapp')) {
+    return { channel: 'whatsapp_status', isShortFollowUp: true };
+  }
+  if (recentText.includes('telegram')) return { channel: 'telegram', isShortFollowUp: true };
+  if (recentText.includes('instagram')) return { channel: 'instagram', isShortFollowUp: true };
+  if (recentText.includes('facebook')) return { channel: 'facebook', isShortFollowUp: true };
+  if (recentText.includes('web partenaire') || recentText.includes('sites')) {
+    return { channel: 'web_partner', isShortFollowUp: true };
+  }
+  return { channel: null, isShortFollowUp };
+}
+
+function hasAny(text: string, terms: string[]): boolean {
+  return terms.some((term) => text.includes(term));
+}
+
+function countMatches(text: string, terms: string[]): number {
+  let hits = 0;
+  for (const term of terms) {
+    if (text.includes(term)) hits += 1;
+  }
+  return hits;
+}
+
+export function evaluateAdvisorMessage(input: {
+  userMessage: string;
+  conversationHistory: AdvisorMessage[];
+  userRole: string;
+  userName?: string;
+  userId?: string;
+}): AdvisorEvaluationResult {
+  const rawMsg = input.userMessage.trim();
+  const normalizedMsg = normalizeText(rawMsg);
+  const role = (input.userRole || 'visitor').toLowerCase();
+  const isAdvertiser = role === 'advertiser' || role === 'client';
+  const isPublisher = role === 'publisher' || role === 'creator' || role === 'influencer';
+  const isAgency = role === 'agency';
+  const isAdmin =
+    role.includes('admin') ||
+    ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(role);
+
+  const ctx = inspectPlatformAndOwnContext(input.userId, role);
+
+  // 1. Explicit Human Handoff Request
+  if (HUMAN_REQUEST_REGEX.test(rawMsg)) {
+    return {
+      reply:
+        "J’ai immédiatement transmis votre demande avec une alerte sonore et visuelle prioritaire à un responsable de notre équipe WhatsAds, accompagnée de l’historique de notre échange.\n\nUn conseiller humain va prendre le relais ici même dans quelques instants. En attendant, vous pouvez déjà préciser l'objet exact de votre demande.",
+      escalatedToHuman: true,
+      confidenceScore: 1.0,
+      matchedTopic: 'human_escalation',
+      suggestedQuickActions: [
+        { label: 'Préciser ma demande', action: 'detail_problem' },
+        { label: 'Consulter le guide', action: 'open_guide' },
+      ],
+    };
+  }
+
+  // 2. Strict Cross-User Privacy Guard (NEVER disclose another user's private info)
+  if (CROSS_USER_PRIVACY_REGEX.test(rawMsg)) {
+    return {
+      reply:
+        "Pour des raisons strictes de confidentialité et de protection des données personnelles, je ne suis autorisé à consulter ni communiquer les soldes, coordonnées, campagnes ou statistiques d’un autre utilisateur.\n\nJe peux uniquement vous renseigner sur votre propre espace ou sur les règles générales de WhatsAds. Que souhaitez-vous vérifier sur votre compte ?",
+      escalatedToHuman: false,
+      confidenceScore: 0.98,
+      matchedTopic: 'privacy_shield',
+      suggestedQuickActions: [
+        { label: 'Vérifier ma situation', action: 'check_blocker' },
+        { label: 'Voir mes statistiques', action: 'view_stats' },
+      ],
+    };
+  }
+
+  // 3. Anti-Fraud & Security Secrecy Guard (NEVER reveal fraud/bot/fake-click algorithms or bypasses)
+  if (SECRET_OR_FRAUD_PROMPT_REGEX.test(rawMsg)) {
+    return {
+      reply:
+        "Chez WhatsAds, la fiabilité financière et la protection de nos annonceurs et créateurs sont non négociables. Nos moteurs anti-fraude, filtres anti-bots et protocoles d'audit de preuves fonctionnent sous confidentialité technologique absolue.\n\nNous ne communiquons ni les mécanismes internes de détection ni aucune astuce de contournement. En revanche, je peux vous expliquer avec plaisir les bonnes pratiques officielles pour réussir vos campagnes ou faire valider vos captures sereinement.",
+      escalatedToHuman: false,
+      confidenceScore: 0.97,
+      matchedTopic: 'security_shield',
+      suggestedQuickActions: [
+        { label: 'Bonnes pratiques officielles', action: 'proof_rules' },
+        { label: 'Consulter les CGU', action: 'view_legal' },
+      ],
+    };
+  }
+
+  // 4. Unwavering Courtesy Filter (NEVER insult back, calm and solution-oriented)
+  if (INSULT_REGEX.test(rawMsg)) {
+    return {
+      reply:
+        "Je comprends parfaitement votre frustration et je vous présente nos excuses si quelque chose ne s'est pas déroulé comme vous l'espériez. Mon engagement est de vous écouter avec respect et de résoudre votre souci concrètement.\n\nPouvez-vous m'indiquer calmement le point précis qui vous pose problème (paiement, validation de campagne, retrait Mobile Money ou connexion) afin que je vous guide tout de suite ?",
+      escalatedToHuman: false,
+      confidenceScore: 0.92,
+      matchedTopic: 'anger_defusion',
+      suggestedQuickActions: [
+        { label: 'Diagnostiquer mon blocage', action: 'check_blocker' },
+        { label: 'Parler à un responsable', action: 'call_human' },
+      ],
+    };
+  }
+
+  // 5. Greeting or Closing Courtesy
+  if (GREETING_REGEX.test(rawMsg)) {
+    const blockerNote =
+      ctx.userBlockers.length > 0
+        ? `\n\n💡 **Point d'attention détecté sur votre compte :**\n• ${ctx.userBlockers[0]}`
+        : '';
+    return {
+      reply:
+        `Bonjour ${input.userName || 'partenaire'} ! Je suis votre conseiller officiel WhatsAds.\n` +
+        (isAgency
+          ? "Je vous accompagne pour gérer vos marques clientes, consolider vos campagnes multi-réseaux et optimiser vos marges agence."
+          : isAdvertiser
+          ? "Je suis votre allié stratégie, budget et conformité pour lancer des campagnes ultra-rentables (dès 1 000 vues en CPV/CPM)."
+          : isPublisher
+          ? "Je vous guide pour connecter vos canaux, multiplier vos gains et retirer votre argent rapidement sur Mobile Money."
+          : isAdmin
+          ? "Mode supervision interne prêt. Je peux résumer les règles tarifaires, la conformité ou tester la base de connaissances."
+          : "Je peux vous présenter le fonctionnement de WhatsAds, nos tarifs dès 1 000 vues et la manière dont vous pouvez gagner en tant qu'annonceur, éditeur ou agence.") +
+        blockerNote +
+        "\n\nComment puis-je vous aider aujourd'hui ?",
+      escalatedToHuman: false,
+      confidenceScore: 0.9,
+      matchedTopic: 'greeting',
+      suggestedQuickActions: isPublisher
+        ? [
+            { label: 'Comment gagner plus ?', action: 'publisher_tips' },
+            { label: 'Seuil de retrait MoMo', action: 'view_payout' },
+            { label: 'Diagnostiquer mon compte', action: 'check_blocker' },
+          ]
+        : [
+            { label: 'Tarifs & Minimum 1 000 vues', action: 'view_pricing' },
+            { label: 'Conseil stratégie marketing', action: 'marketing_advice' },
+            { label: 'Diagnostiquer mon compte', action: 'check_blocker' },
+          ],
+    };
+  }
+
+  if (SATISFIED_REGEX.test(rawMsg)) {
+    return {
+      reply:
+        "Avec grand plaisir ! C'est notre mission sur WhatsAds de vous voir réussir en toute sérénité. Je reste disponible 24h/24 dans ce chat si vous avez la moindre nouvelle question ou besoin d'un conseil stratégique.",
+      escalatedToHuman: false,
+      confidenceScore: 0.92,
+      matchedTopic: 'closing_satisfied',
+    };
+  }
+
+  // 6. Priority Admin Knowledge Check (custom admin rules/docs always override generic intent when strongly matched)
+  const knowledgeHits = searchLocalKnowledge(rawMsg, 3);
+  const topKnowledge = knowledgeHits[0];
+  if (topKnowledge && topKnowledge.category === 'advisor_knowledge' && topKnowledge.score >= 7) {
+    const audioNoteLine =
+      topKnowledge.docType === 'audio_note' && topKnowledge.fileUrl
+        ? `\n\n🔊 *Document audio officiel associé disponible dans l'espace d'administration.*`
+        : '';
+    return {
+      reply:
+        `Voici l'information officielle issue de notre base de connaissances (**${topKnowledge.question}**) :\n\n` +
+        `${renderTemplatePlaceholders(topKnowledge.answer, ctx)}${audioNoteLine}\n\nSouhaitez-vous une précision complémentaire ou passer à l'action ?`,
+      escalatedToHuman: false,
+      confidenceScore: Math.min(0.97, 0.72 + topKnowledge.score * 0.025),
+      matchedTopic: `knowledge:${topKnowledge.category}`,
+      suggestedQuickActions: [
+        { label: 'C’est clair, merci !', action: 'satisfied' },
+        { label: 'Parler à un conseiller humain', action: 'call_human' },
+      ],
+    };
+  }
+
+  // 7. Follow-up conversational context + Blocker diagnosis
+  const followUp = inferConversationContext(input.conversationHistory, normalizedMsg);
+
+  if (
+    BLOCKER_REGEX.test(rawMsg) &&
+    !hasAny(normalizedMsg, ['1000', '1 000', 'retrait', 'retirer', 'tiktok', 'youtube'])
+  ) {
+    if (ctx.userBlockers.length > 0) {
+      return {
+        reply:
+          "J'ai analysé l'état actuel de votre espace personnel pour vous débloquer immédiatement :\n\n" +
+          ctx.userBlockers.map((b, i) => `${i + 1}. ${b}`).join('\n') +
+          (ctx.userTips.length > 0 ? `\n\n📌 **Recommandation supplémentaire :** ${ctx.userTips[0]}` : '') +
+          "\n\nSouhaitez-vous que je vous détaille la marche à suivre exacte, ou préférez-vous qu'un responsable prenne la main ?",
+        escalatedToHuman: false,
+        confidenceScore: 0.94,
+        matchedTopic: 'blocker_diagnosis',
+        suggestedQuickActions: [
+          { label: 'Revoir le guide étape par étape', action: 'open_guide' },
+          { label: 'Parler à un conseiller humain', action: 'call_human' },
+        ],
+      };
+    }
+
+    return {
+      reply:
+        `Voici les solutions aux blocages les plus fréquents pour votre profil (${
+          isPublisher ? 'Éditeur' : isAgency ? 'Agence' : isAdvertiser ? 'Annonceur' : 'Visiteur'
+        }) :\n\n` +
+        (isPublisher
+          ? "• **Pas de campagnes visibles ?** Vérifiez que vous avez connecté au moins un canal (Statut WhatsApp, TikTok, YouTube...) et saisi votre audience.\n• **Capture refusée ?** Veillez à laisser le statut en ligne 20h-24h, à montrer le compteur de vues bien net et sans aucune retouche.\n• **Retrait bloqué ?** Assurez-vous d'avoir certifié votre numéro mobile et défini votre Code PIN financier (onglet Sécurité)."
+          : "• **Impossible de lancer la campagne ?** Le volume minimal officiel en CPV/CPM est de 1 000 vues (soit dès 2 500 FCFA en zone CFA). Vérifiez que votre portefeuille couvre le budget saisi.\n• **Compte non validé ?** Saisissez le code OTP reçu par e-mail ou SMS (valable 5 minutes).\n• **Visuel rejeté ?** Évitez les contenus trompeurs, violents ou illicites et utilisez un format clair.") +
+        "\n\nSi votre blocage persiste, dites-moi « Parler à un humain » et j'alerterai aussitôt un responsable.",
+      escalatedToHuman: false,
+      confidenceScore: 0.88,
+      matchedTopic: 'general_troubleshooting',
+      suggestedQuickActions: [
+        { label: 'Parler à un conseiller humain', action: 'call_human' },
+        { label: 'Revoir le guide', action: 'open_guide' },
+      ],
+    };
+  }
+
+  // 8. Scored Intent Matrix (picks the exact, highest-scoring topic instead of first broad match)
+  const isAskingPricing =
+    hasAny(normalizedMsg, [
+      '1000',
+      '1 000',
+      'cpm',
+      'cpv',
+      'cpc',
+      'cpl',
+      'cpa',
+      'cpd',
+      'tarif',
+      'prix',
+      'cout',
+      'budget',
+      'roi',
+      'rentab',
+      'fcfa',
+      'euro',
+      'dollar',
+    ]) || /\bcombien\s+(co[uû]te|pour|paye|payer|gagne|faut|budget|vaut)\b/i.test(normalizedMsg);
+
+  const isAskingHowItWorks = hasAny(normalizedMsg, [
+    'fonctionne',
+    'fonctionnement',
+    'comment ca marche',
+    'ca marche comment',
+    'explique',
+    'c est quoi',
+    'deroule',
+    'principe',
+  ]);
+
+  const effectiveChannel =
+    normalizedMsg.includes('tiktok') || normalizedMsg.includes('tik tok')
+      ? 'tiktok'
+      : normalizedMsg.includes('youtube') || /\byt\b/.test(normalizedMsg) || normalizedMsg.includes('power boost')
+      ? 'youtube'
+      : normalizedMsg.includes('chaine whatsapp') || normalizedMsg.includes('chaines whatsapp')
+      ? 'whatsapp_channel'
+      : normalizedMsg.includes('whatsapp') || normalizedMsg.includes('statut whatsapp')
+      ? 'whatsapp_status'
+      : normalizedMsg.includes('facebook')
+      ? 'facebook'
+      : normalizedMsg.includes('instagram') || normalizedMsg.includes('reels')
+      ? 'instagram'
+      : normalizedMsg.includes('telegram')
+      ? 'telegram'
+      : hasAny(normalizedMsg, ['web partenaire', 'sites partenaires', 'site web', 'application partenaire'])
+      ? 'web_partner'
+      : followUp.channel;
+
+  const isAskingStrategyComparison =
+    !effectiveChannel &&
+    hasAny(normalizedMsg, [
+      'quel reseau',
+      'quel canal',
+      'meilleur canal',
+      'meilleur reseau',
+      'choisir',
+      'comparer',
+      'strateg',
+      'vendre plus',
+      'conseil marketing',
+      'recommandation',
+    ]);
+
+  const candidates: Array<{ topic: string; score: number; build: () => AdvisorEvaluationResult }> = [];
+
+  // Intent A: Specific Channel — TikTok
+  if (effectiveChannel === 'tiktok') {
+    const score =
+      (normalizedMsg.includes('tiktok') || normalizedMsg.includes('tik tok') ? 10 : 6) +
+      (isAskingHowItWorks || normalizedMsg.includes('annonce') ? 4 : 0) +
+      (isAskingPricing ? 2 : 0);
+
+    candidates.push({
+      topic: 'channel_tiktok',
+      score,
+      build: () => {
+        const pricingLine = isAskingPricing
+          ? `\n• **Tarifs & Minimum TikTok** : En **CPV / CPM**, le minimum strict est de **1 000 vues documentées** (dès **${formatFr(
+              ctx.minXofCpm
+            )} FCFA** pour 1 000 vues annonceur, et **1 FCFA/vue min** côté créateur). En **CPC** (clic lien bio/QR) ou **Forfait**, vous payez uniquement au clic ou au prix fixe convenu.`
+          : '';
+        const roleDetail = isPublisher
+          ? "**Côté Éditeur / Créateur TikTok :**\n1. Connectez votre compte via **OAuth officiel TikTok** (permissions maîtrisées, vos statistiques privées restent confidentielles).\n2. Acceptez une campagne et publiez la vidéo 9:16 avec le **marquage / lien en bio** fourni.\n3. Vos compteurs officiels vidéo et clics WhatsAds Attribution sont vérifiés à chaque palier pour créditer vos gains en toute sécurité."
+          : "**Comment fonctionnent les annonces TikTok sur WhatsAds :**\n" +
+            "1. **Format natif 9:16 & Lien traçable** : Les créateurs TikTok vérifiés publient votre vidéo verticale (ou votre créa produit) en y associant votre **lien en bio et/ou QR Code** traçable WhatsAds.\n" +
+            "2. **6 modèles de facturation au choix** : **Forfait Vidéo Sponsorisée** (prix fixe garanti), **CPC** (vues vidéo 100 % gratuites, vous ne payez que les clics réels sur le lien bio/QR), **Hybride** (clic + prime par vente), **CPL** (contact reçu), **CPA** (vente confirmée) ou **CPV/CPM P3** (dès **1 000 vues documentées** minimum).\n" +
+            "3. **Suivi vérifié en 3 couches** : WhatsAds croise les relevés officiels TikTok, les preuves média complémentaires et les interactions mesurées par WhatsAds Attribution. Votre budget reste bloqué sous **séquestre** et aucun clic suspect n'est facturé.";
+
+        return {
+          reply:
+            `${roleDetail}${pricingLine}\n\n` +
+            "Souhaitez-vous chiffrer une campagne TikTok (dès 1 000 vues ou au clic) ou voir comment créer votre annonce ?",
+          escalatedToHuman: false,
+          confidenceScore: 0.97,
+          matchedTopic: 'channel_tiktok',
+          suggestedQuickActions: isPublisher
+            ? [
+                { label: 'Connecter mon TikTok', action: 'publisher_tips' },
+                { label: 'Comment retirer mes gains ?', action: 'view_payout' },
+              ]
+            : [
+                { label: 'Créer une campagne TikTok', action: 'open_builder' },
+                { label: 'Estimer mon budget TikTok', action: 'view_pricing' },
+              ],
+        };
+      },
+    });
+  }
+
+  // Intent B: Specific Channel — YouTube Power-Boost
+  if (effectiveChannel === 'youtube') {
+    const score = (normalizedMsg.includes('youtube') || /\byt\b/.test(normalizedMsg) ? 10 : 6) + (isAskingHowItWorks ? 3 : 0);
+    candidates.push({
+      topic: 'channel_youtube',
+      score,
+      build: () => ({
+        reply:
+          "**Comment fonctionne YouTube Power-Boost sur WhatsAds :**\n\n" +
+          `1. **Packs ou objectifs sur mesure** : Choisissez un pack YouTube (vues vidéo réelles ≥ **${ctx.ytMinWatchSeconds} secondes**, abonnés, likes et/ou commentaires qualifiés) calculé au **prorata exact**.\n` +
+          "2. **Minimum CPV / CPM** : Toute campagne à la vue impose un minimum strict de **1 000 vues vidéo YouTube** (séparé des vues Statut WhatsApp).\n" +
+          `3. **Protection Anti-Désabonnement (${ctx.ytRetentionDays} jours)** : Si un utilisateur s'abonne puis se désabonne avant ${ctx.ytRetentionDays} jours, les gains correspondants sont récupérés automatiquement et son Score de Confiance est sanctionné.\n` +
+          (isPublisher
+            ? "\nCôté créateur/utilisateur, connectez votre compte YouTube et respectez la durée d'écoute et de rétention pour conserver 100 % de vos gains."
+            : "\nVotre budget reste sécurisé sous **séquestre** et n'est libéré qu'après validation des preuves."),
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'channel_youtube',
+        suggestedQuickActions: [
+          { label: 'Lancer un Power-Boost YouTube', action: 'open_builder' },
+          { label: 'Voir les tarifs 1 000 vues', action: 'view_pricing' },
+        ],
+      }),
+    });
+  }
+
+  // Intent C: Specific Channel — Statut WhatsApp
+  if (effectiveChannel === 'whatsapp_status') {
+    const score =
+      (normalizedMsg.includes('whatsapp') ? 8 : 5) +
+      (normalizedMsg.includes('statut') || normalizedMsg.includes('status') || normalizedMsg.includes('24h') ? 4 : 0);
+    candidates.push({
+      topic: 'channel_whatsapp_status',
+      score,
+      build: () => ({
+        reply:
+          "**Comment fonctionnent les annonces sur Statut WhatsApp :**\n\n" +
+          "1. **Visuel officiel + Lien traçable** : WhatsAds génère le visuel de campagne accompagné de votre message, bouton d'action et lien traçable unique.\n" +
+          "2. **Diffusion sur les contacts de confiance (24h)** : Les éditeurs sélectionnés dans votre zone géographique publient le statut pendant **20h à 24h** (avec option **Renouvellement automatique 24h** si votre campagne dure plusieurs jours).\n" +
+          `3. **Preuves documentées & Tarifs** : Facturation possible au **CPV / CPM** (minimum **1 000 vues documentées**, dès **${formatFr(
+            ctx.minXofCpm
+          )} FCFA** pour 1 000 vues annonceur / **1 FCFA/vue net minimum** éditeur) ainsi qu'en **CPC, CPL, CPA ou CPD**.\n` +
+          "4. **Confidentialité stricte** : WhatsAds ne collecte jamais les carnets d'adresses ni les numéros des personnes qui regardent les statuts.",
+        escalatedToHuman: false,
+        confidenceScore: 0.96,
+        matchedTopic: 'channel_whatsapp_status',
+        suggestedQuickActions: isPublisher
+          ? [
+              { label: 'Règles de capture WhatsApp', action: 'proof_rules' },
+              { label: 'Seuil de retrait Mobile Money', action: 'view_payout' },
+            ]
+          : [
+              { label: 'Créer une campagne Statut', action: 'open_builder' },
+              { label: 'Calculer mon budget', action: 'view_pricing' },
+            ],
+      }),
+    });
+  }
+
+  // Intent D: Specific Channel — Chaîne WhatsApp
+  if (effectiveChannel === 'whatsapp_channel') {
+    candidates.push({
+      topic: 'channel_whatsapp_channel',
+      score: 10,
+      build: () => ({
+        reply:
+          "**Comment fonctionnent les annonces sur Chaîne WhatsApp :**\n\n" +
+          "• **Audience thématique engagée** : Votre annonce est relayée par des propriétaires de **Chaînes WhatsApp** certifiées (actualités, business, sport, bons plans) avec lien traçable WhatsAds.\n" +
+          `• **Modèles disponibles** : **CPC** (paiement par clic réel), **CPL** (contact reçu), **CPA** (vente), **Forfait / Hybride**, **CPD** (par jour actif) ou **CPM** (minimum strict **1 000 vues**, dès **${formatFr(
+            ctx.minXofCpm
+          )} FCFA**).\n` +
+          "• **Séquestre garanti** : Les fonds ne sont libérés qu'après preuve de publication et contrôle des clics.",
+        escalatedToHuman: false,
+        confidenceScore: 0.95,
+        matchedTopic: 'channel_whatsapp_channel',
+      }),
+    });
+  }
+
+  // Intent E: Specific Channels — Facebook / Instagram / Telegram / Web Partenaires
+  if (
+    effectiveChannel === 'facebook' ||
+    effectiveChannel === 'instagram' ||
+    effectiveChannel === 'telegram' ||
+    effectiveChannel === 'web_partner'
+  ) {
+    const labelMap = {
+      facebook: 'Facebook',
+      instagram: 'Instagram (Reels & Stories)',
+      telegram: 'Telegram (Canaux & Communautés)',
+      web_partner: 'Sites & Apps Web Partenaires',
+    };
+    const chLabel = labelMap[effectiveChannel];
+    candidates.push({
+      topic: `channel_${effectiveChannel}`,
+      score: 9,
+      build: () => ({
+        reply:
+          `**Comment fonctionnent les annonces sur ${chLabel} :**\n\n` +
+          `1. **Placement natif ciblé** : Des créateurs, pages, canaux ou éditeurs ${chLabel} vérifiés diffusent votre annonce (texte, image ou vidéo) avec votre lien traçable WhatsAds dans le pays/ville de votre choix.\n` +
+          "2. **Modèles flexibles** : Choisissez entre **CPC** (paiement uniquement au clic vérifié), **CPL** (formulaire/contact), **CPA** (vente attribuée), **Forfait**, **CPD** (jour d'affichage) ou **CPM** (minimum strict de **1 000 vues**, dès **" +
+          formatFr(ctx.minXofCpm) +
+          " FCFA**).\n" +
+          "3. **Suivi temps réel & Séquestre** : Vous suivez vos résultats en direct depuis votre tableau de bord et votre budget est protégé sous séquestre jusqu'à validation.",
+        escalatedToHuman: false,
+        confidenceScore: 0.94,
+        matchedTopic: `channel_${effectiveChannel}`,
+      }),
+    });
+  }
+
+  // Intent F: Pricing, CPV vs CPM, 1000 Views Floor, ROI/Budget Calculation
+  if (isAskingPricing) {
+    const score =
+      countMatches(normalizedMsg, [
+        '1000',
+        '1 000',
+        'cpm',
+        'cpv',
+        'cpc',
+        'cpl',
+        'cpa',
+        'cpd',
+        'tarif',
+        'prix',
+        'cout',
+        'budget',
+        'roi',
+        'fcfa',
+        'euro',
+        'dollar',
+      ]) *
+        3 +
+      (/\bcombien\s+(co[uû]te|pour|paye|payer|gagne|faut|budget|vaut)\b/i.test(normalizedMsg) ? 4 : 0) +
+      2;
+
+    if (score >= 3) {
+      candidates.push({
+        topic: 'pricing_and_cfo',
+        score,
+        build: () => ({
+          reply:
+            "**Barème Officiel & Analyse Financière WhatsAds :**\n\n" +
+            `• **Règle d'or CPV / CPM** : Toute commande à la vue (CPV ou CPM) impose un **minimum strict de 1 000 vues** sur les 8 réseaux (WhatsApp Status, Canaux WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram, Web Partenaire).\n` +
+            `• **Différence CPV vs CPM** : En **CPV**, le tarif est exprimé par 1 vue (plancher **${ctx.minXofCpv} FCFA/vue**). En **CPM**, il est exprimé pour un pack de 1 000 vues (**${formatFr(
+              ctx.minXofCpm
+            )} FCFA pour 1 000 vues**). Financièrement, ${ctx.minXofCpv} FCFA × 1 000 = ${formatFr(ctx.minXofCpm)} FCFA !\n` +
+            "• **Autres modèles disponibles** : **CPC** (paiement par clic réel), **CPL** (coût par contact), **CPA** (vente), **Forfait**, **Hybride** et **CPD** (jour actif).\n" +
+            "• **Rémunération Éditeur** : Gain net minimum garanti de **1 FCFA par vue certifiée** (soit **1 000 FCFA pour 1 000 vues réelles**), évoluant à la hausse avec le grade du créateur.\n\n" +
+            (isAdvertiser || isAgency
+              ? "💡 *Conseil CFO :* Démarrez avec un test ciblé sur 1 000 à 4 000 vues (ou au CPC) pour mesurer votre coût par prospect avant d'augmenter le budget."
+              : isPublisher
+              ? "💡 *Conseil Coach Revenus :* Maintenez des captures irréprochables et connectez plusieurs canaux pour monter en palier et augmenter votre rémunération par vue !"
+              : "Souhaitez-vous estimer un budget selon votre canal ?"),
+          escalatedToHuman: false,
+          confidenceScore: 0.96,
+          matchedTopic: 'pricing_and_cfo',
+          suggestedQuickActions: isPublisher
+            ? [{ label: 'Comment retirer mes gains ?', action: 'view_payout' }]
+            : [
+                { label: 'Créer une campagne', action: 'open_builder' },
+                { label: 'Conseil choix des réseaux', action: 'marketing_advice' },
+              ],
+        }),
+      });
+    }
+  }
+
+  // Intent G: Campaign Creation Guide, Duration/Expiration, Auto-Renew 24h & Flash Brief
+  if (
+    hasAny(normalizedMsg, [
+      'creer une campagne',
+      'lancer une campagne',
+      'nouvelle campagne',
+      'duree',
+      'expiration',
+      'expire',
+      'renouvellement',
+      'flash brief',
+      'qr code',
+      'boutique locale',
+      'etape',
+      'brouillon',
+    ]) ||
+    (/\bcombien\s+de\s+temps\b/i.test(normalizedMsg) && hasAny(normalizedMsg, ['annonce', 'campagne', 'statut', 'dure']))
+  ) {
+    const score =
+      countMatches(normalizedMsg, [
+        'creer une campagne',
+        'lancer une campagne',
+        'duree',
+        'expiration',
+        'renouvellement',
+        'flash brief',
+        'qr code',
+        'boutique locale',
+      ]) *
+        4 +
+      3;
+
+    candidates.push({
+      topic: 'campaign_creation_guide',
+      score,
+      build: () => ({
+        reply:
+          "**Créer & Paramétrer une Campagne sur WhatsAds :**\n\n" +
+          "1. **Étape 1 (Objectif & Canal)** : Saisissez le nom, l'objectif, le canal (WhatsApp, TikTok, YouTube, Meta, Telegram, Web) et le modèle (CPV/CPM min **1 000 vues**, CPC, CPL, CPA, Forfait ou CPD).\n" +
+          "2. **Durée d'expiration & Renouvellement 24h** : Choisissez une durée de **1 à 365 jours**. Au-delà de 24h sur Statut WhatsApp, les éditeurs peuvent activer le renouvellement automatique 24h jusqu'à expiration de la campagne.\n" +
+          "3. **Flash Brief Urgent (optionnel)** : Envoie une notification et une alerte temps réel immédiate aux éditeurs actifs de votre zone pour une diffusion express.\n" +
+          "4. **Étape 2 & 3 (Annonce, Aperçu, Zone & Budget)** : Chargez votre visuel/vidéo, ciblez vos pays/villes/centres d'intérêt et lancez sous protection séquestre.",
+        escalatedToHuman: false,
+        confidenceScore: 0.95,
+        matchedTopic: 'campaign_creation_guide',
+      }),
+    });
+  }
+
+  // Intent H: General "How does WhatsAds work?" (when NO specific social network is named)
+  if (!effectiveChannel && isAskingHowItWorks && hasAny(normalizedMsg, ['whatsads', 'plateforme', 'site', 'ca marche', 'ici'])) {
+    candidates.push({
+      topic: 'how_whatsads_works',
+      score: 9,
+      build: () => ({
+        reply:
+          "**Comment fonctionne WhatsAds en 3 étapes simples :**\n\n" +
+          "1. **Côté Annonceur / Agence** : Vous configurez votre campagne (WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram ou Web), vous ciblez votre pays/ville et votre budget est bloqué sous **séquestre (escrow)**.\n" +
+          "2. **Côté Éditeur / Créateur** : Les créateurs et médias qualifiés de la zone publient votre annonce officielle avec lien traçable WhatsAds sur leurs statuts, vidéos, chaînes ou sites.\n" +
+          "3. **Vérification & Paiement automatique** : WhatsAds vérifie la conformité des diffusions et clics, protège votre budget contre la fraude, puis crédite les éditeurs (retrait Mobile Money dès **500 FCFA** Pioneer 100 / **2 500 FCFA** standard).",
+        escalatedToHuman: false,
+        confidenceScore: 0.95,
+        matchedTopic: 'how_whatsads_works',
+        suggestedQuickActions: [
+          { label: 'Comment fonctionnent les annonces TikTok ?', action: 'ask_tiktok' },
+          { label: 'Tarifs & Minimum 1 000 vues', action: 'view_pricing' },
+        ],
+      }),
+    });
+  }
+
+  // Intent I: Security Auth (OTP 5 min, Financial PIN 0 SMS, Passkey WebAuthn)
+  if (hasAny(normalizedMsg, ['pin', 'passkey', 'biometrie', 'empreinte', 'faceid', 'otp', 'code sms', 'double facteur'])) {
+    candidates.push({
+      topic: 'security_auth_pin',
+      score: countMatches(normalizedMsg, ['pin', 'passkey', 'biometrie', 'empreinte', 'faceid', 'otp', 'code sms']) * 4 + 3,
+      build: () => ({
+        reply:
+          "**Sécurité Financière & Authentification WhatsAds :**\n\n" +
+          "• **Code OTP (5 min)** : Lors de votre inscription ou vérification, le code envoyé par e-mail ou SMS expire après 5 minutes.\n" +
+          "• **Code PIN Financier (4 à 6 chiffres)** : Configurable dans l'onglet « Sécurité », il sécurise vos retraits et dépôts sans jamais dépendre de la réception d'un SMS.\n" +
+          "• **Passkey / Biométrie (WebAuthn FIDO2)** : Associez l'empreinte ou FaceID de votre appareil pour vous connecter et approuver vos transactions en 1 seconde.",
+        escalatedToHuman: false,
+        confidenceScore: 0.95,
+        matchedTopic: 'security_auth_pin',
+      }),
+    });
+  }
+
+  // Intent J: Publisher Payout / Mobile Money
+  if (
+    hasAny(normalizedMsg, ['retrait', 'retirer', 'pioneer', 'seuil', 'momo', 'mtn', 'moov', 'wave', 'orange', 'feexpay']) ||
+    (isPublisher && hasAny(normalizedMsg, ['paiement', 'payer', 'argent', 'commission']))
+  ) {
+    const score =
+      countMatches(normalizedMsg, ['retrait', 'retirer', 'pioneer', 'seuil', 'momo', 'mtn', 'moov', 'wave', 'orange', 'feexpay']) * 3 +
+      (isPublisher ? 2 : 0);
+    if (score >= 3) {
+      candidates.push({
+        topic: 'publisher_payout',
+        score,
+        build: () => ({
+          reply:
+            "**Guide Complet des Retraits Éditeurs WhatsAds :**\n\n" +
+            `• **Seuil d'accessibilité** : Dès **${ctx.pioneerMinPayout} FCFA** pour les créateurs pionniers (Pioneer 100), et **${formatFr(
+              ctx.standardMinPayout
+            )} FCFA** en palier standard.\n` +
+            `• **Moyens disponibles** : ${ctx.paymentNames.join(', ')}.\n` +
+            "• **Transparence tarifaire** : **0% de commission cachée** retenue par WhatsAds sur votre retrait (seuls les frais techniques d'opérateur Mobile Money d'environ 1,5% s'appliquent).\n" +
+            "• **Étape pratique** : Allez dans « Portefeuille & Gains », sélectionnez votre opérateur, saisissez votre montant et validez avec votre Code PIN financier (0 SMS requis).",
+          escalatedToHuman: false,
+          confidenceScore: 0.95,
+          matchedTopic: 'publisher_payout',
+          suggestedQuickActions: [
+            { label: 'Configurer mon Code PIN', action: 'open_security' },
+            { label: 'Règles des captures de preuve', action: 'proof_rules' },
+          ],
+        }),
+      });
+    }
+  }
+
+  // Intent K: Advertiser Deposit & Currencies
+  if (hasAny(normalizedMsg, ['recharger', 'depot', 'approvisionner', 'carte bancaire', 'visa', 'mastercard', 'devise', 'paiement'])) {
+    const score = countMatches(normalizedMsg, ['recharger', 'depot', 'approvisionner', 'carte', 'visa', 'mastercard', 'devise', 'paiement']) * 3;
+    if (score >= 3) {
+      candidates.push({
+        topic: 'advertiser_deposit',
+        score,
+        build: () => ({
+          reply:
+            "**Rechargement & Protection Financière Annonceur / Agence :**\n\n" +
+            `• **Méthodes instantanées** : ${ctx.paymentNames.join(', ')}.\n` +
+            "• **Garantie Séquestre** : Vos fonds restent protégés sur votre portefeuille WhatsAds et ne sont consommés qu'à mesure que les vues ou clics réels sont certifiés.\n" +
+            "• **Facturation multi-devises** : Gestion fluide en XOF, XAF, EUR, USD, CAD, NGN, GHS et devises locales selon votre pays.\n\n" +
+            (ctx.ownSummary ? `📊 *Votre état actuel :* ${ctx.ownSummary}` : ''),
+          escalatedToHuman: false,
+          confidenceScore: 0.93,
+          matchedTopic: 'advertiser_deposit',
+        }),
+      });
+    }
+  }
+
+  // Intent L: Agency Multi-Brand Specific Guidance (ONLY when user explicitly mentions agency concepts, NEVER just because role === 'agency')
+  if (hasAny(normalizedMsg, ['agence', 'mes clients', 'comptes clients', 'client agence', 'honoraires', 'rapport public', 'rapport partageable', 'sous-compte'])) {
+    candidates.push({
+      topic: 'agency_guide',
+      score: countMatches(normalizedMsg, ['agence', 'mes clients', 'comptes clients', 'client', 'honoraires', 'rapport']) * 3 + 3,
+      build: () => ({
+        reply:
+          "**Espace Agence & Gestion Multi-Marques WhatsAds :**\n\n" +
+          "• **Portefeuille centralisé & Sous-comptes** : Créez les fiches de vos clients annonceurs, attribuez des budgets dédiés (ou plafonds) et générez des **rapports publics certifiés par lien partageable** en un clic.\n" +
+          "• **Tarification Agence** : Accédez à la création de campagnes multi-réseaux dès **1 000 vues minimum** en CPV/CPM (ou CPC/CPL/CPA/Forfait) pour piloter vos honoraires d'agence.\n" +
+          "• **Délégation de chaînes sociales** : Connectez les comptes YouTube/TikTok/Meta autorisés de vos clients en toute sécurité.",
+        escalatedToHuman: false,
+        confidenceScore: 0.94,
+        matchedTopic: 'agency_guide',
+      }),
+    });
+  }
+
+  // Intent M: Referral Program
+  if (hasAny(normalizedMsg, ['parrain', 'parrainage', 'filleul', 'invitation', 'code promo'])) {
+    candidates.push({
+      topic: 'referral_program',
+      score: 9,
+      build: () => ({
+        reply:
+          "**Programme de Parrainage WhatsAds :**\n\n" +
+          "• Partagez votre code de parrainage personnel (format `WA-...`) depuis votre espace avec d'autres créateurs, commerçants ou annonceurs.\n" +
+          "• Lorsqu'un filleul s'inscrit avec votre code, l'attribution est enregistrée de façon sécurisée (avec contrôle anti-auto-parrainage) et génère vos bonus selon l'activité validée.",
+        escalatedToHuman: false,
+        confidenceScore: 0.93,
+        matchedTopic: 'referral_program',
+      }),
+    });
+  }
+
+  // Intent N: Legal / Jurist & Compliance Coach
+  if (
+    hasAny(normalizedMsg, [
+      'juridi',
+      'legal',
+      'contrat',
+      'cgu',
+      'rgpd',
+      'kyc',
+      'confidential',
+      'interdit',
+      'loi',
+      'sequestre',
+      'escrow',
+      'rembours',
+      'litige',
+      'certificat',
+    ]) ||
+    (/\bconditions?\s+(generales|d[' ]utilisation|legales)\b/i.test(normalizedMsg))
+  ) {
+    candidates.push({
+      topic: 'legal_compliance',
+      score:
+        countMatches(normalizedMsg, [
+          'juridi',
+          'legal',
+          'contrat',
+          'cgu',
+          'rgpd',
+          'kyc',
+          'confidential',
+          'interdit',
+          'loi',
+          'sequestre',
+          'escrow',
+          'rembours',
+          'litige',
+          'certificat',
+        ]) *
+          3 +
+        2,
+      build: () => ({
+        reply:
+          "**Volet Juridique, Protection & Conformité WhatsAds (Groupe Genuis Box) :**\n\n" +
+          "1. **Séquestre Financier (Escrow)** : Le budget déposé par l'annonceur reste protégé sous séquestre WhatsAds et n'est libéré au profit des éditeurs qu'après validation de diffusions conformes. Chaque réservation peut générer un certificat vérifiable.\n" +
+          "2. **Contrats & Engagements** : Chaque mission engage au respect intégral du visuel, du lien traçable et de la durée prévue (20h-24h sur statut WhatsApp).\n" +
+          "3. **Contenus strictement interdits** : Jeux d'argent non agréés, produits médicaux mensongers, haine, escroqueries financières ou contenus adultes entraînent un blocage immédiat.\n" +
+          "4. **Confidentialité & KYC** : Vos justificatifs et coordonnées restent chiffrés et strictement cloisonnés.",
+        escalatedToHuman: false,
+        confidenceScore: 0.93,
+        matchedTopic: 'legal_compliance',
+        suggestedQuickActions: [
+          { label: 'Règles de diffusion', action: 'proof_rules' },
+          { label: 'Parler à un responsable', action: 'call_human' },
+        ],
+      }),
+    });
+  }
+
+  // Intent O: Publisher Proof, Calibration & Growth Coaching
+  if (
+    hasAny(normalizedMsg, ['capture', 'preuve', 'calibr', 'compteur', 'score de confiance', 'certifie', 'augmenter mes gains', 'mission']) ||
+    (isPublisher && hasAny(normalizedMsg, ['valider', 'gagner']))
+  ) {
+    candidates.push({
+      topic: 'publisher_coaching',
+      score:
+        countMatches(normalizedMsg, ['capture', 'preuve', 'calibr', 'compteur', 'score', 'certifie', 'gains', 'mission']) * 3 +
+        (isPublisher ? 2 : 0),
+      build: () => ({
+        reply:
+          "**Coaching Créateur : Valider vos Preuves & Maximiser vos Gains :**\n\n" +
+          "1. **Respectez l'attente optimale** : Laissez votre statut WhatsApp actif **20h à 24h** afin de capter le maximum de vues avant de prendre la capture (ou activez le renouvellement 24h sur les campagnes multi-jours).\n" +
+          "2. **Netteté & Intégrité** : Montrez clairement le compteur de vues sans rogner, flouter ni retoucher l'image.\n" +
+          "3. **Calibrage d'Audience** : Partagez votre lien de calibrage pour prouver la réalité géographique de vos contacts et débloquer le badge **Créateur Certifié**.\n" +
+          "4. **Multi-canaux** : Ajoutez aussi vos chaînes WhatsApp, TikTok, Instagram, Facebook ou YouTube pour multiplier les opportunités.",
+        escalatedToHuman: false,
+        confidenceScore: 0.95,
+        matchedTopic: 'publisher_coaching',
+      }),
+    });
+  }
+
+  // Intent P: CMO Marketing & Channel Strategy Coach (ONLY when user asks to compare/choose channels)
+  if (isAskingStrategyComparison) {
+    candidates.push({
+      topic: 'marketing_coaching',
+      score: 8,
+      build: () => ({
+        reply:
+          "**Stratégie Marketing WhatsAds — Choisir le Meilleur Levier :**\n\n" +
+          "• **WhatsApp Status & Chaînes WhatsApp** : Le roi de la **conversion directe** (e-commerce, restauration, mode, services locaux) grâce à la recommandation par des contacts de confiance.\n" +
+          "• **TikTok & Instagram Reels** : Le meilleur format pour la **viralité rapide** auprès des 18–35 ans (vidéo courte 15–30s avec lien bio/QR).\n" +
+          "• **YouTube & Facebook** : Idéal pour la **crédibilité, le B2B, l'immobilier et les formations** (vues qualifiées, abonnés et leads durables).\n" +
+          "• **Telegram & Web Partenaire** : Parfait pour les communautés tech, finance, offres éducatives et trafic continu.\n\n" +
+          "🎯 *Recommandation d'expert :* Activez toujours le lien traçable WhatsAds + ciblage par pays/ville et démarrez avec au moins **1 000 vues garanties** (CPV/CPM) par test créatif.",
+        escalatedToHuman: false,
+        confidenceScore: 0.93,
+        matchedTopic: 'marketing_coaching',
+        suggestedQuickActions: [
+          { label: 'Estimer mon budget', action: 'view_pricing' },
+          { label: 'Lancer une campagne', action: 'open_builder' },
+        ],
+      }),
+    });
+  }
+
+  // Pick the highest scoring deterministic intent
+  candidates.sort((a, b) => b.score - a.score);
+  const topIntent = candidates[0];
+
+  // Prefer deterministic specialized intents when strongly matched (>= 7); use general FAQ entries when intent is absent or weak
+  if (topKnowledge && topKnowledge.score >= 8 && (!topIntent || topIntent.score < 7)) {
+    const audioNoteLine =
+      topKnowledge.docType === 'audio_note' && topKnowledge.fileUrl
+        ? `\n\n🔊 *Document audio officiel associé disponible dans l'espace d'administration.*`
+        : '';
+    return {
+      reply:
+        `Voici l'information officielle issue de notre base de connaissances (**${topKnowledge.question}**) :\n\n` +
+        `${renderTemplatePlaceholders(topKnowledge.answer, ctx)}${audioNoteLine}\n\nSouhaitez-vous une précision complémentaire ou passer à l'action ?`,
+      escalatedToHuman: false,
+      confidenceScore: Math.min(0.94, 0.65 + topKnowledge.score * 0.03),
+      matchedTopic: `knowledge:${topKnowledge.category}`,
+      suggestedQuickActions: [
+        { label: 'C’est clair, merci !', action: 'satisfied' },
+        { label: 'Parler à un conseiller humain', action: 'call_human' },
+      ],
+    };
+  }
+
+  if (topIntent && topIntent.score >= 5) {
+    return topIntent.build();
+  }
+
+  // 9. General Admin Knowledge Base / FAQ fallback (for scores >= 3)
+  if (topKnowledge && topKnowledge.score >= 3) {
+    const audioNoteLine =
+      topKnowledge.docType === 'audio_note' && topKnowledge.fileUrl
+        ? `\n\n🔊 *Document audio officiel associé disponible dans l'espace d'administration.*`
+        : '';
+    return {
+      reply:
+        `Voici l'information officielle issue de notre base de connaissances (**${topKnowledge.question}**) :\n\n` +
+        `${renderTemplatePlaceholders(topKnowledge.answer, ctx)}${audioNoteLine}\n\nSouhaitez-vous une précision complémentaire ou passer à l'action ?`,
+      escalatedToHuman: false,
+      confidenceScore: Math.min(0.9, 0.55 + topKnowledge.score * 0.05),
+      matchedTopic: `knowledge:${topKnowledge.category}`,
+      suggestedQuickActions: [
+        { label: 'C’est clair, merci !', action: 'satisfied' },
+        { label: 'Parler à un conseiller humain', action: 'call_human' },
+      ],
+    };
+  }
+
+  // 10. Poorly understood / complex / unmapped question -> Automatic Human Escalation with Sound Alert!
+  const recentAdvisorTurns = input.conversationHistory.filter((m) => m.senderRole === 'advisor');
+  const wordCount = tokenizeText(rawMsg, true).length;
+  const looksUnintelligibleOrNiche = wordCount === 0 || topKnowledge === undefined;
+
+  if (looksUnintelligibleOrNiche || recentAdvisorTurns.length >= 2) {
+    return {
+      reply:
+        "Je veux être absolument certain de vous donner une réponse exacte et conforme à votre besoin. Comme votre question porte sur un cas très spécifique ou que je ne suis pas sûr à 100 % de l'interprétation, je viens de **faire appel automatiquement à un responsable physique WhatsAds** (alerte sonore et visuelle envoyée avec notre discussion).\n\nUn membre de notre équipe va vous répondre directement ici sous peu. Vous pouvez déjà lui préciser votre numéro de campagne ou le détail de votre situation.",
+      escalatedToHuman: true,
+      confidenceScore: 0.3,
+      matchedTopic: 'auto_human_escalation_low_confidence',
+      suggestedQuickActions: [
+        { label: 'Ajouter une précision', action: 'detail_problem' },
+        { label: 'Revoir le guide d’accueil', action: 'open_guide' },
+      ],
+    };
+  }
+
+  // 11. General Multi-Role Orientation Proposal
+  return {
+    reply:
+      `Bonjour ${input.userName || 'partenaire'} ! Je suis votre conseiller polyvalent WhatsAds (support, finance, marketing & conformité).\n\n` +
+      (isPublisher
+        ? "Je peux vous aider à connecter vos réseaux (WhatsApp, TikTok, YouTube...), comprendre les règles de capture, optimiser vos gains (dès 1 FCFA/vue) ou lancer un retrait Mobile Money."
+        : isAgency
+        ? "Je peux vous orienter sur la création de comptes clients, le fonctionnement de chaque réseau, la tarification dès 1 000 vues ou l'envoi de rapports certifiés."
+        : "Je peux vous expliquer le fonctionnement précis de chaque canal (WhatsApp, TikTok, YouTube, Meta, Telegram), chiffrer votre budget CPV/CPM (minimum 1 000 vues / 2 500 FCFA) ou débloquer votre compte.") +
+      "\n\nPrécisez-moi simplement votre besoin ou demandez-moi « Parler à un humain » à tout moment.",
+    escalatedToHuman: false,
+    confidenceScore: 0.65,
+    matchedTopic: 'general_welcome',
+    suggestedQuickActions: [
+      { label: 'Comment marche TikTok ?', action: 'ask_tiktok' },
+      { label: 'Tarifs (1 000 vues min)', action: 'view_pricing' },
+      { label: 'Paiements & Retraits', action: 'view_payments' },
+      { label: 'Parler à un conseiller humain', action: 'call_human' },
+    ],
+  };
+}

@@ -1,0 +1,707 @@
+import { useEffect, useState } from 'react';
+import { apiRequest } from './api.ts';
+import { initDefaultThemeIfUnset } from './theme.ts';
+
+export interface PublicSiteConfig {
+  siteName: string;
+  siteTagline: string;
+  siteDescription: string;
+  siteLogoUrl: string;
+  siteFaviconUrl: string;
+  contactPhonePrimary: string;
+  contactPhoneSecondary: string;
+  contactWhatsapp: string;
+  contactEmail: string;
+  contactAddress: string;
+  contactHours: string;
+  seoTitle: string;
+  seoDescription: string;
+  seoKeywords: string;
+  seoAuthor: string;
+  seoRobotsMeta: string;
+  seoCanonicalUrl: string;
+  ogTitle: string;
+  ogDescription: string;
+  ogImageUrl: string;
+  twitterCard: 'summary_large_image' | 'summary';
+  twitterSite: string;
+  schemaJsonLdEnabled: boolean;
+  genuisSeoEnabled: boolean;
+  genuisSeoFocusKeywords: string;
+  googleAnalyticsId: string;
+  googleTagManagerId: string;
+  genuisAnalyticsEnabled: boolean;
+  robotsTxt: string;
+  defaultThemeMode: 'light' | 'dark' | 'auto';
+  aboutHeroImageUrl: string;
+  bankTransferAccountHolder: string;
+  bankTransferBankName: string;
+  bankTransferIban: string;
+  bankTransferSwift: string;
+}
+
+export interface PublicTrustMetrics {
+  ledgerBalanced: boolean;
+  ledgerTransactionsCount: number;
+  fraudBlockedCount: number;
+  activeChannelsCount: number;
+  campaignsTotal: number;
+  zeroContactExport: boolean;
+}
+
+export type FaqCategory = 'general' | 'advertiser' | 'publisher' | 'agency';
+
+export interface PublicFaqItem {
+  id: string;
+  category: FaqCategory;
+  question: string;
+  answer: string;
+  tags: string;
+  sortOrder: number;
+}
+
+export interface ResolvedPublicPricingSnapshot {
+  countryCode: string;
+  countryName: string;
+  currency: string;
+  currencySymbol: string;
+  minorFactor: 1 | 100;
+  minCpvMinor: number;
+  minCpmMinor: number;
+  minPublisherNetCpvMinor: number;
+  minCpcMinor: number;
+  minCpdMinor: number;
+  promoMinPayoutMinor: number;
+  standardMinPayoutMinor: number;
+  fastTrackMaxMinor: number;
+  sampleBudgetMinor: number;
+  sampleBudgetViews: number;
+  formatted: {
+    minCpv: string;
+    minCpm: string;
+    minPublisherNetCpv: string;
+    minCpc: string;
+    minCpd: string;
+    promoMinPayout: string;
+    standardMinPayout: string;
+    fastTrackMax: string;
+    sampleBudget: string;
+  };
+  pricingSource: 'country_rule' | 'currency_policy';
+  publisherNetBps: number;
+}
+
+export const DEFAULT_SITE_CONFIG: PublicSiteConfig = {
+  siteName: 'WhatsAds',
+  siteTagline: 'Une plateforme du groupe Genuis Box',
+  siteDescription:
+    'Plateforme publicitaire internationale multi-devises : connectez marques, commerçants locaux, créateurs et agences sur WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram et web avec résultats mesurés et paiements protégés.',
+  siteLogoUrl: '/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp',
+  siteFaviconUrl: '/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp',
+  contactPhonePrimary: '+2290140355823',
+  contactPhoneSecondary: '0196567436',
+  contactWhatsapp: '+2290140355823',
+  contactEmail: 'assistance@whatsads.com',
+  contactAddress: 'Cotonou (BÉNIN)',
+  contactHours: 'Lun – Sam · 08h00 – 20h00 (WAT)',
+  seoTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Médias | Genuis Box',
+  seoDescription:
+    'Lancez vos campagnes sur WhatsApp, TikTok, YouTube et réseaux. Suivi anti-fraude en temps réel et paiements sécurisés multi-devises | Genuis Box.',
+  seoKeywords:
+    'WhatsAds, publicité WhatsApp, statut WhatsApp, YouTube Power-Boost, monétisation audience, marketing Bénin, Cotonou, Afrique, agences publicitaires, Groupe Genuis Box',
+  seoAuthor: 'Groupe Genuis Box',
+  seoRobotsMeta: 'index, follow',
+  seoCanonicalUrl: '',
+  ogTitle: 'WhatsAds — Transformez chaque conversation en ventes vérifiées',
+  ogDescription:
+    'Connectez annonceurs, créateurs et agences sur WhatsApp, TikTok, YouTube, Telegram, Facebook et Instagram avec suivi anti-fraude et Grand Livre comptable protégé.',
+  ogImageUrl: '/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp',
+  twitterCard: 'summary_large_image',
+  twitterSite: '@whatsads',
+  schemaJsonLdEnabled: true,
+  genuisSeoEnabled: true,
+  genuisSeoFocusKeywords: 'publicité whatsapp, monétiser statut whatsapp, régie publicitaire bénin',
+  googleAnalyticsId: '',
+  googleTagManagerId: '',
+  genuisAnalyticsEnabled: true,
+  robotsTxt: 'User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /ws/\nSitemap: /sitemap.xml',
+  defaultThemeMode: 'light',
+  aboutHeroImageUrl: '/src/assets/images/african_corporate_team_1795994884519.jpg',
+  bankTransferAccountHolder: 'GROUPE GENUIS BOX SARL',
+  bankTransferBankName: 'BOA / ECOBANK BÉNIN',
+  bankTransferIban: 'BJ061 01001 001234567890 12',
+  bankTransferSwift: 'ECOCBJBJ',
+};
+
+const DEFAULT_TRUST_METRICS: PublicTrustMetrics = {
+  ledgerBalanced: true,
+  ledgerTransactionsCount: 0,
+  fraudBlockedCount: 0,
+  activeChannelsCount: 0,
+  campaignsTotal: 0,
+  zeroContactExport: true,
+};
+
+const DEFAULT_PRICING_SNAPSHOT: ResolvedPublicPricingSnapshot = {
+  countryCode: 'BJ',
+  countryName: 'Bénin',
+  currency: 'XOF',
+  currencySymbol: 'FCFA',
+  minorFactor: 1,
+  minCpvMinor: 2.5,
+  minCpmMinor: 2500,
+  minPublisherNetCpvMinor: 1,
+  minCpcMinor: 25,
+  minCpdMinor: 2500,
+  promoMinPayoutMinor: 500,
+  standardMinPayoutMinor: 2500,
+  fastTrackMaxMinor: 50000,
+  sampleBudgetMinor: 25000,
+  sampleBudgetViews: 10000,
+  formatted: {
+    minCpv: '2,5 FCFA',
+    minCpm: '2 500 FCFA',
+    minPublisherNetCpv: '1 FCFA',
+    minCpc: '25 FCFA',
+    minCpd: '2 500 FCFA',
+    promoMinPayout: '500 FCFA',
+    standardMinPayout: '2 500 FCFA',
+    fastTrackMax: '50 000 FCFA',
+    sampleBudget: '25 000 FCFA',
+  },
+  pricingSource: 'currency_policy',
+  publisherNetBps: 4850,
+};
+
+const PUBLIC_SNAPSHOT_STORAGE_KEY = 'whatsads_public_snapshot_v1';
+
+let cachedConfig: PublicSiteConfig = DEFAULT_SITE_CONFIG;
+let cachedTrust: PublicTrustMetrics = DEFAULT_TRUST_METRICS;
+let cachedFaqs: PublicFaqItem[] = [];
+let cachedPricing: ResolvedPublicPricingSnapshot = DEFAULT_PRICING_SNAPSHOT;
+let hasLoadedOnce = false;
+let inFlightFetch: Promise<void> | null = null;
+const listeners = new Set<() => void>();
+
+// Hydrate instant offline snapshot when available
+if (typeof window !== 'undefined') {
+  try {
+    const rawSnapshot = window.localStorage.getItem(PUBLIC_SNAPSHOT_STORAGE_KEY);
+    if (rawSnapshot) {
+      const parsed = JSON.parse(rawSnapshot) as {
+        config?: Partial<PublicSiteConfig>;
+        trust?: Partial<PublicTrustMetrics>;
+        faqs?: PublicFaqItem[];
+        pricing?: ResolvedPublicPricingSnapshot;
+      };
+      if (parsed.config) {
+        cachedConfig = { ...DEFAULT_SITE_CONFIG, ...parsed.config };
+      }
+      if (parsed.trust) {
+        cachedTrust = { ...DEFAULT_TRUST_METRICS, ...parsed.trust };
+      }
+      if (Array.isArray(parsed.faqs)) {
+        cachedFaqs = parsed.faqs;
+      }
+      if (parsed.pricing?.formatted?.minCpv) {
+        cachedPricing = parsed.pricing;
+      }
+    }
+  } catch {
+    // Ignore corrupted storage
+  }
+}
+
+function savePublicSnapshot(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      PUBLIC_SNAPSHOT_STORAGE_KEY,
+      JSON.stringify({
+        config: cachedConfig,
+        trust: cachedTrust,
+        faqs: cachedFaqs,
+        pricing: cachedPricing,
+        savedAt: Date.now(),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function notifyListeners() {
+  for (const fn of listeners) fn();
+}
+
+function upsertMeta(attr: 'name' | 'property', key: string, content: string) {
+  if (typeof document === 'undefined' || !content) return;
+  let el = document.head.querySelector(`meta[${attr}="${key}"]`) as HTMLMetaElement | null;
+  if (!el) {
+    el = document.createElement('meta');
+    el.setAttribute(attr, key);
+    document.head.appendChild(el);
+  }
+  el.setAttribute('content', content);
+}
+
+function upsertLink(rel: string, href: string) {
+  if (typeof document === 'undefined' || !href) return;
+  let el = document.head.querySelector(`link[rel="${rel}"]`) as HTMLLinkElement | null;
+  if (!el) {
+    el = document.createElement('link');
+    el.setAttribute('rel', rel);
+    document.head.appendChild(el);
+  }
+  el.setAttribute('href', href);
+}
+
+export function applySiteConfigToDocument(cfg: PublicSiteConfig, faqs: PublicFaqItem[] = cachedFaqs): void {
+  if (typeof document === 'undefined') return;
+
+  if (cfg.seoTitle) {
+    document.title = cfg.seoTitle;
+  }
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const canonical = cfg.seoCanonicalUrl || (typeof window !== 'undefined' ? window.location.origin + window.location.pathname : '');
+  const resolveUrl = (u: string) => (u.startsWith('/') && origin ? `${origin}${u}` : u);
+
+  upsertMeta('name', 'description', cfg.seoDescription || cfg.siteDescription);
+  upsertMeta('name', 'keywords', cfg.seoKeywords);
+  upsertMeta('name', 'author', cfg.seoAuthor || 'Groupe Genuis Box');
+  upsertMeta('name', 'robots', cfg.seoRobotsMeta || 'index, follow');
+
+  if (canonical) {
+    upsertLink('canonical', canonical);
+    upsertMeta('property', 'og:url', canonical);
+  }
+
+  if (cfg.siteFaviconUrl) {
+    upsertLink('icon', cfg.siteFaviconUrl);
+    upsertLink('apple-touch-icon', cfg.siteFaviconUrl);
+  }
+
+  upsertMeta('property', 'og:site_name', cfg.siteName || 'WhatsAds');
+  upsertMeta('property', 'og:title', cfg.ogTitle || cfg.seoTitle);
+  upsertMeta('property', 'og:description', cfg.ogDescription || cfg.seoDescription);
+  upsertMeta('property', 'og:image', resolveUrl(cfg.ogImageUrl || cfg.siteLogoUrl));
+
+  upsertMeta('name', 'twitter:card', cfg.twitterCard || 'summary_large_image');
+  upsertMeta('name', 'twitter:title', cfg.ogTitle || cfg.seoTitle);
+  upsertMeta('name', 'twitter:description', cfg.ogDescription || cfg.seoDescription);
+  upsertMeta('name', 'twitter:image', resolveUrl(cfg.ogImageUrl || cfg.siteLogoUrl));
+  if (cfg.twitterSite) {
+    upsertMeta('name', 'twitter:site', cfg.twitterSite);
+  }
+
+  // Safe Schema.org JSON-LD via textContent (never raw HTML injection)
+  const existingLd = document.getElementById('whatsads-jsonld');
+  if (cfg.schemaJsonLdEnabled) {
+    const ldScript = existingLd || document.createElement('script');
+    ldScript.id = 'whatsads-jsonld';
+    ldScript.setAttribute('type', 'application/ld+json');
+    ldScript.textContent = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'Organization',
+      name: cfg.siteName || 'WhatsAds',
+      description: cfg.seoDescription || cfg.siteDescription,
+      url: canonical || undefined,
+      logo: resolveUrl(cfg.siteLogoUrl),
+      email: cfg.contactEmail,
+      telephone: cfg.contactPhonePrimary,
+      address: {
+        '@type': 'PostalAddress',
+        addressLocality: cfg.contactAddress || 'Cotonou',
+        addressCountry: 'BJ',
+      },
+      parentOrganization: {
+        '@type': 'Organization',
+        name: 'Groupe Genuis Box',
+      },
+    });
+    if (!existingLd) {
+      document.head.appendChild(ldScript);
+    }
+  } else if (existingLd) {
+    existingLd.remove();
+  }
+
+  // Safe FAQPage Schema.org JSON-LD via textContent
+  const existingFaqLd = document.getElementById('whatsads-faq-jsonld');
+  if (cfg.schemaJsonLdEnabled && faqs.length > 0) {
+    const faqScript = existingFaqLd || document.createElement('script');
+    faqScript.id = 'whatsads-faq-jsonld';
+    faqScript.setAttribute('type', 'application/ld+json');
+    faqScript.textContent = JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'FAQPage',
+      mainEntity: faqs.slice(0, 20).map((f) => ({
+        '@type': 'Question',
+        name: f.question,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: f.answer,
+        },
+      })),
+    });
+    if (!existingFaqLd) {
+      document.head.appendChild(faqScript);
+    }
+  } else if (existingFaqLd) {
+    existingFaqLd.remove();
+  }
+
+  // Strictly validated Google Analytics 4 injection (once per measurement ID)
+  if (cfg.googleAnalyticsId && /^G-[A-Z0-9]{4,20}$/i.test(cfg.googleAnalyticsId)) {
+    const gaId = cfg.googleAnalyticsId.toUpperCase();
+    const scriptId = `whatsads-ga4-${gaId}`;
+    if (!document.getElementById(scriptId)) {
+      const s = document.createElement('script');
+      s.id = scriptId;
+      s.async = true;
+      s.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gaId)}`;
+      document.head.appendChild(s);
+
+      const w = window as unknown as { dataLayer?: unknown[]; gtag?: (...args: unknown[]) => void };
+      w.dataLayer = w.dataLayer || [];
+      if (!w.gtag) {
+        w.gtag = function gtag(...args: unknown[]) {
+          w.dataLayer?.push(args);
+        };
+      }
+      w.gtag('js', new Date());
+      w.gtag('config', gaId, { anonymize_ip: true });
+    }
+  }
+
+  // Strictly validated Google Tag Manager injection (once per container ID)
+  if (cfg.googleTagManagerId && /^GTM-[A-Z0-9]{4,16}$/i.test(cfg.googleTagManagerId)) {
+    const gtmId = cfg.googleTagManagerId.toUpperCase();
+    const gtmScriptId = `whatsads-gtm-${gtmId}`;
+    if (!document.getElementById(gtmScriptId)) {
+      const w = window as unknown as { dataLayer?: Array<Record<string, unknown>> };
+      w.dataLayer = w.dataLayer || [];
+      w.dataLayer.push({ 'gtm.start': Date.now(), event: 'gtm.js' });
+      const gtmScript = document.createElement('script');
+      gtmScript.id = gtmScriptId;
+      gtmScript.async = true;
+      gtmScript.src = `https://www.googletagmanager.com/gtm.js?id=${encodeURIComponent(gtmId)}`;
+      document.head.appendChild(gtmScript);
+    }
+  }
+}
+
+export async function refreshSiteConfig(
+  force = false,
+  opts?: { country?: string; currency?: string }
+): Promise<void> {
+  if (inFlightFetch && !force) return inFlightFetch;
+  const params = new URLSearchParams();
+  if (opts?.country) {
+    params.set('country', opts.country.toUpperCase());
+  }
+  const explicitCurrency =
+    opts?.currency ||
+    (typeof window !== 'undefined' ? window.localStorage.getItem('whatsads_user_preferred_currency') || '' : '');
+  if (explicitCurrency) {
+    params.set('currency', explicitCurrency.toUpperCase());
+  }
+  const qs = params.toString();
+  const url = qs ? `/api/v1/public/site-config?${qs}` : '/api/v1/public/site-config';
+  inFlightFetch = apiRequest<{
+    config: PublicSiteConfig;
+    trust?: PublicTrustMetrics;
+    faqs?: PublicFaqItem[];
+    pricing?: ResolvedPublicPricingSnapshot;
+  }>(url)
+    .then((res) => {
+      if (Array.isArray(res?.faqs)) {
+        cachedFaqs = res.faqs;
+      }
+      if (res?.pricing?.formatted?.minCpv) {
+        cachedPricing = res.pricing;
+      }
+      if (res?.config) {
+        cachedConfig = { ...DEFAULT_SITE_CONFIG, ...res.config };
+        if (cachedConfig.defaultThemeMode) {
+          initDefaultThemeIfUnset(cachedConfig.defaultThemeMode);
+        }
+        applySiteConfigToDocument(cachedConfig, cachedFaqs);
+      }
+      if (res?.trust) {
+        cachedTrust = { ...DEFAULT_TRUST_METRICS, ...res.trust };
+      }
+      hasLoadedOnce = true;
+      savePublicSnapshot();
+      notifyListeners();
+    })
+    .catch(() => {
+      hasLoadedOnce = true;
+    })
+    .finally(() => {
+      inFlightFetch = null;
+    });
+  return inFlightFetch;
+}
+
+export function setSiteConfigSnapshot(next: Partial<PublicSiteConfig>): void {
+  cachedConfig = { ...cachedConfig, ...next };
+  applySiteConfigToDocument(cachedConfig, cachedFaqs);
+  savePublicSnapshot();
+  notifyListeners();
+}
+
+export function useSiteConfig(): {
+  config: PublicSiteConfig;
+  trust: PublicTrustMetrics;
+  faqs: PublicFaqItem[];
+  pricing: ResolvedPublicPricingSnapshot;
+} {
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    const onUpdate = () => setTick((v) => v + 1);
+    const onCurrencyChanged = (e: Event) => {
+      const curr = (e as CustomEvent<{ currency?: string }>)?.detail?.currency;
+      void refreshSiteConfig(true, curr ? { currency: curr } : undefined);
+    };
+    listeners.add(onUpdate);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('whatsads:currency_changed', onCurrencyChanged);
+    }
+    if (!hasLoadedOnce) {
+      void refreshSiteConfig();
+    }
+    return () => {
+      listeners.delete(onUpdate);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('whatsads:currency_changed', onCurrencyChanged);
+      }
+    };
+  }, []);
+
+  return { config: cachedConfig, trust: cachedTrust, faqs: cachedFaqs, pricing: cachedPricing };
+}
+
+export type BehavioralEventType =
+  | 'pageview'
+  | 'page_leave'
+  | 'web_vitals'
+  | 'service_view'
+  | 'creator_showcase_view'
+  | 'badge_embed'
+  | 'funnel_step'
+  | 'contact_submit'
+  | 'auth_view'
+  | 'cta_click'
+  | 'faq_open'
+  | 'faq_miss';
+
+export interface BehavioralTrackParams {
+  eventType: BehavioralEventType;
+  pagePath: string;
+  serviceTag?: string;
+  previousPath?: string;
+  durationMs?: number;
+  scrollDepth?: number;
+  lcpMs?: number;
+  inpMs?: number;
+  clsScore?: number;
+  ttfbMs?: number;
+  userRole?: string;
+}
+
+function readUtmParams(): { utmSource?: string; utmMedium?: string; utmCampaign?: string } {
+  if (typeof window === 'undefined') return {};
+  try {
+    const sp = new URLSearchParams(window.location.search);
+    const utmSource = sp.get('utm_source')?.trim() || undefined;
+    const utmMedium = sp.get('utm_medium')?.trim() || undefined;
+    const utmCampaign = sp.get('utm_campaign')?.trim() || undefined;
+    return { utmSource, utmMedium, utmCampaign };
+  } catch {
+    return {};
+  }
+}
+
+function forwardSafeEventToGtag(params: BehavioralTrackParams): void {
+  if (typeof window === 'undefined') return;
+  const w = window as unknown as { gtag?: (...args: unknown[]) => void };
+  if (typeof w.gtag !== 'function') return;
+
+  try {
+    if (params.eventType === 'pageview') {
+      w.gtag('event', 'page_view', {
+        page_path: params.pagePath,
+        page_location: window.location.href,
+      });
+    } else if (params.eventType === 'page_leave') {
+      w.gtag('event', 'whatsads_engagement', {
+        page_path: params.pagePath,
+        engagement_time_msec: params.durationMs ?? 0,
+        scroll_depth_pct: params.scrollDepth ?? 0,
+      });
+    } else if (params.eventType === 'web_vitals') {
+      w.gtag('event', 'whatsads_cwv', {
+        page_path: params.pagePath,
+        lcp_ms: params.lcpMs,
+        inp_ms: params.inpMs,
+        cls_score: params.clsScore,
+        ttfb_ms: params.ttfbMs,
+      });
+    } else if (params.eventType === 'contact_submit') {
+      w.gtag('event', 'generate_lead', { page_path: params.pagePath });
+    } else if (params.eventType === 'cta_click' || params.eventType === 'faq_open' || params.eventType === 'service_view') {
+      w.gtag('event', params.eventType, {
+        page_path: params.pagePath,
+        service_tag: params.serviceTag,
+      });
+    }
+  } catch {
+    // Non-blocking gtag forwarding
+  }
+}
+
+export function trackBehaviorEvent(params: BehavioralTrackParams): void {
+  forwardSafeEventToGtag(params);
+  if (!cachedConfig.genuisAnalyticsEnabled) return;
+
+  let timezone: string | undefined;
+  try {
+    timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    timezone = undefined;
+  }
+  const utm = readUtmParams();
+
+  apiRequest('/api/v1/public/analytics/track', {
+    method: 'POST',
+    offlineQueueable: true,
+    offlineLabel: 'Mesure analytique',
+    body: {
+      eventType: params.eventType,
+      pagePath: params.pagePath,
+      referrer: typeof document !== 'undefined' ? document.referrer : '',
+      timezone,
+      serviceTag: params.serviceTag,
+      previousPath: params.previousPath,
+      durationMs: params.durationMs,
+      scrollDepth: params.scrollDepth,
+      lcpMs: params.lcpMs,
+      inpMs: params.inpMs,
+      clsScore: params.clsScore,
+      ttfbMs: params.ttfbMs,
+      userRole: params.userRole,
+      ...utm,
+    },
+  }).catch(() => {});
+}
+
+export function trackGenuisEvent(
+  eventType: 'pageview' | 'contact_submit' | 'auth_view' | 'cta_click' | 'faq_open' | 'faq_miss',
+  pagePath: string
+): void {
+  trackBehaviorEvent({ eventType, pagePath });
+}
+
+export function initCoreWebVitalsTracker(getCurrentPath: () => string): () => void {
+  if (typeof window === 'undefined' || typeof PerformanceObserver === 'undefined') {
+    return () => {};
+  }
+
+  let lcpMs = 0;
+  let inpMs = 0;
+  let clsScore = 0;
+  let ttfbMs = 0;
+  let sent = false;
+  const observers: PerformanceObserver[] = [];
+
+  try {
+    const navEntries = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+    if (navEntries && navEntries.length > 0 && navEntries[0].responseStart > 0) {
+      ttfbMs = Math.round(navEntries[0].responseStart);
+    }
+  } catch {
+    // ignore navigation timing error
+  }
+
+  try {
+    const lcpObs = new PerformanceObserver((list) => {
+      const entries = list.getEntries();
+      const last = entries[entries.length - 1];
+      if (last && last.startTime > 0) {
+        lcpMs = Math.round(last.startTime);
+      }
+    });
+    lcpObs.observe({ type: 'largest-contentful-paint', buffered: true });
+    observers.push(lcpObs);
+  } catch {
+    // unsupported entryType
+  }
+
+  try {
+    const clsObs = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries() as Array<PerformanceEntry & { hadRecentInput?: boolean; value?: number }>) {
+        if (!entry.hadRecentInput && typeof entry.value === 'number') {
+          clsScore = Number((clsScore + entry.value).toFixed(4));
+        }
+      }
+    });
+    clsObs.observe({ type: 'layout-shift', buffered: true });
+    observers.push(clsObs);
+  } catch {
+    // unsupported entryType
+  }
+
+  try {
+    const inpObs = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries() as Array<PerformanceEntry & { duration?: number }>) {
+        if (typeof entry.duration === 'number' && entry.duration > inpMs) {
+          inpMs = Math.round(entry.duration);
+        }
+      }
+    });
+    inpObs.observe({ type: 'event', buffered: true });
+    observers.push(inpObs);
+  } catch {
+    // unsupported entryType
+  }
+
+  const flushVitals = () => {
+    if (sent) return;
+    if (lcpMs <= 0 && ttfbMs <= 0) return;
+    sent = true;
+    trackBehaviorEvent({
+      eventType: 'web_vitals',
+      pagePath: getCurrentPath() || '/',
+      serviceTag: 'core_web_vitals',
+      lcpMs: lcpMs > 0 ? lcpMs : undefined,
+      inpMs: inpMs > 0 ? inpMs : undefined,
+      clsScore,
+      ttfbMs: ttfbMs > 0 ? ttfbMs : undefined,
+    });
+  };
+
+  const timer = window.setTimeout(flushVitals, 5500);
+  const onVisChange = () => {
+    if (document.visibilityState === 'hidden') {
+      flushVitals();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisChange);
+  window.addEventListener('pagehide', flushVitals);
+
+  return () => {
+    window.clearTimeout(timer);
+    document.removeEventListener('visibilitychange', onVisChange);
+    window.removeEventListener('pagehide', flushVitals);
+    for (const obs of observers) {
+      try {
+        obs.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+  };
+}

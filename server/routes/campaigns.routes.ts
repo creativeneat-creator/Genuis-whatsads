@@ -1,0 +1,1645 @@
+import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
+import { getDb, withTransaction } from '../db/client.ts';
+import { authenticateSession, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
+import { validateTargeting } from '../modules/targeting/targeting.service.ts';
+import {
+  fetchFromCloudflareR2,
+  getCloudflareStorageStatus,
+  isAllowedMediaMime,
+  signCloudflareUploadUrl,
+  uploadBufferToCloudflareR2,
+  validateCreativeMediaSpecs,
+} from '../modules/media/cloudflare.service.ts';
+import { optimizeMediaBufferBeforeCloudflare } from '../modules/media/mediaOptimizer.service.ts';
+import { runSmartCreativeStudio } from '../modules/creative-studio/studio.service.ts';
+import { generateCampaignForecast, simulateAdvertiserProfitability, simulatePublisherRevenue } from '../modules/forecast/forecast.service.ts';
+import {
+  computeEffectiveCommissionBps,
+  reserveCampaignBudget,
+  settleForfaitReservation,
+} from '../modules/finance/ledger.service.ts';
+import {
+  MIN_VIEWS_FOR_CPV_CPM,
+  getCurrencyPricingPolicy,
+  getDefaultCurrencyForCountryCode,
+} from '../modules/finance/currencyPricing.service.ts';
+import { createTrackingLink, evaluateCampaignAbVariants, recordTrackingEvent } from '../modules/tracking/tracking.service.ts';
+import { matchPublishersForCampaign } from '../modules/reputation/reputation.service.ts';
+import { broadcastToUsers, sendNotification } from '../modules/notifications/notifications.service.ts';
+import { recordWeeklyActivityStreak, rewardReferralIfQualified } from '../modules/community/community.service.ts';
+import { processCampaignAutoRenewals } from '../modules/campaigns/renewal.service.ts';
+import { logAudit } from '../modules/audit/audit.service.ts';
+import { createHmac } from 'node:crypto';
+import {
+  calculateYouTubeProrataBreakdown,
+  normalizeYouTubePackId,
+} from '../modules/youtube/youtubePricing.service.ts';
+import { schedulePostgresAutoSync } from '../db/sync.service.ts';
+import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
+import { autoApproveExpiredTikTokDrafts } from '../modules/tiktok/tiktokUgc.service.ts';
+import type { CreativeData, TargetingGroup } from '../../src/types/whatsads.ts';
+
+export const campaignsRouter = Router();
+
+// Auto-save / retrieve campaign draft
+campaignsRouter.get('/drafts', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT id, mode, current_step, payload_json, updated_at FROM campaign_drafts WHERE user_id = ? ORDER BY updated_at DESC')
+    .all(req.user!.id);
+  res.json({ drafts: rows.map((r: Record<string, unknown>) => ({ ...r, payload: JSON.parse(String(r.payload_json)) })) });
+});
+
+campaignsRouter.put('/drafts/:draftId', authenticateSession, (req: AuthRequest, res) => {
+  const { mode, currentStep, payload } = req.body ?? {};
+  const db = getDb();
+  const now = new Date().toISOString();
+  const existing = db.prepare('SELECT user_id FROM campaign_drafts WHERE id = ?').get(req.params.draftId) as
+    | { user_id: string }
+    | undefined;
+
+  if (existing && existing.user_id !== req.user!.id) {
+    res.status(403).json({ error: 'Accès interdit à ce brouillon.' });
+    return;
+  }
+
+  db.prepare(`
+    INSERT INTO campaign_drafts (id, user_id, mode, current_step, payload_json, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET mode = excluded.mode, current_step = excluded.current_step, payload_json = excluded.payload_json, updated_at = excluded.updated_at
+  `).run(req.params.draftId, req.user!.id, mode || 'express', Number(currentStep || 1), JSON.stringify(payload || {}), now);
+
+  res.json({ saved: true, updatedAt: now });
+});
+
+campaignsRouter.delete('/drafts/:draftId', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  db.prepare('DELETE FROM campaign_drafts WHERE id = ? AND user_id = ?').run(req.params.draftId, req.user!.id);
+  res.json({ deleted: true });
+});
+
+// Cloudflare R2 signature & media validation
+campaignsRouter.get('/media/cloudflare-status', authenticateSession, (_req, res) => {
+  res.json(getCloudflareStorageStatus());
+});
+
+campaignsRouter.post('/media/sign-upload', authenticateSession, (req: AuthRequest, res) => {
+  const safeName = String(req.body?.fileName || 'media')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 80);
+  const contentType = req.body?.mimeType ? String(req.body.mimeType).slice(0, 100) : undefined;
+  if (contentType && !isAllowedMediaMime(contentType)) {
+    res.status(400).json({ error: 'Type de fichier média non autorisé.' });
+    return;
+  }
+  const rawFolder = String(req.body?.folder || 'ads').toLowerCase().trim();
+  const folder = rawFolder === 'proofs' ? 'proofs' : rawFolder === 'ads' ? 'ads' : 'users';
+  const key = `whatsads/${folder}/${req.user!.id}/${randomUUID()}_${safeName}`;
+  const signed = signCloudflareUploadUrl({
+    key,
+    contentType,
+  });
+  res.json(signed);
+});
+
+campaignsRouter.post('/media/validate', authenticateSession, (req, res) => {
+  const result = validateCreativeMediaSpecs(req.body ?? {});
+  res.json(result);
+});
+
+// Direct file upload compressed natively (photos, audios/music, videos) before Cloudflare R2 (or local media_assets fallback)
+campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const { fileName, mimeType, dataBase64, resourceType, folder } = req.body ?? {};
+    if (!dataBase64 || typeof dataBase64 !== 'string') {
+      res.status(400).json({ error: 'Fichier média manquant.' });
+      return;
+    }
+    const safeMime = String(mimeType || 'image/jpeg').toLowerCase().split(';')[0].trim().slice(0, 100);
+    if (!isAllowedMediaMime(safeMime)) {
+      res.status(400).json({ error: 'Format de fichier non autorisé (utilisez JPG, PNG, WebP, GIF, MP4, WebM, MOV ou audio MP3/AAC/M4A/WAV/OGG).' });
+      return;
+    }
+    const cleanBase64 = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
+    const rawBuffer = Buffer.from(cleanBase64, 'base64');
+    if (rawBuffer.byteLength === 0 || rawBuffer.byteLength > 30 * 1024 * 1024) {
+      res.status(400).json({ error: 'Fichier invalide ou supérieur à 30 Mo avant compression serveur.' });
+      return;
+    }
+
+    const optimized = await optimizeMediaBufferBeforeCloudflare({
+      buffer: rawBuffer,
+      mimeType: safeMime,
+      resourceType: typeof resourceType === 'string' ? resourceType : undefined,
+    });
+
+    if (optimized.buffer.byteLength === 0 || optimized.buffer.byteLength > 15 * 1024 * 1024) {
+      res.status(400).json({ error: 'Fichier supérieur à 15 Mo même après compression automatique maximale.' });
+      return;
+    }
+
+    const assetId = randomUUID();
+    const rawSafeName = String(fileName || 'media').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 72) || 'media';
+    const baseStem = rawSafeName.replace(/\.[a-zA-Z0-9]{1,6}$/, '') || 'media';
+    const finalFileName = `${baseStem}.${optimized.extension}`;
+    const rawFolder = String(folder || 'ads').toLowerCase().trim();
+    const safeFolder = rawFolder === 'proofs' ? 'proofs' : rawFolder === 'ads' ? 'ads' : 'users';
+    const objectKey = `whatsads/${safeFolder}/${req.user!.id}/${assetId}_${finalFileName}`;
+    const r2Upload = await uploadBufferToCloudflareR2({
+      key: objectKey,
+      buffer: optimized.buffer,
+      contentType: optimized.mimeType,
+    });
+    const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
+    const secureUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
+    const persistedBase64 = r2Upload.uploaded ? null : optimized.buffer.toString('base64');
+    const now = new Date().toISOString();
+
+    const db = getDb();
+    db.prepare(`
+      INSERT INTO media_assets (
+        id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+        data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+      ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?)
+    `).run(
+      assetId,
+      req.user!.id,
+      objectKey,
+      secureUrl,
+      optimized.resourceType === 'image' ? secureUrl : null,
+      persistedBase64,
+      optimized.resourceType,
+      optimized.mimeType,
+      optimized.compressedBytes,
+      now
+    );
+
+    res.status(201).json({
+      id: assetId,
+      provider: 'cloudflare_r2',
+      storedInCloudflare: r2Upload.uploaded,
+      secureUrl,
+      resourceType: optimized.resourceType,
+      mimeType: optimized.mimeType,
+      sizeBytes: optimized.compressedBytes,
+      originalBytes: optimized.originalBytes,
+      compressed: optimized.compressed,
+      savedPercent: optimized.savedPercent,
+      codec: optimized.codec,
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur téléversement média.' });
+  }
+});
+
+// Public read stream for persisted media assets (streams from Cloudflare R2 or local fallback)
+campaignsRouter.get('/media/asset/:id', async (req, res) => {
+  try {
+    const db = getDb();
+    const asset = db
+      .prepare('SELECT data_base64, mime_type, public_id, provider, resource_type FROM media_assets WHERE id = ?')
+      .get(req.params.id) as
+      | { data_base64: string | null; mime_type: string; public_id: string; provider: string; resource_type: string }
+      | undefined;
+
+    if (!asset) {
+      res.status(404).json({ error: 'Média introuvable.' });
+      return;
+    }
+
+    const safeDownloadName =
+      asset.public_id?.split('/').pop()?.replace(/[^a-zA-Z0-9._-]/g, '_') || `asset-${req.params.id}`;
+
+    if (asset.data_base64) {
+      const buf = Buffer.from(asset.data_base64, 'base64');
+      res.setHeader('Content-Type', asset.mime_type || 'application/octet-stream');
+      if (asset.resource_type === 'document') {
+        res.setHeader('Content-Disposition', `inline; filename="${safeDownloadName}"`);
+      }
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.send(buf);
+      return;
+    }
+
+    if (asset.provider === 'cloudflare_r2' && asset.public_id) {
+      const remote = await fetchFromCloudflareR2(asset.public_id);
+      if (remote) {
+        res.setHeader('Content-Type', asset.mime_type || remote.contentType || 'application/octet-stream');
+        if (asset.resource_type === 'document') {
+          res.setHeader('Content-Disposition', `inline; filename="${safeDownloadName}"`);
+        }
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.send(remote.buffer);
+        return;
+      }
+    }
+
+    res.status(404).json({ error: 'Média introuvable.' });
+  } catch {
+    res.status(500).json({ error: 'Erreur lors de la récupération du média.' });
+  }
+});
+
+// Smart Creative Studio (Server-side @google/genai with cache & quota)
+campaignsRouter.post('/studio/assist', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const { taskType, headline, bodyText, brandName, objective, language, destinationUrl } = req.body ?? {};
+    const result = await runSmartCreativeStudio({
+      userId: req.user!.id,
+      taskType: taskType || 'variants',
+      headline: String(headline || ''),
+      bodyText: String(bodyText || ''),
+      brandName: String(brandName || ''),
+      objective: String(objective || 'traffic'),
+      language: String(language || 'fr'),
+      destinationUrl: String(destinationUrl || ''),
+    });
+    res.json(result);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Erreur Smart Creative Studio.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+// Validate targeting rules & privacy threshold
+campaignsRouter.post('/targeting/validate', authenticateSession, (req, res) => {
+  const { countryCode, targeting } = req.body ?? {};
+  const result = validateTargeting(String(countryCode || 'BJ'), targeting as TargetingGroup);
+  res.json(result);
+});
+
+// Resolve best matching Admin Pricing Rule (country, region, city, age, gender, interest, channel, billing, agency, publisherTier)
+campaignsRouter.post('/pricing/resolve', authenticateSession, async (req: AuthRequest, res) => {
+  const { applyTierPriceMultiplier, getPublisherTierMap, resolveEffectiveTierConfig } = await import(
+    '../modules/reputation/tiers.service.ts'
+  );
+  const {
+    countryCode,
+    region,
+    city,
+    ageBracket,
+    gender,
+    interest,
+    channelType,
+    billingModel,
+    isAgency,
+    publisherTier,
+  } = req.body ?? {};
+
+  const cc = String(countryCode || 'BJ').toUpperCase();
+  const reg = String(region || 'ALL').trim().toLowerCase();
+  const cty = String(city || 'ALL').trim().toLowerCase();
+  const age = String(ageBracket || 'ALL').trim().toLowerCase();
+  const gen = String(gender || 'ALL').trim().toLowerCase();
+  const intr = String(interest || 'ALL').trim().toLowerCase();
+  const ch = String(channelType || 'whatsapp_status').trim().toLowerCase();
+  const bm = String(billingModel || 'CPC').trim().toLowerCase();
+  const wantsAgency = isAgency !== undefined ? Boolean(isAgency) : req.user!.role === 'agency';
+  const tierMap = getPublisherTierMap();
+  const tierCfg = resolveEffectiveTierConfig(publisherTier, tierMap);
+
+  const db = getDb();
+  const rules = db
+    .prepare('SELECT * FROM pricing_rules WHERE active = 1')
+    .all() as Array<{
+      id: string;
+      country_code: string;
+      region: string | null;
+      city: string | null;
+      age_bracket: string | null;
+      gender: string | null;
+      interest: string | null;
+      channel_type: string;
+      billing_model: string;
+      min_rate_minor: number;
+      recommended_rate_minor: number;
+      max_rate_minor: number;
+      is_agency_rate: number;
+      agency_price_minor: number | null;
+      currency: string;
+      tax_rate_percent: number;
+    }>;
+
+  let bestRule: (typeof rules)[number] | null = null;
+  let bestScore = -1;
+
+  const normalizeGender = (g: string) => {
+    const low = g.trim().toLowerCase();
+    if (['f', 'femme', 'female', 'woman'].includes(low)) return 'f';
+    if (['m', 'h', 'homme', 'male', 'man'].includes(low)) return 'm';
+    return low;
+  };
+  const normalizeInterest = (i: string) => {
+    const low = i.trim().toLowerCase().replace(/[\s_-]+/g, '');
+    if (['ecommerce', 'commerce'].includes(low)) return 'ecommerce';
+    if (['mode', 'modebeaute'].includes(low)) return 'modebeaute';
+    if (['tech', 'techdigital'].includes(low)) return 'techdigital';
+    if (['agroalim', 'agroalimentaire', 'restauration'].includes(low)) return 'agroalimentaire';
+    if (['education', 'educationemploi', 'emploi'].includes(low)) return 'education';
+    if (['servicespro', 'finance', 'entrepreneuriat', 'services'].includes(low)) return 'servicespro';
+    return low;
+  };
+
+  for (const r of rules) {
+    const rCc = String(r.country_code || '').toUpperCase();
+    const rCh = String(r.channel_type || '').toLowerCase();
+    const rBm = String(r.billing_model || '').toLowerCase();
+    if (rCc !== cc && rCc !== 'ALL') continue;
+    if (rCh !== ch && rCh !== 'all') continue;
+    if (rBm !== bm && rBm !== 'all') continue;
+
+    const rReg = String(r.region || 'ALL').trim().toLowerCase();
+    const rCty = String(r.city || 'ALL').trim().toLowerCase();
+    const rAge = String(r.age_bracket || 'ALL').trim().toLowerCase();
+    const rGen = normalizeGender(String(r.gender || 'ALL'));
+    const normGen = normalizeGender(gen);
+    const rIntr = normalizeInterest(String(r.interest || 'ALL'));
+    const normIntr = normalizeInterest(intr);
+
+    if (rReg !== 'all' && reg !== 'all' && rReg !== reg) continue;
+    if (rReg !== 'all' && reg === 'all') continue;
+    if (rCty !== 'all' && cty !== 'all' && rCty !== cty) continue;
+    if (rCty !== 'all' && cty === 'all') continue;
+    if (rAge !== 'all' && age !== 'all' && rAge !== age) continue;
+    if (rAge !== 'all' && age === 'all') continue;
+    if (rGen !== 'all' && normGen !== 'all' && rGen !== normGen) continue;
+    if (rGen !== 'all' && normGen === 'all') continue;
+    if (rIntr !== 'all' && normIntr !== 'all' && rIntr !== normIntr) continue;
+    if (rIntr !== 'all' && normIntr === 'all') continue;
+
+    let score = 0;
+    if (rCc === cc) score += 10;
+    if (rCh === ch) score += 10;
+    if (rBm === bm) score += 10;
+    if (rReg !== 'all' && rReg === reg) score += 8;
+    if (rCty !== 'all' && rCty === cty) score += 12;
+    if (rAge !== 'all' && rAge === age) score += 6;
+    if (rGen !== 'all' && rGen === normGen) score += 5;
+    if (rIntr !== 'all' && rIntr === normIntr) score += 7;
+    if (wantsAgency && Boolean(r.is_agency_rate)) score += 15;
+    if (!wantsAgency && Boolean(r.is_agency_rate)) continue;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestRule = r;
+    }
+  }
+
+  if (!bestRule) {
+    const ccRow = db
+      .prepare('SELECT currency FROM countries_compliance WHERE UPPER(country_code) = UPPER(?) LIMIT 1')
+      .get(cc) as { currency?: string } | undefined;
+    const fallbackCurrency = ccRow?.currency || getDefaultCurrencyForCountryCode(cc);
+    const policy = getCurrencyPricingPolicy(fallbackCurrency);
+
+    const policyRates =
+      bm === 'cpv'
+        ? { min: policy.minCpvMinor, rec: Math.round(policy.minCpvMinor * 1.4 * 100) / 100, max: Math.round(policy.minCpvMinor * 6 * 100) / 100 }
+        : bm === 'cpm'
+        ? { min: policy.minCpmMinor, rec: Math.round(policy.minCpmMinor * 1.6), max: Math.round(policy.minCpmMinor * 5) }
+        : bm === 'cpd'
+        ? { min: policy.minCpdMinor, rec: Math.round(policy.minCpdMinor * 2), max: Math.round(policy.minCpdMinor * 6) }
+        : bm === 'cpl'
+        ? { min: policy.minCpcMinor * 4, rec: policy.minCpcMinor * 8, max: policy.minCpcMinor * 25 }
+        : bm === 'cpa'
+        ? { min: policy.minCpcMinor * 10, rec: policy.minCpcMinor * 25, max: policy.minCpcMinor * 80 }
+        : bm === 'forfait'
+        ? { min: policy.minCpdMinor, rec: policy.minCpdMinor * 2, max: policy.minCpdMinor * 10 }
+        : { min: policy.minCpcMinor, rec: Math.round(policy.minCpcMinor * 1.4), max: policy.minCpcMinor * 6 };
+
+    const baseFallback = wantsAgency
+      ? Math.max(policyRates.min, Math.round(policyRates.rec * 0.85 * 100) / 100)
+      : policyRates.rec;
+    res.json({
+      matched: false,
+      rule: null,
+      baseRecommendedMinor: baseFallback,
+      effectiveRecommendedMinor: applyTierPriceMultiplier(baseFallback, tierCfg.pricePercent),
+      minRateMinor: applyTierPriceMultiplier(policyRates.min, tierCfg.pricePercent),
+      maxRateMinor: applyTierPriceMultiplier(policyRates.max, tierCfg.pricePercent),
+      taxRatePercent: fallbackCurrency === 'EUR' ? 20 : fallbackCurrency === 'XAF' ? 19.25 : 18,
+      currency: fallbackCurrency,
+      isAgencyRate: false,
+      agencyPriceMinor: null,
+      publisherTier: tierCfg.tierKey,
+      publisherTierLabel: tierCfg.label,
+      tierPricePercent: tierCfg.pricePercent,
+    });
+    return;
+  }
+
+  const hasAgencyPrice =
+    wantsAgency && Boolean(bestRule.is_agency_rate) && bestRule.agency_price_minor !== null;
+  const baseEffective = hasAgencyPrice
+    ? Number(bestRule.agency_price_minor)
+    : bestRule.recommended_rate_minor;
+
+  res.json({
+    matched: true,
+    rule: bestRule,
+    minRateMinor: applyTierPriceMultiplier(bestRule.min_rate_minor, tierCfg.pricePercent),
+    recommendedRateMinor: applyTierPriceMultiplier(bestRule.recommended_rate_minor, tierCfg.pricePercent),
+    maxRateMinor: applyTierPriceMultiplier(bestRule.max_rate_minor, tierCfg.pricePercent),
+    isAgencyRate: Boolean(bestRule.is_agency_rate),
+    agencyPriceMinor: bestRule.agency_price_minor,
+    baseRecommendedMinor: baseEffective,
+    effectiveRecommendedMinor: applyTierPriceMultiplier(baseEffective, tierCfg.pricePercent),
+    taxRatePercent: bestRule.tax_rate_percent,
+    currency: bestRule.currency,
+    publisherTier: tierCfg.tierKey,
+    publisherTierLabel: tierCfg.label,
+    tierPricePercent: tierCfg.pricePercent,
+  });
+});
+
+// Generate Campaign Forecast before payment
+campaignsRouter.post('/forecast', authenticateSession, (req: AuthRequest, res) => {
+  const { countryCode, channelType, billingModel, budgetMinor, unitPriceMinor, currency, avgOrderValueMinor, campaignId, targeting } = req.body ?? {};
+  const result = generateCampaignForecast({
+    userId: req.user!.id,
+    campaignId,
+    countryCode: String(countryCode || 'BJ'),
+    channelType: channelType || 'whatsapp_status',
+    billingModel: billingModel || 'CPC',
+    budgetMinor: Math.max(0, Math.round(Number(budgetMinor || 0))),
+    unitPriceMinor: Math.max(0.1, Math.round(Number(unitPriceMinor || 25) * 100) / 100),
+    currency: String(currency || 'XOF'),
+    avgOrderValueMinor: avgOrderValueMinor ? Math.round(Number(avgOrderValueMinor)) : undefined,
+    targeting: targeting as TargetingGroup | undefined,
+  });
+  res.json(result);
+});
+
+// Revenue Simulators (Zero wallet/ledger side effects - powered by real admin and network data)
+campaignsRouter.post('/simulate/advertiser', (req, res) => {
+  const body = req.body ?? {};
+  const result = simulateAdvertiserProfitability({
+    budgetMinor: Number(body.budgetMinor || 0),
+    unitPriceMinor: body.unitPriceMinor !== undefined ? Number(body.unitPriceMinor) : undefined,
+    productSalePriceMinor: Number(body.productSalePriceMinor || 5000),
+    marginPercent: Number(body.marginPercent || 35),
+    conversionRatePercent: Number(body.conversionRatePercent || 2.5),
+    leadRatePercent: Number(body.leadRatePercent || 8),
+    billingModel: body.billingModel ? String(body.billingModel) : 'CPV',
+    channelType: body.channelType ? String(body.channelType) : 'whatsapp_status',
+    countryCode: body.countryCode ? String(body.countryCode) : 'BJ',
+    interests: Array.isArray(body.interests) ? body.interests.map(String) : undefined,
+    category: body.category ? String(body.category) : undefined,
+    language: body.language ? String(body.language) : undefined,
+    ageBracket: body.ageBracket ? String(body.ageBracket) : undefined,
+    city: body.city ? String(body.city) : undefined,
+    objective: body.objective ? String(body.objective) : undefined,
+    creativeFormat: body.creativeFormat ? String(body.creativeFormat) : undefined,
+    durationDays: body.durationDays !== undefined ? Number(body.durationDays) : undefined,
+    autoRenew24h: body.autoRenew24h !== undefined ? Boolean(body.autoRenew24h) : undefined,
+    isFlashBrief: body.isFlashBrief !== undefined ? Boolean(body.isFlashBrief) : undefined,
+    isLocalBusiness: body.isLocalBusiness !== undefined ? Boolean(body.isLocalBusiness) : undefined,
+    isLiveCampaign: body.isLiveCampaign !== undefined ? Boolean(body.isLiveCampaign) : undefined,
+    retargetingEnabled: body.retargetingEnabled !== undefined ? Boolean(body.retargetingEnabled) : undefined,
+    abEnabled: body.abEnabled !== undefined ? Boolean(body.abEnabled) : undefined,
+    worthSchedulePreset: body.worthSchedulePreset ? String(body.worthSchedulePreset) : undefined,
+    maxBillableViewsCap: body.maxBillableViewsCap !== undefined && body.maxBillableViewsCap !== '' ? Number(body.maxBillableViewsCap) : undefined,
+    ecomPlatform: body.ecomPlatform ? String(body.ecomPlatform) : undefined,
+    youtubePack: body.youtubePack ? String(body.youtubePack) : undefined,
+    youtubeActionType: body.youtubeActionType ? String(body.youtubeActionType) : undefined,
+    targetViews: body.targetViews !== undefined ? Number(body.targetViews) : undefined,
+    targetSubscribers: body.targetSubscribers !== undefined ? Number(body.targetSubscribers) : undefined,
+    targetFollowers: body.targetFollowers !== undefined ? Number(body.targetFollowers) : undefined,
+    targetLikes: body.targetLikes !== undefined ? Number(body.targetLikes) : undefined,
+    targetComments: body.targetComments !== undefined ? Number(body.targetComments) : undefined,
+    tiktokBioLink: body.tiktokBioLink !== undefined ? Boolean(body.tiktokBioLink) : undefined,
+    tiktokQrOverlay: body.tiktokQrOverlay !== undefined ? Boolean(body.tiktokQrOverlay) : undefined,
+    syncGoalsToBudget: body.syncGoalsToBudget !== undefined ? Boolean(body.syncGoalsToBudget) : undefined,
+  });
+  res.json(result);
+});
+
+campaignsRouter.post('/simulate/publisher', async (req, res) => {
+  const body = req.body ?? {};
+  const { applyTierPriceMultiplier, getPublisherTierMap, resolveEffectiveTierConfig } = await import(
+    '../modules/reputation/tiers.service.ts'
+  );
+  const tierMap = getPublisherTierMap();
+  const tierCfg = resolveEffectiveTierConfig(body.publisherTier, tierMap);
+  const bm = body.billingModel ? String(body.billingModel).toUpperCase() : 'CPV';
+  const baseUnitRate = body.unitRateMinor !== undefined && Number(body.unitRateMinor) > 0 ? Number(body.unitRateMinor) : undefined;
+  const effectiveUnitRate = baseUnitRate && body.publisherTier
+    ? applyTierPriceMultiplier(baseUnitRate, tierCfg.pricePercent)
+    : baseUnitRate;
+  const modelSplit = computeEffectiveCommissionBps(bm);
+  const effectiveCommissionBps =
+    body.commissionBps !== undefined
+      ? Number(body.commissionBps)
+      : modelSplit.commissionBps;
+
+  const result = simulatePublisherRevenue({
+    declaredAudience: Number(body.declaredAudience || 500),
+    campaignsPerMonth: Number(body.campaignsPerMonth || 8),
+    unitRateMinor: effectiveUnitRate,
+    estimatedUnitsPerCampaign: body.estimatedUnitsPerCampaign ? Number(body.estimatedUnitsPerCampaign) : undefined,
+    commissionBps: effectiveCommissionBps,
+    payoutFeeBps: body.payoutFeeBps !== undefined ? Number(body.payoutFeeBps) : undefined,
+    validationDelayDays: Number(body.validationDelayDays || 1),
+    billingModel: bm,
+    channelType: body.channelType ? String(body.channelType) : 'whatsapp_status',
+    countryCode: body.countryCode ? String(body.countryCode) : 'BJ',
+    interests: Array.isArray(body.interests) ? body.interests.map(String) : undefined,
+    category: body.category ? String(body.category) : undefined,
+    language: body.language ? String(body.language) : undefined,
+    ageBracket: body.ageBracket ? String(body.ageBracket) : undefined,
+    city: body.city ? String(body.city) : undefined,
+    objective: body.objective ? String(body.objective) : undefined,
+    creativeFormat: body.creativeFormat ? String(body.creativeFormat) : undefined,
+    durationDays: body.durationDays !== undefined ? Number(body.durationDays) : undefined,
+    autoRenew24h: body.autoRenew24h !== undefined ? Boolean(body.autoRenew24h) : undefined,
+    isFlashBrief: body.isFlashBrief !== undefined ? Boolean(body.isFlashBrief) : undefined,
+    isLocalBusiness: body.isLocalBusiness !== undefined ? Boolean(body.isLocalBusiness) : undefined,
+    isLiveCampaign: body.isLiveCampaign !== undefined ? Boolean(body.isLiveCampaign) : undefined,
+    retargetingEnabled: body.retargetingEnabled !== undefined ? Boolean(body.retargetingEnabled) : undefined,
+    abEnabled: body.abEnabled !== undefined ? Boolean(body.abEnabled) : undefined,
+    worthSchedulePreset: body.worthSchedulePreset ? String(body.worthSchedulePreset) : undefined,
+    maxBillableViewsCap: body.maxBillableViewsCap !== undefined && body.maxBillableViewsCap !== '' ? Number(body.maxBillableViewsCap) : undefined,
+    ecomPlatform: body.ecomPlatform ? String(body.ecomPlatform) : undefined,
+    youtubePack: body.youtubePack ? String(body.youtubePack) : undefined,
+    youtubeActionType: body.youtubeActionType ? String(body.youtubeActionType) : undefined,
+    targetViews: body.targetViews !== undefined ? Number(body.targetViews) : undefined,
+    targetSubscribers: body.targetSubscribers !== undefined ? Number(body.targetSubscribers) : undefined,
+    targetFollowers: body.targetFollowers !== undefined ? Number(body.targetFollowers) : undefined,
+    targetLikes: body.targetLikes !== undefined ? Number(body.targetLikes) : undefined,
+    targetComments: body.targetComments !== undefined ? Number(body.targetComments) : undefined,
+    tiktokBioLink: body.tiktokBioLink !== undefined ? Boolean(body.tiktokBioLink) : undefined,
+    tiktokQrOverlay: body.tiktokQrOverlay !== undefined ? Boolean(body.tiktokQrOverlay) : undefined,
+  });
+  res.json({
+    ...result,
+    publisherTier: tierCfg.tierKey,
+    tierPricePercent: tierCfg.pricePercent,
+    effectiveUnitRateMinor: result.unitRateMinor,
+  });
+});
+
+// List user's campaigns (strict ownership isolation)
+campaignsRouter.get('/', authenticateSession, (req: AuthRequest, res) => {
+  processCampaignAutoRenewals();
+  const db = getDb();
+  const rows = db
+    .prepare(`
+      SELECT c.*,
+        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'click' AND te.status = 'validated') as valid_clicks,
+        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'lead' AND te.status = 'validated') as valid_leads,
+        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'conversion' AND te.status = 'validated') as valid_conversions,
+        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.status = 'rejected') as blocked_fraud_events,
+        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated') as tracked_impressions,
+        COALESCE((SELECT SUM(r.reported_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) as reported_views,
+        COALESCE((SELECT SUM(r.verified_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) + (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated') as verified_views,
+        MAX(
+          COALESCE((SELECT SUM(CASE WHEN COALESCE(r.reported_views, 0) > 0 THEN r.reported_views ELSE COALESCE(pp.declared_audience_size, 0) END) FROM reservations r JOIN publisher_profiles pp ON pp.id = r.publisher_id WHERE r.campaign_id = c.id AND r.status IN ('published_declared', 'completed')), 0),
+          (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated')
+        ) as estimated_views
+      FROM campaigns c
+      WHERE c.advertiser_user_id = ?
+      ORDER BY c.created_at DESC
+    `)
+    .all(req.user!.id) as Array<Record<string, unknown>>;
+
+  res.json({
+    campaigns: rows.map((r) => ({
+      ...r,
+      targeting: JSON.parse(String(r.targeting_json || '{}')),
+      creative: JSON.parse(String(r.creative_json || '{}')),
+      variants: JSON.parse(String(r.variants_json || '[]')),
+    })),
+  });
+});
+
+// Create & launch campaign (Express 3 min or Advanced 15 steps)
+campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agency', 'super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
+  try {
+    const body = req.body ?? {};
+    const title = String(body.title || '').trim();
+    const mode = body.mode === 'advanced' ? 'advanced' : 'express';
+    const objective = String(body.objective || 'traffic');
+    const billingModel = String(body.billingModel || 'CPC');
+    const channelType = String(body.channelType || 'whatsapp_status');
+    const countryCode = String(body.countryCode || 'BJ').toUpperCase();
+    const currency = String(body.currency || 'XOF').toUpperCase();
+    const isAdminActor = req.user!.role.includes('admin');
+    const skipPayment = isAdminActor && Boolean(body.skipPayment);
+    const creative = (body.creative || {}) as CreativeData;
+    const isYouTubeChannel = channelType === 'youtube';
+    const youtubePack = isYouTubeChannel
+      ? normalizeYouTubePackId(body.youtubePack ?? creative.youtubePack)
+      : null;
+    const youtubeTargetViews = isYouTubeChannel
+      ? Math.max(0, Math.round(Number(body.youtubeTargetViews ?? creative.youtubeTargetViews ?? 0)))
+      : 0;
+    const youtubeTargetSubscribers = isYouTubeChannel
+      ? Math.max(0, Math.round(Number(body.youtubeTargetSubscribers ?? creative.youtubeTargetSubscribers ?? 0)))
+      : 0;
+    const youtubeTargetLikes = isYouTubeChannel
+      ? Math.max(0, Math.round(Number(body.youtubeTargetLikes ?? creative.youtubeTargetLikes ?? 0)))
+      : 0;
+    const youtubeTargetComments = isYouTubeChannel
+      ? Math.max(0, Math.round(Number(body.youtubeTargetComments ?? creative.youtubeTargetComments ?? 0)))
+      : 0;
+
+    const youtubeBreakdown = isYouTubeChannel
+      ? calculateYouTubeProrataBreakdown({
+          packId: youtubePack,
+          targetViews: youtubeTargetViews,
+          targetSubscribers: youtubeTargetSubscribers,
+          targetLikes: youtubeTargetLikes,
+          targetComments: youtubeTargetComments,
+          currency,
+          billingModel,
+        })
+      : null;
+
+    if (isYouTubeChannel && creative) {
+      creative.youtubePack = youtubePack || undefined;
+      creative.youtubePackLabel = youtubeBreakdown?.packLabel;
+      creative.youtubeTargetViews = youtubeTargetViews;
+      creative.youtubeTargetSubscribers = youtubeTargetSubscribers;
+      creative.youtubeTargetLikes = youtubeTargetLikes;
+      creative.youtubeTargetComments = youtubeTargetComments;
+      creative.youtubePricingBreakdown = youtubeBreakdown || undefined;
+    }
+
+    const rawBudget = Number(body.budgetTotalMinor ?? (skipPayment ? 0 : youtubeBreakdown?.totalBudgetMinor || 0));
+    const budgetTotalMinor =
+      isYouTubeChannel && !skipPayment && youtubeBreakdown && youtubeBreakdown.totalBudgetMinor > 0
+        ? youtubeBreakdown.totalBudgetMinor
+        : Math.round(rawBudget);
+    const rawUnitPrice = Number(body.unitPriceMinor ?? (skipPayment ? 0 : 25));
+    const parsedUnitPriceMinor = Number.isFinite(rawUnitPrice)
+      ? Math.max(0, Math.round(rawUnitPrice * 100) / 100)
+      : 0;
+    const unitPriceMinor =
+      isYouTubeChannel && !skipPayment && youtubeBreakdown && youtubeBreakdown.effectiveUnitPriceMinor > 0
+        ? youtubeBreakdown.effectiveUnitPriceMinor
+        : parsedUnitPriceMinor;
+    const targeting = (body.targeting ?? { id: 'root', logic: 'AND', conditions: [] }) as TargetingGroup;
+    const selectedPublisherIds = Array.isArray(body.selectedPublisherIds) ? (body.selectedPublisherIds as string[]) : [];
+    const launchNow = Boolean(body.launchNow);
+    const durationDays = Math.max(1, Math.min(365, Math.round(Number(body.durationDays || 3))));
+
+    if (!title || title.length < 3) {
+      res.status(400).json({ error: 'Titre de campagne requis (min. 3 caractères).' });
+      return;
+    }
+
+    const db = getDb();
+    const ksCamp = db.prepare("SELECT value FROM system_settings WHERE key = 'killswitch_campaigns_launch'").get() as { value: string } | undefined;
+    if (ksCamp?.value === 'true' && !isAdminActor) {
+      res.status(503).json({ error: 'La création de nouvelles campagnes est temporairement suspendue par la modération.' });
+      return;
+    }
+    const ksChan = db.prepare("SELECT value FROM system_settings WHERE key = ?").get(`killswitch_${channelType}`) as { value: string } | undefined;
+    if (ksChan?.value === 'true' && !isAdminActor) {
+      res.status(503).json({ error: `Le canal publicitaire "${channelType}" est temporairement indisponible pour maintenance planifiée.` });
+      return;
+    }
+
+    if (!Number.isInteger(budgetTotalMinor) || (!skipPayment && budgetTotalMinor <= 0) || (skipPayment && budgetTotalMinor < 0)) {
+      res.status(400).json({ error: 'Budget total invalide (entier positif en unités mineures).' });
+      return;
+    }
+
+    const bmUpper = String(billingModel || '').toUpperCase();
+    const isViewBillingModel = bmUpper === 'CPV' || bmUpper === 'CPM';
+
+    if (!skipPayment && isYouTubeChannel && isViewBillingModel && youtubeTargetViews < MIN_VIEWS_FOR_CPV_CPM) {
+      res.status(400).json({
+        error: `Volume minimum obligatoire : ${MIN_VIEWS_FOR_CPV_CPM.toLocaleString('fr-FR')} vues pour toute campagne YouTube en ${bmUpper}.`,
+      });
+      return;
+    }
+
+    if (!skipPayment && !isYouTubeChannel && bmUpper !== 'FORFAIT') {
+      const rule = db
+        .prepare(`
+          SELECT min_rate_minor, currency
+          FROM pricing_rules
+          WHERE channel_type = ? AND UPPER(billing_model) = UPPER(?) AND active = 1
+          ORDER BY (UPPER(currency) = UPPER(?)) DESC, (UPPER(country_code) = UPPER(?)) DESC
+          LIMIT 1
+        `)
+        .get(channelType, billingModel, currency, countryCode) as { min_rate_minor: number; currency: string } | undefined;
+      const currencyPolicy = getCurrencyPricingPolicy(currency);
+      const policyFloor =
+        bmUpper === 'CPV'
+          ? currencyPolicy.minCpvMinor
+          : bmUpper === 'CPM'
+          ? currencyPolicy.minCpmMinor
+          : bmUpper === 'CPC'
+          ? currencyPolicy.minCpcMinor
+          : bmUpper === 'CPD'
+          ? currencyPolicy.minCpdMinor
+          : 0;
+      const effectiveMinRate =
+        rule && String(rule.currency || '').toUpperCase() === currency
+          ? Number(rule.min_rate_minor)
+          : policyFloor > 0
+          ? policyFloor
+          : Number(rule?.min_rate_minor || 0);
+      if (effectiveMinRate > 0 && unitPriceMinor < effectiveMinRate) {
+        res.status(400).json({
+          error: `Le tarif unitaire (${unitPriceMinor}) est inférieur au plancher autorisé (${effectiveMinRate} ${currency}) pour ${channelType} / ${bmUpper}.`,
+        });
+        return;
+      }
+    }
+
+    if (!skipPayment && !isYouTubeChannel && isViewBillingModel) {
+      if (unitPriceMinor <= 0) {
+        res.status(400).json({ error: `Le tarif unitaire doit être strictement positif pour le modèle ${bmUpper}.` });
+        return;
+      }
+      const requiredMinBudget =
+        bmUpper === 'CPV'
+          ? Math.ceil(unitPriceMinor * MIN_VIEWS_FOR_CPV_CPM)
+          : Math.ceil(unitPriceMinor);
+      const impliedViews =
+        bmUpper === 'CPV'
+          ? Math.floor(budgetTotalMinor / unitPriceMinor + 1e-6)
+          : Math.floor((budgetTotalMinor / unitPriceMinor) * 1000 + 1e-6);
+      if (budgetTotalMinor < requiredMinBudget || impliedViews < MIN_VIEWS_FOR_CPV_CPM) {
+        res.status(400).json({
+          error: `Volume minimum obligatoire : ${MIN_VIEWS_FOR_CPV_CPM.toLocaleString('fr-FR')} vues pour toute campagne ${bmUpper} (budget minimum requis à ce tarif : ${requiredMinBudget.toLocaleString('fr-FR')} ${currency}).`,
+        });
+        return;
+      }
+    }
+
+    if (['whatsapp_status', 'tiktok', 'youtube'].includes(channelType) && ['CPM', 'CPV'].includes(bmUpper) && !['WORTH_P3_ESCROW', 'WHATSADS_P3_ESCROW', 'WHATSADS_TIKTOK_P3', 'WHATSADS_YOUTUBE_P3'].includes(String(body.worthProofMode || ''))) {
+      body.worthProofMode = channelType === 'tiktok' ? 'WHATSADS_TIKTOK_P3' : channelType === 'youtube' ? 'WHATSADS_YOUTUBE_P3' : 'WHATSADS_P3_ESCROW';
+    }
+
+    // 1. Validate targeting compliance
+    const targetCheck = validateTargeting(countryCode, targeting);
+    if (!targetCheck.valid) {
+      res.status(400).json({ error: targetCheck.errors.join(' '), details: targetCheck });
+      return;
+    }
+
+    // 2. Brand safety check on destination URL & text
+    const safetyRules = db.prepare('SELECT rule_type, pattern, reason FROM brand_safety_rules WHERE active = 1').all() as Array<{
+      rule_type: string;
+      pattern: string;
+      reason: string;
+    }>;
+    const combinedText = `${title} ${creative?.headline || ''} ${creative?.bodyText || ''} ${creative?.destinationUrl || ''}`.toLowerCase();
+    for (const rule of safetyRules) {
+      if (combinedText.includes(rule.pattern.toLowerCase())) {
+        res.status(400).json({ error: `Brand Safety Center : contenu bloqué (${rule.reason})` });
+        return;
+      }
+    }
+
+    const campaignId = randomUUID();
+    const now = new Date().toISOString();
+    const startDate = body.startDate ? String(body.startDate) : now;
+    const computedEndDate =
+      body.endDate || new Date(new Date(startDate).getTime() + durationDays * 24 * 3600 * 1000).toISOString();
+    const status = launchNow ? 'active' : 'draft';
+    const moderationStatus = launchNow ? 'approved' : 'pending_review';
+
+    const requestedClientId = body.clientId ? String(body.clientId).trim() : null;
+    let resolvedClientId: string | null = null;
+    let resolvedClientName: string | null = body.clientName ? String(body.clientName).trim() : null;
+    if (requestedClientId) {
+      const clientRow = db
+        .prepare('SELECT id, name, company_name, owner_user_id, budget_cap_minor, currency FROM agency_clients WHERE id = ?')
+        .get(requestedClientId) as
+        | { id: string; name: string; company_name: string | null; owner_user_id: string; budget_cap_minor: number; currency: string }
+        | undefined;
+      if (clientRow && (clientRow.owner_user_id === req.user!.id || isAdminActor)) {
+        resolvedClientId = clientRow.id;
+        if (!resolvedClientName) {
+          resolvedClientName = clientRow.company_name ? `${clientRow.name} (${clientRow.company_name})` : clientRow.name;
+        }
+        if (launchNow && Number(clientRow.budget_cap_minor || 0) > 0) {
+          const monthPrefix = now.slice(0, 7);
+          const monthRow = db
+            .prepare(`
+              SELECT COALESCE(SUM(budget_total_minor), 0) as allocated
+              FROM campaigns
+              WHERE client_id = ? AND substr(created_at, 1, 7) = ? AND status IN ('active', 'completed', 'paused')
+            `)
+            .get(clientRow.id, monthPrefix) as { allocated: number };
+          if (Number(monthRow.allocated || 0) + budgetTotalMinor > Number(clientRow.budget_cap_minor)) {
+            res.status(400).json({
+              error: `Plafond mensuel dépassé pour le client ${clientRow.name} (${Number(monthRow.allocated || 0).toLocaleString()} + ${budgetTotalMinor.toLocaleString()} > ${Number(clientRow.budget_cap_minor).toLocaleString()} ${clientRow.currency}).`,
+            });
+            return;
+          }
+        }
+      }
+    }
+
+    const rawAbVariants = Array.isArray(body.abVariants) ? body.abVariants : [];
+    const cleanedAbVariants = rawAbVariants
+      .filter((v: Record<string, unknown>) => v && String(v.headline || '').trim().length > 0)
+      .slice(0, 3)
+      .map((v: Record<string, unknown>, idx: number, arr: unknown[]) => ({
+        id: randomUUID(),
+        label: String(v.variantLabel || v.label || ['A', 'B', 'C'][idx] || `V${idx + 1}`).slice(0, 12),
+        headline: String(v.headline || '').trim().slice(0, 140),
+        bodyText: v.bodyText ? String(v.bodyText).trim().slice(0, 600) : '',
+        ctaText: v.ctaText ? String(v.ctaText).trim().slice(0, 60) : '',
+        mediaUrl: v.mediaUrl ? String(v.mediaUrl).trim().slice(0, 500) : '',
+        weightPercent: Number(v.weightPercent || Math.floor(100 / Math.max(1, arr.length))),
+      }));
+    const abTestEnabled = cleanedAbVariants.length >= 2 ? 1 : 0;
+    const abAutoAllocate = body.abAutoAllocate === false ? 0 : 1;
+    const retargetSourceCampaignId = body.retargetSourceCampaignId ? String(body.retargetSourceCampaignId).trim() : null;
+    const ecommerceConfigJson = body.ecommerceConfig ? JSON.stringify(body.ecommerceConfig) : null;
+
+    let resolvedPaymentMethodId: string | null = null;
+    let resolvedPaymentMethodName: string | null = null;
+    if (body.paymentMethodId && !skipPayment) {
+      const pmRow = db
+        .prepare('SELECT id, name, active FROM advertiser_payment_methods WHERE id = ?')
+        .get(String(body.paymentMethodId)) as { id: string; name: string; active: number } | undefined;
+      if (!pmRow || pmRow.active !== 1) {
+        res.status(400).json({ error: 'Le mode de paiement sélectionné est invalide ou désactivé par l’administrateur.' });
+        return;
+      }
+      resolvedPaymentMethodId = pmRow.id;
+      resolvedPaymentMethodName = pmRow.name;
+    }
+
+    if (launchNow && !skipPayment) {
+      const advWallet = db
+        .prepare("SELECT available_minor FROM wallets WHERE owner_type = 'advertiser' AND owner_id = ? AND currency = ?")
+        .get(req.user!.id, currency) as { available_minor?: number } | undefined;
+      const currentAvailable = Number(advWallet?.available_minor || 0);
+
+      if (currentAvailable < budgetTotalMinor) {
+        res.status(402).json({
+          error: `Solde insuffisant pour réserver et lancer la campagne (actuel : ${currentAvailable} ${currency}, requis : ${budgetTotalMinor} ${currency}). Veuillez approvisionner votre portefeuille via le paiement sécurisé multi-modes.`,
+          code: 'INSUFFICIENT_WALLET_BALANCE',
+          requiredAmountMinor: budgetTotalMinor,
+          availableMinor: currentAvailable,
+          currency,
+        });
+        return;
+      }
+    }
+
+    const splitCfg = computeEffectiveCommissionBps(billingModel);
+    const escrowCertificateCode = `ESC-${campaignId.slice(0, 8).toUpperCase()}`;
+
+    withTransaction((database) => {
+      if (launchNow && !skipPayment) {
+        reserveCampaignBudget({
+          advertiserUserId: req.user!.id,
+          campaignId,
+          currency,
+          amountMinor: budgetTotalMinor,
+        });
+      }
+
+      database
+        .prepare(`
+          INSERT INTO campaigns (
+            id, advertiser_user_id, organization_id, client_id, client_name, title, mode, objective, billing_model,
+            channel_type, currency, budget_total_minor, unit_price_minor, commission_bps, escrow_certificate_code, country_code,
+            targeting_json, targeting_summary, creative_json, variants_json,
+            ab_test_enabled, ab_auto_allocate, retarget_source_campaign_id, ecommerce_config_json,
+            is_local_business, is_live_campaign, is_admin_sponsored, is_flash_brief, live_quota_limit,
+            payment_method_id, payment_method_name,
+            youtube_pack, youtube_target_views, youtube_target_subscribers, youtube_target_likes, youtube_target_comments, youtube_pricing_breakdown_json,
+            moderation_status, status, duration_days, start_date, end_date, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          campaignId,
+          req.user!.id,
+          body.organizationId ?? null,
+          resolvedClientId,
+          resolvedClientName,
+          title,
+          mode,
+          objective,
+          billingModel,
+          channelType,
+          currency,
+          budgetTotalMinor,
+          Math.max(0, unitPriceMinor),
+          splitCfg.commissionBps,
+          escrowCertificateCode,
+          countryCode,
+          JSON.stringify(targeting || { id: 'root', logic: 'AND', conditions: [] }),
+          targetCheck.naturalLanguageSummary,
+          JSON.stringify(creative || {}),
+          JSON.stringify(cleanedAbVariants.length > 0 ? cleanedAbVariants : (body.variants || [])),
+          abTestEnabled,
+          abAutoAllocate,
+          retargetSourceCampaignId,
+          ecommerceConfigJson,
+          body.isLocalBusiness ? 1 : 0,
+          body.isLiveCampaign ? 1 : 0,
+          skipPayment ? 1 : 0,
+          body.isFlashBrief ? 1 : 0,
+          body.liveQuotaLimit ? Number(body.liveQuotaLimit) : null,
+          resolvedPaymentMethodId,
+          resolvedPaymentMethodName,
+          youtubePack,
+          youtubeTargetViews,
+          youtubeTargetSubscribers,
+          youtubeTargetLikes,
+          youtubeTargetComments,
+          youtubeBreakdown ? JSON.stringify(youtubeBreakdown) : null,
+          moderationStatus,
+          status,
+          durationDays,
+          startDate,
+          computedEndDate,
+          now,
+          now
+        );
+
+      for (const variant of cleanedAbVariants) {
+        database
+          .prepare(`
+            INSERT INTO campaign_ab_variants (
+              id, campaign_id, variant_label, headline, body_text, cta_text, media_url, weight_percent, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          .run(
+            variant.id,
+            campaignId,
+            variant.label,
+            variant.headline,
+            variant.bodyText || null,
+            variant.ctaText || null,
+            variant.mediaUrl || null,
+            variant.weightPercent,
+            now,
+            now
+          );
+      }
+
+      const proofMode =
+        channelType === 'tiktok' && ['CPV', 'CPM'].includes(billingModel.toUpperCase())
+          ? 'WHATSADS_TIKTOK_P3'
+          : channelType === 'tiktok'
+          ? 'WHATSADS_TIKTOK_ATTRIBUTION'
+          : channelType === 'youtube'
+          ? 'WHATSADS_YOUTUBE_P3'
+          : channelType === 'whatsapp_status' && ['CPV', 'CPM'].includes(billingModel.toUpperCase())
+          ? 'WHATSADS_P3_ESCROW'
+          : channelType === 'whatsapp_status'
+          ? 'WHATSADS_HYBRID'
+          : 'STANDARD_P4';
+      const reqLevel = ['WHATSADS_P3_ESCROW', 'WHATSADS_TIKTOK_P3', 'WHATSADS_YOUTUBE_P3'].includes(proofMode) ? 'P3' : 'P4';
+      const effectiveViewsCap = body.maxBillableViewsCap
+        ? Math.max(10, Math.round(Number(body.maxBillableViewsCap)))
+        : isYouTubeChannel && youtubeTargetViews > 0
+        ? youtubeTargetViews
+        : null;
+      database
+        .prepare(`
+          INSERT OR IGNORE INTO worth_campaign_profiles (
+            id, campaign_id, proof_mode, required_proof_level, schedule_preset,
+            max_billable_views_cap, min_authenticity_score, policy_version, status, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 75, 'v1.0.0', 'active', ?, ?)
+        `)
+        .run(
+          randomUUID(),
+          campaignId,
+          proofMode,
+          reqLevel,
+          String(body.worthSchedulePreset || 'standard_6h_18h_24h'),
+          effectiveViewsCap,
+          now,
+          now
+        );
+    });
+    schedulePostgresAutoSync(200);
+
+    // Generate default campaign Tracking WhatsAds link + QR code + 1x1 impression pixel
+    const appBaseUrl = resolvePublicBaseUrl(req);
+
+    let safeDestinationUrl = 'https://whatsads.app';
+    if (creative?.destinationUrl) {
+      try {
+        const parsedDest = new URL(String(creative.destinationUrl));
+        if (parsedDest.protocol === 'http:' || parsedDest.protocol === 'https:') {
+          safeDestinationUrl = parsedDest.toString();
+        }
+      } catch {
+        safeDestinationUrl = 'https://whatsads.app';
+      }
+    }
+
+    const baseTrackLink = await createTrackingLink({
+      campaignId,
+      destinationUrl: safeDestinationUrl,
+      appBaseUrl,
+    });
+
+    // Smart Matching / manual publisher proposals (computing real matchScore & matchReasons)
+    const computedMatches = matchPublishersForCampaign({
+      countryCode,
+      channelType,
+      format: creative?.format || 'image',
+      unitPriceMinor,
+      language: creative?.language || 'fr',
+      targeting,
+    });
+    const matchByPubId = new Map(computedMatches.map((m) => [m.publisherId, m]));
+
+    let matchedIds = selectedPublisherIds;
+    if (matchedIds.length === 0 && launchNow) {
+      matchedIds = computedMatches.slice(0, 5).map((m) => m.publisherId);
+    }
+
+    const validPubs: Array<{ id: string; user_id: string; public_name: string }> = [];
+    for (const pubId of matchedIds) {
+      const pub = db.prepare('SELECT id, user_id, public_name FROM publisher_profiles WHERE id = ?').get(pubId) as
+        | { id: string; user_id: string; public_name: string }
+        | undefined;
+      if (pub) validPubs.push(pub);
+    }
+
+    if (validPubs.length > 0) {
+      const perPubBudget = Math.floor(budgetTotalMinor / validPubs.length);
+      const remainderBudget = budgetTotalMinor - perPubBudget * validPubs.length;
+
+      validPubs.forEach((pub, idx) => {
+        const allocatedBudget = idx === 0 ? perPubBudget + remainderBudget : perPubBudget;
+        const matchMeta = matchByPubId.get(pub.id);
+        const realScore = matchMeta ? matchMeta.matchScore : 75;
+        const realReasons =
+          matchMeta && matchMeta.matchReasons.length > 0
+            ? matchMeta.matchReasons
+            : ['Sélection directe annonceur · Compatibilité canal'];
+
+        const resId = randomUUID();
+        db.prepare(`
+          INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, slots_reserved, status, match_score, match_reasons_json, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 1, 'proposed', ?, ?, ?, ?)
+        `).run(resId, campaignId, pub.id, channelType, allocatedBudget, realScore, JSON.stringify(realReasons), now, now);
+
+        sendNotification({
+          userId: pub.user_id,
+          title: 'Nouvelle proposition de campagne',
+          body: `La campagne "${title}" vous propose un budget alloué de ${allocatedBudget} ${currency} (Score match ${realScore}%).`,
+          channel: 'in_app',
+          linkView: 'publisher',
+        });
+      });
+    }
+
+    if (launchNow) {
+      try {
+        recordWeeklyActivityStreak(req.user!.id);
+        rewardReferralIfQualified(req.user!.id);
+      } catch {}
+
+      if (body.isFlashBrief) {
+        try {
+          const targetPublishers = db
+            .prepare(`
+              SELECT DISTINCT pp.user_id
+              FROM publisher_profiles pp
+              JOIN users u ON u.id = pp.user_id
+              WHERE u.status = 'active' AND UPPER(pp.country_code) = ?
+              LIMIT 100
+            `)
+            .all(countryCode) as Array<{ user_id: string }>;
+
+          const pubUserIds = new Set<string>(validPubs.map((p) => p.user_id));
+          for (const tp of targetPublishers) {
+            pubUserIds.add(tp.user_id);
+          }
+
+          for (const pubUid of pubUserIds) {
+            sendNotification({
+              userId: pubUid,
+              title: `⚡ Flash Brief Urgent (${countryCode}) : ${title}`,
+              body: `Nouvelle campagne express ${billingModel} · ${unitPriceMinor} ${currency}/action · Places limitées !`,
+              channel: 'in_app',
+              dedupKey: `flash_brief_${campaignId}_${pubUid}`,
+              linkView: 'publisher',
+            });
+          }
+
+          broadcastToUsers(pubUserIds, 'campaign:flash_brief', {
+            campaignId,
+            title,
+            countryCode,
+            billingModel,
+            unitPriceMinor,
+            currency,
+            channelType,
+          });
+        } catch {}
+      }
+    }
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: launchNow ? 'CAMPAIGN_LAUNCHED' : 'CAMPAIGN_SAVED',
+      targetType: 'campaign',
+      targetId: campaignId,
+      details: { budgetTotalMinor, billingModel, channelType, isFlashBrief: Boolean(body.isFlashBrief) },
+    });
+
+    res.status(201).json({
+      campaignId,
+      status,
+      trackingLink: baseTrackLink,
+      targetingSummary: targetCheck.naturalLanguageSummary,
+      proposedPublishersCount: matchedIds.length,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Erreur lors de la création de la campagne.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+// Forecast vs Reality comparison for a specific campaign
+campaignsRouter.get('/:campaignId/forecast-reality', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const camp = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+    | { id: string; advertiser_user_id: string; budget_spent_minor: number }
+    | undefined;
+
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
+    return;
+  }
+
+  const initialForecast = db
+    .prepare('SELECT payload_json, created_at FROM forecasts WHERE campaign_id = ? ORDER BY created_at ASC LIMIT 1')
+    .get(camp.id) as { payload_json: string; created_at: string } | undefined;
+
+  const actuals = db
+    .prepare(`
+      SELECT
+        SUM(CASE WHEN event_type = 'impression' AND status = 'validated' THEN 1 ELSE 0 END) as impressions,
+        SUM(CASE WHEN event_type = 'click' AND status = 'validated' THEN 1 ELSE 0 END) as clicks,
+        SUM(CASE WHEN event_type = 'lead' AND status = 'validated' THEN 1 ELSE 0 END) as leads,
+        SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN 1 ELSE 0 END) as conversions,
+        COALESCE(SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN conversion_value_minor ELSE 0 END), 0) as revenue_minor
+      FROM tracking_events WHERE campaign_id = ?
+    `)
+    .get(camp.id) as { impressions: number; clicks: number; leads: number; conversions: number; revenue_minor: number };
+
+  const viewsSummary = db
+    .prepare(`
+      SELECT
+        COALESCE(SUM(r.reported_views), 0) as reported_views,
+        COALESCE(SUM(r.verified_views), 0) as verified_views,
+        COALESCE(SUM(CASE WHEN COALESCE(r.reported_views, 0) > 0 THEN r.reported_views ELSE COALESCE(pp.declared_audience_size, 0) END), 0) as estimated_views
+      FROM reservations r
+      LEFT JOIN publisher_profiles pp ON pp.id = r.publisher_id
+      WHERE r.campaign_id = ? AND r.status IN ('accepted', 'published_declared', 'completed')
+    `)
+    .get(camp.id) as { reported_views: number; verified_views: number; estimated_views: number };
+
+  const trackedImpressions = actuals.impressions || 0;
+  res.json({
+    campaignId: camp.id,
+    initialForecast: initialForecast ? JSON.parse(initialForecast.payload_json) : null,
+    actualResults: {
+      impressions: trackedImpressions,
+      clicks: actuals.clicks || 0,
+      leads: actuals.leads || 0,
+      conversions: actuals.conversions || 0,
+      reportedViews: viewsSummary?.reported_views || 0,
+      verifiedViews: (viewsSummary?.verified_views || 0) + trackedImpressions,
+      estimatedViews: Math.max(viewsSummary?.estimated_views || 0, trackedImpressions),
+      spendMinor: camp.budget_spent_minor,
+      revenueMinor: actuals.revenue_minor || 0,
+    },
+  });
+});
+
+// Tracking links & events for a campaign
+campaignsRouter.get('/:campaignId/tracking', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const camp = db.prepare('SELECT advertiser_user_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+    | { advertiser_user_id: string }
+    | undefined;
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    res.status(404).json({ error: 'Campagne introuvable.' });
+    return;
+  }
+
+  const links = db.prepare('SELECT * FROM tracking_links WHERE campaign_id = ?').all(req.params.campaignId);
+  const events = db
+    .prepare('SELECT id, event_type, status, rejection_reason, attribution_model, conversion_value_minor, payout_minor, created_at FROM tracking_events WHERE campaign_id = ? ORDER BY created_at DESC LIMIT 100')
+    .all(req.params.campaignId);
+  res.json({ links, events });
+});
+
+// Pause / Resume campaign
+campaignsRouter.patch('/:campaignId/status', authenticateSession, (req: AuthRequest, res) => {
+  const { status } = req.body ?? {};
+  if (!['active', 'paused', 'completed'].includes(status)) {
+    res.status(400).json({ error: 'Statut invalide.' });
+    return;
+  }
+  const db = getDb();
+  const camp = db
+    .prepare('SELECT id, advertiser_user_id, channel_type, billing_model, currency, commission_bps, budget_total_minor, budget_spent_minor, is_admin_sponsored FROM campaigns WHERE id = ?')
+    .get(req.params.campaignId) as
+    | {
+        id: string;
+        advertiser_user_id: string;
+        channel_type: string;
+        billing_model: string;
+        currency: string;
+        commission_bps: number;
+        budget_total_minor: number;
+        budget_spent_minor: number;
+        is_admin_sponsored?: number;
+      }
+    | undefined;
+  const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !isAdminActor)) {
+    res.status(403).json({ error: 'Accès refusé.' });
+    return;
+  }
+  if (status === 'active' && !isAdminActor) {
+    const ksCamp = db.prepare("SELECT value FROM system_settings WHERE key = 'killswitch_campaigns_launch'").get() as { value: string } | undefined;
+    if (ksCamp?.value === 'true') {
+      res.status(503).json({ error: 'La réactivation des campagnes est temporairement suspendue par l’administration.' });
+      return;
+    }
+    const ksChan = db.prepare("SELECT value FROM system_settings WHERE key = ?").get(`killswitch_${camp.channel_type}`) as { value: string } | undefined;
+    if (ksChan?.value === 'true') {
+      res.status(503).json({ error: `Le canal publicitaire "${camp.channel_type}" est temporairement gelé par l’administration.` });
+      return;
+    }
+  }
+  const now = new Date().toISOString();
+  db.prepare('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?').run(status, now, camp.id);
+
+  if (status === 'completed' && String(camp.billing_model || '').toUpperCase() === 'FORFAIT') {
+    const forfaitRows = db
+      .prepare(`
+        SELECT r.id, r.allocated_budget_minor, pp.user_id as publisher_user_id
+        FROM reservations r
+        JOIN publisher_profiles pp ON pp.id = r.publisher_id
+        WHERE r.campaign_id = ? AND r.status IN ('published_declared', 'accepted')
+      `)
+      .all(camp.id) as Array<{ id: string; allocated_budget_minor: number; publisher_user_id: string }>;
+
+    db.prepare("UPDATE reservations SET status = 'completed', updated_at = ? WHERE campaign_id = ? AND status IN ('published_declared', 'accepted')").run(now, camp.id);
+    let remaining = Math.max(0, Number(camp.budget_total_minor || 0) - Number(camp.budget_spent_minor || 0));
+    for (const fRow of forfaitRows) {
+      const gross = Math.min(remaining, Number(fRow.allocated_budget_minor || 0));
+      if (gross > 0) {
+        try {
+          const settled = settleForfaitReservation({
+            reservationId: fRow.id,
+            campaignId: camp.id,
+            advertiserUserId: camp.advertiser_user_id,
+            publisherUserId: fRow.publisher_user_id,
+            currency: camp.currency || 'XOF',
+            grossSpendMinor: gross,
+            commissionBps: Number(camp.commission_bps || 1500),
+            isAdminSponsored: Number(camp.is_admin_sponsored || 0) === 1,
+          });
+          if (!settled.deduplicated) remaining -= gross;
+        } catch {}
+      }
+    }
+  }
+  res.json({ updated: true, status });
+});
+
+// Ethical Retargeting Audiences (engaged clickers/leads by country & channel without PII)
+campaignsRouter.get('/retargeting-audiences', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const campaigns = db
+    .prepare(`
+      SELECT c.id, c.title, c.channel_type, c.country_code, c.status, c.created_at,
+             COUNT(CASE WHEN te.event_type IN ('click', 'lead', 'conversion') AND te.status = 'validated' THEN 1 END) as engaged_count,
+             GROUP_CONCAT(DISTINCT CASE WHEN te.status = 'validated' THEN te.country_code END) as countries_csv
+      FROM campaigns c
+      LEFT JOIN tracking_events te ON te.campaign_id = c.id
+      WHERE c.advertiser_user_id = ?
+      GROUP BY c.id
+      HAVING engaged_count > 0 OR c.status IN ('active', 'completed')
+      ORDER BY engaged_count DESC, c.created_at DESC
+      LIMIT 25
+    `)
+    .all(req.user!.id) as Array<{
+    id: string;
+    title: string;
+    channel_type: string;
+    country_code: string;
+    status: string;
+    created_at: string;
+    engaged_count: number;
+    countries_csv: string | null;
+  }>;
+
+  res.json({
+    audiences: campaigns.map((c) => ({
+      campaignId: c.id,
+      campaignTitle: c.title,
+      channelType: c.channel_type,
+      countryCode: c.country_code,
+      status: c.status,
+      engagedAudienceSize: Number(c.engaged_count || 0),
+      countries: c.countries_csv ? c.countries_csv.split(',').filter(Boolean) : [c.country_code],
+      createdAt: c.created_at,
+    })),
+  });
+});
+
+// A/B Variants breakdown & 80% Winner Allocation
+campaignsRouter.get('/:campaignId/ab-variants', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const camp = db
+    .prepare('SELECT id, advertiser_user_id, ab_test_enabled, ab_auto_allocate, ab_winner_variant_id FROM campaigns WHERE id = ?')
+    .get(req.params.campaignId) as
+    | { id: string; advertiser_user_id: string; ab_test_enabled: number; ab_auto_allocate: number; ab_winner_variant_id: string | null }
+    | undefined;
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    res.status(404).json({ error: 'Campagne introuvable.' });
+    return;
+  }
+  const variants = db
+    .prepare('SELECT * FROM campaign_ab_variants WHERE campaign_id = ? ORDER BY variant_label ASC')
+    .all(camp.id);
+  res.json({
+    abTestEnabled: camp.ab_test_enabled === 1,
+    abAutoAllocate: camp.ab_auto_allocate === 1,
+    winnerVariantId: camp.ab_winner_variant_id,
+    variants,
+  });
+});
+
+campaignsRouter.post('/:campaignId/ab-variants/evaluate', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const camp = db.prepare('SELECT id, advertiser_user_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+    | { id: string; advertiser_user_id: string }
+    | undefined;
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
+    return;
+  }
+  const result = evaluateCampaignAbVariants(camp.id);
+  res.json(result);
+});
+
+// eCommerce & WhatsApp Catalog CAPI Connector Kit
+campaignsRouter.get('/:campaignId/capi-kit', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const camp = db
+    .prepare('SELECT id, title, advertiser_user_id, currency, creative_json, ecommerce_config_json FROM campaigns WHERE id = ?')
+    .get(req.params.campaignId) as
+    | { id: string; title: string; advertiser_user_id: string; currency: string; creative_json: string; ecommerce_config_json: string | null }
+    | undefined;
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    res.status(404).json({ error: 'Campagne introuvable.' });
+    return;
+  }
+
+  const link = db
+    .prepare('SELECT code, destination_url FROM tracking_links WHERE campaign_id = ? ORDER BY created_at ASC LIMIT 1')
+    .get(camp.id) as { code: string; destination_url: string } | undefined;
+
+  const appBaseUrl = resolvePublicBaseUrl(req);
+  const trackingCode = link?.code || 'demo';
+  const endpoint = `${appBaseUrl}/api/v1/tracking/postback`;
+  const secret = process.env.TRACKING_POSTBACK_SECRET?.trim() || 'whatsads_capi_hmac_secret';
+
+  const samplePayload = JSON.stringify({
+    trackingCode,
+    eventType: 'conversion',
+    externalOrderId: 'ORDER-1042',
+    conversionValueMinor: 15000,
+    attributionModel: 'last_click',
+    source: 'whatsapp_catalog',
+  });
+  const sampleSignature = createHmac('sha256', secret).update(samplePayload).digest('hex');
+
+  res.json({
+    campaignId: camp.id,
+    trackingCode,
+    capiEndpoint: endpoint,
+    signatureHeader: 'X-WhatsAds-Signature',
+    samplePayload: JSON.parse(samplePayload),
+    sampleHmacSignature: sampleSignature,
+    ecommerceConfig: camp.ecommerce_config_json ? JSON.parse(camp.ecommerce_config_json) : null,
+    snippets: {
+      whatsappCatalog: `${appBaseUrl}/t/${trackingCode}?utm_source=whatsapp_catalog`,
+      shopifyWebhook: `POST ${endpoint}\nHeaders: { "Content-Type": "application/json", "X-WhatsAds-Signature": "<hmac_sha256_hex>" }\nBody: ${samplePayload}`,
+      woocommerceHook: `add_action('woocommerce_thankyou', function($order_id) {\n  // POST ${endpoint} avec trackingCode="${trackingCode}" et eventType="conversion"\n});`,
+    },
+  });
+});
+
+campaignsRouter.post('/:campaignId/capi-test', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const camp = db.prepare('SELECT id, advertiser_user_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+    | { id: string; advertiser_user_id: string }
+    | undefined;
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    res.status(404).json({ error: 'Campagne introuvable.' });
+    return;
+  }
+  const link = db
+    .prepare('SELECT code FROM tracking_links WHERE campaign_id = ? ORDER BY created_at ASC LIMIT 1')
+    .get(camp.id) as { code: string } | undefined;
+  if (!link) {
+    res.status(400).json({ error: 'Aucun lien tracking actif sur cette campagne.' });
+    return;
+  }
+
+  const eventType = req.body?.eventType === 'lead' ? 'lead' : 'conversion';
+  const result = recordTrackingEvent({
+    trackingCode: link.code,
+    eventType,
+    idempotencyKey: `capi_test_${camp.id}_${Date.now()}`,
+    ip: req.ip || '127.0.0.1',
+    userAgent: 'WhatsAds-CAPI-Test/1.0',
+    conversionValueMinor: Number(req.body?.conversionValueMinor || 5000),
+    explicitSource: String(req.body?.source || 'whatsapp_catalog'),
+    metadata: { capiTest: true, catalogPlatform: req.body?.platform || 'whatsapp_catalog' },
+  });
+  res.json({ ok: true, ...result });
+});
+
+// TikTok Creator UGC Drafts & Pinned-Comment Code Attribution
+campaignsRouter.get('/:campaignId/tiktok-ugc', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const camp = db
+    .prepare('SELECT id, advertiser_user_id, channel_type, creative_json FROM campaigns WHERE id = ?')
+    .get(req.params.campaignId) as
+    | { id: string; advertiser_user_id: string; channel_type: string; creative_json: string }
+    | undefined;
+
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
+    res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
+    return;
+  }
+
+  autoApproveExpiredTikTokDrafts(db, { campaignId: camp.id });
+
+  const creative = JSON.parse(camp.creative_json || '{}') as CreativeData;
+  const rows = db
+    .prepare(`
+      SELECT r.id as reservation_id, r.status, r.ugc_draft_status, r.ugc_draft_video_url, r.ugc_draft_note,
+             r.ugc_draft_submitted_at, r.ugc_draft_reviewed_at, r.ugc_draft_auto_approve_at,
+             r.tiktok_comment_code, COALESCE(r.tiktok_comment_leads, 0) as tiktok_comment_leads,
+             r.reported_views, pp.public_name, pp.city,
+             (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = r.campaign_id AND te.publisher_id = r.publisher_id AND te.event_type = 'click' AND te.status = 'validated') as validated_clicks
+      FROM reservations r
+      JOIN publisher_profiles pp ON pp.id = r.publisher_id
+      WHERE r.campaign_id = ? AND r.status != 'rejected'
+      ORDER BY CASE WHEN r.ugc_draft_status = 'submitted' THEN 0 ELSE 1 END, r.updated_at DESC
+    `)
+    .all(camp.id) as Array<Record<string, unknown>>;
+
+  res.json({
+    campaignId: camp.id,
+    channelType: camp.channel_type,
+    briefMode: creative.tiktokBriefMode === 'creator_ugc' ? 'creator_ugc' : 'ready_video',
+    ugcFormat: creative.tiktokUgcFormat || 'face_cam',
+    ugcDurationSec: creative.tiktokUgcDurationSec || 20,
+    ugcConditions: creative.tiktokUgcConditions || '',
+    requirePreApproval: Boolean(creative.tiktokUgcRequirePreApproval),
+    whatsappBridgeEnabled: creative.tiktokWhatsappBridge !== false,
+    commentCodeEnabled: creative.tiktokEnableCommentCode !== false,
+    creators: rows,
+  });
+});
+
+campaignsRouter.post('/:campaignId/tiktok-ugc/:reservationId/review', authenticateSession, (req: AuthRequest, res) => {
+  const { decision, feedback } = req.body ?? {};
+  if (decision !== 'approve' && decision !== 'request_revision') {
+    res.status(400).json({ error: 'Décision invalide (approuver ou demander une retouche).' });
+    return;
+  }
+
+  const db = getDb();
+  const camp = db
+    .prepare('SELECT id, title, advertiser_user_id FROM campaigns WHERE id = ?')
+    .get(req.params.campaignId) as { id: string; title: string; advertiser_user_id: string } | undefined;
+
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
+    res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
+    return;
+  }
+
+  const reservation = db
+    .prepare(`
+      SELECT r.id, r.ugc_draft_status, pp.user_id as publisher_user_id
+      FROM reservations r
+      JOIN publisher_profiles pp ON pp.id = r.publisher_id
+      WHERE r.id = ? AND r.campaign_id = ?
+    `)
+    .get(req.params.reservationId, camp.id) as
+    | { id: string; ugc_draft_status: string; publisher_user_id: string }
+    | undefined;
+
+  if (!reservation) {
+    res.status(404).json({ error: 'Réservation créateur introuvable.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const nextStatus = decision === 'approve' ? 'approved' : 'revision_requested';
+  const cleanFeedback = feedback ? String(feedback).trim().slice(0, 400) : null;
+
+  if (decision === 'request_revision' && !cleanFeedback) {
+    res.status(400).json({ error: 'Veuillez préciser en une phrase la retouche souhaitée.' });
+    return;
+  }
+
+  db.prepare(`
+    UPDATE reservations
+    SET ugc_draft_status = ?, ugc_draft_note = COALESCE(?, ugc_draft_note), ugc_draft_reviewed_at = ?, updated_at = ?
+    WHERE id = ?
+  `).run(nextStatus, cleanFeedback, now, now, reservation.id);
+
+  sendNotification({
+    userId: reservation.publisher_user_id,
+    title: decision === 'approve' ? 'Brouillon vidéo TikTok approuvé' : 'Retouche demandée sur votre vidéo TikTok',
+    body:
+      decision === 'approve'
+        ? `Votre brouillon vidéo pour « ${camp.title} » est approuvé ! Vous pouvez maintenant publier sur TikTok et confirmer la diffusion.`
+        : `L’annonceur demande une retouche pour « ${camp.title} » : ${cleanFeedback}`,
+    channel: 'in_app',
+    linkView: 'campaigns',
+  });
+
+  res.json({
+    ok: true,
+    ugcDraftStatus: nextStatus,
+    ugcDraftNote: cleanFeedback,
+    reviewedAt: now,
+  });
+});
+
+campaignsRouter.post('/:campaignId/tiktok-ugc/confirm-comment-code', authenticateSession, (req: AuthRequest, res) => {
+  const commentCode = String(req.body?.commentCode || '').trim().toUpperCase();
+  if (!commentCode || commentCode.length < 3) {
+    res.status(400).json({ error: 'Code commentaire créateur invalide.' });
+    return;
+  }
+
+  const db = getDb();
+  const camp = db
+    .prepare('SELECT id, title, advertiser_user_id FROM campaigns WHERE id = ?')
+    .get(req.params.campaignId) as { id: string; title: string; advertiser_user_id: string } | undefined;
+
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
+    res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
+    return;
+  }
+
+  const reservation = db
+    .prepare(`
+      SELECT r.id, pp.user_id as publisher_user_id, pp.public_name
+      FROM reservations r
+      JOIN publisher_profiles pp ON pp.id = r.publisher_id
+      WHERE r.campaign_id = ? AND UPPER(r.tiktok_comment_code) = ?
+      LIMIT 1
+    `)
+    .get(camp.id, commentCode) as { id: string; publisher_user_id: string; public_name: string } | undefined;
+
+  if (!reservation) {
+    res.status(404).json({ error: `Aucun créateur trouvé avec le code « ${commentCode} » sur cette campagne.` });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE reservations
+    SET tiktok_comment_leads = COALESCE(tiktok_comment_leads, 0) + 1, updated_at = ?
+    WHERE id = ?
+  `).run(now, reservation.id);
+
+  const updated = db
+    .prepare('SELECT tiktok_comment_leads FROM reservations WHERE id = ?')
+    .get(reservation.id) as { tiktok_comment_leads: number };
+
+  sendNotification({
+    userId: reservation.publisher_user_id,
+    title: 'Client attribué via votre code commentaire TikTok',
+    body: `L’annonceur de « ${camp.title} » vient de confirmer un contact/client grâce à votre code ${commentCode}.`,
+    channel: 'in_app',
+  });
+
+  res.json({
+    ok: true,
+    reservationId: reservation.id,
+    publisherName: reservation.public_name,
+    commentCode,
+    tiktokCommentLeads: updated.tiktok_comment_leads,
+  });
+});
+

@@ -1,0 +1,662 @@
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { IncomingHttpHeaders } from 'node:http';
+import QRCode from 'qrcode';
+import { getDb, withTransaction } from '../../db/client.ts';
+import { settleBillableTrackingEvent, settleSponsoredAdminTrackingEvent } from '../finance/ledger.service.ts';
+import { computePublisherTrustScore } from '../reputation/reputation.service.ts';
+import { recordPublisherAudienceSignal } from '../targeting/audienceLearning.service.ts';
+import { broadcastToUsers, sendNotification } from '../notifications/notifications.service.ts';
+import { recordWeeklyActivityStreak, rewardReferralIfQualified } from '../community/community.service.ts';
+import { extractRequestTelemetry, WORLD_COUNTRY_META } from './telemetry.service.ts';
+import { decryptSensitivePii } from '../security/piiCrypto.ts';
+import { applyTikTokWhatsAppBridge } from '../tiktok/tiktokUgc.service.ts';
+
+const BOT_UA_REGEX = /(bot|crawler|spider|headless|phantom|selenium|puppeteer|playwright|curl|wget|python-requests|httpclient)/i;
+
+export async function createTrackingLink(params: {
+  campaignId: string;
+  reservationId?: string | null;
+  publisherId?: string | null;
+  destinationUrl: string;
+  appBaseUrl: string;
+}) {
+  const db = getDb();
+  const code = randomBytes(5).toString('hex');
+  const id = randomUUID();
+  const utm = `utm_source=whatsads&utm_medium=publisher&utm_campaign=${encodeURIComponent(params.campaignId)}`;
+  const base = params.appBaseUrl.replace(/\/$/, '');
+  const shortUrl = `${base}/t/${code}`;
+  const impressionPixelUrl = `${base}/i/${code}.gif`;
+  const impressionPixelHtml = `<img src="${impressionPixelUrl}" width="1" height="1" alt="" style="display:none" />`;
+  const qrDataUrl = await QRCode.toDataURL(shortUrl, { width: 256, margin: 1 });
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO tracking_links (id, code, campaign_id, reservation_id, publisher_id, destination_url, utm_params, qr_data_url, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, code, params.campaignId, params.reservationId ?? null, params.publisherId ?? null, params.destinationUrl, utm, qrDataUrl, now);
+
+  return { id, code, shortUrl, impressionPixelUrl, impressionPixelHtml, qrDataUrl, utm };
+}
+
+function getTrackingPostbackSecret(): string {
+  const envSecret = process.env.TRACKING_POSTBACK_SECRET?.trim();
+  if (envSecret) return envSecret;
+  try {
+    const db = getDb();
+    const row = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'tracking_postback_secret'")
+      .get() as { value: string } | undefined;
+    return decryptSensitivePii(row?.value);
+  } catch {
+    return '';
+  }
+}
+
+export function verifyPostbackSignature(payload: string, sig: string | undefined): boolean {
+  const secret = getTrackingPostbackSecret();
+  if (!secret) {
+    return false;
+  }
+  if (!sig) return false;
+  const expected = createHmac('sha256', secret).update(payload).digest('hex');
+  const a = Buffer.from(sig.trim());
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+export function verifyTrackingSharedSecret(headerSecret: string | undefined): boolean {
+  const secret = getTrackingPostbackSecret();
+  if (!secret || !headerSecret) return false;
+  const a = Buffer.from(headerSecret.trim());
+  const b = Buffer.from(secret);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+export function evaluateCampaignAbVariants(campaignId: string): {
+  winnerVariantId: string | null;
+  shifted: boolean;
+  variants: Array<Record<string, unknown>>;
+} {
+  const db = getDb();
+  const camp = db
+    .prepare('SELECT id, ab_test_enabled, ab_auto_allocate FROM campaigns WHERE id = ?')
+    .get(campaignId) as { id: string; ab_test_enabled: number; ab_auto_allocate: number } | undefined;
+
+  const variants = db
+    .prepare('SELECT * FROM campaign_ab_variants WHERE campaign_id = ? ORDER BY variant_label ASC')
+    .all(campaignId) as Array<{
+    id: string;
+    variant_label: string;
+    weight_percent: number;
+    is_winner: number;
+    impressions_count: number;
+    clicks_count: number;
+    leads_count: number;
+    conversions_count: number;
+  }>;
+
+  if (!camp || variants.length < 2) {
+    return { winnerVariantId: null, shifted: false, variants };
+  }
+
+  let best = variants[0];
+  let bestScore = -1;
+  for (const v of variants) {
+    const score =
+      Number(v.conversions_count || 0) * 15 +
+      Number(v.leads_count || 0) * 6 +
+      Number(v.clicks_count || 0) * 2 +
+      (Number(v.impressions_count || 0) > 0
+        ? (Number(v.clicks_count || 0) / Number(v.impressions_count)) * 100
+        : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = v;
+    }
+  }
+
+  const now = new Date().toISOString();
+  const othersCount = variants.length - 1;
+  const otherWeight = Math.floor(20 / othersCount);
+  const remainder = 20 - otherWeight * othersCount;
+
+  withTransaction((database) => {
+    let idx = 0;
+    for (const v of variants) {
+      const isWin = v.id === best.id;
+      const nextWeight = isWin ? 80 : otherWeight + (idx++ === 0 ? remainder : 0);
+      database
+        .prepare('UPDATE campaign_ab_variants SET is_winner = ?, weight_percent = ?, updated_at = ? WHERE id = ?')
+        .run(isWin ? 1 : 0, nextWeight, now, v.id);
+    }
+    database
+      .prepare('UPDATE campaigns SET ab_winner_variant_id = ?, updated_at = ? WHERE id = ?')
+      .run(best.id, now, campaignId);
+  });
+
+  const updated = db
+    .prepare('SELECT * FROM campaign_ab_variants WHERE campaign_id = ? ORDER BY variant_label ASC')
+    .all(campaignId) as Array<Record<string, unknown>>;
+
+  return { winnerVariantId: best.id, shifted: true, variants: updated };
+}
+
+export function selectWeightedAbVariantId(campaignId: string, preferredVariantId?: string | null): string | null {
+  const db = getDb();
+  const variants = db
+    .prepare('SELECT id, weight_percent FROM campaign_ab_variants WHERE campaign_id = ? ORDER BY variant_label ASC')
+    .all(campaignId) as Array<{ id: string; weight_percent: number }>;
+  if (variants.length === 0) return null;
+  if (preferredVariantId && variants.some((v) => v.id === preferredVariantId)) {
+    return preferredVariantId;
+  }
+  const totalWeight = variants.reduce((s, v) => s + Math.max(1, Number(v.weight_percent || 0)), 0);
+  let r = Math.random() * totalWeight;
+  for (const v of variants) {
+    r -= Math.max(1, Number(v.weight_percent || 0));
+    if (r <= 0) return v.id;
+  }
+  return variants[0].id;
+}
+
+export function recordTrackingEvent(params: {
+  trackingCode: string;
+  eventType: 'impression' | 'click' | 'lead' | 'conversion';
+  idempotencyKey?: string;
+  ip: string;
+  userAgent: string;
+  headers?: IncomingHttpHeaders;
+  attributionModel?: 'last_click' | 'first_click';
+  conversionValueMinor?: number;
+  countryCode?: string | null;
+  explicitSource?: string | null;
+  variantId?: string | null;
+  metadata?: Record<string, unknown>;
+}) {
+  const db = getDb();
+  const link = db
+    .prepare('SELECT * FROM tracking_links WHERE code = ?')
+    .get(params.trackingCode) as
+    | {
+        id: string;
+        campaign_id: string;
+        reservation_id: string | null;
+        publisher_id: string | null;
+        destination_url: string;
+        utm_params: string;
+      }
+    | undefined;
+
+  if (!link) {
+    throw new Error('Lien Tracking WhatsAds introuvable.');
+  }
+
+  const campaign = db
+    .prepare(`
+      SELECT c.*, COALESCE(ac.name, c.client_name) as resolved_client_name
+      FROM campaigns c
+      LEFT JOIN agency_clients ac ON ac.id = c.client_id
+      WHERE c.id = ?
+    `)
+    .get(link.campaign_id) as
+    | {
+        id: string;
+        title: string;
+        advertiser_user_id: string;
+        client_id: string | null;
+        client_name: string | null;
+        resolved_client_name: string | null;
+        channel_type: string;
+        country_code: string;
+        billing_model: string;
+        currency: string;
+        budget_total_minor: number;
+        budget_spent_minor: number;
+        unit_price_minor: number;
+        commission_bps: number;
+        status: string;
+        creative_json?: string;
+        is_admin_sponsored?: number;
+        ab_test_enabled?: number;
+        ab_auto_allocate?: number;
+        ab_winner_variant_id?: string | null;
+      }
+    | undefined;
+
+  if (!campaign) {
+    throw new Error('Campagne associée introuvable.');
+  }
+  const resolvedVariantId =
+    campaign.ab_test_enabled === 1 || params.variantId
+      ? selectWeightedAbVariantId(campaign.id, params.variantId)
+      : null;
+
+  const publisherRow = link.publisher_id
+    ? (db
+        .prepare('SELECT user_id, public_name, country_code, region, city, district FROM publisher_profiles WHERE id = ?')
+        .get(link.publisher_id) as
+        | {
+            user_id: string;
+            public_name: string;
+            country_code: string;
+            region: string | null;
+            city: string | null;
+            district: string | null;
+          }
+        | undefined)
+    : undefined;
+
+  let resolvedDestinationUrl = link.destination_url;
+  if (campaign.channel_type === 'tiktok' && params.eventType === 'click') {
+    const resRow = link.reservation_id
+      ? (db.prepare('SELECT tiktok_comment_code FROM reservations WHERE id = ?').get(link.reservation_id) as
+          | { tiktok_comment_code?: string | null }
+          | undefined)
+      : undefined;
+    resolvedDestinationUrl = applyTikTokWhatsAppBridge(link.destination_url, {
+      channelType: campaign.channel_type,
+      campaignTitle: campaign.title,
+      publisherName: publisherRow?.public_name || null,
+      commentCode: resRow?.tiktok_comment_code || null,
+      creativeJson: campaign.creative_json || null,
+    });
+  }
+
+  const telemetry = extractRequestTelemetry({
+    headers: params.headers,
+    userAgent: params.userAgent,
+    fallbackCountryCode: params.countryCode || publisherRow?.country_code || campaign.country_code || 'BJ',
+    fallbackRegion: publisherRow?.region || null,
+    fallbackCity: publisherRow?.city || null,
+    fallbackDistrict: publisherRow?.district || null,
+    campaignChannelType: campaign.channel_type,
+    explicitSource: params.explicitSource || null,
+    metadata: {
+      ...(params.metadata || {}),
+      ...(params.countryCode ? { countryCode: params.countryCode } : {}),
+    },
+  });
+
+  const ipHash = createHash('sha256').update(params.ip || 'unknown').digest('hex').slice(0, 24);
+  const uaHash = createHash('sha256').update(params.userAgent || 'unknown').digest('hex').slice(0, 24);
+  const hourBucket = new Date().toISOString().slice(0, 13);
+  const idemKey =
+    params.idempotencyKey ||
+    (params.eventType === 'click'
+      ? `click_${link.id}_${ipHash}_${uaHash}_${hourBucket}`
+      : params.eventType === 'impression'
+      ? `imp_${link.id}_${ipHash}_${uaHash}_${hourBucket}`
+      : `${params.eventType}_${link.id}_${randomUUID()}`);
+
+  const existing = db.prepare('SELECT id, status FROM tracking_events WHERE idempotency_key = ?').get(idemKey) as
+    | { id: string; status: string }
+    | undefined;
+  if (existing) {
+    return {
+      eventId: existing.id,
+      status: existing.status,
+      deduplicated: true,
+      destinationUrl: resolvedDestinationUrl,
+    };
+  }
+
+  const isBot = BOT_UA_REGEX.test(params.userAgent || '');
+  let status: 'validated' | 'rejected' | 'pending' = 'validated';
+  let rejectionReason: string | null = null;
+
+  if (isBot) {
+    status = 'rejected';
+    rejectionReason = 'Trafic automatisé / bot détecté par Tracking WhatsAds.';
+  } else if (campaign.status !== 'active') {
+    status = 'rejected';
+    rejectionReason = 'Campagne inactive au moment de la réception.';
+  } else {
+    // Burst check: cap excessive automated bursts per IP on same campaign in 10 minutes
+    const burstThreshold = params.eventType === 'impression' ? 25 : 8;
+    const recentCount = db
+      .prepare(`SELECT COUNT(*) as cnt FROM tracking_events WHERE campaign_id = ? AND ip_hash = ? AND event_type = ? AND created_at >= ?`)
+      .get(campaign.id, ipHash, params.eventType, new Date(Date.now() - 10 * 60 * 1000).toISOString()) as { cnt: number };
+
+    if (recentCount.cnt >= burstThreshold) {
+      status = 'rejected';
+      rejectionReason =
+        params.eventType === 'impression'
+          ? 'Fréquence anormale d’impressions détectée (protection anti-fraude).'
+          : 'Fréquence anormale détectée (protection anti-fraude clics répétés).';
+    }
+  }
+
+  // Determine if this event triggers billing based on campaign billing_model
+  const billingModelUpper = String(campaign.billing_model || 'CPC').toUpperCase();
+  const isBillable =
+    status === 'validated' &&
+    campaign.budget_total_minor > 0 &&
+    campaign.unit_price_minor > 0 &&
+    ((billingModelUpper === 'CPC' && params.eventType === 'click') ||
+      (billingModelUpper === 'CPL' && params.eventType === 'lead') ||
+      (billingModelUpper === 'CPA' && params.eventType === 'conversion') ||
+      (billingModelUpper === 'CPM' && params.eventType === 'impression') ||
+      (billingModelUpper === 'HYBRIDE' && (params.eventType === 'click' || params.eventType === 'conversion')));
+
+  let grossSpendMinor = 0;
+  let commissionMinor = 0;
+  let publisherNetMinor = 0;
+
+  if (isBillable && link.publisher_id) {
+    const remainingBudget = Math.max(0, campaign.budget_total_minor - campaign.budget_spent_minor);
+    if (billingModelUpper === 'CPM' && params.eventType === 'impression') {
+      const impStats = db
+        .prepare(`
+          SELECT
+            COUNT(*) as valid_impressions,
+            COALESCE(SUM(payout_minor + commission_minor), 0) as already_settled_gross
+          FROM tracking_events
+          WHERE tracking_link_id = ? AND event_type = 'impression' AND status = 'validated'
+        `)
+        .get(link.id) as { valid_impressions: number; already_settled_gross: number };
+
+      const cumulativeImpressions = Number(impStats.valid_impressions || 0) + 1;
+      const targetCumulativeGross = Math.floor((cumulativeImpressions * campaign.unit_price_minor) / 1000);
+      const dueDelta = Math.max(0, targetCumulativeGross - Number(impStats.already_settled_gross || 0));
+      if (dueDelta > 0) {
+        if (remainingBudget >= dueDelta) {
+          grossSpendMinor = dueDelta;
+          commissionMinor = Math.round((grossSpendMinor * campaign.commission_bps) / 10000);
+          publisherNetMinor = grossSpendMinor - commissionMinor;
+        } else if (remainingBudget > 0) {
+          grossSpendMinor = remainingBudget;
+          commissionMinor = Math.round((grossSpendMinor * campaign.commission_bps) / 10000);
+          publisherNetMinor = grossSpendMinor - commissionMinor;
+        } else {
+          status = 'pending';
+          rejectionReason = 'Plafond budgétaire campagne atteint.';
+        }
+      }
+    } else {
+      let hybridMultiplier = 5;
+      if (billingModelUpper === 'HYBRIDE' && params.eventType === 'conversion') {
+        const multRow = db
+          .prepare("SELECT value FROM system_settings WHERE key = 'hybrid_conversion_multiplier'")
+          .get() as { value: string } | undefined;
+        const parsedMult = Number(multRow?.value || 5);
+        hybridMultiplier = Number.isFinite(parsedMult) ? Math.max(1, Math.min(20, Math.round(parsedMult))) : 5;
+      }
+      const targetUnitGross =
+        billingModelUpper === 'HYBRIDE' && params.eventType === 'conversion'
+          ? Math.min(remainingBudget, campaign.unit_price_minor * hybridMultiplier)
+          : campaign.unit_price_minor;
+
+      if (targetUnitGross > 0 && remainingBudget >= targetUnitGross) {
+        grossSpendMinor = targetUnitGross;
+        commissionMinor = Math.round((grossSpendMinor * campaign.commission_bps) / 10000);
+        publisherNetMinor = grossSpendMinor - commissionMinor;
+      } else {
+        status = 'pending';
+        rejectionReason = 'Plafond budgétaire campagne atteint.';
+      }
+    }
+  }
+
+  const eventId = randomUUID();
+  const now = new Date().toISOString();
+
+  withTransaction((database) => {
+    database
+      .prepare(`
+        INSERT INTO tracking_events (
+          id, idempotency_key, tracking_link_id, campaign_id, publisher_id, variant_id, event_type, status,
+          rejection_reason, ip_hash, ua_hash,
+          continent, country_code, region, city, district, latitude, longitude,
+          device_type, os_name, browser_name, connection_type, traffic_source, referrer_host,
+          is_bot_flagged, attribution_model, conversion_value_minor, payout_minor, commission_minor,
+          metadata_json, created_at, validated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        eventId,
+        idemKey,
+        link.id,
+        campaign.id,
+        link.publisher_id,
+        resolvedVariantId,
+        params.eventType,
+        status,
+        rejectionReason,
+        ipHash,
+        uaHash,
+        telemetry.continent,
+        telemetry.countryCode,
+        telemetry.region,
+        telemetry.city,
+        telemetry.district,
+        telemetry.latitude,
+        telemetry.longitude,
+        telemetry.deviceType,
+        telemetry.osName,
+        telemetry.browserName,
+        telemetry.connectionType,
+        telemetry.trafficSource,
+        telemetry.referrerHost,
+        isBot ? 1 : 0,
+        params.attributionModel || 'last_click',
+        params.conversionValueMinor ?? 0,
+        publisherNetMinor,
+        commissionMinor,
+        params.metadata ? JSON.stringify(params.metadata) : null,
+        now,
+        status === 'validated' ? now : null
+      );
+
+    if (resolvedVariantId && status === 'validated') {
+      const col =
+        params.eventType === 'impression'
+          ? 'impressions_count'
+          : params.eventType === 'click'
+          ? 'clicks_count'
+          : params.eventType === 'lead'
+          ? 'leads_count'
+          : 'conversions_count';
+      database
+        .prepare(`UPDATE campaign_ab_variants SET ${col} = ${col} + 1, spend_minor = spend_minor + ?, updated_at = ? WHERE id = ?`)
+        .run(grossSpendMinor, now, resolvedVariantId);
+    }
+
+    if (isBot || status === 'rejected') {
+      database
+        .prepare(`
+          INSERT INTO fraud_alerts (id, severity, alert_type, campaign_id, details_json, status, created_at)
+          VALUES (?, ?, ?, ?, ?, 'open', ?)
+        `)
+        .run(
+          randomUUID(),
+          isBot ? 'medium' : 'high',
+          isBot ? 'BOT_TRAFFIC_BLOCKED' : 'DUPLICATE_OR_BURST_REJECTED',
+          campaign.id,
+          JSON.stringify({ eventId, reason: rejectionReason, ipHash }),
+          now
+        );
+    }
+
+    if (grossSpendMinor > 0 && link.publisher_id && publisherRow) {
+      if (campaign.is_admin_sponsored === 1) {
+        settleSponsoredAdminTrackingEvent({
+          eventId,
+          publisherUserId: publisherRow.user_id,
+          currency: campaign.currency,
+          grossSpendMinor,
+          commissionMinor,
+          publisherNetMinor,
+        });
+      } else {
+        settleBillableTrackingEvent({
+          eventId,
+          advertiserUserId: campaign.advertiser_user_id,
+          publisherUserId: publisherRow.user_id,
+          currency: campaign.currency,
+          grossSpendMinor,
+          commissionMinor,
+          publisherNetMinor,
+        });
+      }
+      database
+        .prepare('UPDATE campaigns SET budget_spent_minor = budget_spent_minor + ?, updated_at = ? WHERE id = ?')
+        .run(grossSpendMinor, now, campaign.id);
+    }
+  });
+
+  if (link.publisher_id && status === 'validated') {
+    if (params.eventType === 'click') {
+      try {
+        recordPublisherAudienceSignal({
+          publisherId: link.publisher_id,
+          countryCode: telemetry.countryCode ?? params.countryCode ?? null,
+          hourUtc: new Date().getUTCHours(),
+          isCalibration: false,
+        });
+      } catch {
+        // non-blocking geo auto-learning
+      }
+    }
+    try {
+      computePublisherTrustScore(link.publisher_id);
+    } catch {
+      // non-blocking trust refresh
+    }
+    if (publisherRow) {
+      try {
+        recordWeeklyActivityStreak(publisherRow.user_id);
+        rewardReferralIfQualified(publisherRow.user_id);
+      } catch {
+        // non-blocking community streak / referral bonus
+      }
+    }
+  }
+
+  // Auto-allocate 80% budget weight to winning A/B variant once signal threshold reached
+  if (resolvedVariantId && status === 'validated' && campaign.ab_auto_allocate === 1) {
+    try {
+      const totals = db
+        .prepare('SELECT COALESCE(SUM(clicks_count + leads_count + conversions_count), 0) as sigs FROM campaign_ab_variants WHERE campaign_id = ?')
+        .get(campaign.id) as { sigs: number };
+      if (Number(totals.sigs || 0) >= 20 && !campaign.ab_winner_variant_id) {
+        evaluateCampaignAbVariants(campaign.id);
+      }
+    } catch {}
+  }
+
+  // Proactive 80% campaign budget consumption alert (deduplicated)
+  if (grossSpendMinor > 0 && campaign.budget_total_minor > 0) {
+    const newSpent = campaign.budget_spent_minor + grossSpendMinor;
+    const ratio = newSpent / campaign.budget_total_minor;
+    if (ratio >= 0.8 && ratio < 1.0) {
+      sendNotification({
+        userId: campaign.advertiser_user_id,
+        title: `Budget campagne à ${Math.round(ratio * 100)}% : ${campaign.title}`,
+        body: 'Votre campagne a dépassé 80% de son budget alloué. Pensez à recharger ou prolonger si vous souhaitez maintenir la diffusion.',
+        channel: 'in_app',
+        dedupKey: `budget_80_${campaign.id}`,
+      });
+    }
+  }
+
+  // Agency strict per-client monthly budget cap alerts (80% warning + 100% cap alert)
+  if (grossSpendMinor > 0 && campaign.client_id) {
+    try {
+      const clientRow = db
+        .prepare('SELECT id, owner_user_id, name, budget_cap_minor, currency FROM agency_clients WHERE id = ?')
+        .get(campaign.client_id) as
+        | { id: string; owner_user_id: string; name: string; budget_cap_minor: number; currency: string }
+        | undefined;
+      if (clientRow && Number(clientRow.budget_cap_minor || 0) > 0) {
+        const monthPrefix = now.slice(0, 7);
+        const spentRow = db
+          .prepare(`
+            SELECT COALESCE(SUM(budget_spent_minor), 0) as spent
+            FROM campaigns
+            WHERE client_id = ? AND substr(created_at, 1, 7) = ?
+          `)
+          .get(clientRow.id, monthPrefix) as { spent: number };
+        const clientSpent = Number(spentRow.spent || 0);
+        const cap = Number(clientRow.budget_cap_minor);
+        const capRatio = clientSpent / cap;
+        if (capRatio >= 1.0) {
+          sendNotification({
+            userId: clientRow.owner_user_id,
+            title: `Plafond mensuel 100% atteint : ${clientRow.name}`,
+            body: `Le client ${clientRow.name} a consommé ${clientSpent.toLocaleString()} / ${cap.toLocaleString()} ${clientRow.currency} ce mois. Les campagnes actives du client sont mises en pause préventive.`,
+            channel: 'in_app',
+            dedupKey: `agency_cap_100_${clientRow.id}_${monthPrefix}`,
+            linkView: 'agency',
+          });
+          db.prepare("UPDATE campaigns SET status = 'paused', updated_at = ? WHERE client_id = ? AND status = 'active'").run(
+            now,
+            clientRow.id
+          );
+        } else if (capRatio >= 0.8) {
+          sendNotification({
+            userId: clientRow.owner_user_id,
+            title: `Alerte plafond 80% : ${clientRow.name}`,
+            body: `Le client ${clientRow.name} a atteint ${Math.round(capRatio * 100)}% de son enveloppe mensuelle (${clientSpent.toLocaleString()} / ${cap.toLocaleString()} ${clientRow.currency}).`,
+            channel: 'in_app',
+            dedupKey: `agency_cap_80_${clientRow.id}_${monthPrefix}`,
+            linkView: 'agency',
+          });
+        }
+      }
+    } catch {}
+  }
+
+  // Real-time WebSocket stream to advertiser, publisher & connected admins
+  try {
+    const adminUsers = db
+      .prepare("SELECT id FROM users WHERE status = 'active' AND (role LIKE '%admin%' OR role IN ('moderator', 'analyst', 'support', 'compliance_officer'))")
+      .all() as Array<{ id: string }>;
+    const recipientIds = [
+      campaign.advertiser_user_id,
+      ...(publisherRow ? [publisherRow.user_id] : []),
+      ...adminUsers.map((a) => a.id),
+    ];
+    const countryName = WORLD_COUNTRY_META[telemetry.countryCode]?.countryName || telemetry.countryCode;
+    broadcastToUsers(recipientIds, 'tracking:live_event', {
+      id: eventId,
+      campaignId: campaign.id,
+      campaignTitle: campaign.title,
+      clientId: campaign.client_id || null,
+      clientName: campaign.resolved_client_name || campaign.client_name || null,
+      publisherName: publisherRow?.public_name || null,
+      eventType: params.eventType,
+      status,
+      rejectionReason,
+      continent: telemetry.continent,
+      countryCode: telemetry.countryCode,
+      countryName,
+      region: telemetry.region,
+      city: telemetry.city,
+      district: telemetry.district,
+      lat: telemetry.latitude,
+      lng: telemetry.longitude,
+      deviceType: telemetry.deviceType,
+      osName: telemetry.osName,
+      browserName: telemetry.browserName,
+      connectionType: telemetry.connectionType,
+      trafficSource: telemetry.trafficSource,
+      referrerHost: telemetry.referrerHost,
+      createdAt: now,
+    });
+  } catch {
+    // non-blocking live stream push
+  }
+
+  return {
+    eventId,
+    status,
+    rejectionReason,
+    deduplicated: false,
+    grossSpendMinor,
+    publisherNetMinor,
+    destinationUrl: resolvedDestinationUrl,
+  };
+}

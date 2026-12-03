@@ -1,0 +1,996 @@
+import { randomUUID } from 'node:crypto';
+import { getDb } from '../../db/client.ts';
+import { getPublicSiteConfig } from './siteConfig.service.ts';
+import {
+  formatSmartCurrencyAmount,
+  resolvePublicPricingSnapshot,
+  type ResolvedPublicPricingSnapshot,
+} from '../finance/currencyPricing.service.ts';
+
+export type FaqCategory = 'general' | 'advertiser' | 'publisher' | 'agency';
+
+export interface FaqItemRecord {
+  id: string;
+  category: FaqCategory;
+  question: string;
+  answer: string;
+  tags: string;
+  sortOrder: number;
+  active: boolean;
+  helpfulYes: number;
+  helpfulNo: number;
+  viewsCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicFaqItem {
+  id: string;
+  category: FaqCategory;
+  question: string;
+  answer: string;
+  tags: string;
+  sortOrder: number;
+}
+
+const VALID_CATEGORIES: readonly FaqCategory[] = ['general', 'advertiser', 'publisher', 'agency'];
+
+export function normalizeFaqCategory(raw: unknown): FaqCategory {
+  const val = String(raw || '').trim().toLowerCase();
+  return (VALID_CATEGORIES as readonly string[]).includes(val) ? (val as FaqCategory) : 'general';
+}
+
+const DEFAULT_FAQ_SEEDS: Array<{
+  category: FaqCategory;
+  question: string;
+  answer: string;
+  tags: string;
+  sortOrder: number;
+}> = [
+  // GENERAL
+  {
+    category: 'general',
+    question: 'Comment fonctionne {{site_name}} concrètement ?',
+    answer:
+      '{{site_name}} met en relation directe les annonceurs (commerces, marques, particuliers) avec des éditeurs, créateurs et agences certifiés sur WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram et web. Vous lancez une annonce, choisissez votre budget et ne financez que les interactions vérifiées.',
+    tags: 'fonctionnement principe demarrer inscription canaux whatsapp tiktok youtube telegram facebook instagram',
+    sortOrder: 1,
+  },
+  {
+    category: 'general',
+    question: 'Quels réseaux sociaux et canaux sont pris en charge (WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook, Web) ?',
+    answer:
+      '{{site_name}} couvre 8 canaux complémentaires : Statuts WhatsApp (CPV/CPM/CPC/CPL/CPA/Forfait/CPD), Chaînes WhatsApp (flux abonnés), TikTok (OAuth officiel & attribution), YouTube Power-Boost (vues vidéo ≥ 30s Proof-of-Watch & actions certifiées abonnés/likes/commentaires), Canaux Telegram (vérification Bot API), Instagram (Stories & Reels), Pages & Groupes Facebook, ainsi que Sites Web & Kit QR Boutique O2O. Tous les canaux bénéficient de la protection anti-fraude et de la validation des preuves WhatsAds Proof Intelligence.',
+    tags: 'whatsapp statut chaine tiktok youtube telegram instagram facebook site web qr boutique canaux reseaux 8 canaux',
+    sortOrder: 2,
+  },
+  {
+    category: 'general',
+    question: 'Dans quels pays WhatsAds est-il disponible et quels indicatifs téléphoniques sont pris en charge ?',
+    answer:
+      '{{site_name}} est disponible à l’international dans plus de 195 pays. Tous les indicatifs téléphoniques internationaux (+229, +225, +228, +221, +237, +33, +1, +44…) sont acceptés pour la création de profil. La plateforme s’adapte automatiquement à votre zone : devises locales (FCFA XOF/XAF, EUR, USD, CAD), passerelles Mobile Money régionales (MTN, Moov, Orange, Wave, Celtiis) et cartes bancaires internationales.',
+    tags: '195 pays international indicatifs telephone devises multi devises xof xaf eur usd mondial',
+    sortOrder: 3,
+  },
+  {
+    category: 'general',
+    question: 'Comment mes retraits financiers sont-ils sécurisés et pourquoi aucun SMS n’est envoyé à chaque retrait ?',
+    answer:
+      'Pour protéger vos fonds sans ralentissement ni risque de panne de réseau SMS chez les opérateurs, chaque retrait financier est validé instantanément et en toute sécurité par votre Code PIN personnel (4 à 6 chiffres) configuré dans votre profil. La confirmation par SMS n’est utilisée qu’une seule fois lors de la création initiale de votre compte mobile pour certifier votre numéro.',
+    tags: 'securite retraits code pin validation immediate fonds virement protection zero sms',
+    sortOrder: 4,
+  },
+  {
+    category: 'general',
+    question: 'Comment {{site_name}} garantit-il des comptes authentiques et une audience 100 % réelle aux annonceurs ?',
+    answer:
+      'Pour éradiquer les fermes de clics et faux profils, notre système vérifie chaque compte dès l’inscription : blocage strict des numéros virtuels VoIP, filtrage des adresses e-mails temporaires ou jetables et validation des interactions réelles. Vous investissez exclusivement sur de véritables personnes et des audiences humaines certifiées.',
+    tags: 'comptes authentiques audience reelle anti robot voip faux comptes securite annonceur verifie',
+    sortOrder: 5,
+  },
+  {
+    category: 'general',
+    question: 'Mes contacts WhatsApp ou mes données personnelles sont-ils partagés ?',
+    answer:
+      'Jamais. Aucun carnet d’adresses n’est collecté, exporté ou vendu. Chaque éditeur publie librement ses annonces sur ses propres statuts ou chaînes et seul le lien de suivi publicitaire est mesuré de manière anonyme.',
+    tags: 'confidentialite contacts vie privee securite rgpd whatsapp donnees',
+    sortOrder: 6,
+  },
+  {
+    category: 'general',
+    question: 'Quels moyens de paiement et devises sont pris en charge ?',
+    answer:
+      'La plateforme est multi-devises (FCFA XOF, XAF, EUR, USD, CAD…) et compatible avec les paiements Mobile Money (MTN, Moov, Orange, Wave, Celtiis selon les pays), les cartes bancaires internationales (Visa, Mastercard) et la passerelle sécurisée FeexPay.',
+    tags: 'paiement mobile money mtn moov orange wave feexpay devise xof xaf eur usd carte',
+    sortOrder: 7,
+  },
+  {
+    category: 'general',
+    question: 'Comment contacter l’assistance humaine en cas de blocage ?',
+    answer:
+      'Notre équipe basée à {{support_address}} est joignable directement par téléphone au {{support_phone}}, sur WhatsApp ou par email à {{support_email}}.',
+    tags: 'support contact aide telephone email adresse cotonou benin whatsapp assistance',
+    sortOrder: 8,
+  },
+
+  // ADVERTISER
+  {
+    category: 'advertiser',
+    question: 'Suis-je facturé si des robots ou des clics suspects touchent mon lien ?',
+    answer:
+      'Non. Notre bouclier anti-fraude analyse chaque clic (fréquence, empreinte technique, incohérences) et bloque automatiquement les interactions anormales : vous ne payez jamais pour le trafic filtré.',
+    tags: 'anti-fraude fraude robot bot clic invalide facturation protection budget',
+    sortOrder: 1,
+  },
+  {
+    category: 'advertiser',
+    question: 'Comment créer et visualiser ma campagne avant de payer ?',
+    answer:
+      'Le mode Express 3 minutes vous guide en 4 étapes : objectif, visuel avec aperçu immédiat (optimisé automatiquement), zone géographique (pays, ville, quartier) et budget libre. Vous voyez votre estimation avant validation.',
+    tags: 'creer campagne express apercu visuel ciblage ville pays budget estimation',
+    sortOrder: 2,
+  },
+  {
+    category: 'advertiser',
+    question: 'Comment mes fonds sont-ils protégés en cas de litige ?',
+    answer:
+      'Chaque opération est inscrite dans un Grand Livre comptable équilibré. En cas de contestation ciblée sur une campagne, seul le montant concerné est mis en attente d’arbitrage sans bloquer le reste de votre portefeuille.',
+    tags: 'litige sequestre portefeuille remboursement grand livre protection fonds',
+    sortOrder: 3,
+  },
+  {
+    category: 'advertiser',
+    question: 'Puis-je suivre les clics, contacts et ventes en temps réel ?',
+    answer:
+      'Oui. Dès la mise en ligne, votre tableau de bord affiche en direct les clics valides, les prospects générés, les ventes confirmées et la répartition géographique de votre trafic.',
+    tags: 'statistiques temps reel clics leads ventes carte trafic tableau de bord',
+    sortOrder: 4,
+  },
+
+  // PUBLISHER
+  {
+    category: 'publisher',
+    question: 'Combien puis-je gagner en publiant des campagnes sur mes canaux ?',
+    answer:
+      'Votre rémunération dépend du modèle de la campagne (coût par clic valide ou forfait), de la taille de votre audience et de votre statut (Particulier Simple, Micro-Créateur ou Influenceur Certifié).',
+    tags: 'gains revenus tarif cpc forfait remuneration statut createur influenceur',
+    sortOrder: 1,
+  },
+  {
+    category: 'publisher',
+    question: 'Quand et comment puis-je retirer mes gains ?',
+    answer:
+      'Une fois le contrôle qualité automatique validé, vos revenus deviennent immédiatement disponibles au retrait vers votre numéro Mobile Money ou votre compte enregistré dans l’onglet Profil.',
+    tags: 'retrait retirer gains delai paiement mobile money portefeuille solde',
+    sortOrder: 2,
+  },
+  {
+    category: 'publisher',
+    question: 'Comment augmenter mon score de confiance et devenir Influenceur Certifié ?',
+    answer:
+      'Complétez votre profil d’audience, calibrez vos canaux actifs via votre lien de test et publiez sérieusement les campagnes acceptées. Les profils vérifiés accèdent à des campagnes et tarifs supérieurs.',
+    tags: 'score confiance badge verifie calibrage influenceur certifie palier',
+    sortOrder: 3,
+  },
+  {
+    category: 'publisher',
+    question: 'Suis-je obligé d’accepter toutes les publicités proposées ?',
+    answer:
+      'Non. Vous gardez un contrôle total sur votre audience : vous consultez l’aperçu exact de chaque annonce et acceptez uniquement celles qui correspondent à vos abonnés.',
+    tags: 'refuser accepter proposition annonce controle audience liberte',
+    sortOrder: 4,
+  },
+
+  // AGENCY
+  {
+    category: 'agency',
+    question: 'Comment gérer plusieurs clients depuis un même compte Agence ?',
+    answer:
+      'L’espace Agence centralise toutes vos fiches clients, leurs budgets alloués, vos commissions personnalisées et leurs campagnes respectives sans avoir à changer de compte.',
+    tags: 'agence clients multi-comptes gestion portefeuille commission honoraires',
+    sortOrder: 1,
+  },
+  {
+    category: 'agency',
+    question: 'Puis-je envoyer un lien de suivi en direct à mon client ?',
+    answer:
+      'Oui. Chaque fiche client génère un lien de rapport dédié consultable en un clic, qui présente les performances de ses campagnes tout en gardant vos marges et paramètres internes confidentiels.',
+    tags: 'lien client rapport partage performance transparence marge confidentiel',
+    sortOrder: 2,
+  },
+  {
+    category: 'agency',
+    question: 'Comment sont calculés et facturés les honoraires d’agence ?',
+    answer:
+      'Vous définissez un taux d’honoraires global ou personnalisé par client et choisissez entre facturation via le portefeuille Agence ou règlement direct par le client.',
+    tags: 'honoraires commission facturation bps client portefeuille agence',
+    sortOrder: 3,
+  },
+  {
+    category: 'agency',
+    question: 'Peut-on cibler plusieurs pays et quartiers pour différents clients ?',
+    answer:
+      'Oui. Chaque campagne créée pour un client peut cibler avec précision le pays, la ville, le quartier, la langue et les centres d’intérêt adaptés à sa zone commerciale.',
+    tags: 'ciblage geographique international multi-pays villes quartiers clients',
+    sortOrder: 4,
+  },
+];
+
+const WORTH_FAQ_V2_SEEDS: Array<{
+  category: FaqCategory;
+  question: string;
+  answer: string;
+  tags: string;
+  sortOrder: number;
+}> = [
+  {
+    category: 'advertiser',
+    question: 'Comment fonctionne la facturation à la vue (CPV / CPM) sur Statut WhatsApp avec WhatsAds ?',
+    answer:
+      'Le protocole WhatsAds Proof Intelligence distingue quatre niveaux de preuve (P1 publication déclarée, P2 authenticité média, P3 affichage documenté par capture originale horodatée sur visuel officiel WhatsAds, P4 clics et conversions Tracking WhatsAds). En mode CPV ou CPM sur Statut WhatsApp, le budget est protégé sous séquestre et réglé uniquement par incrément validé : les compteurs observés sont qualifiés de « vues documentées P3 ».',
+    tags: 'cpv cpm vues statut whatsapp whatsads p1 p2 p3 p4 preuve sequestre',
+    sortOrder: 5,
+  },
+  {
+    category: 'publisher',
+    question: 'Quelles sont les règles pour faire valider mes vues Statut WhatsApp sur WhatsAds ?',
+    answer:
+      'Téléchargez le visuel officiel généré pour votre mission, publiez-le tel quel sur votre Statut WhatsApp, puis ouvrez votre créneau T+6h / T+18h / T+24h pour obtenir votre code session éphémère et téléverser la capture d’écran originale (ou vidéo native) immédiatement, sans recadrage ni modification. En cas de mise en examen ou de refus, vous disposez d’un droit de recours direct vers l’équipe conformité.',
+    tags: 'capture originale preuve vues whatsads session recours retouche',
+    sortOrder: 5,
+  },
+  {
+    category: 'general',
+    question: 'WhatsAds collecte-t-il les numéros des personnes qui regardent mes statuts WhatsApp ?',
+    answer:
+      'Non, strictement jamais. {{site_name}} interdit toute collecte du carnet d’adresses, des numéros de spectateurs, des discussions privées ou de la géolocalisation GPS en arrière-plan. Seule la capture du compteur global de vues et la vérification de conformité du média sont traitées avec purge programmée.',
+    tags: 'confidentialite spectateurs numeros whatsapp vie privee rgpd purge whatsads',
+    sortOrder: 5,
+  },
+  {
+    category: 'advertiser',
+    question: 'Comment fonctionne la facturation à la vue (CPV / CPM) et le suivi TikTok sur WhatsAds ?',
+    answer:
+      'Sur TikTok, WhatsAds Proof Intelligence sépare strictement trois familles de données : les compteurs officiels TikTok (vues, likes, commentaires, partages, abonnés), les preuves complémentaires (marquage média, empreinte, capture consentie) et les interactions WhatsAds Attribution (clics, leads, conversions). En CPV/CPM TikTok, seuls les incréments validés par le moteur antifraude sont facturés, sans jamais présenter le view_count TikTok comme une certification de spectateurs humains uniques ni attribuer automatiquement toute variation d’abonnés à la campagne.',
+    tags: 'tiktok cpv cpm oauth vues abonnes likes commentaires partages attribution whatsads',
+    sortOrder: 6,
+  },
+  {
+    category: 'publisher',
+    question: 'Comment connecter mon compte TikTok sur WhatsAds et qui peut voir mes statistiques ?',
+    answer:
+      'La connexion utilise exclusivement OAuth officiel TikTok (Login Kit) : vous choisissez explicitement les permissions accordées et vos jetons restent chiffrés côté serveur. Aucune agence ni aucun annonceur ne peut consulter librement les statistiques privées d’un créateur : seules les métriques de la vidéo associée à la campagne et vos liens WhatsAds Attribution sont partagés.',
+    tags: 'tiktok oauth connexion confidentialite permissions agence createur whatsads',
+    sortOrder: 6,
+  },
+];
+
+function ensureDefaultFaqsSeeded(): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const seededFlag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_seeded_v1'")
+    .get() as { value: string } | undefined;
+
+  if (seededFlag?.value !== 'true') {
+    const existingCount = (db.prepare('SELECT COUNT(*) as cnt FROM faq_items').get() as { cnt: number }).cnt;
+    if (existingCount === 0) {
+      const insertStmt = db.prepare(`
+        INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+      `);
+      for (const item of DEFAULT_FAQ_SEEDS) {
+        insertStmt.run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_seeded_v1', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const worthFaqV4Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'worth_faq_seeded_v4'")
+    .get() as { value: string } | undefined;
+
+  if (worthFaqV4Flag?.value !== 'true') {
+    // Nettoyer d'éventuelles anciennes entrées FAQ contenant WORTH ou des noms d'outils techniques exposés
+    db.prepare(
+      `DELETE FROM faq_items WHERE UPPER(question) LIKE '%WORTH%' OR UPPER(answer) LIKE '%WORTH%' OR LOWER(answer) LIKE '%canva%' OR LOWER(answer) LIKE '%photoshop%'`
+    ).run();
+
+    const checkExists = db.prepare('SELECT id FROM faq_items WHERE question = ? LIMIT 1');
+    const insertStmt = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+    for (const item of WORTH_FAQ_V2_SEEDS) {
+      if (!checkExists.get(item.question)) {
+        insertStmt.run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('worth_faq_seeded_v4', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV7Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v7_multichannel_sla_clean'")
+    .get() as { value: string } | undefined;
+
+  if (faqV7Flag?.value !== 'true') {
+    // 1. Supprimer les anciennes entrées mentionnant WORTH ou outils tiers internes et dédupliquer par question normalisée
+    db.prepare(
+      `DELETE FROM faq_items WHERE UPPER(question) LIKE '%WORTH%' OR UPPER(answer) LIKE '%WORTH%' OR LOWER(answer) LIKE '%canva%' OR LOWER(answer) LIKE '%photoshop%'`
+    ).run();
+    db.prepare(`
+      DELETE FROM faq_items
+      WHERE rowid NOT IN (
+        SELECT MIN(rowid)
+        FROM faq_items
+        GROUP BY LOWER(TRIM(question))
+      )
+    `).run();
+
+    // Désactiver les anciennes formulations obsolètes / ambiguës
+    db.prepare(`
+      UPDATE faq_items
+      SET active = 0, updated_at = ?
+      WHERE question IN (
+        'Combien puis-je gagner en publiant des campagnes sur mes canaux ?',
+        'Quand et comment puis-je retirer mes gains ?',
+        'Combien je touche par vue (dès 1 FCFA/vue minimum) et comment est partagé le revenu ?'
+      )
+    `).run(now);
+
+    const v7Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'publisher',
+        question: 'Quel est le seuil minimum de retrait et combien de temps prend le paiement ?',
+        answer:
+          'Dans le cadre du programme Pioneer 100, les 100 premiers éditeurs peuvent retirer leur tout premier paiement dès 500 FCFA, puis le seuil passe à 2 500 FCFA. Les éditeurs fiables (score >= 75) bénéficient du Fast-Track instantané sur Mobile Money (MTN, Moov, Wave, Orange, Celtiis) ; les autres demandes suivent 3 vagues quotidiennes (10h, 15h, 20h) avec garantie SLA 24h : si un retrait dépasse 24h par la faute interne de WhatsAds, les frais sont annulés à 0 %. En revanche, si le dépassement est dû à une cause externe indépendante de WhatsAds (panne ou maintenance opérateur Mobile Money/banque, numéro ou coordonnées erronés, contrôle KYC/anti-fraude ou force majeure), les frais standards restent applicables.',
+        tags: 'retrait minimum 500 2500 pioneer 100 fast-track vague sla 24h mobile money gratuit interne externe',
+        sortOrder: 2,
+      },
+      {
+        category: 'publisher',
+        question: 'Comment être sûr que l’annonceur a déjà payé avant que je publie ?',
+        answer:
+          'Chaque mission acceptée affiche un badge « Budget garanti & bloqué sous séquestre » accompagné d’un Reçu de Séquestre Transparent (#ESC-...) téléchargeable. Cela certifie que l’annonceur a pré-déposé 100 % du budget sur le Grand Livre WhatsAds avant votre publication.',
+        tags: 'recu sequestre transparent escrow garanti budget bloque paiement assure',
+        sortOrder: 4,
+      },
+      {
+        category: 'advertiser',
+        question: 'Comment tournent les annonces sur WhatsAds : est-ce un système d’enchères ?',
+        answer:
+          'Non : WhatsAds remplace les enchères RTB opaques par un matching méritocratique transparent. Vous fixez un prix fixe encadré (dès 2,5 FCFA/vue ou CPM 2 500 FCFA, CPC, CPL, CPA, Forfait ou Coût par Jour CPD) ; les éditeurs dont le pays, la langue, les centres d’intérêt et le score de confiance correspondent reçoivent la mission en priorité.',
+        tags: 'encheres algorithme diffusion matching prix fixe 2.5 fcfa cpm cpd',
+        sortOrder: 2,
+      },
+      {
+        category: 'publisher',
+        question: 'Combien je touche par vue (dès 1 FCFA/vue minimum) et comment est calculé le gain net ?',
+        answer:
+          'Les annonceurs paient au minimum 2,5 FCFA par vue (CPM 2 500 FCFA, modulé selon le pays et le secteur). WhatsAds garantit aux éditeurs une rémunération nette dès 1 FCFA/vue minimum en CPV/CPM, ainsi que des revenus compétitifs sur clics (CPC), prospects (CPL), ventes (CPA), forfaits de diffusion et présence quotidienne (CPD). Les frais techniques de réseau sont directement intégrés sans surprise.',
+        tags: '1 fcfa vue remuneration cpm cpv cpc cpd revenu net',
+        sortOrder: 1,
+      },
+      {
+        category: 'general',
+        question: 'Quels réseaux sociaux et canaux sont pris en charge (WhatsApp, TikTok, Telegram, Instagram, Facebook, Web) ?',
+        answer:
+          '{{site_name}} couvre 7 canaux complémentaires : Statuts WhatsApp (CPV/CPM/CPC/CPL/CPA/Forfait/CPD), Chaînes WhatsApp (annonces sponsorisées dans les flux abonnés), TikTok (API OAuth officielle & attribution clics/ventes), Canaux Telegram (vérification Bot API + liens suivis), Instagram (Stories & Bio avec mesure P3/P4), Pages & Groupes Facebook, ainsi que Sites Web & Boutiques locales via le Kit QR Boutique O2O.',
+        tags: 'whatsapp statut chaine tiktok telegram instagram facebook site web qr boutique canaux reseaux',
+        sortOrder: 2,
+      },
+      {
+        category: 'advertiser',
+        question: 'Comment fonctionnent les campagnes sur Chaîne WhatsApp et Telegram sur WhatsAds ?',
+        answer:
+          'Les Chaînes WhatsApp et Canaux Telegram permettent de toucher des communautés thématiques à forte rétention (actualité, tech, emploi, mode, sport). Sur Telegram, la vérification via Bot API atteste l’existence du canal et son nombre d’abonnés ; sur les deux canaux, chaque publication intègre votre lien Tracked WhatsAds et/ou un visuel avec capture P3 pour mesurer précisément vues, clics, leads et conversions.',
+        tags: 'chaine whatsapp telegram canal bot api abonnes publication cpc cpl cpm cpv',
+        sortOrder: 7,
+      },
+      {
+        category: 'advertiser',
+        question: 'Comment diffuser et mesurer une campagne sur Instagram, Facebook et Sites Web / Kit QR ?',
+        answer:
+          'Sur Instagram (Stories/Reels/Bio) et Facebook (Pages/Groupes/Stories), les créateurs publient votre visuel officiel accompagné de votre lien WhatsAds Attribution (et/ou capture de portée P3). Sur les Sites Web partenaires et en boutique physique via le Kit QR Boutique O2O, chaque scan QR ou clic web est tracé en temps réel dans votre tableau de bord avec protection anti-fraude P4.',
+        tags: 'instagram facebook story page groupe site web kit qr o2o boutique clics conversions',
+        sortOrder: 8,
+      },
+      {
+        category: 'publisher',
+        question: 'Puis-je monétiser plusieurs réseaux à la fois (WhatsApp, TikTok, Telegram, Facebook, Instagram) ?',
+        answer:
+          'Oui. Depuis votre Espace Éditeur (onglet Canaux), vous pouvez déclarer et calibrer autant de canaux actifs que vous possédez : Statut WhatsApp, Chaîne WhatsApp, compte TikTok (OAuth), Canal Telegram (Bot API), compte Instagram, Page Facebook ou Site Web. Chaque canal reçoit des missions adaptées à son audience et à ses modèles (CPV, CPM, CPC, CPL, CPA, Forfait ou CPD).',
+        tags: 'multi-canaux monetiser whatsapp tiktok telegram facebook instagram site web editeur',
+        sortOrder: 7,
+      },
+    ];
+
+    const checkQ = db.prepare('SELECT id FROM faq_items WHERE LOWER(TRIM(question)) = LOWER(TRIM(?)) LIMIT 1');
+    const updateQ = db.prepare('UPDATE faq_items SET category = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?');
+    const insertQ = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v7Seeds) {
+      const existing = checkQ.get(item.question) as { id: string } | undefined;
+      if (existing) {
+        updateQ.run(item.category, item.answer, item.tags, item.sortOrder, now, existing.id);
+      } else {
+        insertQ.run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v7_multichannel_sla_clean', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV8Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v8_rich_roles_payout_terms'")
+    .get() as { value: string } | undefined;
+
+  if (faqV8Flag?.value !== 'true') {
+    const v8Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      // PUBLISHER: Conditions précises de retrait Mobile Money
+      {
+        category: 'publisher',
+        question: 'Quelles sont les conditions exactes de retrait Mobile Money (délai 24h, 0 % frais si retard interne WhatsAds et motifs de prolongation) ?',
+        answer:
+          'Les retraits Mobile Money (MTN, Moov, Wave, Orange, Celtiis) respectent 4 règles strictes de transparence :\n1. **Campagnes terminées et validées uniquement** : Les gains ne deviennent disponibles pour un retrait que lorsque la campagne publicitaire associée est intégralement terminée et que la validité des preuves (captures horodatées P3, clics et interactions réelles) a été formellement validée.\n2. **Délai standard sous 24h ouvrées max** : Les créateurs fiables (score ≥ 75) bénéficient du Fast-Track instantané, tandis que les autres demandes sont exécutées lors de 3 vagues quotidiennes (10h, 15h, 20h UTC+1) avec un délai garanti de 24h ouvrées max.\n3. **0 % de frais si faute WhatsAds** : Les frais de retrait sont intégralement annulés à 0 % exclusivement si le dépassement du délai de 24h relève d’une faute ou d’un retard interne direct imputable à WhatsAds. En revanche, si le retard est dû à une cause externe indépendante (panne ou maintenance opérateur Mobile Money/banque, numéro bénéficiaire erroné, force majeure), les frais standards s’appliquent.\n4. **Prolongation pour audit anti-fraude** : Les demandes de paiement peuvent dépasser 24h si un examen de sécurité approfondi est requis en raison de suspicions de fraude (clics robots, faux comptes, captures retouchées) ou de constats d’activité illégale ou non conforme.',
+        tags: 'retrait conditions delai 24h 0 pourcent frais retard interne faute whatsads fraude kyc mobile money termine valide',
+        sortOrder: 1,
+      },
+      {
+        category: 'publisher',
+        question: 'Quand mes gains passent-ils de « En séquestre » à « Solde disponible pour retrait » ?',
+        answer:
+          'Pendant la durée de diffusion d’une campagne, votre rémunération prévisionnelle est consignée sous séquestre sécurisé (#ESC). Les gains sont débloqués et transférés vers votre solde disponible uniquement après la fin effective de la campagne et la validation définitive des preuves de diffusion par le protocole WhatsAds (sous 24h après la fin du créneau). Une campagne interrompue pour non-publication ou rejetée pour triche ne génère aucun versement.',
+        tags: 'sequestre solde disponible deblocage campagne terminee validee fin preuve',
+        sortOrder: 3,
+      },
+      {
+        category: 'publisher',
+        question: 'Comment profiter du premier retrait dès 500 FCFA avec le programme Pioneer 100 ?',
+        answer:
+          'Le programme Pioneer 100 est une opportunité exclusive réservée aux 100 premiers éditeurs certifiés de WhatsAds : il vous permet d’effectuer votre tout premier retrait Mobile Money dès seulement 500 FCFA de gains validés (au lieu du seuil standard de 2 500 FCFA). Dès que votre premier retrait test est complété, le seuil standard de 2 500 FCFA s’applique pour vos demandes suivantes.',
+        tags: 'pioneer 100 seuil 500 fcfa premier retrait test 2500 mobile money',
+        sortOrder: 4,
+      },
+
+      // ADVERTISER: Déblocage sur campagnes terminées, ciblage géo/intérêts, budget non consommé
+      {
+        category: 'advertiser',
+        question: 'Quand mon budget publicitaire est-il débité et que devient la partie non consommée ?',
+        answer:
+          'Votre budget de campagne est consigné sous séquestre (#ESC) dans le Grand Livre comptable au lancement. Il n’est définitivement débité et versé aux créateurs qu’une fois la campagne totalement terminée et ses résultats (vues P3, clics qualifiés, conversions) contrôlés et validés. Si votre objectif est atteint avant d’épuiser le budget, ou si vous arrêtez la campagne, tout reliquat non consommé est automatiquement recrédité sur votre solde disponible.',
+        tags: 'budget sequestre debit campagne terminee validee reliquat solde disponible remboursement',
+        sortOrder: 2,
+      },
+      {
+        category: 'advertiser',
+        question: 'Comment cibler mes publicités par pays, ville, langue, âge et centres d’intérêt ?',
+        answer:
+          'En Mode Express ou Mode Avancé, vous paramétrez votre audience sur mesure : sélectionnez le pays et la devise (Bénin, Côte d’Ivoire, Sénégal, Togo, Cameroun, France, etc.), spécifiez la ville ou zone (ex: Cotonou, Abidjan, Dakar), la langue de diffusion, la tranche d’âge cible et jusqu’à 6 centres d’intérêt thématiques (E-commerce, Tech, Mode & Beauté, Restauration, Immobilier, etc.). WhatsAds sélectionne automatiquement les créateurs dont l’audience certifiée correspond exactement à vos critères.',
+        tags: 'ciblage pays ville zone langue age centres interet audience matching',
+        sortOrder: 4,
+      },
+      {
+        category: 'advertiser',
+        question: 'Puis-je stopper une campagne en cours et récupérer mon budget ?',
+        answer:
+          'Oui, à tout moment. Depuis votre tableau de bord Annonceur, un clic sur « Mettre en pause » ou « Arrêter » stoppe immédiatement la diffusion des annonces. La portion de budget sous séquestre non engagée sur des diffusions validées est instantanément débloquée et replacée sur votre solde disponible.',
+        tags: 'stopper campagne pause arreter recuperer budget solde instantane',
+        sortOrder: 6,
+      },
+
+      // AGENCY: Cloisonnement multi-clients, marges confidentielles, modes de facturation
+      {
+        category: 'agency',
+        question: 'Comment l’Agency Center protège-t-il la confidentialité de mes marges vis-à-vis de mes clients ?',
+        answer:
+          'L’Agency Center offre un cloisonnement étanche : vous définissez votre taux d’honoraires (marge personnalisée par client ou en BPS). Lorsque vous partagez le lien de rapport en direct à votre client, celui-ci accède à une interface en marque blanche affichant la portée et les conversions réelles sans jamais révéler vos marges brutes ni les tarifs de reversement aux éditeurs.',
+        tags: 'agence marges confidentiel marque blanche rapport client honoraires bps',
+        sortOrder: 2,
+      },
+      {
+        category: 'agency',
+        question: 'Quels sont les 3 modes de facturation disponibles pour les comptes clients gérés ?',
+        answer:
+          'WhatsAds propose trois options adaptées aux pratiques d’agence : 1. **Portefeuille Agence** (l’agence finance les campagnes depuis son solde global et refacture son client) ; 2. **Direct Client** (le client approvisionne directement son propre sous-compte) ; 3. **Forfait Mensuel (Retainer)** pour la gestion continue multi-canaux avec reporting unifié.',
+        tags: 'agence facturation modes portefeuille direct client retainer forfait',
+        sortOrder: 3,
+      },
+
+      // GENERAL: Propriété exclusive de Genuis Box & Écosystème
+      {
+        category: 'general',
+        question: 'Qui est le propriétaire et éditeur de WhatsAds ?',
+        answer:
+          'WhatsAds est une régie publicitaire multi-canaux développée et détenue à 100 % par le groupe technologique **Genuis Box**. Genuis Box est également propriétaire et opérateur des plateformes complémentaires **Genuis Reach** (prospection B2B et marketing de prescription) et **Genuis SEO** (optimisation du positionnement et visibilité sur les moteurs de recherche). Le siège et les équipes opérationnelles sont basés à Cotonou (Bénin).',
+        tags: 'genuis box proprietaire editeur genuis reach genuis seo cotonou benin holding',
+        sortOrder: 1,
+      },
+      {
+        category: 'general',
+        question: 'Pourquoi la publicité sur les statuts WhatsApp et réseaux sociaux est-elle si performante ?',
+        answer:
+          'La diffusion sur les statuts WhatsApp, chaînes et comptes de créateurs locaux capte une attention humaine intime et authentique (taux d’ouverture > 35 %), bien supérieure aux bannières web classiques. WhatsAds y apporte la sécurité institutionnelle : budget sous séquestre #ESC, matching méritocratique sans enchères et bouclier anti-fraude certifié.',
+        tags: 'performance statut whatsapp attention taux ouverture sequestre retour sur investissement',
+        sortOrder: 3,
+      },
+    ];
+
+    const checkQ = db.prepare('SELECT id FROM faq_items WHERE LOWER(TRIM(question)) = LOWER(TRIM(?)) LIMIT 1');
+    const updateQ = db.prepare('UPDATE faq_items SET category = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?');
+    const insertQ = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v8Seeds) {
+      const existing = checkQ.get(item.question) as { id: string } | undefined;
+      if (existing) {
+        updateQ.run(item.category, item.answer, item.tags, item.sortOrder, now, existing.id);
+      } else {
+        insertQ.run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v8_rich_roles_payout_terms', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV9Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v9_youtube_power_boost'")
+    .get() as { value: string } | undefined;
+
+  if (faqV9Flag?.value !== 'true') {
+    // Update the general networks FAQ to include YouTube (8 channels)
+    db.prepare(`
+      UPDATE faq_items
+      SET question = 'Quels réseaux sociaux et canaux sont pris en charge (WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook, Web) ?',
+          answer = '{{site_name}} couvre 8 canaux complémentaires : Statuts WhatsApp, Chaînes WhatsApp, TikTok, YouTube Power-Boost (vues vidéo ≥ 30s & actions certifiées), Canaux Telegram, Instagram (Stories & Reels), Pages & Groupes Facebook, ainsi que Sites Web & Kit QR Boutique O2O. Tous les canaux bénéficient du contrôle anti-fraude et de la vérification des captures WhatsAds Proof Intelligence.',
+          tags = 'whatsapp statut chaine tiktok youtube telegram instagram facebook site web qr boutique canaux reseaux',
+          updated_at = ?
+      WHERE question LIKE 'Quels réseaux sociaux et canaux sont pris en charge%'
+    `).run(now);
+
+    const v9Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'advertiser',
+        question: 'Comment promouvoir une vidéo YouTube et obtenir des vues ou actions (abonnements, likes, commentaires) ?',
+        answer:
+          'Avec **WhatsAds YouTube Power-Boost**, vous sélectionnez le canal **YouTube** pour booster une vidéo, un Short ou une chaîne. Vous choisissez entre le **CPV Vidéo (≥ 30s de lecture réelle sur YouTube)**, le **CPA Action certifiée** (Abonnés YouTube, Likes, Commentaires), le **CPC**, **CPM**, **CPL**, **Forfait** ou **CPD**. Important : le CPV YouTube est strictement lié aux vues obtenues sur la vidéo YouTube elle-même, et **n’est pas lié aux vues sur le Statut WhatsApp**.',
+        tags: 'youtube video vues cpv 30s abonnement like commentaire cpa promotion chaine shorts',
+        sortOrder: 3,
+      },
+      {
+        category: 'publisher',
+        question: 'Comment fonctionne le CPV YouTube et quelle est la pénalité en cas de désabonnement dans les 30 jours ?',
+        answer:
+          '1. **CPV YouTube = Vues sur la vidéo YouTube (≥ 30s)** : contrairement aux campagnes Statut WhatsApp, le CPV YouTube rémunère exclusivement les vues qualifiées mesurées sur la vidéo YouTube (Proof-of-Watch ≥ 30 secondes) et soumises au moteur de vérification des captures WhatsAds Proof Intelligence (OCR, empreinte dHash, anti-retouche).\n2. **Anti-Triche & Pénalité de désabonnement (30 jours)** : Si un utilisateur ou éditeur s’abonne à une chaîne ou effectue une action rémunérée puis **se désabonne dans les 30 jours**, son **Score de Confiance WhatsAds est automatiquement rétrogradé** (-15 points et alerte conformité) et **ses gains correspondants sont intégralement récupérés (clawback)** au profit de la campagne protégée.',
+        tags: 'youtube cpv anti-triche penalite desabonnement 30 jours score confiance clawback recuperation gains',
+        sortOrder: 5,
+      },
+      {
+        category: 'general',
+        question: 'Les campagnes YouTube bénéficient-elles des mêmes contrôles et vérifications de captures que WhatsApp et TikTok ?',
+        answer:
+          'Oui, à 100 %. Chaque preuve YouTube (capture YouTube Studio, Proof-of-Watch ≥ 30s ou preuve d’action) passe par l’intégralité des moteurs WhatsAds Proof Intelligence : empreinte binaire SHA-256 et perceptuelle dHash anti-doublon, détection de retouche ou synthèse IA, contrôle de monotonie des compteurs, analyse graphe fraude et verrou de rétention 30 jours.',
+        tags: 'youtube controle verification capture proof intelligence anti-fraude dhash ocr',
+        sortOrder: 4,
+      },
+    ];
+
+    const checkQ = db.prepare('SELECT id FROM faq_items WHERE LOWER(TRIM(question)) = LOWER(TRIM(?)) LIMIT 1');
+    const updateQ = db.prepare('UPDATE faq_items SET category = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?');
+    const insertQ = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v9Seeds) {
+      const existing = checkQ.get(item.question) as { id: string } | undefined;
+      if (existing) {
+        updateQ.run(item.category, item.answer, item.tags, item.sortOrder, now, existing.id);
+      } else {
+        insertQ.run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v9_youtube_power_boost', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV10Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v10_youtube_global_security_dedup'")
+    .get() as { value: string } | undefined;
+
+  if (faqV10Flag?.value !== 'true') {
+    // 1. Purger définitivement tout vestige de WORTH ou anciens outils internes
+    db.prepare(
+      `DELETE FROM faq_items WHERE UPPER(question) LIKE '%WORTH%' OR UPPER(answer) LIKE '%WORTH%' OR LOWER(answer) LIKE '%canva%' OR LOWER(answer) LIKE '%photoshop%'`
+    ).run();
+
+    // 2. Dédupliquer les questions existantes en ne conservant que l'entrée la plus récente
+    db.prepare(`
+      DELETE FROM faq_items
+      WHERE rowid NOT IN (
+        SELECT MAX(rowid)
+        FROM faq_items
+        GROUP BY LOWER(TRIM(question))
+      )
+    `).run();
+
+    // 3. Mettre à jour formellement les questions et réponses des 8 canaux incluant YouTube
+    db.prepare(`
+      UPDATE faq_items
+      SET question = 'Quels réseaux sociaux et canaux sont pris en charge (WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook, Web) ?',
+          answer = '{{site_name}} couvre 8 canaux complémentaires : Statuts WhatsApp (CPV/CPM/CPC/CPL/CPA/Forfait/CPD), Chaînes WhatsApp (flux abonnés), TikTok (OAuth officiel & attribution), YouTube Power-Boost (vues vidéo ≥ 30s Proof-of-Watch & actions certifiées abonnés/likes/commentaires), Canaux Telegram (vérification Bot API), Instagram (Stories & Reels), Pages & Groupes Facebook, ainsi que Sites Web & Kit QR Boutique O2O. Tous les canaux bénéficient de la protection anti-fraude et de la validation des preuves WhatsAds Proof Intelligence.',
+          tags = 'whatsapp statut chaine tiktok youtube telegram instagram facebook site web qr boutique canaux reseaux 8 canaux',
+          sort_order = 2,
+          active = 1,
+          updated_at = ?
+      WHERE question LIKE 'Quels réseaux sociaux et canaux sont pris en charge%'
+    `).run(now);
+
+    db.prepare(`
+      UPDATE faq_items
+      SET question = 'Puis-je monétiser plusieurs réseaux à la fois (WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Web) ?',
+          answer = 'Oui. Depuis votre Espace Éditeur (onglet Canaux), vous pouvez déclarer et calibrer autant de canaux que vous possédez : Statuts WhatsApp, Chaînes WhatsApp, compte TikTok (OAuth), chaîne YouTube (Power-Boost), canal Telegram (Bot API), compte Instagram, page Facebook ou site web. Chaque canal reçoit des opportunités monétisables adaptées à son audience et à ses modèles.',
+          tags = 'multi-canaux monetiser whatsapp tiktok youtube telegram facebook instagram site web editeur',
+          sort_order = 2,
+          active = 1,
+          updated_at = ?
+      WHERE question LIKE 'Puis-je monétiser plusieurs réseaux à la fois%'
+    `).run(now);
+
+    db.prepare(`
+      UPDATE faq_items
+      SET answer = '{{site_name}} met en relation directe les annonceurs (commerces, marques, particuliers) avec des éditeurs, créateurs et agences certifiés sur WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram et web. Vous lancez une annonce, choisissez votre budget et ne financez que les interactions vérifiées.',
+          tags = 'fonctionnement principe demarrer inscription canaux whatsapp tiktok youtube telegram facebook instagram',
+          sort_order = 1,
+          active = 1,
+          updated_at = ?
+      WHERE question LIKE 'Comment fonctionne {{site_name}} concrètement ?' OR question LIKE 'Comment fonctionne WhatsAds concrètement ?'
+    `).run(now);
+
+    // 4. Enrichir avec les nouvelles fonctionnalités (YouTube Power-Boost, 195+ Pays, Retraits sécurisés PIN, Comptes authentiques, etc.)
+    const v10Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      // ESSENTIEL / GENERAL
+      {
+        category: 'general',
+        question: 'Dans quels pays WhatsAds est-il disponible et quels indicatifs téléphoniques sont pris en charge ?',
+        answer:
+          '{{site_name}} est disponible à l’international dans plus de 195 pays. Tous les indicatifs téléphoniques internationaux (+229, +225, +228, +221, +237, +33, +1, +44…) sont acceptés pour la création de profil. La plateforme s’adapte automatiquement à votre zone : devises locales (FCFA XOF/XAF, EUR, USD, CAD), passerelles Mobile Money régionales (MTN, Moov, Orange, Wave, Celtiis) et cartes bancaires internationales.',
+        tags: '195 pays international indicatifs telephone devises multi devises xof xaf eur usd mondial',
+        sortOrder: 3,
+      },
+      {
+        category: 'general',
+        question: 'Comment mes retraits financiers sont-ils sécurisés et pourquoi aucun SMS n’est envoyé à chaque retrait ?',
+        answer:
+          'Pour protéger vos fonds sans ralentissement ni risque de panne de réseau SMS chez les opérateurs, chaque retrait financier est validé instantanément et en toute sécurité par votre Code PIN personnel (4 à 6 chiffres) configuré dans votre profil. La confirmation par SMS n’est utilisée qu’une seule fois lors de la création initiale de votre compte mobile pour certifier votre numéro.',
+        tags: 'securite retraits code pin validation immediate fonds virement protection zero sms',
+        sortOrder: 4,
+      },
+      {
+        category: 'general',
+        question: 'Comment {{site_name}} garantit-il des comptes authentiques et une audience 100 % réelle aux annonceurs ?',
+        answer:
+          'Pour éradiquer les fermes de clics et faux profils, notre système vérifie chaque compte dès l’inscription : blocage strict des numéros virtuels VoIP, filtrage des adresses e-mails temporaires ou jetables et validation des interactions réelles. Vous investissez exclusivement sur de véritables personnes et des audiences humaines certifiées.',
+        tags: 'comptes authentiques audience reelle anti robot voip faux comptes securite annonceur verifie',
+        sortOrder: 5,
+      },
+      {
+        category: 'general',
+        question: 'Les campagnes YouTube bénéficient-elles des mêmes contrôles et vérifications de captures que WhatsApp et TikTok ?',
+        answer:
+          'Oui, à 100 %. Chaque preuve YouTube (capture d’écran originale Studio horodatée, visionnage Proof-of-Watch ≥ 30 secondes ou attestation d’action) est analysée par les algorithmes de détection de retouche, de non-répétition et de rétention d’audience sous verrou de 30 jours.',
+        tags: 'youtube controle verification capture proof intelligence anti-fraude dhash ocr',
+        sortOrder: 6,
+      },
+
+      // ANNONCEURS
+      {
+        category: 'advertiser',
+        question: 'Comment promouvoir une vidéo YouTube et obtenir des vues ou actions (abonnements, likes, commentaires) ?',
+        answer:
+          'Avec **WhatsAds YouTube Power-Boost**, vous sélectionnez le canal **YouTube** pour booster une vidéo, un format Short ou une chaîne. Vous choisissez entre le **CPV Vidéo (≥ 30s de lecture réelle sur YouTube attestée par Proof-of-Watch)**, le **CPA Action certifiée** (nouveaux abonnés pérennes, likes, commentaires vérifiés) ou le **CPC** vers votre lien. Important : le CPV YouTube est mesuré directement sur la vidéo YouTube elle-même et n’est pas lié aux vues Statut WhatsApp.',
+        tags: 'youtube power boost video vues cpv 30s shorts abonnements likes cpa cpc annonceur',
+        sortOrder: 1,
+      },
+      {
+        category: 'advertiser',
+        question: 'Que devient mon budget si ma campagne s’arrête ou si tous les objectifs ne sont pas consommés ?',
+        answer:
+          'Votre budget de campagne est consigné sous séquestre transparent (#ESC) dans le Grand Livre comptable au lancement. Il n’est définitivement débité et versé aux créateurs qu’une fois la campagne totalement terminée et ses résultats validés. Si vous arrêtez la campagne ou si votre objectif est atteint avant d’épuiser le budget, tout reliquat non consommé est automatiquement recrédité sur votre solde disponible.',
+        tags: 'budget sequestre debit campagne terminee validee reliquat solde disponible remboursement',
+        sortOrder: 3,
+      },
+
+      // CREATEURS & EDITEURS
+      {
+        category: 'publisher',
+        question: 'Comment fonctionne le CPV YouTube et quelle est la pénalité en cas de désabonnement dans les 30 jours ?',
+        answer:
+          '1. **CPV YouTube = Visionnage effectif (≥ 30s)** : la rémunération est basée sur des lectures réelles sur YouTube avec capture ou Proof-of-Watch validé.\n2. **Verrou anti-triche 30 jours** : Si un créateur ou utilisateur effectue une action rémunérée (abonnement, like) puis se désabonne dans un délai de 30 jours, une pénalité automatique de -15 points est appliquée sur son score de confiance et ses gains sont intégralement récupérés (clawback) au profit de l’annonceur.',
+        tags: 'youtube cpv 30s abonnements penalite 30 jours anti triche clawback score confiance',
+        sortOrder: 3,
+      },
+
+      // AGENCES
+      {
+        category: 'agency',
+        question: 'Puis-je orchestrer des campagnes cross-canaux (WhatsApp, TikTok, YouTube, Instagram) pour mes clients en marque blanche ?',
+        answer:
+          'Absolument. L’Agency Center vous permet de déployer des stratégies multi-canaux combinant Statuts WhatsApp, TikTok, YouTube Power-Boost, Telegram et Instagram pour chaque compte client. Vous fixez vos marges d’honoraires en toute confidentialité et partagez des liens de rapports en direct sans afficher les coûts de reversement aux créateurs.',
+        tags: 'agence marque blanche multi canaux cross canal youtube whatsapp tiktok rapports marges',
+        sortOrder: 4,
+      },
+    ];
+
+    const checkQ = db.prepare('SELECT id FROM faq_items WHERE LOWER(TRIM(question)) = LOWER(TRIM(?)) LIMIT 1');
+    const updateQ = db.prepare('UPDATE faq_items SET category = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?');
+    const insertQ = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v10Seeds) {
+      const existing = checkQ.get(item.question) as { id: string } | undefined;
+      if (existing) {
+        updateQ.run(item.category, item.answer, item.tags, item.sortOrder, now, existing.id);
+      } else {
+        insertQ.run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+
+    // Déduplication finale pour garantir zéro doublon
+    db.prepare(`
+      DELETE FROM faq_items
+      WHERE rowid NOT IN (
+        SELECT MAX(rowid)
+        FROM faq_items
+        GROUP BY LOWER(TRIM(question))
+      )
+    `).run();
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v10_youtube_global_security_dedup', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+}
+
+function applyDynamicSiteTokens(
+  text: string,
+  cfg: ReturnType<typeof getPublicSiteConfig>,
+  pricing?: ResolvedPublicPricingSnapshot
+): string {
+  const phoneDisplay = cfg.contactPhoneSecondary
+    ? `${cfg.contactPhonePrimary} / ${cfg.contactPhoneSecondary}`
+    : cfg.contactPhonePrimary;
+  let result = text
+    .replace(/\{\{site_name\}\}/gi, cfg.siteName || 'WhatsAds')
+    .replace(/\{\{support_email\}\}/gi, cfg.contactEmail || 'assistance@whatsads.com')
+    .replace(/\{\{support_phone\}\}/gi, phoneDisplay || '+2290140355823')
+    .replace(/\{\{support_address\}\}/gi, cfg.contactAddress || 'Cotonou (BÉNIN)');
+
+  if (pricing) {
+    result = result
+      .replace(/\{\{min_cpv\}\}/gi, pricing.formatted.minCpv)
+      .replace(/\{\{min_cpm\}\}/gi, pricing.formatted.minCpm)
+      .replace(/\{\{min_publisher_net\}\}/gi, pricing.formatted.minPublisherNetCpv)
+      .replace(/\{\{pioneer_min\}\}/gi, pricing.formatted.promoMinPayout)
+      .replace(/\{\{standard_min\}\}/gi, pricing.formatted.standardMinPayout)
+      .replace(/\{\{currency\}\}/gi, pricing.currencySymbol);
+
+    // Replace legacy hardcoded XOF/FCFA amounts in already-seeded FAQ texts so every country/currency sees live Admin rates
+    const estNetAfterFeeMinor = Math.max(
+      pricing.minPublisherNetCpvMinor,
+      pricing.minCpvMinor * 0.97 * (pricing.publisherNetBps / 10000)
+    );
+    const formattedEstNet = formatSmartCurrencyAmount(estNetAfterFeeMinor, pricing.currency);
+    result = result
+      .replace(/2[.,]5\s*(?:FCFA|XOF|F)(?=\s*\/?\s*vue|\s+par\s+vue)/gi, pricing.formatted.minCpv)
+      .replace(/1[.,]21\s*(?:FCFA|XOF|F)/gi, formattedEstNet)
+      .replace(/(?:dès|≥|>=)\s*1\s*(?:FCFA|XOF|F)(?=\s*\/?\s*vue)/gi, (m) =>
+        m.replace(/1\s*(?:FCFA|XOF|F)/i, pricing.formatted.minPublisherNetCpv)
+      )
+      .replace(/CPM\s+2\s*500\s*(?:FCFA|XOF)/gi, `CPM ${pricing.formatted.minCpm}`)
+      .replace(/500\s*(?:FCFA|XOF)/gi, pricing.formatted.promoMinPayout)
+      .replace(/2\s*500\s*(?:FCFA|XOF)/gi, pricing.formatted.standardMinPayout)
+      .replace(/25\s*000\s*(?:FCFA|XOF)/gi, pricing.formatted.sampleBudget);
+  }
+
+  return result;
+}
+
+function mapFaqRow(row: Record<string, unknown>): FaqItemRecord {
+  return {
+    id: String(row.id),
+    category: normalizeFaqCategory(row.category),
+    question: String(row.question || ''),
+    answer: String(row.answer || ''),
+    tags: String(row.tags || ''),
+    sortOrder: Number(row.sort_order ?? 0),
+    active: Number(row.active ?? 1) === 1,
+    helpfulYes: Number(row.helpful_yes ?? 0),
+    helpfulNo: Number(row.helpful_no ?? 0),
+    viewsCount: Number(row.views_count ?? 0),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function getPublicFaqItems(pricing?: ResolvedPublicPricingSnapshot): PublicFaqItem[] {
+  ensureDefaultFaqsSeeded();
+  const db = getDb();
+  const cfg = getPublicSiteConfig();
+  const effectivePricing = pricing ?? resolvePublicPricingSnapshot();
+  const rows = db
+    .prepare(`
+      SELECT id, category, question, answer, tags, sort_order
+      FROM faq_items
+      WHERE active = 1
+      ORDER BY sort_order ASC, created_at ASC
+    `)
+    .all() as Array<Record<string, unknown>>;
+
+  return rows.map((row) => ({
+    id: String(row.id),
+    category: normalizeFaqCategory(row.category),
+    question: applyDynamicSiteTokens(String(row.question || ''), cfg, effectivePricing),
+    answer: applyDynamicSiteTokens(String(row.answer || ''), cfg, effectivePricing),
+    tags: String(row.tags || ''),
+    sortOrder: Number(row.sort_order ?? 0),
+  }));
+}
+
+export function getAdminFaqItems(): FaqItemRecord[] {
+  ensureDefaultFaqsSeeded();
+  const db = getDb();
+  const rows = db
+    .prepare(`
+      SELECT *
+      FROM faq_items
+      ORDER BY category ASC, sort_order ASC, created_at ASC
+    `)
+    .all() as Array<Record<string, unknown>>;
+
+  return rows.map(mapFaqRow);
+}
+
+export function createFaqItem(input: {
+  category?: unknown;
+  question?: unknown;
+  answer?: unknown;
+  tags?: unknown;
+  sortOrder?: unknown;
+  active?: unknown;
+}): FaqItemRecord {
+  ensureDefaultFaqsSeeded();
+  const question = String(input.question || '').trim().slice(0, 320);
+  const answer = String(input.answer || '').trim().slice(0, 3000);
+  if (question.length < 4 || answer.length < 6) {
+    throw new Error('Question (min. 4 car.) et réponse (min. 6 car.) requises.');
+  }
+  const category = normalizeFaqCategory(input.category);
+  const tags = String(input.tags || '').trim().slice(0, 300);
+  const sortOrder = Math.max(0, Math.min(9999, Math.round(Number(input.sortOrder ?? 0) || 0)));
+  const active = input.active === false || input.active === 0 ? 0 : 1;
+  const id = randomUUID();
+  const now = new Date().toISOString();
+
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
+  `).run(id, category, question, answer, tags, sortOrder, active, now, now);
+
+  const row = db.prepare('SELECT * FROM faq_items WHERE id = ?').get(id) as Record<string, unknown>;
+  return mapFaqRow(row);
+}
+
+export function updateFaqItem(
+  id: string,
+  input: {
+    category?: unknown;
+    question?: unknown;
+    answer?: unknown;
+    tags?: unknown;
+    sortOrder?: unknown;
+    active?: unknown;
+  }
+): FaqItemRecord {
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM faq_items WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    throw new Error('Question FAQ introuvable.');
+  }
+
+  const category = input.category !== undefined ? normalizeFaqCategory(input.category) : normalizeFaqCategory(existing.category);
+  const question =
+    input.question !== undefined ? String(input.question).trim().slice(0, 320) : String(existing.question || '');
+  const answer =
+    input.answer !== undefined ? String(input.answer).trim().slice(0, 3000) : String(existing.answer || '');
+
+  if (question.length < 4 || answer.length < 6) {
+    throw new Error('Question et réponse invalides.');
+  }
+
+  const tags = input.tags !== undefined ? String(input.tags).trim().slice(0, 300) : String(existing.tags || '');
+  const sortOrder =
+    input.sortOrder !== undefined
+      ? Math.max(0, Math.min(9999, Math.round(Number(input.sortOrder) || 0)))
+      : Number(existing.sort_order ?? 0);
+  const active =
+    input.active !== undefined ? (Boolean(input.active) ? 1 : 0) : Number(existing.active ?? 1);
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    UPDATE faq_items
+    SET category = ?, question = ?, answer = ?, tags = ?, sort_order = ?, active = ?, updated_at = ?
+    WHERE id = ?
+  `).run(category, question, answer, tags, sortOrder, active, now, id);
+
+  const row = db.prepare('SELECT * FROM faq_items WHERE id = ?').get(id) as Record<string, unknown>;
+  return mapFaqRow(row);
+}
+
+export function deleteFaqItem(id: string): boolean {
+  const db = getDb();
+  const result = db.prepare('DELETE FROM faq_items WHERE id = ?').run(id);
+  return Number(result.changes || 0) > 0;
+}
+
+export function recordFaqInteraction(id: string, action: 'view' | 'yes' | 'no'): boolean {
+  const db = getDb();
+  const col =
+    action === 'yes' ? 'helpful_yes' : action === 'no' ? 'helpful_no' : 'views_count';
+  const result = db.prepare(`UPDATE faq_items SET ${col} = ${col} + 1 WHERE id = ?`).run(id);
+  return Number(result.changes || 0) > 0;
+}

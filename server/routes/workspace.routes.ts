@@ -1,0 +1,4206 @@
+import { Router } from 'express';
+import { randomBytes, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getDb } from '../db/client.ts';
+import {
+  deleteRemotePostgresRow,
+  deleteRemoteTestAccounts,
+  getDatabaseInventory,
+  schedulePostgresAutoSync,
+  syncDatabaseToPostgres,
+  syncReferenceAggregates,
+} from '../db/sync.service.ts';
+import { purgeTemporaryTestAccounts } from '../modules/identity/testAccounts.seed.ts';
+import { authenticateSession, requireCapability, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
+import { DEFAULT_ROLE_CAPABILITIES } from '../modules/identity/roleCapabilities.ts';
+import { settleWorthDocumentedViews, verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
+import { decryptSensitivePii, encryptSensitivePii } from '../modules/security/piiCrypto.ts';
+import { logAudit } from '../modules/audit/audit.service.ts';
+import { sendNotification } from '../modules/notifications/notifications.service.ts';
+import {
+  getOrProvisionVapidKeys,
+  getUserPushSubscriptionStatus,
+  removePushSubscription,
+  savePushSubscription,
+} from '../modules/notifications/webPush.service.ts';
+import { getAdminPublishersContacts, WORLD_COUNTRY_META } from '../modules/tracking/telemetry.service.ts';
+import { getUserPayoutPreference, parsePaymentMethodRow, upsertUserPayoutPreference } from '../modules/finance/payments.service.ts';
+import { computePublisherTrustScore } from '../modules/reputation/reputation.service.ts';
+import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
+import {
+  evaluatePublisherEligibility,
+  getPublisherTierMap,
+  listPublisherTierConfigs,
+  normalizeInfluencerStatus,
+  resolveEffectiveTierConfig,
+  safeParseInfluencerEvidence,
+} from '../modules/reputation/tiers.service.ts';
+import { ensureUserWallet, generateOtpCode, hashOtpCode, hashToken } from '../modules/identity/auth.service.ts';
+import { detectCountryFromHeaders } from '../modules/targeting/audienceLearning.service.ts';
+import { validatePhoneRealness } from '../modules/security/disposablePhone.service.ts';
+import { sendTwilioOtpSms } from '../modules/notifications/twilioSms.service.ts';
+import {
+  getAdminSiteSettings,
+  getOtpConfig,
+  getPublicSiteConfig,
+  saveAdminSiteSettings,
+  sendSmtpEmail,
+} from '../modules/site/siteConfig.service.ts';
+import { getYouTubeAdminConfig, getYouTubeProtectionRules } from '../modules/youtube/youtubePricing.service.ts';
+import {
+  getCurrencyPricingPolicies,
+  resolvePublicPricingSnapshot,
+  syncXofWithdrawalSettingsToCurrencyPolicy,
+  updateCurrencyPricingPolicy,
+} from '../modules/finance/currencyPricing.service.ts';
+import {
+  createFaqItem,
+  deleteFaqItem,
+  getAdminFaqItems,
+  getPublicFaqItems,
+  recordFaqInteraction,
+  updateFaqItem,
+} from '../modules/site/faq.service.ts';
+import {
+  applySeoAuditFix,
+  assertSafePublicHttpUrl,
+  buildAuditChecksWithProposals,
+  buildGa4ComparisonAndDecisions,
+  compressAllHeavyWarRoomMedia,
+  compressWarRoomMediaAsset,
+  crawlCompetitorSite,
+  createSeoFaqFromKeyword,
+  discoverCountryKeywords,
+  getIndexNowKey,
+  inspectSpeedAndLcpAssets,
+  integrateKeywordTarget,
+  isSeoAutoPilotEnabled,
+  pingIndexNow,
+  previewSeoFaqFromKeyword,
+  resolveBehavioralGeoAndUa,
+  runDailySeoAudit,
+  saveGa4SnapshotAndCompare,
+  SEO_CHANNEL_CATALOG,
+  SEO_PRIORITY_COUNTRIES,
+  setSeoAutoPilotEnabled,
+} from '../modules/seo/seoEngine.service.ts';
+import {
+  getGscAdminConfig,
+  importExternalKeywordMetrics,
+  saveGscAdminConfig,
+  syncGoogleSearchConsoleData,
+  testGoogleSearchConsoleConnection,
+} from '../modules/seo/googleSearchConsole.service.ts';
+
+export const workspaceRouter = Router();
+
+// Public Reference Endpoints (Countries, Compliance, Geography, Zero-Fake Live Platform Counters)
+workspaceRouter.get('/reference/countries', (_req, res) => {
+  const db = getDb();
+  const countries = db.prepare('SELECT * FROM countries_compliance ORDER BY country_name ASC').all();
+  res.json({
+    countries: countries.map((c: Record<string, unknown>) => ({
+      ...c,
+      feexpayMethods: JSON.parse(String(c.feexpay_methods_json || '[]')),
+      restrictedSectors: JSON.parse(String(c.restricted_sectors_json || '[]')),
+    })),
+  });
+});
+
+workspaceRouter.get('/reference/geo', (req, res) => {
+  const db = getDb();
+  const { countryCode } = req.query;
+  const rows = countryCode
+    ? db.prepare('SELECT * FROM geo_locations WHERE country_code = ? ORDER BY level, name').all(String(countryCode).toUpperCase())
+    : db.prepare('SELECT * FROM geo_locations ORDER BY country_code, level, name').all();
+  res.json({ locations: rows });
+});
+
+workspaceRouter.get('/reference/platform-summary', (_req, res) => {
+  const db = getDb();
+  const countriesCount = (db.prepare('SELECT COUNT(*) as cnt FROM countries_compliance').get() as { cnt: number }).cnt;
+  const publishersCount = (db.prepare('SELECT COUNT(*) as cnt FROM publisher_profiles').get() as { cnt: number }).cnt;
+  const activeCampaignsCount = (db.prepare("SELECT COUNT(*) as cnt FROM campaigns WHERE status = 'active'").get() as { cnt: number }).cnt;
+  const validatedEventsCount = (db.prepare("SELECT COUNT(*) as cnt FROM tracking_events WHERE status = 'validated'").get() as { cnt: number }).cnt;
+
+  res.json({
+    countriesCount,
+    publishersCount,
+    activeCampaignsCount,
+    validatedEventsCount,
+    dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
+  });
+});
+
+workspaceRouter.get('/reference/simulator-benchmarks', async (req, res) => {
+  const db = getDb();
+  const requestedCountry = req.query.country ? String(req.query.country).toUpperCase().trim() : '';
+  const requestedCurrency = req.query.currency ? String(req.query.currency).toUpperCase().trim() : '';
+  const detectedCountry = requestedCountry || detectCountryFromHeaders(req.headers) || 'BJ';
+  const resolvedPricing = resolvePublicPricingSnapshot({
+    countryCode: detectedCountry,
+    currencyOverride: requestedCurrency || undefined,
+  });
+  const { list: currencyPoliciesList } = getCurrencyPricingPolicies();
+
+  const rules = db
+    .prepare('SELECT country_code, channel_type, billing_model, min_rate_minor, recommended_rate_minor, max_rate_minor, currency FROM pricing_rules WHERE active = 1 ORDER BY country_code, channel_type')
+    .all() as Array<{
+      country_code: string;
+      channel_type: string;
+      billing_model: string;
+      min_rate_minor: number;
+      recommended_rate_minor: number;
+      max_rate_minor: number;
+      currency: string;
+    }>;
+
+  const channelStats = db
+    .prepare(`
+      SELECT
+        channel_type,
+        COUNT(DISTINCT publisher_id) as publisher_count,
+        ROUND(AVG(declared_reach)) as avg_reach,
+        SUM(declared_reach) as total_reach
+      FROM publisher_channels
+      WHERE active = 1
+      GROUP BY channel_type
+    `)
+    .all() as Array<{
+      channel_type: string;
+      publisher_count: number;
+      avg_reach: number;
+      total_reach: number;
+    }>;
+
+  const billingModels = [
+    {
+      id: 'CPV',
+      label: `CPV · Vue (dès ${resolvedPricing.formatted.minCpv})`,
+      description: 'Vues documentées P3 & TikTok',
+      unitLabel: 'vue documentée',
+      defaultRate: resolvedPricing.minCpvMinor,
+    },
+    {
+      id: 'CPM',
+      label: 'CPM · 1 000 Vues',
+      description: `Plancher ${resolvedPricing.formatted.minCpm} / 1 000 vues`,
+      unitLabel: '1 000 vues',
+      defaultRate: resolvedPricing.minCpmMinor,
+    },
+    {
+      id: 'CPC',
+      label: 'CPC · Clic qualifié',
+      description: 'Clics filtrés anti-bot P4',
+      unitLabel: 'clic qualifié',
+      defaultRate: resolvedPricing.minCpcMinor,
+    },
+    {
+      id: 'CPL',
+      label: 'CPL · Prospect',
+      description: 'Formulaires & leads vérifiés',
+      unitLabel: 'prospect vérifié',
+      defaultRate: Math.round(resolvedPricing.minCpcMinor * 8),
+    },
+    {
+      id: 'CPA',
+      label: 'CPA · Vente',
+      description: 'Paiement à l’achat confirmé',
+      unitLabel: 'vente validée',
+      defaultRate: Math.round(resolvedPricing.minCpdMinor * 0.72),
+    },
+    {
+      id: 'FORFAIT',
+      label: 'FORFAIT · Story',
+      description: 'Diffusion 24h tarif fixe garanti',
+      unitLabel: 'story / post',
+      defaultRate: Math.round(resolvedPricing.minCpdMinor * 4),
+    },
+    {
+      id: 'CPD',
+      label: 'CPD · Par Jour',
+      description: 'Journée complète vérifiée 24h',
+      unitLabel: 'jour de diffusion',
+      defaultRate: resolvedPricing.minCpdMinor,
+    },
+  ];
+
+  const countries = db
+    .prepare('SELECT country_code, country_name, currency, feexpay_supported FROM countries_compliance ORDER BY country_name ASC')
+    .all() as Array<{ country_code: string; country_name: string; currency: string; feexpay_supported: number }>;
+
+  const settingsRows = db
+    .prepare(`
+      SELECT key, value FROM system_settings
+      WHERE key IN (
+        'promo_low_payout_limit_count',
+        'payout_fee_bps',
+        'fast_track_enabled',
+        'fast_track_min_trust_score',
+        'payout_late_sla_hours'
+      )
+    `)
+    .all() as Array<{ key: string; value: string }>;
+  const sm = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
+  const promoLimitCount = Math.max(0, Math.round(Number(sm.promo_low_payout_limit_count ?? 100)));
+  const usedRow = db
+    .prepare("SELECT COUNT(DISTINCT publisher_id) as cnt FROM payouts WHERE status IN ('requested', 'first_approved', 'processing', 'completed', 'paid')")
+    .get() as { cnt: number };
+  const pioneerSlotsUsed = Number(usedRow?.cnt || 0);
+
+  res.json({
+    rules,
+    channelStats,
+    billingModels,
+    countries: countries.map((c) => ({
+      countryCode: c.country_code,
+      countryName: c.country_name,
+      currency: c.currency,
+      feexpaySupported: Number(c.feexpay_supported || 0) === 1,
+    })),
+    withdrawalPolicySummary: {
+      promoLimitCount,
+      pioneerSlotsUsed,
+      pioneerSlotsRemaining: Math.max(0, promoLimitCount - pioneerSlotsUsed),
+      promoMinMinor: resolvedPricing.promoMinPayoutMinor,
+      standardMinMinor: resolvedPricing.standardMinPayoutMinor,
+      payoutFeeBps: Math.max(0, Math.round(Number(sm.payout_fee_bps ?? 150))),
+      fastTrackEnabled: (sm.fast_track_enabled ?? 'true') !== 'false',
+      fastTrackMaxMinor: resolvedPricing.fastTrackMaxMinor,
+      fastTrackMinTrustScore: Math.max(0, Math.round(Number(sm.fast_track_min_trust_score ?? 75))),
+      slaHours: Math.max(1, Math.round(Number(sm.payout_late_sla_hours ?? 24))),
+      batchWaves: ['10h00', '15h00', '20h00 UTC+1'],
+      formattedPromoMin: resolvedPricing.formatted.promoMinPayout,
+      formattedStandardMin: resolvedPricing.formatted.standardMinPayout,
+      formattedFastTrackMax: resolvedPricing.formatted.fastTrackMax,
+    },
+    resolvedPricing,
+    currencyPolicies: currencyPoliciesList,
+    currency: resolvedPricing.currency,
+    youtubeConfig: getYouTubeAdminConfig(resolvedPricing.currency),
+    dataPolicy: 'REAL_ADMIN_PRICING_AND_NETWORK_STATS',
+  });
+});
+
+workspaceRouter.get('/reference/youtube-config', (req, res) => {
+  const currency = req.query.currency ? String(req.query.currency).toUpperCase() : 'XOF';
+  res.json({
+    youtubeConfig: getYouTubeAdminConfig(currency),
+    protectionRules: getYouTubeProtectionRules(),
+  });
+});
+
+workspaceRouter.get('/reference/channel-status', (_req, res) => {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT key, value FROM system_settings WHERE key LIKE 'killswitch_%'")
+    .all() as Array<{ key: string; value: string }>;
+  const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  res.json({
+    campaignsLaunchPaused: map.killswitch_campaigns_launch === 'true',
+    feexpayPaused: map.killswitch_feexpay === 'true',
+    payoutsPaused: map.killswitch_payouts === 'true',
+    pausedChannels: {
+      whatsapp_status: map.killswitch_whatsapp_status === 'true',
+      whatsapp_channel: map.killswitch_whatsapp_channel === 'true',
+      tiktok: map.killswitch_tiktok === 'true',
+      youtube: map.killswitch_youtube === 'true',
+      facebook: map.killswitch_facebook === 'true',
+      instagram: map.killswitch_instagram === 'true',
+      telegram: map.killswitch_telegram === 'true',
+      web_partner: map.killswitch_web_partner === 'true',
+    },
+  });
+});
+
+// Agency Multi-Client Center & Financial Configuration
+workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  let orgs = db
+    .prepare(`
+      SELECT o.* FROM organizations o
+      JOIN organization_members om ON om.organization_id = o.id
+      WHERE om.user_id = ? AND om.status = 'active'
+    `)
+    .all(req.user!.id) as Array<Record<string, unknown>>;
+
+  if (orgs.length === 0 && req.user!.role === 'agency') {
+    const newOrgId = randomUUID();
+    const now = new Date().toISOString();
+    const u = db.prepare('SELECT full_name, country_code, phone FROM users WHERE id = ?').get(req.user!.id) as
+      | { full_name: string; country_code: string; phone: string | null }
+      | undefined;
+    db.prepare(`
+      INSERT INTO organizations (id, name, org_type, owner_user_id, country_code, legal_rep_name, default_currency, phone, client_fee_bps, verified, created_at)
+      VALUES (?, ?, 'agency', ?, ?, ?, 'XOF', ?, 1000, 0, ?)
+    `).run(newOrgId, `${u?.full_name || 'Agence'} Studio`, req.user!.id, u?.country_code || 'BJ', u?.full_name || null, u?.phone || null, now);
+    db.prepare(`
+      INSERT INTO organization_members (id, organization_id, user_id, member_role, client_scope_json, status, created_at)
+      VALUES (?, ?, ?, 'owner', '[]', 'active', ?)
+    `).run(randomUUID(), newOrgId, req.user!.id, now);
+    orgs = db.prepare('SELECT * FROM organizations WHERE id = ?').all(newOrgId) as Array<Record<string, unknown>>;
+  }
+
+  const primaryOrg = orgs[0];
+  const defaultFeeBps = Number(primaryOrg?.client_fee_bps ?? 1000);
+  const members = primaryOrg
+    ? db
+        .prepare(`
+          SELECT om.*, u.full_name, u.email
+          FROM organization_members om
+          JOIN users u ON u.id = om.user_id
+          WHERE om.organization_id = ?
+        `)
+        .all(String(primaryOrg.id))
+    : [];
+
+  const campaigns = db
+    .prepare(`
+      SELECT c.id, c.title, c.client_id, COALESCE(ac.name, c.client_name) as client_name,
+             c.objective, c.billing_model, c.channel_type, c.country_code,
+             c.budget_total_minor, c.budget_spent_minor, c.currency, c.status, c.duration_days, c.created_at,
+             (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'click' AND te.status = 'validated') as valid_clicks,
+             (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'lead' AND te.status = 'validated') as valid_leads,
+             (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'conversion' AND te.status = 'validated') as valid_conversions,
+             COALESCE((SELECT SUM(r.reported_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) as reported_views,
+             COALESCE((SELECT SUM(r.verified_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) + (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated') as verified_views,
+             MAX(
+               COALESCE((SELECT SUM(CASE WHEN COALESCE(r.reported_views, 0) > 0 THEN r.reported_views ELSE COALESCE(pp.declared_audience_size, 0) END) FROM reservations r JOIN publisher_profiles pp ON pp.id = r.publisher_id WHERE r.campaign_id = c.id AND r.status IN ('published_declared', 'completed')), 0),
+               (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated')
+             ) as estimated_views
+      FROM campaigns c
+      LEFT JOIN agency_clients ac ON ac.id = c.client_id
+      WHERE c.advertiser_user_id = ?
+      ORDER BY c.created_at DESC
+    `)
+    .all(req.user!.id) as Array<Record<string, unknown>>;
+
+  const clientRows = db
+    .prepare(`
+      SELECT * FROM agency_clients
+      WHERE owner_user_id = ?
+      ORDER BY created_at DESC
+    `)
+    .all(req.user!.id) as Array<Record<string, unknown>>;
+
+  const clients = clientRows.map((cl) => {
+    const cid = String(cl.id);
+    const linkedCampaigns = campaigns.filter(
+      (c) => String(c.client_id || '') === cid || (!c.client_id && String(c.client_name || '').toLowerCase() === String(cl.name).toLowerCase())
+    );
+    const totalBudgetMinor = linkedCampaigns.reduce((s, c) => s + Number(c.budget_total_minor || 0), 0);
+    const totalSpentMinor = linkedCampaigns.reduce((s, c) => s + Number(c.budget_spent_minor || 0), 0);
+    const effectiveFeeBps = cl.custom_fee_bps !== null && cl.custom_fee_bps !== undefined ? Number(cl.custom_fee_bps) : defaultFeeBps;
+    const estimatedFeeMinor = Math.round((totalSpentMinor * effectiveFeeBps) / 10000);
+    const validClicks = linkedCampaigns.reduce((s, c) => s + Number(c.valid_clicks || 0), 0);
+    const validLeads = linkedCampaigns.reduce((s, c) => s + Number(c.valid_leads || 0), 0);
+    const validConversions = linkedCampaigns.reduce((s, c) => s + Number(c.valid_conversions || 0), 0);
+    const reportedViews = linkedCampaigns.reduce((s, c) => s + Number(c.reported_views || 0), 0);
+    const verifiedViews = linkedCampaigns.reduce((s, c) => s + Number(c.verified_views || 0), 0);
+    const estimatedViews = linkedCampaigns.reduce((s, c) => s + Number(c.estimated_views || 0), 0);
+
+    const capMinor = Number(cl.budget_cap_minor || 0);
+    const currentMonthPrefix = new Date().toISOString().slice(0, 7);
+    const spentThisMonthMinor = linkedCampaigns
+      .filter((c) => String(c.created_at || '').startsWith(currentMonthPrefix))
+      .reduce((s, c) => s + Number(c.budget_spent_minor || 0), 0);
+    const usagePercent = capMinor > 0 ? Math.min(100, Math.round((spentThisMonthMinor / capMinor) * 100)) : 0;
+    const capAlertLevel = capMinor > 0 ? (usagePercent >= 100 ? 'cap_100' : usagePercent >= 80 ? 'warning_80' : 'ok') : 'ok';
+
+    return {
+      ...cl,
+      share_active: Number(cl.share_active || 0) === 1,
+      effectiveFeeBps,
+      campaignsCount: linkedCampaigns.length,
+      totalBudgetMinor,
+      totalSpentMinor,
+      spentThisMonthMinor,
+      usagePercent,
+      capAlertLevel,
+      estimatedFeeMinor,
+      validClicks,
+      validLeads,
+      validConversions,
+      reportedViews,
+      verifiedViews,
+      estimatedViews,
+    };
+  });
+
+  const wallet = db
+    .prepare("SELECT available_minor, reserved_minor, spent_minor, currency FROM wallets WHERE owner_type = 'advertiser' AND owner_id = ? ORDER BY available_minor DESC LIMIT 1")
+    .get(req.user!.id) as { available_minor?: number; reserved_minor?: number; spent_minor?: number; currency?: string } | undefined;
+
+  const totalManagedBudgetMinor = campaigns.reduce((s, c) => s + Number(c.budget_total_minor || 0), 0);
+  const totalManagedSpentMinor = campaigns.reduce((s, c) => s + Number(c.budget_spent_minor || 0), 0);
+  const totalAgencyFeesEarnedMinor = Math.round((totalManagedSpentMinor * defaultFeeBps) / 10000);
+  const invoices = db
+    .prepare(`
+      SELECT ai.*, ac.name as client_name
+      FROM agency_invoices ai
+      LEFT JOIN agency_clients ac ON ac.id = ai.client_id
+      WHERE ai.agency_user_id = ?
+      ORDER BY ai.issued_at DESC
+      LIMIT 40
+    `)
+    .all(req.user!.id);
+
+  res.json({
+    organizations: orgs,
+    members,
+    clients,
+    campaigns,
+    invoices,
+    financialSummary: {
+      defaultFeeBps,
+      totalManagedBudgetMinor,
+      totalManagedSpentMinor,
+      totalAgencyFeesEarnedMinor,
+      walletAvailableMinor: Number(wallet?.available_minor || 0),
+      walletReservedMinor: Number(wallet?.reserved_minor || 0),
+      currency: String(wallet?.currency || primaryOrg?.default_currency || 'XOF'),
+    },
+  });
+});
+
+// Agency Proforma & Grouped Monthly Invoices
+workspaceRouter.get('/agency/invoices', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const rows = db
+    .prepare(`
+      SELECT ai.*, ac.name as client_name, ac.company_name as client_company_name
+      FROM agency_invoices ai
+      LEFT JOIN agency_clients ac ON ac.id = ai.client_id
+      WHERE ai.agency_user_id = ?
+      ORDER BY ai.issued_at DESC
+      LIMIT 50
+    `)
+    .all(req.user!.id);
+  res.json({ invoices: rows });
+});
+
+workspaceRouter.post('/agency/invoices/generate', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const { invoiceType, clientId, periodMonth, taxRatePercent, notes } = req.body ?? {};
+  const type = invoiceType === 'monthly_grouped' ? 'monthly_grouped' : 'proforma';
+  const month = typeof periodMonth === 'string' && /^\d{4}-\d{2}$/.test(periodMonth)
+    ? periodMonth
+    : new Date().toISOString().slice(0, 7);
+  const db = getDb();
+
+  const org = db
+    .prepare(`
+      SELECT o.id, o.name, o.client_fee_bps
+      FROM organizations o
+      JOIN organization_members om ON om.organization_id = o.id
+      WHERE om.user_id = ? AND om.status = 'active'
+      LIMIT 1
+    `)
+    .get(req.user!.id) as { id: string; name: string; client_fee_bps: number } | undefined;
+
+  const defaultFeeBps = Number(org?.client_fee_bps ?? 1000);
+  const targetClient = clientId
+    ? (db
+        .prepare('SELECT id, name, company_name, custom_fee_bps, currency FROM agency_clients WHERE id = ? AND owner_user_id = ?')
+        .get(String(clientId), req.user!.id) as
+        | { id: string; name: string; company_name: string | null; custom_fee_bps: number | null; currency: string }
+        | undefined)
+    : undefined;
+
+  const campRows = targetClient
+    ? (db
+        .prepare(`
+          SELECT id, title, client_id, billing_model, channel_type, budget_total_minor, budget_spent_minor, currency
+          FROM campaigns
+          WHERE advertiser_user_id = ? AND client_id = ? AND substr(created_at, 1, 7) = ?
+        `)
+        .all(req.user!.id, targetClient.id, month) as Array<Record<string, unknown>>)
+    : (db
+        .prepare(`
+          SELECT c.id, c.title, c.client_id, COALESCE(ac.name, c.client_name, 'Direct') as client_label,
+                 c.billing_model, c.channel_type, c.budget_total_minor, c.budget_spent_minor, c.currency
+          FROM campaigns c
+          LEFT JOIN agency_clients ac ON ac.id = c.client_id
+          WHERE c.advertiser_user_id = ? AND substr(c.created_at, 1, 7) = ?
+        `)
+        .all(req.user!.id, month) as Array<Record<string, unknown>>);
+
+  const lineItems = campRows.map((c) => {
+    const baseMinor =
+      type === 'proforma'
+        ? Math.max(Number(c.budget_total_minor || 0), Number(c.budget_spent_minor || 0))
+        : Number(c.budget_spent_minor || 0);
+    return {
+      campaignId: String(c.id),
+      title: String(c.title),
+      clientName: String(c.client_label || targetClient?.name || 'Client'),
+      billingModel: String(c.billing_model || 'CPC'),
+      channelType: String(c.channel_type || 'whatsapp_status'),
+      amountMinor: baseMinor,
+    };
+  });
+
+  const subtotalMinor = lineItems.reduce((s, li) => s + li.amountMinor, 0);
+  const appliedFeeBps = targetClient?.custom_fee_bps ?? defaultFeeBps;
+  const agencyFeeMinor = Math.round((subtotalMinor * appliedFeeBps) / 10000);
+  const safeTaxRate = Math.max(0, Math.min(30, Number(taxRatePercent || 0)));
+  const taxMinor = Math.round(((subtotalMinor + agencyFeeMinor) * safeTaxRate) / 100);
+  const totalMinor = subtotalMinor + agencyFeeMinor + taxMinor;
+  const currency = targetClient?.currency || String(campRows[0]?.currency || 'XOF');
+
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const dueAt = new Date(Date.now() + 15 * 24 * 60 * 60 * 1000).toISOString();
+  const invoiceNumber = `WA-${type === 'proforma' ? 'PRF' : 'FAC'}-${month.replace('-', '')}-${randomBytes(2).toString('hex').toUpperCase()}`;
+
+  db.prepare(`
+    INSERT INTO agency_invoices (
+      id, invoice_number, agency_user_id, organization_id, client_id, invoice_type, period_month,
+      currency, subtotal_minor, agency_fee_minor, tax_minor, total_minor, line_items_json, status, notes, issued_at, due_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?, ?, ?)
+  `).run(
+    id,
+    invoiceNumber,
+    req.user!.id,
+    org?.id || null,
+    targetClient?.id || null,
+    type,
+    month,
+    currency,
+    subtotalMinor,
+    agencyFeeMinor,
+    taxMinor,
+    totalMinor,
+    JSON.stringify(lineItems),
+    notes ? String(notes).trim() : null,
+    now,
+    dueAt,
+    now
+  );
+
+  res.status(201).json({
+    id,
+    invoiceNumber,
+    invoiceType: type,
+    periodMonth: month,
+    currency,
+    subtotalMinor,
+    agencyFeeMinor,
+    taxMinor,
+    totalMinor,
+    lineItems,
+    issuedAt: now,
+    dueAt,
+  });
+});
+
+workspaceRouter.put('/agency/financial-settings', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const { organizationId, clientFeeBps, billingAddress, phone } = req.body ?? {};
+  const db = getDb();
+  const orgMember = db
+    .prepare("SELECT organization_id FROM organization_members WHERE organization_id = ? AND user_id = ? AND status = 'active'")
+    .get(String(organizationId || ''), req.user!.id) as { organization_id: string } | undefined;
+  if (!orgMember) {
+    res.status(403).json({ error: 'Organisation introuvable ou accès refusé.' });
+    return;
+  }
+  const safeFeeBps = Math.max(0, Math.min(5000, Math.round(Number(clientFeeBps ?? 1000))));
+  db.prepare(`
+    UPDATE organizations
+    SET client_fee_bps = ?,
+        billing_address = COALESCE(?, billing_address),
+        phone = COALESCE(?, phone)
+    WHERE id = ?
+  `).run(safeFeeBps, billingAddress !== undefined ? String(billingAddress) : null, phone !== undefined ? String(phone) : null, orgMember.organization_id);
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'AGENCY_FINANCIAL_SETTINGS_UPDATED',
+    targetType: 'organization',
+    targetId: orgMember.organization_id,
+    details: { clientFeeBps: safeFeeBps },
+  });
+  res.json({ updated: true, clientFeeBps: safeFeeBps });
+});
+
+workspaceRouter.get('/agency/clients', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const rows = db.prepare(`
+    SELECT ac.id, ac.name, ac.company_name, ac.country_code, ac.currency, ac.billing_mode,
+           ac.budget_cap_minor, ac.custom_fee_bps, ac.share_token, ac.share_active, ac.status,
+           COALESCE(o.client_fee_bps, 1000) as default_fee_bps
+    FROM agency_clients ac
+    LEFT JOIN organizations o ON o.id = ac.organization_id
+    WHERE ac.owner_user_id = ?
+    ORDER BY ac.name ASC
+  `).all(req.user!.id);
+  res.json({ clients: rows });
+});
+
+workspaceRouter.post('/agency/clients', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const {
+    organizationId,
+    name,
+    companyName,
+    contactName,
+    email,
+    phone,
+    whatsappNumber,
+    countryCode,
+    city,
+    sector,
+    billingMode,
+    budgetCapMinor,
+    customFeeBps,
+    currency,
+    notes,
+  } = req.body ?? {};
+
+  if (!name || String(name).trim().length < 2) {
+    res.status(400).json({ error: 'Le nom du client est requis (min. 2 caractères).' });
+    return;
+  }
+  const db = getDb();
+  const id = randomUUID();
+  const shareToken = randomBytes(18).toString('hex');
+  const now = new Date().toISOString();
+
+  let resolvedOrgId: string | null = organizationId ? String(organizationId) : null;
+  if (!resolvedOrgId) {
+    const firstOrg = db
+      .prepare("SELECT organization_id FROM organization_members WHERE user_id = ? AND status = 'active' LIMIT 1")
+      .get(req.user!.id) as { organization_id: string } | undefined;
+    resolvedOrgId = firstOrg?.organization_id || null;
+  }
+
+  db.prepare(`
+    INSERT INTO agency_clients (
+      id, organization_id, owner_user_id, name, company_name, contact_name, email, phone, whatsapp_number,
+      country_code, city, sector, billing_mode, budget_cap_minor, custom_fee_bps, currency,
+      share_token, share_active, notes, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'active', ?, ?)
+  `).run(
+    id,
+    resolvedOrgId,
+    req.user!.id,
+    String(name).trim(),
+    companyName ? String(companyName).trim() : null,
+    contactName ? String(contactName).trim() : null,
+    email ? String(email).trim() : null,
+    phone ? String(phone).trim() : null,
+    whatsappNumber ? String(whatsappNumber).trim() : null,
+    String(countryCode || 'BJ').toUpperCase(),
+    city ? String(city).trim() : null,
+    sector ? String(sector).trim() : null,
+    ['agency_wallet', 'client_direct', 'retainer'].includes(String(billingMode)) ? String(billingMode) : 'agency_wallet',
+    Math.max(0, Math.round(Number(budgetCapMinor || 0))),
+    customFeeBps !== undefined && customFeeBps !== null && String(customFeeBps) !== ''
+      ? Math.max(0, Math.min(5000, Math.round(Number(customFeeBps))))
+      : null,
+    String(currency || 'XOF').toUpperCase(),
+    shareToken,
+    notes ? String(notes).trim() : null,
+    now,
+    now
+  );
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'AGENCY_CLIENT_CREATED',
+    targetType: 'agency_client',
+    targetId: id,
+    details: { name, billingMode, budgetCapMinor },
+  });
+
+  res.status(201).json({ id, shareToken, created: true });
+});
+
+workspaceRouter.put('/agency/clients/:id', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT id, owner_user_id FROM agency_clients WHERE id = ?').get(req.params.id) as
+    | { id: string; owner_user_id: string }
+    | undefined;
+  if (!existing || (existing.owner_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
+    res.status(404).json({ error: 'Client introuvable ou accès refusé.' });
+    return;
+  }
+
+  const b = req.body ?? {};
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE agency_clients
+    SET name = COALESCE(?, name),
+        company_name = ?,
+        contact_name = ?,
+        email = ?,
+        phone = ?,
+        whatsapp_number = ?,
+        country_code = COALESCE(?, country_code),
+        city = ?,
+        sector = ?,
+        billing_mode = COALESCE(?, billing_mode),
+        budget_cap_minor = COALESCE(?, budget_cap_minor),
+        custom_fee_bps = ?,
+        currency = COALESCE(?, currency),
+        share_active = COALESCE(?, share_active),
+        notes = ?,
+        status = COALESCE(?, status),
+        updated_at = ?
+    WHERE id = ?
+  `).run(
+    b.name ? String(b.name).trim() : null,
+    b.companyName !== undefined ? (b.companyName ? String(b.companyName).trim() : null) : null,
+    b.contactName !== undefined ? (b.contactName ? String(b.contactName).trim() : null) : null,
+    b.email !== undefined ? (b.email ? String(b.email).trim() : null) : null,
+    b.phone !== undefined ? (b.phone ? String(b.phone).trim() : null) : null,
+    b.whatsappNumber !== undefined ? (b.whatsappNumber ? String(b.whatsappNumber).trim() : null) : null,
+    b.countryCode ? String(b.countryCode).toUpperCase() : null,
+    b.city !== undefined ? (b.city ? String(b.city).trim() : null) : null,
+    b.sector !== undefined ? (b.sector ? String(b.sector).trim() : null) : null,
+    b.billingMode && ['agency_wallet', 'client_direct', 'retainer'].includes(String(b.billingMode)) ? String(b.billingMode) : null,
+    b.budgetCapMinor !== undefined ? Math.max(0, Math.round(Number(b.budgetCapMinor))) : null,
+    b.customFeeBps !== undefined && b.customFeeBps !== null && String(b.customFeeBps) !== ''
+      ? Math.max(0, Math.min(5000, Math.round(Number(b.customFeeBps))))
+      : null,
+    b.currency ? String(b.currency).toUpperCase() : null,
+    b.shareActive !== undefined ? (b.shareActive ? 1 : 0) : null,
+    b.notes !== undefined ? (b.notes ? String(b.notes).trim() : null) : null,
+    b.status ? String(b.status) : null,
+    now,
+    existing.id
+  );
+
+  res.json({ updated: true });
+});
+
+workspaceRouter.post('/agency/clients/:id/rotate-token', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT id, owner_user_id FROM agency_clients WHERE id = ?').get(req.params.id) as
+    | { id: string; owner_user_id: string }
+    | undefined;
+  if (!existing || (existing.owner_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
+    res.status(404).json({ error: 'Client introuvable ou accès refusé.' });
+    return;
+  }
+  const newToken = randomBytes(18).toString('hex');
+  db.prepare('UPDATE agency_clients SET share_token = ?, updated_at = ? WHERE id = ?').run(
+    newToken,
+    new Date().toISOString(),
+    existing.id
+  );
+  res.json({ shareToken: newToken });
+});
+
+workspaceRouter.delete('/agency/clients/:id', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT id, owner_user_id FROM agency_clients WHERE id = ?').get(req.params.id) as
+    | { id: string; owner_user_id: string }
+    | undefined;
+  if (!existing || (existing.owner_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
+    res.status(404).json({ error: 'Client introuvable ou accès refusé.' });
+    return;
+  }
+  db.prepare('UPDATE campaigns SET client_id = NULL WHERE client_id = ?').run(existing.id);
+  db.prepare('DELETE FROM agency_clients WHERE id = ?').run(existing.id);
+  void deleteRemotePostgresRow('agency_clients', existing.id);
+  res.json({ deleted: true });
+});
+
+// Public Read-Only Client Live Tracking Portal (No auth required, strictly scoped & anonymized)
+workspaceRouter.get('/public/client-report/:shareToken', (req, res) => {
+  const token = String(req.params.shareToken || '').trim();
+  if (!token || token.length < 16) {
+    res.status(404).json({ error: 'Lien de suivi client invalide.' });
+    return;
+  }
+  const db = getDb();
+  const client = db
+    .prepare(`
+      SELECT ac.id, ac.name, ac.company_name, ac.country_code, ac.city, ac.sector, ac.currency,
+             ac.budget_cap_minor, ac.billing_mode, ac.share_active, ac.status, ac.updated_at,
+             o.name as agency_name, o.avatar_url as agency_logo_url
+      FROM agency_clients ac
+      LEFT JOIN organizations o ON o.id = ac.organization_id
+      WHERE ac.share_token = ?
+    `)
+    .get(token) as Record<string, unknown> | undefined;
+
+  if (!client || Number(client.share_active) !== 1 || String(client.status) !== 'active') {
+    res.status(404).json({ error: 'Ce lien de suivi client est désactivé ou expiré.' });
+    return;
+  }
+
+  const campaigns = db
+    .prepare(`
+      SELECT c.id, c.title, c.objective, c.billing_model, c.channel_type, c.country_code,
+             c.currency, c.budget_total_minor, c.budget_spent_minor, c.status, c.duration_days, c.start_date, c.end_date,
+             (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'click' AND te.status = 'validated') as valid_clicks,
+             (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'lead' AND te.status = 'validated') as valid_leads,
+             (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'conversion' AND te.status = 'validated') as valid_conversions,
+             COALESCE((SELECT SUM(r.reported_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) as reported_views,
+             COALESCE((SELECT SUM(r.verified_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) + (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated') as verified_views,
+             MAX(
+               COALESCE((SELECT SUM(CASE WHEN COALESCE(r.reported_views, 0) > 0 THEN r.reported_views ELSE COALESCE(pp.declared_audience_size, 0) END) FROM reservations r JOIN publisher_profiles pp ON pp.id = r.publisher_id WHERE r.campaign_id = c.id AND r.status IN ('published_declared', 'completed')), 0),
+               (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated')
+             ) as estimated_views
+      FROM campaigns c
+      WHERE c.client_id = ?
+         OR (c.client_id IS NULL AND LOWER(COALESCE(c.client_name, '')) = LOWER(?))
+      ORDER BY c.created_at DESC
+    `)
+    .all(String(client.id), String(client.name)) as Array<Record<string, unknown>>;
+
+  const campaignIds = campaigns.map((c) => String(c.id));
+  let events: Array<Record<string, unknown>> = [];
+  if (campaignIds.length > 0) {
+    const placeholders = campaignIds.map(() => '?').join(',');
+    events = db
+      .prepare(`
+        SELECT te.id, te.campaign_id, te.event_type, te.status, te.continent, te.country_code, te.city,
+               te.device_type, te.os_name, te.connection_type, te.traffic_source, te.created_at,
+               c.title as campaign_title
+        FROM tracking_events te
+        JOIN campaigns c ON c.id = te.campaign_id
+        WHERE te.campaign_id IN (${placeholders}) AND te.status = 'validated'
+        ORDER BY te.created_at DESC
+        LIMIT 200
+      `)
+      .all(...campaignIds) as Array<Record<string, unknown>>;
+  }
+
+  const byCountry = new Map<string, number>();
+  const byCity = new Map<string, number>();
+  const byDevice = new Map<string, number>();
+  const bySource = new Map<string, number>();
+
+  for (const ev of events) {
+    const cc = String(ev.country_code || 'BJ').toUpperCase();
+    const cname = WORLD_COUNTRY_META[cc]?.countryName || cc;
+    byCountry.set(`${cname} (${cc})`, (byCountry.get(`${cname} (${cc})`) || 0) + 1);
+    const ct = String(ev.city || WORLD_COUNTRY_META[cc]?.defaultCity || 'Non précisée');
+    byCity.set(`${ct}, ${cc}`, (byCity.get(`${ct}, ${cc}`) || 0) + 1);
+    const dv = String(ev.device_type || 'mobile');
+    byDevice.set(dv, (byDevice.get(dv) || 0) + 1);
+    const sr = String(ev.traffic_source || 'whatsapp_status');
+    bySource.set(sr, (bySource.get(sr) || 0) + 1);
+  }
+
+  const toTop = (m: Map<string, number>) =>
+    Array.from(m.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
+
+  res.json({
+    client: {
+      name: String(client.name),
+      companyName: client.company_name ? String(client.company_name) : null,
+      agencyName: client.agency_name ? String(client.agency_name) : 'Agence partenaire WhatsAds',
+      agencyLogoUrl: client.agency_logo_url ? String(client.agency_logo_url) : null,
+      countryCode: String(client.country_code || 'BJ'),
+      city: client.city ? String(client.city) : null,
+      sector: client.sector ? String(client.sector) : null,
+      currency: String(client.currency || 'XOF'),
+      budgetCapMinor: Number(client.budget_cap_minor || 0),
+      billingMode: String(client.billing_mode || 'agency_wallet'),
+    },
+    summary: {
+      campaignsCount: campaigns.length,
+      totalBudgetMinor: campaigns.reduce((s, c) => s + Number(c.budget_total_minor || 0), 0),
+      totalSpentMinor: campaigns.reduce((s, c) => s + Number(c.budget_spent_minor || 0), 0),
+      validClicks: campaigns.reduce((s, c) => s + Number(c.valid_clicks || 0), 0),
+      validLeads: campaigns.reduce((s, c) => s + Number(c.valid_leads || 0), 0),
+      validConversions: campaigns.reduce((s, c) => s + Number(c.valid_conversions || 0), 0),
+      reportedViews: campaigns.reduce((s, c) => s + Number(c.reported_views || 0), 0),
+      verifiedViews: campaigns.reduce((s, c) => s + Number(c.verified_views || 0), 0),
+      estimatedViews: campaigns.reduce((s, c) => s + Number(c.estimated_views || 0), 0),
+    },
+    campaigns,
+    geoAndTech: {
+      byCountry: toTop(byCountry),
+      byCity: toTop(byCity),
+      byDevice: toTop(byDevice),
+      bySource: toTop(bySource),
+      recentEvents: events.slice(0, 25),
+    },
+    generatedAt: new Date().toISOString(),
+  });
+});
+
+workspaceRouter.post('/agency/members', authenticateSession, requireRoles('agency'), (req: AuthRequest, res) => {
+  const { organizationId, email, memberRole, clientScope } = req.body ?? {};
+  const db = getDb();
+  const ownerCheck = db
+    .prepare("SELECT id FROM organization_members WHERE organization_id = ? AND user_id = ? AND member_role = 'owner'")
+    .get(String(organizationId || ''), req.user!.id);
+  if (!ownerCheck) {
+    res.status(403).json({ error: 'Seul le propriétaire de l’agence peut gérer les collaborateurs.' });
+    return;
+  }
+
+  const targetUser = db.prepare('SELECT id FROM users WHERE email = ?').get(String(email || '').toLowerCase().trim()) as
+    | { id: string }
+    | undefined;
+  if (!targetUser) {
+    res.status(404).json({ error: 'Aucun utilisateur WhatsAds trouvé avec cet email.' });
+    return;
+  }
+
+  db.prepare(`
+    INSERT OR REPLACE INTO organization_members (id, organization_id, user_id, member_role, client_scope_json, status, created_at)
+    VALUES (?, ?, ?, ?, ?, 'active', ?)
+  `).run(
+    randomUUID(),
+    String(organizationId),
+    targetUser.id,
+    String(memberRole || 'media_buyer'),
+    JSON.stringify(Array.isArray(clientScope) ? clientScope : []),
+    new Date().toISOString()
+  );
+  res.status(201).json({ added: true });
+});
+
+// Notifications (Zero Firebase)
+workspaceRouter.get('/notifications', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const items = db
+    .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50')
+    .all(req.user!.id) as Array<{ read_at: string | null }>;
+  const prefsRow = db
+    .prepare('SELECT in_app, email, sms, web_push, marketing, updated_at FROM notification_preferences WHERE user_id = ?')
+    .get(req.user!.id) as
+    | { in_app: number; email: number; sms: number; web_push: number; marketing: number; updated_at?: string }
+    | undefined;
+  const preferences = prefsRow ?? {
+    in_app: 1,
+    email: 1,
+    sms: 0,
+    web_push: 1,
+    marketing: 0,
+  };
+  const unreadCount = items.filter((i) => !i.read_at).length;
+  res.json({ notifications: items, unreadCount, preferences });
+});
+
+workspaceRouter.post('/notifications/read-all', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const info = db
+    .prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL')
+    .run(now, req.user!.id);
+  res.json({ updated: true, readCount: Number(info.changes || 0) });
+});
+
+workspaceRouter.post('/notifications/:id/read', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  db.prepare('UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ?').run(
+    new Date().toISOString(),
+    req.params.id,
+    req.user!.id
+  );
+  res.json({ read: true });
+});
+
+workspaceRouter.put('/notifications/preferences', authenticateSession, (req: AuthRequest, res) => {
+  const { inApp, email, sms, webPush, marketing } = req.body ?? {};
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO notification_preferences (user_id, in_app, email, sms, web_push, marketing, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      in_app = excluded.in_app,
+      email = excluded.email,
+      sms = excluded.sms,
+      web_push = excluded.web_push,
+      marketing = excluded.marketing,
+      updated_at = excluded.updated_at
+  `).run(
+    req.user!.id,
+    inApp !== false ? 1 : 0,
+    email !== false ? 1 : 0,
+    sms ? 1 : 0,
+    webPush !== false ? 1 : 0,
+    marketing ? 1 : 0,
+    new Date().toISOString()
+  );
+  res.json({ updated: true });
+});
+
+// Web Push VAPID public key & browser subscription endpoints
+workspaceRouter.get('/notifications/push/vapid-key', authenticateSession, (req: AuthRequest, res) => {
+  const status = getUserPushSubscriptionStatus(req.user!.id);
+  res.json(status);
+});
+
+workspaceRouter.post('/notifications/push/subscribe', authenticateSession, (req: AuthRequest, res) => {
+  const subscription = req.body?.subscription ?? req.body;
+  const endpoint = String(subscription?.endpoint || '').trim();
+  const p256dh = String(subscription?.keys?.p256dh || '').trim();
+  const authSecret = String(subscription?.keys?.auth || '').trim();
+  if (!endpoint || !p256dh || !authSecret) {
+    res.status(400).json({ error: 'Souscription Web Push VAPID invalide.' });
+    return;
+  }
+  getOrProvisionVapidKeys();
+  const saved = savePushSubscription({
+    userId: req.user!.id,
+    endpoint,
+    p256dh,
+    authSecret,
+    userAgent: req.headers['user-agent']?.slice(0, 180) || null,
+  });
+  res.status(201).json({ subscribed: true, ...saved });
+});
+
+workspaceRouter.delete('/notifications/push/subscribe', authenticateSession, (req: AuthRequest, res) => {
+  const endpoint = req.body?.endpoint ? String(req.body.endpoint) : null;
+  const removed = removePushSubscription(req.user!.id, endpoint);
+  res.json({ unsubscribed: true, removed });
+});
+
+// Support Tickets
+workspaceRouter.get('/support/tickets', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+  const rows = isAdmin
+    ? db.prepare('SELECT * FROM support_tickets ORDER BY created_at DESC LIMIT 100').all()
+    : db.prepare('SELECT * FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC').all(req.user!.id);
+  res.json({ tickets: rows });
+});
+
+workspaceRouter.post('/support/tickets', authenticateSession, (req: AuthRequest, res) => {
+  const { subject, category, message } = req.body ?? {};
+  if (!subject || !message) {
+    res.status(400).json({ error: 'Sujet et message requis.' });
+    return;
+  }
+  const db = getDb();
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO support_tickets (id, user_id, subject, category, message, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, 'open', ?, ?)
+  `).run(id, req.user!.id, String(subject), String(category || 'general'), String(message), now, now);
+  res.status(201).json({ id, status: 'open' });
+});
+
+// Exhaustive Back-Office Web Admin Console
+workspaceRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  const db = getDb();
+  const users = db.prepare(`
+    SELECT u.id, u.email, u.role, u.full_name, u.country_code, u.email_verified, u.mfa_enabled,
+           u.kyc_status, u.status, u.created_at,
+           COALESCE(u.payout_method_type, pp.payout_method_type) as payout_method_type,
+           COALESCE(u.payout_provider, pp.payout_provider) as payout_provider,
+           COALESCE(u.payout_account, pp.payout_account) as payout_account,
+           COALESCE(u.payout_account_name, pp.payout_account_name) as payout_account_name,
+           COALESCE(u.payout_updated_at, pp.payout_updated_at) as payout_updated_at
+    FROM users u
+    LEFT JOIN publisher_profiles pp ON pp.user_id = u.id
+    ORDER BY u.created_at DESC LIMIT 200
+  `).all();
+  const campaigns = db.prepare(`
+    SELECT c.id, c.advertiser_user_id, c.title, c.mode, c.objective, c.billing_model, c.channel_type, c.currency,
+           c.budget_total_minor, c.budget_spent_minor, c.country_code, c.duration_days, c.end_date,
+           c.payment_method_id, c.payment_method_name, c.moderation_status, c.status, c.created_at,
+           (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'click' AND te.status = 'validated') as valid_clicks,
+           COALESCE((SELECT SUM(r.reported_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) as reported_views,
+           COALESCE((SELECT SUM(r.verified_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) + (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated') as verified_views,
+           MAX(
+             COALESCE((SELECT SUM(CASE WHEN COALESCE(r.reported_views, 0) > 0 THEN r.reported_views ELSE COALESCE(pp.declared_audience_size, 0) END) FROM reservations r JOIN publisher_profiles pp ON pp.id = r.publisher_id WHERE r.campaign_id = c.id AND r.status IN ('published_declared', 'completed')), 0),
+             (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated')
+           ) as estimated_views
+    FROM campaigns c
+    ORDER BY c.created_at DESC LIMIT 200
+  `).all();
+  const viewProofs = db.prepare(`
+    SELECT r.id as reservation_id, r.campaign_id, r.publisher_id, r.status, r.reported_views, r.verified_views,
+           r.views_proof_url, r.views_reported_at, r.views_verification_status, r.proof_note,
+           c.title as campaign_title, c.channel_type, c.billing_model,
+           pp.public_name as publisher_name, pp.declared_audience_size,
+           (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = r.campaign_id AND te.publisher_id = r.publisher_id AND te.event_type = 'click' AND te.status = 'validated') as valid_clicks
+    FROM reservations r
+    JOIN campaigns c ON c.id = r.campaign_id
+    JOIN publisher_profiles pp ON pp.id = r.publisher_id
+    WHERE r.reported_views > 0 OR r.views_proof_url IS NOT NULL
+    ORDER BY r.views_reported_at DESC, r.updated_at DESC
+    LIMIT 100
+  `).all();
+  const payouts = db.prepare(`
+    SELECT po.*,
+           u.full_name as user_full_name,
+           u.email as user_email,
+           COALESCE(po.payout_method_type, u.payout_method_type, pp.payout_method_type) as resolved_payout_method_type,
+           COALESCE(po.payout_account_name, u.payout_account_name, pp.payout_account_name) as resolved_payout_account_name
+    FROM payouts po
+    LEFT JOIN users u ON u.id = po.user_id
+    LEFT JOIN publisher_profiles pp ON pp.user_id = po.user_id
+    ORDER BY po.created_at DESC LIMIT 100
+  `).all();
+  const disputes = db.prepare('SELECT * FROM disputes ORDER BY created_at DESC LIMIT 100').all();
+  const fraudAlerts = db.prepare('SELECT * FROM fraud_alerts ORDER BY created_at DESC LIMIT 100').all();
+  const auditLogs = db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 100').all();
+  const brandSafetyRules = db.prepare('SELECT * FROM brand_safety_rules ORDER BY created_at DESC').all();
+  const INTERNAL_ONLY_SETTING_KEYS = new Set(['pii_encryption_seed', 'oauth_state_secret', 'vapid_private_key']);
+  const isSecretSettingKey = (k: string): boolean =>
+    /(secret|token|password|pass|api_key|private_key)/i.test(k);
+
+  const settingsRows = db.prepare('SELECT * FROM system_settings').all() as Array<{ key: string; value: string }>;
+  const settings: Record<string, string> = {};
+  for (const s of settingsRows) {
+    if (INTERNAL_ONLY_SETTING_KEYS.has(s.key)) continue;
+    settings[s.key] = isSecretSettingKey(s.key) && s.value ? '••••••••' : s.value;
+  }
+
+  const ledgerIntegrity = verifyLedgerIntegrity();
+
+  // Business Intelligence real aggregations by country & channel
+  const biByCountry = db
+    .prepare(`
+      SELECT country_code, COUNT(*) as campaigns_count,
+             COALESCE(SUM(budget_total_minor), 0) as total_budget_minor,
+             COALESCE(SUM(budget_spent_minor), 0) as total_spent_minor
+      FROM campaigns GROUP BY country_code
+    `)
+    .all();
+
+  const biByChannel = db
+    .prepare(`
+      SELECT channel_type, COUNT(*) as campaigns_count,
+             COALESCE(SUM(budget_spent_minor), 0) as total_spent_minor
+      FROM campaigns GROUP BY channel_type
+    `)
+    .all();
+
+  res.json({
+    users,
+    campaigns,
+    viewProofs,
+    payouts,
+    disputes,
+    fraudAlerts,
+    auditLogs,
+    brandSafetyRules,
+    settings,
+    ledgerIntegrity,
+    bi: { byCountry: biByCountry, byChannel: biByChannel },
+  });
+});
+
+// Admin verify or reject publisher reported views for a reservation
+workspaceRouter.post(
+  '/admin/reservations/:reservationId/verify-views',
+  authenticateSession,
+  requireCapability('moderate_campaigns', 'super_admin', 'ops_admin', 'superviseur', 'moderator'),
+  (req: AuthRequest, res) => {
+    const { decision, verifiedViews } = req.body ?? {};
+    const normalizedDecision = decision === 'reject' ? 'rejected' : 'verified';
+    const db = getDb();
+    const reservation = db
+      .prepare(`
+        SELECT r.id, r.campaign_id, r.reported_views, r.verified_views, r.allocated_budget_minor,
+               pp.user_id as publisher_user_id, c.title as campaign_title, c.advertiser_user_id,
+               c.billing_model, c.channel_type, c.unit_price_minor, c.currency, c.commission_bps,
+               c.budget_total_minor, c.budget_spent_minor, c.is_admin_sponsored
+        FROM reservations r
+        JOIN publisher_profiles pp ON pp.id = r.publisher_id
+        JOIN campaigns c ON c.id = r.campaign_id
+        WHERE r.id = ?
+      `)
+      .get(req.params.reservationId) as
+      | {
+          id: string;
+          campaign_id: string;
+          reported_views: number;
+          verified_views: number;
+          allocated_budget_minor: number;
+          publisher_user_id: string;
+          campaign_title: string;
+          advertiser_user_id: string;
+          billing_model: string;
+          channel_type: string;
+          unit_price_minor: number;
+          currency: string;
+          commission_bps: number;
+          budget_total_minor: number;
+          budget_spent_minor: number;
+          is_admin_sponsored?: number;
+        }
+      | undefined;
+
+    if (!reservation) {
+      res.status(404).json({ error: 'Réservation introuvable.' });
+      return;
+    }
+
+    const prevVerifiedViews = Math.max(0, Number(reservation.verified_views || 0));
+    const approvedCount =
+      normalizedDecision === 'verified'
+        ? Math.max(0, Math.round(Number(verifiedViews ?? reservation.reported_views ?? 0)))
+        : prevVerifiedViews;
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      UPDATE reservations
+      SET verified_views = ?, views_verification_status = ?, updated_at = ?
+      WHERE id = ?
+    `).run(approvedCount, normalizedDecision, now, reservation.id);
+
+    let settledGrossMinor = 0;
+    const billingUpper = String(reservation.billing_model || '').toUpperCase();
+    const supportsViewSettlement =
+      billingUpper === 'CPV' ||
+      (billingUpper === 'CPM' && ['whatsapp_status', 'tiktok', 'youtube'].includes(reservation.channel_type));
+    const deltaViews = normalizedDecision === 'verified' ? Math.max(0, approvedCount - prevVerifiedViews) : 0;
+
+    if (normalizedDecision === 'verified' && supportsViewSettlement && deltaViews > 0) {
+      const rawGross =
+        billingUpper === 'CPV'
+          ? deltaViews * Number(reservation.unit_price_minor || 1)
+          : Math.round((deltaViews * Number(reservation.unit_price_minor || 1000)) / 1000);
+      const campRemaining = Math.max(0, Number(reservation.budget_total_minor || 0) - Number(reservation.budget_spent_minor || 0));
+      settledGrossMinor =
+        Number(reservation.is_admin_sponsored || 0) === 1
+          ? rawGross
+          : Math.min(rawGross, campRemaining, Math.max(0, Number(reservation.allocated_budget_minor || rawGross)));
+
+      if (settledGrossMinor > 0) {
+        settleWorthDocumentedViews({
+          proofId: `admin_verify_${reservation.id}_${approvedCount}`,
+          campaignId: reservation.campaign_id,
+          reservationId: reservation.id,
+          advertiserUserId: reservation.advertiser_user_id,
+          publisherUserId: reservation.publisher_user_id,
+          currency: reservation.currency || 'XOF',
+          grossSpendMinor: settledGrossMinor,
+          commissionBps: Number(reservation.commission_bps || 1500),
+          isAdminSponsored: Number(reservation.is_admin_sponsored || 0) === 1,
+        });
+      }
+    }
+
+    sendNotification({
+      userId: reservation.publisher_user_id,
+      title: normalizedDecision === 'verified' ? 'Vues campagne vérifiées' : 'Capture de vues refusée',
+      body:
+        normalizedDecision === 'verified'
+          ? `Vos ${approvedCount.toLocaleString('fr-FR')} vues sur « ${reservation.campaign_title} » ont été validées.`
+          : `La capture de vues pour « ${reservation.campaign_title} » n’a pas été retenue. Vous pouvez soumettre une nouvelle preuve.`,
+      channel: 'in_app',
+    });
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: `ADMIN_VIEWS_${normalizedDecision.toUpperCase()}`,
+      targetType: 'reservation',
+      targetId: reservation.id,
+      details: {
+        verifiedViews: approvedCount,
+        deltaViews,
+        settledGrossMinor,
+        reportedViews: reservation.reported_views,
+      },
+    });
+
+    res.json({
+      updated: true,
+      viewsVerificationStatus: normalizedDecision,
+      verifiedViews: approvedCount,
+      settledGrossMinor,
+    });
+  }
+);
+
+// Admin update global system settings
+workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), (req: AuthRequest, res) => {
+  const settings = req.body ?? {};
+  const db = getDb();
+  const now = new Date().toISOString();
+  const blockedInternalKeys = new Set(['pii_encryption_seed', 'oauth_state_secret', 'vapid_private_key']);
+  const isSecretKey = (k: string): boolean =>
+    /(secret|token|password|pass|api_key|private_key)/i.test(k);
+
+  const stmt = db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `);
+  for (const [key, val] of Object.entries(settings)) {
+    if (blockedInternalKeys.has(key)) continue;
+    if (val === undefined || val === null) continue;
+    const strVal = String(val);
+    if (strVal === '••••••••' || /^[•*]+$/.test(strVal.trim())) continue;
+    const valueToStore =
+      isSecretKey(key) && strVal.trim().length > 0 ? encryptSensitivePii(strVal.trim()) : strVal;
+    stmt.run(key, valueToStore, now);
+  }
+  if (
+    settings.promo_min_payout_minor !== undefined ||
+    settings.standard_min_payout_minor !== undefined ||
+    settings.fast_track_payout_max_minor !== undefined
+  ) {
+    syncXofWithdrawalSettingsToCurrencyPolicy({
+      promoMinPayoutMinor: settings.promo_min_payout_minor !== undefined ? Number(settings.promo_min_payout_minor) : undefined,
+      standardMinPayoutMinor:
+        settings.standard_min_payout_minor !== undefined ? Number(settings.standard_min_payout_minor) : undefined,
+      fastTrackMaxMinor:
+        settings.fast_track_payout_max_minor !== undefined ? Number(settings.fast_track_payout_max_minor) : undefined,
+    });
+  }
+  const redactedDetails: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(settings)) {
+    if (blockedInternalKeys.has(key)) continue;
+    redactedDetails[key] = isSecretKey(key) ? '[MASKED]' : val;
+  }
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_SETTINGS_UPDATED',
+    targetType: 'system_settings',
+    details: redactedDetails,
+  });
+  schedulePostgresAutoSync(200);
+  res.json({ updated: true });
+});
+
+// Admin Emergency Kill-Switches & Treasury Variance Circuit Breaker
+workspaceRouter.get('/admin/emergency-controls', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT key, value FROM system_settings WHERE key LIKE 'killswitch_%' OR key = 'treasury_alert_threshold_fcfa'")
+    .all() as Array<{ key: string; value: string }>;
+  const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+
+  const ledgerIntegrity = verifyLedgerIntegrity();
+  res.json({
+    controls: {
+      killswitch_feexpay: map.killswitch_feexpay === 'true',
+      killswitch_payouts: map.killswitch_payouts === 'true',
+      killswitch_campaigns_launch: map.killswitch_campaigns_launch === 'true',
+      killswitch_whatsapp_status: map.killswitch_whatsapp_status === 'true',
+      killswitch_whatsapp_channel: map.killswitch_whatsapp_channel === 'true',
+      killswitch_tiktok: map.killswitch_tiktok === 'true',
+      killswitch_youtube: map.killswitch_youtube === 'true',
+      killswitch_facebook: map.killswitch_facebook === 'true',
+      killswitch_instagram: map.killswitch_instagram === 'true',
+      killswitch_telegram: map.killswitch_telegram === 'true',
+      killswitch_web_partner: map.killswitch_web_partner === 'true',
+      treasury_alert_threshold_fcfa: Number(map.treasury_alert_threshold_fcfa || 1000000),
+    },
+    treasuryHealth: {
+      ledgerBalanced: ledgerIntegrity.balanced,
+      varianceScore: ledgerIntegrity.balanced ? 0 : 100,
+      totalCreditsMinor: ledgerIntegrity.totalCreditsMinor,
+      totalDebitsMinor: ledgerIntegrity.totalDebitsMinor,
+      transactionCount: ledgerIntegrity.transactionCount,
+      status: ledgerIntegrity.balanced ? 'OPTIMAL' : 'CRITICAL_VARIANCE',
+    },
+  });
+});
+
+const ALLOWED_KILLSWITCH_KEYS = new Set([
+  'killswitch_feexpay',
+  'killswitch_payouts',
+  'killswitch_campaigns_launch',
+  'killswitch_whatsapp_status',
+  'killswitch_whatsapp_channel',
+  'killswitch_tiktok',
+  'killswitch_youtube',
+  'killswitch_facebook',
+  'killswitch_instagram',
+  'killswitch_telegram',
+  'killswitch_web_partner',
+]);
+
+workspaceRouter.put('/admin/emergency-controls', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const b = (req.body?.controls ?? {}) as Record<string, unknown>;
+  const now = new Date().toISOString();
+  const stmt = db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `);
+  const applied: Record<string, boolean | number> = {};
+  for (const [k, v] of Object.entries(b)) {
+    if (ALLOWED_KILLSWITCH_KEYS.has(k)) {
+      const boolVal = v === true || v === 'true';
+      stmt.run(k, boolVal ? 'true' : 'false', now);
+      applied[k] = boolVal;
+    } else if (k === 'treasury_alert_threshold_fcfa') {
+      const numVal = Math.max(0, Math.round(Number(v || 0)));
+      stmt.run(k, String(numVal), now);
+      applied[k] = numVal;
+    }
+  }
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_EMERGENCY_CONTROLS_UPDATED',
+    targetType: 'system_settings',
+    details: applied,
+  });
+  schedulePostgresAutoSync(200);
+  res.json({ updated: true, controls: applied });
+});
+
+
+// Role capabilities defaults imported from ../modules/identity/roleCapabilities.ts
+
+// Admin fetch roles & capabilities definitions
+workspaceRouter.get('/admin/roles-capabilities', authenticateSession, requireRoles(...ADMIN_ROLES), (_req: AuthRequest, res) => {
+  const db = getDb();
+  const rows = db.prepare("SELECT key, value FROM system_settings WHERE key LIKE 'role_caps_%'").all() as Array<{ key: string; value: string }>;
+  const overrides: Record<string, Record<string, boolean>> = {};
+  for (const r of rows) {
+    const roleKey = r.key.replace('role_caps_', '');
+    try {
+      overrides[roleKey] = JSON.parse(r.value);
+    } catch {
+      // ignore parse error
+    }
+  }
+
+  const result: Record<string, { label: string; description: string; capabilities: Record<string, boolean> }> = {};
+  for (const [role, def] of Object.entries(DEFAULT_ROLE_CAPABILITIES)) {
+    result[role] = {
+      label: def.label,
+      description: def.description,
+      capabilities: {
+        ...def.capabilities,
+        ...(overrides[role] || {}),
+      },
+    };
+  }
+
+  res.json({ roles: result });
+});
+
+// Admin update capabilities for a specific role
+workspaceRouter.put('/admin/roles-capabilities/:role', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const role = String(req.params.role || '').trim();
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_ROLE_CAPABILITIES, role)) {
+    res.status(400).json({ error: `Rôle inconnu : ${role}` });
+    return;
+  }
+  const capabilities = req.body?.capabilities;
+  if (!capabilities || typeof capabilities !== 'object') {
+    res.status(400).json({ error: 'Capacités invalides.' });
+    return;
+  }
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(`role_caps_${role}`, JSON.stringify(capabilities), now);
+
+  schedulePostgresAutoSync(200);
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_ROLE_CAPABILITIES_UPDATED',
+    targetType: 'role_capabilities',
+    targetId: role,
+    details: { role, capabilities },
+  });
+
+  res.json({ updated: true, role, capabilities });
+});
+
+// User preferred currency endpoints
+workspaceRouter.get('/auth/preferred-currency', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(`user_currency_${req.user!.id}`) as { value: string } | undefined;
+  let currency = row?.value;
+  if (!currency) {
+    const country = (req.user!.countryCode || 'BJ').toUpperCase();
+    if (['BJ', 'SN', 'CI', 'TG', 'BF', 'ML', 'NE'].includes(country)) currency = 'XOF';
+    else if (['CM', 'GA', 'CG', 'TD', 'CF', 'GQ'].includes(country)) currency = 'XAF';
+    else if (country === 'GN') currency = 'GNF';
+    else if (country === 'NG') currency = 'NGN';
+    else if (['FR', 'DE', 'BE', 'IT', 'ES'].includes(country)) currency = 'EUR';
+    else if (country === 'CA') currency = 'CAD';
+    else if (country === 'US') currency = 'USD';
+    else currency = 'XOF';
+  }
+  res.json({ currency });
+});
+
+workspaceRouter.put('/auth/preferred-currency', authenticateSession, (req: AuthRequest, res) => {
+  const currency = String(req.body?.currency || '').toUpperCase().trim();
+  const allowed = ['XOF', 'XAF', 'EUR', 'USD', 'CAD', 'GNF', 'NGN'];
+  if (!allowed.includes(currency)) {
+    res.status(400).json({ error: 'Devise non supportée.' });
+    return;
+  }
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(`user_currency_${req.user!.id}`, currency, now);
+
+  res.json({ updated: true, currency });
+});
+
+// Admin moderate campaign (approved, rejected, or needs_revision with specific checklist reasons)
+workspaceRouter.post('/admin/campaigns/:id/moderate', authenticateSession, requireCapability('moderate_campaigns', 'super_admin', 'ops_admin', 'superviseur', 'moderator'), (req: AuthRequest, res) => {
+  const { moderationStatus, note, reasons } = req.body ?? {};
+  if (!['approved', 'rejected', 'needs_revision'].includes(moderationStatus)) {
+    res.status(400).json({ error: 'Décision de modération invalide.' });
+    return;
+  }
+  const db = getDb();
+  const nextStatus = moderationStatus === 'approved' ? 'active' : 'paused';
+  const reasonsJson = JSON.stringify(Array.isArray(reasons) ? reasons : []);
+
+  db.prepare('UPDATE campaigns SET moderation_status = ?, moderation_note = ?, moderation_reasons_json = ?, status = ?, updated_at = ? WHERE id = ?').run(
+    moderationStatus,
+    note ? String(note) : null,
+    reasonsJson,
+    nextStatus,
+    new Date().toISOString(),
+    req.params.id
+  );
+
+  const campaign = db.prepare('SELECT advertiser_user_id, title FROM campaigns WHERE id = ?').get(req.params.id) as { advertiser_user_id: string; title: string } | undefined;
+  if (campaign) {
+    const titleStatus = moderationStatus === 'approved' ? 'approuvée avec succès' : moderationStatus === 'needs_revision' ? 'nécessite des modifications' : 'refusée';
+    sendNotification({
+      userId: campaign.advertiser_user_id,
+      title: `Campagne "${campaign.title}" : ${titleStatus}`,
+      body: note || (moderationStatus === 'needs_revision' ? 'Veuillez corriger les éléments signalés par l’équipe de conformité WhatsAds.' : 'Statut de modération mis à jour.'),
+      channel: 'in_app',
+      dedupKey: `mod_${req.params.id}_${Date.now()}`,
+      linkView: 'overview',
+    });
+  }
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: `CAMPAIGN_${moderationStatus.toUpperCase()}`,
+    targetType: 'campaign',
+    targetId: req.params.id,
+    details: { moderationStatus, note, reasons },
+  });
+  res.json({ updated: true, moderationStatus });
+});
+
+// Admin user action (suspend, activate, sanction, update role/KYC)
+workspaceRouter.post('/admin/users/:id/action', authenticateSession, requireCapability('inspect_users', 'super_admin', 'ops_admin', 'superviseur', 'compliance_officer'), (req: AuthRequest, res) => {
+  const { action, role, status, kycStatus } = req.body ?? {};
+  const db = getDb();
+  const now = new Date().toISOString();
+  const userId = req.params.id;
+
+  if (role && req.user!.role !== 'super_admin' && !req.user!.capabilities?.manage_user_roles) {
+    res.status(403).json({ error: 'Accès refusé : attribution des rôles réservée aux rôles autorisés.' });
+    return;
+  }
+
+  if (role) {
+    const validRoles = [
+      'super_admin',
+      'ops_admin',
+      'finance_admin',
+      'financier',
+      'superviseur',
+      'moderator',
+      'support',
+      'analyst',
+      'compliance_officer',
+      'advertiser',
+      'publisher',
+      'agency',
+    ];
+    if (!validRoles.includes(String(role))) {
+      res.status(400).json({ error: `Rôle utilisateur invalide: ${role}` });
+      return;
+    }
+  }
+
+  if (action === 'suspend') {
+    db.prepare("UPDATE users SET status = 'suspended', updated_at = ? WHERE id = ?").run(now, userId);
+  } else if (action === 'activate') {
+    db.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?").run(now, userId);
+  } else if (action === 'sanction') {
+    db.prepare("UPDATE users SET status = 'sanctioned', updated_at = ? WHERE id = ?").run(now, userId);
+  } else {
+    if (role) {
+      db.prepare('UPDATE users SET role = ?, updated_at = ? WHERE id = ?').run(String(role), now, userId);
+
+      // Auto-provision role-specific profiles, organizations & wallets so new role is immediately operational
+      const targetUser = db.prepare('SELECT id, full_name, country_code, phone FROM users WHERE id = ?').get(userId) as
+        | { id: string; full_name: string; country_code: string; phone: string | null }
+        | undefined;
+      const userCountry = (targetUser?.country_code || 'BJ').toUpperCase();
+      const ccRow = db
+        .prepare('SELECT currency FROM countries_compliance WHERE UPPER(country_code) = ? LIMIT 1')
+        .get(userCountry) as { currency?: string } | undefined;
+      const currency =
+        ccRow?.currency ||
+        (['BJ', 'CI', 'SN', 'TG', 'BF', 'ML', 'NE'].includes(userCountry)
+          ? 'XOF'
+          : ['CM', 'GA', 'CG', 'TD', 'CF', 'GQ'].includes(userCountry)
+          ? 'XAF'
+          : userCountry === 'CA'
+          ? 'CAD'
+          : 'EUR');
+
+      if (role === 'publisher') {
+        const existing = db.prepare('SELECT id FROM publisher_profiles WHERE user_id = ?').get(userId);
+        if (!existing) {
+          const pubId = randomUUID();
+          const calibrationToken = `cal_${randomBytes(6).toString('hex')}`;
+          db.prepare(`
+            INSERT INTO publisher_profiles (
+              id, user_id, public_name, country_code, contact_country_prefixes_json,
+              audience_country_weights_json, calibration_token, currency, onboarding_completed, publisher_tier, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, '["+229"]', '{"BJ":100}', ?, ?, 0, 'standard', ?, ?)
+          `).run(pubId, userId, targetUser?.full_name || 'Éditeur WhatsAds', userCountry, calibrationToken, currency, now, now);
+        }
+        ensureUserWallet('publisher', userId, currency);
+      } else if (role === 'advertiser' || role === 'agency') {
+        const existing = db.prepare('SELECT id FROM advertiser_profiles WHERE user_id = ?').get(userId);
+        if (!existing) {
+          const advId = randomUUID();
+          db.prepare(`
+            INSERT INTO advertiser_profiles (
+              id, user_id, company_name, sector, country_code, created_at, updated_at
+            ) VALUES (?, ?, ?, 'general', ?, ?, ?)
+          `).run(advId, userId, targetUser?.full_name || 'Entreprise', userCountry, now, now);
+        }
+        if (role === 'agency') {
+          const existingOrgMember = db
+            .prepare("SELECT organization_id FROM organization_members WHERE user_id = ? AND status = 'active' LIMIT 1")
+            .get(userId);
+          if (!existingOrgMember) {
+            const newOrgId = randomUUID();
+            db.prepare(`
+              INSERT INTO organizations (id, name, org_type, country_code, phone, client_fee_bps, verified, created_at)
+              VALUES (?, ?, 'agency', ?, ?, 1000, 0, ?)
+            `).run(newOrgId, `${targetUser?.full_name || 'Agence'} Studio`, userCountry, targetUser?.phone || null, now);
+            db.prepare(`
+              INSERT INTO organization_members (id, organization_id, user_id, member_role, client_scope_json, status, created_at)
+              VALUES (?, ?, ?, 'owner', '[]', 'active', ?)
+            `).run(randomUUID(), newOrgId, userId, now);
+          }
+        }
+        ensureUserWallet('advertiser', userId, currency);
+      }
+    }
+    if (status) db.prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?').run(String(status), now, userId);
+    if (kycStatus) db.prepare('UPDATE users SET kyc_status = ?, updated_at = ? WHERE id = ?').run(String(kycStatus), now, userId);
+  }
+
+  // Schedule background sync to PostgreSQL / Supabase
+  schedulePostgresAutoSync(200);
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: `ADMIN_USER_${String(action || 'UPDATE').toUpperCase()}`,
+    targetType: 'user',
+    targetId: userId,
+    details: { action, role, status, kycStatus },
+  });
+  res.json({ updated: true });
+});
+
+// Admin 360° deep user dossier
+workspaceRouter.get('/admin/users/:id/dossier', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
+  const db = getDb();
+  const userId = req.params.id;
+  const user = db.prepare('SELECT id, email, phone, role, full_name, country_code, preferred_language, email_verified, phone_verified, mfa_enabled, kyc_status, status, created_at, updated_at FROM users WHERE id = ?').get(userId) as Record<string, unknown> | undefined;
+  if (!user) {
+    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    return;
+  }
+
+  let publisherProfile = null;
+  let publisherChannels: unknown[] = [];
+  let reputationHistory: unknown[] = [];
+  let advertiserProfile = null;
+  let organizations: unknown[] = [];
+
+  if (user.role === 'publisher') {
+    publisherProfile = db.prepare('SELECT * FROM publisher_profiles WHERE user_id = ?').get(userId);
+    if (publisherProfile) {
+      const pubId = (publisherProfile as { id: string }).id;
+      publisherChannels = db.prepare('SELECT * FROM publisher_channels WHERE publisher_id = ?').all(pubId);
+      reputationHistory = db.prepare('SELECT * FROM reputation_history WHERE publisher_id = ? ORDER BY computed_at DESC LIMIT 10').all(pubId);
+    }
+  }
+
+  if (user.role === 'advertiser' || user.role === 'agency') {
+    advertiserProfile = db.prepare('SELECT * FROM advertiser_profiles WHERE user_id = ?').get(userId);
+    organizations = db.prepare(`
+      SELECT o.*, om.member_role FROM organizations o
+      JOIN organization_members om ON om.organization_id = o.id
+      WHERE om.user_id = ?
+    `).all(userId);
+  }
+
+  const rawWallets = db.prepare('SELECT * FROM wallets WHERE owner_id = ?').all(userId) as Array<Record<string, any>>;
+  const wallets = rawWallets.map((w) => ({
+    ...w,
+    id: String(w.id),
+    balance_available_minor: Number(w.available_minor ?? 0),
+    balance_escrow_minor: Number(w.reserved_minor ?? 0),
+    balance_pending_maturation_minor: Number(w.pending_minor ?? 0),
+  }));
+
+  const walletIds = wallets.map((w) => w.id);
+  let ledgerEntries: unknown[] = [];
+  if (walletIds.length > 0) {
+    const placeholders = walletIds.map(() => '?').join(',');
+    ledgerEntries = db.prepare(`
+      SELECT le.*, COALESCE(le.direction, 'DEBIT') as entry_type, lt.tx_type, lt.description, lt.reference_type, lt.reference_id, lt.created_at as tx_time
+      FROM ledger_entries le
+      JOIN ledger_transactions lt ON lt.id = le.transaction_id
+      WHERE le.wallet_id IN (${placeholders})
+      ORDER BY le.created_at DESC LIMIT 25
+    `).all(...walletIds);
+  }
+
+  const campaigns = db.prepare('SELECT * FROM campaigns WHERE advertiser_user_id = ? ORDER BY created_at DESC LIMIT 15').all(userId);
+
+  let reservations: unknown[] = [];
+  if (publisherProfile) {
+    reservations = db.prepare(`
+      SELECT r.*, COALESCE(r.allocated_budget_minor, 0) as payout_minor, c.title as campaign_title, c.billing_model, c.unit_price_minor
+      FROM reservations r
+      JOIN campaigns c ON c.id = r.campaign_id
+      WHERE r.publisher_id = ?
+      ORDER BY r.created_at DESC LIMIT 15
+    `).all((publisherProfile as { id: string }).id);
+  }
+
+  const auditLogs = db.prepare('SELECT * FROM audit_logs WHERE actor_user_id = ? OR target_id = ? ORDER BY created_at DESC LIMIT 20').all(userId, userId);
+  const fraudAlerts = db.prepare('SELECT * FROM fraud_alerts WHERE user_id = ? ORDER BY created_at DESC LIMIT 10').all(userId);
+  const payouts = db.prepare('SELECT * FROM payouts WHERE user_id = ? ORDER BY created_at DESC LIMIT 20').all(userId);
+  const payoutPreference = getUserPayoutPreference(userId);
+  const tierMap = getPublisherTierMap();
+  const enrichedPublisherProfile = publisherProfile
+    ? (() => {
+        const pp = publisherProfile as Record<string, unknown>;
+        const tierCfg = resolveEffectiveTierConfig(pp.publisher_tier, tierMap);
+        return {
+          ...pp,
+          publisher_tier: tierCfg.tierKey,
+          publisher_tier_label: tierCfg.label,
+          tier_price_percent: tierCfg.pricePercent,
+          influencer_status: normalizeInfluencerStatus(pp.influencer_status),
+          influencer_evidence: safeParseInfluencerEvidence(pp.influencer_evidence_json),
+        };
+      })()
+    : null;
+
+  res.json({
+    user,
+    payoutPreference,
+    payouts,
+    publisherProfile: enrichedPublisherProfile,
+    publisherChannels,
+    reputationHistory,
+    advertiserProfile,
+    organizations,
+    wallets,
+    ledgerEntries,
+    campaigns,
+    reservations,
+    auditLogs,
+    fraudAlerts,
+  });
+});
+
+workspaceRouter.delete('/admin/users/:id', authenticateSession, requireRoles('super_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const userId = req.params.id;
+  db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  void deleteRemotePostgresRow('users', userId);
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_USER_DELETED',
+    targetType: 'user',
+    targetId: userId,
+  });
+  res.json({ deleted: true });
+});
+
+// Admin add Brand Safety rule
+workspaceRouter.post('/admin/brand-safety', authenticateSession, requireRoles('super_admin', 'compliance_officer', 'moderator'), (req: AuthRequest, res) => {
+  const { ruleType, pattern, reason } = req.body ?? {};
+  if (!pattern || !reason) {
+    res.status(400).json({ error: 'Motif et pattern requis.' });
+    return;
+  }
+  const db = getDb();
+  const id = randomUUID();
+  db.prepare(`
+    INSERT INTO brand_safety_rules (id, rule_type, pattern, reason, active, created_at)
+    VALUES (?, ?, ?, ?, 1, ?)
+  `).run(id, String(ruleType || 'blocked_keyword'), String(pattern), String(reason), new Date().toISOString());
+  res.status(201).json({ id });
+});
+
+// Admin Database Inventory (41 Enterprise Tables + Real Row Counts + Integrations Status)
+workspaceRouter.get('/admin/database-inventory', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  res.json(getDatabaseInventory());
+});
+
+// Admin Trigger Full Data & PostgreSQL/Supabase Synchronization
+workspaceRouter.post('/admin/database-sync', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), async (req: AuthRequest, res) => {
+  try {
+    const result = await syncDatabaseToPostgres();
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_DATABASE_SYNC',
+      targetType: 'database',
+      details: result,
+    });
+    res.json({
+      syncResult: result,
+      inventory: getDatabaseInventory(),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lors de la synchronisation base de données.' });
+  }
+});
+
+// Admin Download Complete 41-Table PostgreSQL/Supabase SQL Schema
+workspaceRouter.get('/admin/postgresql-schema', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  const schemaPath = path.resolve(process.cwd(), 'server/db/postgresql.schema.sql');
+  const sql = fs.readFileSync(schemaPath, 'utf8');
+  res.json({ sql });
+});
+
+// Admin 1-Click Purge of Temporary Test Accounts (before production launch)
+workspaceRouter.delete('/admin/test-accounts', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const result = purgeTemporaryTestAccounts();
+  syncReferenceAggregates(false);
+  void deleteRemoteTestAccounts();
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_PURGE_TEST_ACCOUNTS',
+    targetType: 'users',
+    details: result,
+  });
+  res.json({ purged: true, ...result, inventory: getDatabaseInventory() });
+});
+
+// Pricing Rules Matrix CRUD (Multi-Criteria Engine Configuration + Agency Rate Option)
+workspaceRouter.get('/admin/pricing-rules', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  const db = getDb();
+  const rules = db.prepare('SELECT * FROM pricing_rules ORDER BY country_code ASC, is_agency_rate DESC, channel_type ASC, billing_model ASC').all();
+  res.json({ rules });
+});
+
+workspaceRouter.post('/admin/pricing-rules', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+  const {
+    countryCode,
+    region,
+    city,
+    ageBracket,
+    gender,
+    interest,
+    channelType,
+    billingModel,
+    minRateMinor,
+    recommendedRateMinor,
+    maxRateMinor,
+    isAgencyRate,
+    agencyPriceMinor,
+    currency,
+    taxRatePercent,
+  } = req.body ?? {};
+  if (!countryCode || !channelType || !billingModel || minRateMinor === undefined) {
+    res.status(400).json({ error: 'Champs obligatoires manquants pour la règle de prix.' });
+    return;
+  }
+  const db = getDb();
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const isAg = Boolean(isAgencyRate) ? 1 : 0;
+  const agPrice =
+    isAg && agencyPriceMinor !== undefined && agencyPriceMinor !== null && String(agencyPriceMinor) !== ''
+      ? Math.max(0, Math.round(Number(agencyPriceMinor)))
+      : null;
+
+  db.prepare(`
+    INSERT INTO pricing_rules (
+      id, country_code, region, city, age_bracket, gender, interest,
+      channel_type, billing_model, min_rate_minor, recommended_rate_minor, max_rate_minor,
+      is_agency_rate, agency_price_minor, currency, tax_rate_percent, active, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+  `).run(
+    id,
+    String(countryCode).toUpperCase(),
+    String(region || 'ALL').trim() || 'ALL',
+    String(city || 'ALL').trim() || 'ALL',
+    String(ageBracket || 'ALL').trim() || 'ALL',
+    String(gender || 'ALL').trim() || 'ALL',
+    String(interest || 'ALL').trim() || 'ALL',
+    String(channelType),
+    String(billingModel).toLowerCase(),
+    Number(minRateMinor),
+    Number(recommendedRateMinor || minRateMinor),
+    Number(maxRateMinor || minRateMinor * 5),
+    isAg,
+    agPrice,
+    String(currency || 'XOF').toUpperCase(),
+    Number(taxRatePercent || 0),
+    now,
+    now
+  );
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_PRICING_RULE_CREATED',
+    targetType: 'pricing_rule',
+    targetId: id,
+    details: req.body,
+  });
+  res.status(201).json({ id, created: true });
+});
+
+workspaceRouter.put('/admin/pricing-rules/:id', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+  const {
+    countryCode,
+    region,
+    city,
+    ageBracket,
+    gender,
+    interest,
+    channelType,
+    billingModel,
+    minRateMinor,
+    recommendedRateMinor,
+    maxRateMinor,
+    isAgencyRate,
+    agencyPriceMinor,
+    currency,
+    taxRatePercent,
+    active,
+  } = req.body ?? {};
+  const db = getDb();
+  const now = new Date().toISOString();
+  const hasAgencyPrice = agencyPriceMinor !== undefined && agencyPriceMinor !== null && String(agencyPriceMinor) !== '';
+  const clearAgencyPrice = isAgencyRate === false;
+  db.prepare(`
+    UPDATE pricing_rules
+    SET country_code = COALESCE(?, country_code),
+        region = COALESCE(?, region),
+        city = COALESCE(?, city),
+        age_bracket = COALESCE(?, age_bracket),
+        gender = COALESCE(?, gender),
+        interest = COALESCE(?, interest),
+        channel_type = COALESCE(?, channel_type),
+        billing_model = COALESCE(?, billing_model),
+        min_rate_minor = COALESCE(?, min_rate_minor),
+        recommended_rate_minor = COALESCE(?, recommended_rate_minor),
+        max_rate_minor = COALESCE(?, max_rate_minor),
+        is_agency_rate = COALESCE(?, is_agency_rate),
+        agency_price_minor = CASE WHEN ? = 1 THEN NULL WHEN ? = 1 THEN ? ELSE agency_price_minor END,
+        currency = COALESCE(?, currency),
+        tax_rate_percent = COALESCE(?, tax_rate_percent),
+        active = COALESCE(?, active),
+        updated_at = ?
+    WHERE id = ?
+  `).run(
+    countryCode ? String(countryCode).toUpperCase() : null,
+    region !== undefined ? String(region).trim() || 'ALL' : null,
+    city !== undefined ? String(city).trim() || 'ALL' : null,
+    ageBracket !== undefined ? String(ageBracket).trim() || 'ALL' : null,
+    gender !== undefined ? String(gender).trim() || 'ALL' : null,
+    interest !== undefined ? String(interest).trim() || 'ALL' : null,
+    channelType ? String(channelType) : null,
+    billingModel ? String(billingModel).toLowerCase() : null,
+    minRateMinor !== undefined ? Number(minRateMinor) : null,
+    recommendedRateMinor !== undefined ? Number(recommendedRateMinor) : null,
+    maxRateMinor !== undefined ? Number(maxRateMinor) : null,
+    isAgencyRate !== undefined ? (isAgencyRate ? 1 : 0) : null,
+    clearAgencyPrice ? 1 : 0,
+    hasAgencyPrice ? 1 : 0,
+    hasAgencyPrice ? Math.max(0, Math.round(Number(agencyPriceMinor))) : null,
+    currency ? String(currency).toUpperCase() : null,
+    taxRatePercent !== undefined ? Number(taxRatePercent) : null,
+    active !== undefined ? (active ? 1 : 0) : null,
+    now,
+    req.params.id
+  );
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_PRICING_RULE_UPDATED',
+    targetType: 'pricing_rule',
+    targetId: req.params.id,
+    details: req.body,
+  });
+  res.json({ updated: true });
+});
+
+workspaceRouter.delete('/admin/pricing-rules/:id', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+  const db = getDb();
+  db.prepare('DELETE FROM pricing_rules WHERE id = ?').run(req.params.id);
+  void deleteRemotePostgresRow('pricing_rules', req.params.id);
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_PRICING_RULE_DELETED',
+    targetType: 'pricing_rule',
+    targetId: req.params.id,
+  });
+  res.json({ deleted: true });
+});
+
+workspaceRouter.get('/admin/currency-policies', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  const { policies, list } = getCurrencyPricingPolicies();
+  res.json({ policies, list });
+});
+
+workspaceRouter.put(
+  '/admin/currency-policies/:currency',
+  authenticateSession,
+  requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'),
+  (req: AuthRequest, res) => {
+    const currency = String(req.params.currency || '').toUpperCase().trim();
+    const b = req.body ?? {};
+    const updated = updateCurrencyPricingPolicy(
+      currency,
+      {
+        minCpvMinor: b.minCpvMinor !== undefined ? Number(b.minCpvMinor) : undefined,
+        minCpmMinor: b.minCpmMinor !== undefined ? Number(b.minCpmMinor) : undefined,
+        minPublisherNetCpvMinor:
+          b.minPublisherNetCpvMinor !== undefined ? Number(b.minPublisherNetCpvMinor) : undefined,
+        minCpcMinor: b.minCpcMinor !== undefined ? Number(b.minCpcMinor) : undefined,
+        minCpdMinor: b.minCpdMinor !== undefined ? Number(b.minCpdMinor) : undefined,
+        promoMinPayoutMinor: b.promoMinPayoutMinor !== undefined ? Number(b.promoMinPayoutMinor) : undefined,
+        standardMinPayoutMinor: b.standardMinPayoutMinor !== undefined ? Number(b.standardMinPayoutMinor) : undefined,
+        fastTrackMaxMinor: b.fastTrackMaxMinor !== undefined ? Number(b.fastTrackMaxMinor) : undefined,
+        sampleBudgetMinor: b.sampleBudgetMinor !== undefined ? Number(b.sampleBudgetMinor) : undefined,
+      },
+      { syncMatchingPricingRules: b.syncMatchingPricingRules !== false }
+    );
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_CURRENCY_POLICY_UPDATED',
+      targetType: 'system_settings',
+      targetId: updated.currency,
+      details: { ...updated },
+    });
+    res.json({ policy: updated });
+  }
+);
+
+// Admin 30-Day Real Analytics & Conversion Funnel
+workspaceRouter.get('/admin/analytics/time-series', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  const db = getDb();
+
+  const reachTotal = (db.prepare('SELECT COALESCE(SUM(declared_audience_size), 0) as s FROM publisher_profiles').get() as { s: number }).s;
+  const reportedViewsTotal = (db.prepare("SELECT COALESCE(SUM(reported_views), 0) as s FROM reservations WHERE status IN ('accepted', 'published_declared', 'completed')").get() as { s: number }).s;
+  const trackedImpressionsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'impression' AND status = 'validated'").get() as { c: number }).c;
+  const verifiedViewsTotal =
+    (db.prepare("SELECT COALESCE(SUM(verified_views), 0) as s FROM reservations WHERE status IN ('accepted', 'published_declared', 'completed')").get() as { s: number }).s +
+    trackedImpressionsTotal;
+  const clicksTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click'").get() as { c: number }).c;
+  const validClicksTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click' AND status = 'validated'").get() as { c: number }).c;
+  const leadsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'lead' AND status = 'validated'").get() as { c: number }).c;
+  const conversionsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'conversion' AND status = 'validated'").get() as { c: number }).c;
+  const fraudBlockedTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE is_bot_flagged = 1 OR status = 'rejected'").get() as { c: number }).c;
+
+  const days: Array<{
+    date: string;
+    label: string;
+    spendMinor: number;
+    revenueMinor: number;
+    clicks: number;
+    validClicks: number;
+    conversions: number;
+  }> = [];
+
+  const now = new Date();
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date(now.getTime() - i * 24 * 3600 * 1000);
+    const dateStr = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
+
+    const dayStats = db.prepare(`
+      SELECT
+        COUNT(CASE WHEN event_type = 'click' THEN 1 END) as clicks,
+        COUNT(CASE WHEN event_type = 'click' AND status = 'validated' THEN 1 END) as valid_clicks,
+        COUNT(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN 1 END) as conversions,
+        COALESCE(SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN conversion_value_minor ELSE 0 END), 0) as rev
+      FROM tracking_events
+      WHERE created_at LIKE ?
+    `).get(`${dateStr}%`) as { clicks: number; valid_clicks: number; conversions: number; rev: number };
+
+    const daySpend = db.prepare(`
+      SELECT COALESCE(SUM(payout_minor), 0) as spent
+      FROM tracking_events
+      WHERE status = 'validated' AND created_at LIKE ?
+    `).get(`${dateStr}%`) as { spent: number };
+
+    days.push({
+      date: dateStr,
+      label,
+      spendMinor: daySpend.spent || 0,
+      revenueMinor: dayStats.rev || 0,
+      clicks: dayStats.clicks || 0,
+      validClicks: dayStats.valid_clicks || 0,
+      conversions: dayStats.conversions || 0,
+    });
+  }
+
+  res.json({
+    funnel: {
+      reach: reachTotal,
+      reportedViews: reportedViewsTotal,
+      verifiedViews: verifiedViewsTotal,
+      clicks: clicksTotal,
+      validClicks: validClicksTotal,
+      leads: leadsTotal,
+      conversions: conversionsTotal,
+      fraudBlocked: fraudBlockedTotal,
+    },
+    days,
+  });
+});
+
+// Advertiser Profile Management & Brand Configuration
+workspaceRouter.get('/advertiser/profile', authenticateSession, requireRoles('advertiser', 'agency', 'super_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  let profile = db.prepare('SELECT * FROM advertiser_profiles WHERE user_id = ?').get(req.user!.id) as Record<string, unknown> | undefined;
+  if (!profile) {
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO advertiser_profiles (id, user_id, company_name, sector, brand_color, country_code, created_at, updated_at)
+      VALUES (?, ?, ?, 'Commerce', '#059669', ?, ?, ?)
+    `).run(id, req.user!.id, req.user!.fullName || 'Entreprise', req.user!.countryCode || 'BJ', now, now);
+    profile = db.prepare('SELECT * FROM advertiser_profiles WHERE user_id = ?').get(req.user!.id) as Record<string, unknown>;
+  }
+
+  const userRow = db
+    .prepare('SELECT id, full_name, email, phone, country_code FROM users WHERE id = ?')
+    .get(req.user!.id) as { id: string; full_name: string; email: string; phone: string | null; country_code: string } | undefined;
+
+  const org = db.prepare(`
+    SELECT o.*, om.member_role FROM organizations o
+    JOIN organization_members om ON om.organization_id = o.id
+    WHERE om.user_id = ? LIMIT 1
+  `).get(req.user!.id);
+
+  res.json({
+    profile,
+    payoutPreference: getUserPayoutPreference(req.user!.id),
+    user: userRow
+      ? {
+          id: userRow.id,
+          fullName: userRow.full_name,
+          email: userRow.email,
+          phone: userRow.phone,
+          countryCode: userRow.country_code,
+        }
+      : null,
+    organization: org || null,
+  });
+});
+
+workspaceRouter.put('/advertiser/profile', authenticateSession, requireRoles('advertiser', 'agency', 'super_admin'), (req: AuthRequest, res) => {
+  const { fullName, companyName, sector, websiteUrl, logoUrl, brandColor, city, taxId, billingAddress, phone, payoutPreference } = req.body ?? {};
+  const db = getDb();
+  const now = new Date().toISOString();
+
+  if (fullName && String(fullName).trim()) {
+    db.prepare('UPDATE users SET full_name = ?, updated_at = ? WHERE id = ?').run(String(fullName).trim(), now, req.user!.id);
+  }
+  if (phone !== undefined && phone !== null && String(phone).trim()) {
+    const cleanPhone = String(phone).trim();
+    const conflict = db.prepare('SELECT id FROM users WHERE phone = ? AND id != ?').get(cleanPhone, req.user!.id);
+    if (!conflict) {
+      db.prepare('UPDATE users SET phone = ?, updated_at = ? WHERE id = ?').run(cleanPhone, now, req.user!.id);
+    }
+  }
+
+  if (payoutPreference && (payoutPreference.provider || payoutPreference.account)) {
+    upsertUserPayoutPreference(req.user!.id, {
+      methodType: payoutPreference.methodType,
+      provider: payoutPreference.provider,
+      account: payoutPreference.account,
+      accountName: payoutPreference.accountName,
+    });
+  }
+
+  db.prepare(`
+    INSERT INTO advertiser_profiles (id, user_id, company_name, sector, website_url, logo_url, brand_color, city, tax_id, billing_address, phone, country_code, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      company_name = COALESCE(excluded.company_name, advertiser_profiles.company_name),
+      sector = COALESCE(excluded.sector, advertiser_profiles.sector),
+      website_url = excluded.website_url,
+      logo_url = excluded.logo_url,
+      brand_color = COALESCE(excluded.brand_color, advertiser_profiles.brand_color),
+      city = excluded.city,
+      tax_id = excluded.tax_id,
+      billing_address = excluded.billing_address,
+      phone = excluded.phone,
+      updated_at = excluded.updated_at
+  `).run(
+    randomUUID(),
+    req.user!.id,
+    companyName || fullName || req.user!.fullName,
+    sector || 'Commerce',
+    websiteUrl || null,
+    logoUrl || null,
+    brandColor || '#059669',
+    city || null,
+    taxId || null,
+    billingAddress || null,
+    phone || null,
+    req.user!.countryCode || 'BJ',
+    now,
+    now
+  );
+
+  res.json({ updated: true, payoutPreference: getUserPayoutPreference(req.user!.id) });
+});
+
+// Advertiser Resubmit Campaign after Correction
+workspaceRouter.put('/advertiser/campaigns/:id/resubmit', authenticateSession, requireRoles('advertiser', 'agency', 'super_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const camp = db.prepare('SELECT id, advertiser_user_id, status, moderation_status FROM campaigns WHERE id = ?').get(req.params.id) as
+    | { id: string; advertiser_user_id: string; status: string; moderation_status: string }
+    | undefined;
+
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    res.status(403).json({ error: 'Accès interdit à cette campagne.' });
+    return;
+  }
+
+  const { title, creative, targeting, budgetTotalMinor } = req.body ?? {};
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    UPDATE campaigns
+    SET title = COALESCE(?, title),
+        creative_json = CASE WHEN ? IS NOT NULL THEN ? ELSE creative_json END,
+        targeting_json = CASE WHEN ? IS NOT NULL THEN ? ELSE targeting_json END,
+        budget_total_minor = COALESCE(?, budget_total_minor),
+        moderation_status = 'pending_review',
+        status = 'draft',
+        updated_at = ?
+    WHERE id = ?
+  `).run(
+    title || null,
+    creative ? 1 : null,
+    creative ? JSON.stringify(creative) : null,
+    targeting ? 1 : null,
+    targeting ? JSON.stringify(targeting) : null,
+    budgetTotalMinor ? Number(budgetTotalMinor) : null,
+    now,
+    camp.id
+  );
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'CAMPAIGN_RESUBMITTED_FOR_REVIEW',
+    targetType: 'campaign',
+    targetId: camp.id,
+  });
+
+  res.json({ resubmitted: true, status: 'draft', moderationStatus: 'pending_review' });
+});
+
+// Agency Organization Configuration, Profile & Fee settings
+workspaceRouter.put('/agency/organization', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const {
+    organizationId,
+    clientFeeBps,
+    name,
+    countryCode,
+    city,
+    registrationNumber,
+    legalRepName,
+    websiteUrl,
+    defaultCurrency,
+    avatarUrl,
+    taxId,
+    phone,
+    billingAddress,
+  } = req.body ?? {};
+  const db = getDb();
+  const orgMember = db
+    .prepare("SELECT id FROM organization_members WHERE organization_id = ? AND user_id = ? AND status = 'active'")
+    .get(organizationId, req.user!.id);
+  if (!orgMember && !req.user!.role.includes('admin')) {
+    res.status(403).json({ error: 'Permission refusée pour modifier cette agence.' });
+    return;
+  }
+
+  const safeFeeBps =
+    clientFeeBps !== undefined ? Math.max(0, Math.min(5000, Math.round(Number(clientFeeBps)))) : null;
+
+  const cleanCountryCode =
+    typeof countryCode === 'string' && /^[A-Za-z]{2}$/.test(countryCode.trim())
+      ? countryCode.trim().toUpperCase()
+      : null;
+
+  const cleanCurrency =
+    typeof defaultCurrency === 'string' && /^[A-Za-z]{3}$/.test(defaultCurrency.trim())
+      ? defaultCurrency.trim().toUpperCase()
+      : null;
+
+  let cleanWebsiteUrl: string | null | undefined = undefined;
+  if (websiteUrl !== undefined) {
+    const rawSite = String(websiteUrl ?? '').trim();
+    if (!rawSite) {
+      cleanWebsiteUrl = null;
+    } else {
+      const normalized = /^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`;
+      try {
+        const parsed = new URL(normalized);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          cleanWebsiteUrl = parsed.toString().slice(0, 255);
+        } else {
+          res.status(400).json({ error: 'URL du site web invalide.' });
+          return;
+        }
+      } catch {
+        res.status(400).json({ error: 'URL du site web invalide.' });
+        return;
+      }
+    }
+  }
+
+  db.prepare(`
+    UPDATE organizations
+    SET client_fee_bps = COALESCE(?, client_fee_bps),
+        name = COALESCE(?, name),
+        country_code = COALESCE(?, country_code),
+        city = CASE WHEN ? = 1 THEN ? ELSE city END,
+        registration_number = CASE WHEN ? = 1 THEN ? ELSE registration_number END,
+        legal_rep_name = CASE WHEN ? = 1 THEN ? ELSE legal_rep_name END,
+        website_url = CASE WHEN ? = 1 THEN ? ELSE website_url END,
+        default_currency = COALESCE(?, default_currency),
+        avatar_url = CASE WHEN ? = 1 THEN ? ELSE avatar_url END,
+        tax_id = CASE WHEN ? = 1 THEN ? ELSE tax_id END,
+        phone = CASE WHEN ? = 1 THEN ? ELSE phone END,
+        billing_address = CASE WHEN ? = 1 THEN ? ELSE billing_address END
+    WHERE id = ?
+  `).run(
+    safeFeeBps,
+    name ? String(name).trim().slice(0, 160) : null,
+    cleanCountryCode,
+    city !== undefined ? 1 : 0,
+    city !== undefined ? (String(city ?? '').trim().slice(0, 120) || null) : null,
+    registrationNumber !== undefined ? 1 : 0,
+    registrationNumber !== undefined ? (String(registrationNumber ?? '').trim().slice(0, 120) || null) : null,
+    legalRepName !== undefined ? 1 : 0,
+    legalRepName !== undefined ? (String(legalRepName ?? '').trim().slice(0, 160) || null) : null,
+    cleanWebsiteUrl !== undefined ? 1 : 0,
+    cleanWebsiteUrl ?? null,
+    cleanCurrency,
+    avatarUrl !== undefined ? 1 : 0,
+    avatarUrl !== undefined ? (String(avatarUrl ?? '').trim() || null) : null,
+    taxId !== undefined ? 1 : 0,
+    taxId !== undefined ? (String(taxId ?? '').trim().slice(0, 120) || null) : null,
+    phone !== undefined ? 1 : 0,
+    phone !== undefined ? (String(phone ?? '').trim().slice(0, 60) || null) : null,
+    billingAddress !== undefined ? 1 : 0,
+    billingAddress !== undefined ? (String(billingAddress ?? '').trim().slice(0, 255) || null) : null,
+    organizationId
+  );
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'AGENCY_ORGANIZATION_UPDATED',
+    targetType: 'organization',
+    targetId: String(organizationId || ''),
+    details: { name, countryCode: cleanCountryCode, city, clientFeeBps: safeFeeBps },
+  });
+
+  res.json({ updated: true });
+});
+
+// Tips & Tricks API endpoints
+workspaceRouter.get('/tips', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const role = req.user!.role;
+  const tips = db.prepare(`
+    SELECT * FROM tips_and_tricks
+    WHERE active = 1 AND (target_role = 'all' OR target_role = ? OR ? LIKE '%' || target_role || '%')
+    ORDER BY created_at DESC
+  `).all(role, role) as Array<unknown>;
+  res.json({ tips });
+});
+
+workspaceRouter.get('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const tips = db.prepare('SELECT * FROM tips_and_tricks ORDER BY created_at DESC').all();
+  res.json({ tips });
+});
+
+workspaceRouter.post('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const { targetRole, title, contentType, mediaUrl, bodyText } = req.body ?? {};
+  if (!title || !bodyText) {
+    res.status(400).json({ error: 'Titre et contenu obligatoires.' });
+    return;
+  }
+  const db = getDb();
+  const tipId = randomUUID();
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO tips_and_tricks (id, target_role, title, content_type, media_url, body_text, active, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+  `).run(tipId, targetRole || 'all', title, contentType || 'text', mediaUrl || null, bodyText, now);
+
+  // Broadcast real-time in-app push notification via WebSocket + DB
+  let targetUsers: Array<{ id: string }> = [];
+  if (targetRole === 'all' || !targetRole) {
+    targetUsers = db.prepare('SELECT id FROM users WHERE status = ?').all('active') as Array<{ id: string }>;
+  } else {
+    targetUsers = db.prepare('SELECT id FROM users WHERE role = ? AND status = ?').all(targetRole, 'active') as Array<{ id: string }>;
+  }
+
+  for (const u of targetUsers) {
+    sendNotification({
+      userId: u.id,
+      title: `Astuce : ${title}`,
+      body: bodyText.slice(0, 140),
+      channel: 'in_app',
+      dedupKey: `tip_${tipId}_${u.id}`,
+    });
+  }
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_TIP_CREATED',
+    targetType: 'tips_and_tricks',
+    targetId: tipId,
+  });
+
+  res.json({ created: true, tipId, notifiedCount: targetUsers.length });
+});
+
+workspaceRouter.delete('/admin/tips/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  db.prepare('DELETE FROM tips_and_tricks WHERE id = ?').run(req.params.id);
+  void deleteRemotePostgresRow('tips_and_tricks', req.params.id);
+  res.json({ deleted: true });
+});
+
+// Admin Publishers Contacts & Geographic / WhatsApp Audience Directory
+workspaceRouter.get('/admin/publishers-contacts', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  res.json(getAdminPublishersContacts());
+});
+
+// Public / reference app download links
+workspaceRouter.get('/reference/app-links', (req, res) => {
+  const db = getDb();
+  const settingsRows = db.prepare("SELECT key, value FROM system_settings WHERE key LIKE 'app_download_%'").all() as Array<{ key: string; value: string }>;
+  const links: Record<string, string> = {
+    apk_url: '#',
+    playstore_url: '#',
+    appstore_url: '#',
+  };
+  for (const r of settingsRows) {
+    if (r.key === 'app_download_apk_url') links.apk_url = r.value;
+    if (r.key === 'app_download_playstore_url') links.playstore_url = r.value;
+    if (r.key === 'app_download_appstore_url') links.appstore_url = r.value;
+  }
+  res.json(links);
+});
+
+// Admin Advertiser Payment Methods CRUD
+workspaceRouter.get('/admin/payment-methods', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM advertiser_payment_methods ORDER BY sort_order ASC, created_at DESC')
+    .all() as Array<Record<string, unknown>>;
+  res.json({ paymentMethods: rows.map(parsePaymentMethodRow) });
+});
+
+workspaceRouter.post('/admin/payment-methods', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+  try {
+    const b = req.body ?? {};
+    const name = String(b.name || '').trim();
+    if (!name || name.length < 2) {
+      res.status(400).json({ error: 'Le nom du mode de paiement est requis.' });
+      return;
+    }
+    const rawCode = String(b.code || name)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48);
+    const code = `${rawCode || 'method'}_${Date.now().toString(36).slice(-4)}`;
+    const countries = Array.isArray(b.supported_countries)
+      ? b.supported_countries.map((c: unknown) => String(c).trim().toUpperCase()).filter(Boolean)
+      : typeof b.supported_countries === 'string'
+      ? b.supported_countries.split(',').map((s: string) => s.trim().toUpperCase()).filter(Boolean)
+      : ['ALL'];
+    const currencies = Array.isArray(b.supported_currencies)
+      ? b.supported_currencies.map((c: unknown) => String(c).trim().toUpperCase()).filter(Boolean)
+      : typeof b.supported_currencies === 'string'
+      ? b.supported_currencies.split(',').map((s: string) => s.trim().toUpperCase()).filter(Boolean)
+      : ['XOF', 'XAF', 'EUR', 'USD', 'CAD'];
+
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const db = getDb();
+
+    db.prepare(`
+      INSERT INTO advertiser_payment_methods (
+        id, code, name, provider_type, gateway_provider,
+        supported_countries_json, supported_currencies_json,
+        account_details, instructions, fee_percent,
+        min_amount_minor, max_amount_minor, sort_order, active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      b.code ? String(b.code).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_') : code,
+      name,
+      String(b.provider_type || 'mobile_money'),
+      String(b.gateway_provider || 'feexpay'),
+      JSON.stringify(countries.length > 0 ? countries : ['ALL']),
+      JSON.stringify(currencies.length > 0 ? currencies : ['XOF']),
+      b.account_details ? String(b.account_details).trim() : null,
+      b.instructions ? String(b.instructions).trim() : null,
+      Math.max(0, Number(b.fee_percent || 0)),
+      Math.max(0, Math.round(Number(b.min_amount_minor ?? 500))),
+      Math.max(100, Math.round(Number(b.max_amount_minor ?? 10000000))),
+      Math.round(Number(b.sort_order ?? 10)),
+      b.active === false ? 0 : 1,
+      now,
+      now
+    );
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_PAYMENT_METHOD_CREATED',
+      targetType: 'advertiser_payment_method',
+      targetId: id,
+      details: { name, provider_type: b.provider_type },
+    });
+
+    const created = db.prepare('SELECT * FROM advertiser_payment_methods WHERE id = ?').get(id) as Record<string, unknown>;
+    res.status(201).json({ paymentMethod: parsePaymentMethodRow(created) });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création mode de paiement.' });
+  }
+});
+
+workspaceRouter.put('/admin/payment-methods/:id', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+  try {
+    const db = getDb();
+    const existing = db.prepare('SELECT * FROM advertiser_payment_methods WHERE id = ?').get(req.params.id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Mode de paiement introuvable.' });
+      return;
+    }
+
+    const b = req.body ?? {};
+    const now = new Date().toISOString();
+    const countries =
+      b.supported_countries !== undefined
+        ? Array.isArray(b.supported_countries)
+          ? b.supported_countries.map((c: unknown) => String(c).trim().toUpperCase()).filter(Boolean)
+          : String(b.supported_countries)
+              .split(',')
+              .map((s) => s.trim().toUpperCase())
+              .filter(Boolean)
+        : null;
+    const currencies =
+      b.supported_currencies !== undefined
+        ? Array.isArray(b.supported_currencies)
+          ? b.supported_currencies.map((c: unknown) => String(c).trim().toUpperCase()).filter(Boolean)
+          : String(b.supported_currencies)
+              .split(',')
+              .map((s) => s.trim().toUpperCase())
+              .filter(Boolean)
+        : null;
+
+    db.prepare(`
+      UPDATE advertiser_payment_methods
+      SET name = COALESCE(?, name),
+          provider_type = COALESCE(?, provider_type),
+          gateway_provider = COALESCE(?, gateway_provider),
+          supported_countries_json = COALESCE(?, supported_countries_json),
+          supported_currencies_json = COALESCE(?, supported_currencies_json),
+          account_details = ?,
+          instructions = ?,
+          fee_percent = COALESCE(?, fee_percent),
+          min_amount_minor = COALESCE(?, min_amount_minor),
+          max_amount_minor = COALESCE(?, max_amount_minor),
+          sort_order = COALESCE(?, sort_order),
+          active = COALESCE(?, active),
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      b.name ? String(b.name).trim() : null,
+      b.provider_type ? String(b.provider_type) : null,
+      b.gateway_provider ? String(b.gateway_provider) : null,
+      countries ? JSON.stringify(countries.length > 0 ? countries : ['ALL']) : null,
+      currencies ? JSON.stringify(currencies.length > 0 ? currencies : ['XOF']) : null,
+      b.account_details !== undefined
+        ? b.account_details
+          ? String(b.account_details).trim()
+          : null
+        : ((existing.account_details as string | null) ?? null),
+      b.instructions !== undefined
+        ? b.instructions
+          ? String(b.instructions).trim()
+          : null
+        : ((existing.instructions as string | null) ?? null),
+      b.fee_percent !== undefined ? Math.max(0, Number(b.fee_percent)) : null,
+      b.min_amount_minor !== undefined ? Math.max(0, Math.round(Number(b.min_amount_minor))) : null,
+      b.max_amount_minor !== undefined ? Math.max(100, Math.round(Number(b.max_amount_minor))) : null,
+      b.sort_order !== undefined ? Math.round(Number(b.sort_order)) : null,
+      b.active !== undefined ? (b.active ? 1 : 0) : null,
+      now,
+      req.params.id
+    );
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_PAYMENT_METHOD_UPDATED',
+      targetType: 'advertiser_payment_method',
+      targetId: req.params.id,
+      details: b,
+    });
+
+    const updated = db.prepare('SELECT * FROM advertiser_payment_methods WHERE id = ?').get(req.params.id) as Record<string, unknown>;
+    res.json({ paymentMethod: parsePaymentMethodRow(updated) });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur modification mode de paiement.' });
+  }
+});
+
+workspaceRouter.delete('/admin/payment-methods/:id', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+  const db = getDb();
+  db.prepare('DELETE FROM advertiser_payment_methods WHERE id = ?').run(req.params.id);
+  void deleteRemotePostgresRow('advertiser_payment_methods', req.params.id);
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_PAYMENT_METHOD_DELETED',
+    targetType: 'advertiser_payment_method',
+    targetId: req.params.id,
+  });
+  res.json({ deleted: true });
+});
+
+// Admin Publisher Tiers & Influencer Technical Verification
+workspaceRouter.get('/admin/publisher-tiers', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+  const db = getDb();
+  const tiers = listPublisherTierConfigs(false);
+  const tierMap = getPublisherTierMap();
+
+  const rows = db
+    .prepare(`
+      SELECT pp.id, pp.user_id, pp.public_name, pp.avatar_url, pp.country_code, pp.city, pp.bio,
+             pp.declared_audience_size, pp.calibration_clicks, pp.trust_score, pp.verification_status,
+             COALESCE(pp.publisher_tier, 'standard') as publisher_tier,
+             COALESCE(pp.influencer_status, 'none') as influencer_status,
+             pp.influencer_requested_tier, pp.influencer_evidence_json,
+             pp.influencer_requested_at, pp.influencer_reviewed_at, pp.influencer_reviewed_by, pp.influencer_review_note,
+             u.full_name, u.email, u.kyc_status, u.email_verified, u.created_at as user_created_at
+      FROM publisher_profiles pp
+      JOIN users u ON u.id = pp.user_id
+      ORDER BY
+        CASE COALESCE(pp.influencer_status, 'none')
+          WHEN 'pending_review' THEN 0
+          WHEN 'approved' THEN 1
+          WHEN 'rejected' THEN 2
+          ELSE 3
+        END,
+        pp.influencer_requested_at DESC,
+        pp.trust_score DESC
+    `)
+    .all() as Array<Record<string, unknown>>;
+
+  const applications = rows.map((r) => {
+    const pubId = String(r.id);
+    const channels = db
+      .prepare('SELECT id, channel_type, handle_or_name, declared_reach FROM publisher_channels WHERE publisher_id = ? AND active = 1')
+      .all(pubId);
+    const currentTierCfg = resolveEffectiveTierConfig(r.publisher_tier, tierMap);
+    const targetKey = (r.influencer_requested_tier || (r.publisher_tier !== 'standard' ? r.publisher_tier : 'influencer')) as
+      | 'standard'
+      | 'creator'
+      | 'influencer';
+    const targetTierCfg = resolveEffectiveTierConfig(targetKey, tierMap);
+    const eligibility = evaluatePublisherEligibility(pubId, targetTierCfg);
+
+    return {
+      publisherId: pubId,
+      userId: String(r.user_id),
+      publicName: String(r.public_name),
+      fullName: String(r.full_name),
+      email: String(r.email),
+      avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
+      countryCode: String(r.country_code),
+      city: r.city ? String(r.city) : null,
+      bio: r.bio ? String(r.bio) : null,
+      kycStatus: String(r.kyc_status),
+      emailVerified: Number(r.email_verified || 0) === 1,
+      verificationStatus: String(r.verification_status),
+      declaredAudienceSize: Number(r.declared_audience_size || 0),
+      calibrationClicks: Number(r.calibration_clicks || 0),
+      trustScore: Number(r.trust_score || 50),
+      channelsCount: channels.length,
+      channels,
+      publisherTier: currentTierCfg.tierKey,
+      publisherTierLabel: currentTierCfg.label,
+      tierPricePercent: currentTierCfg.pricePercent,
+      influencerStatus: normalizeInfluencerStatus(r.influencer_status),
+      requestedTier: r.influencer_requested_tier ? String(r.influencer_requested_tier) : null,
+      evidence: safeParseInfluencerEvidence(r.influencer_evidence_json),
+      requestedAt: r.influencer_requested_at ? String(r.influencer_requested_at) : null,
+      reviewedAt: r.influencer_reviewed_at ? String(r.influencer_reviewed_at) : null,
+      reviewedBy: r.influencer_reviewed_by ? String(r.influencer_reviewed_by) : null,
+      reviewNote: r.influencer_review_note ? String(r.influencer_review_note) : null,
+      eligibility,
+    };
+  });
+
+  res.json({ tiers, applications });
+});
+
+workspaceRouter.put('/admin/publisher-tiers/:tierKey', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), (req: AuthRequest, res) => {
+  const tierKey = String(req.params.tierKey || '');
+  if (!['standard', 'creator', 'influencer'].includes(tierKey)) {
+    res.status(400).json({ error: 'Catégorie éditeur invalide.' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM publisher_tier_configs WHERE tier_key = ?').get(tierKey) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Configuration de catégorie introuvable.' });
+    return;
+  }
+
+  const b = req.body ?? {};
+  const now = new Date().toISOString();
+  const universalRules = Array.isArray(b.universalRules)
+    ? b.universalRules.map((x: unknown) => String(x).trim()).filter(Boolean)
+    : undefined;
+  const specificRules = Array.isArray(b.specificRules)
+    ? b.specificRules.map((x: unknown) => String(x).trim()).filter(Boolean)
+    : undefined;
+
+  db.prepare(`
+    UPDATE publisher_tier_configs
+    SET label = COALESCE(?, label),
+        price_percent = COALESCE(?, price_percent),
+        commission_bps = COALESCE(?, commission_bps),
+        min_audience_size = COALESCE(?, min_audience_size),
+        min_calibration_clicks = COALESCE(?, min_calibration_clicks),
+        min_trust_score = COALESCE(?, min_trust_score),
+        min_active_channels = COALESCE(?, min_active_channels),
+        min_account_age_days = COALESCE(?, min_account_age_days),
+        universal_rules_json = COALESCE(?, universal_rules_json),
+        specific_rules_json = COALESCE(?, specific_rules_json),
+        requires_technical_review = COALESCE(?, requires_technical_review),
+        description = COALESCE(?, description),
+        active = COALESCE(?, active),
+        updated_at = ?
+    WHERE tier_key = ?
+  `).run(
+    b.label ? String(b.label).trim() : null,
+    b.pricePercent !== undefined ? Math.max(10, Math.min(1000, Math.round(Number(b.pricePercent)))) : null,
+    b.commissionBps !== undefined ? Math.max(0, Math.min(5000, Math.round(Number(b.commissionBps)))) : null,
+    b.minAudienceSize !== undefined ? Math.max(0, Math.round(Number(b.minAudienceSize))) : null,
+    b.minCalibrationClicks !== undefined ? Math.max(0, Math.round(Number(b.minCalibrationClicks))) : null,
+    b.minTrustScore !== undefined ? Math.max(0, Math.min(100, Math.round(Number(b.minTrustScore)))) : null,
+    b.minActiveChannels !== undefined ? Math.max(0, Math.round(Number(b.minActiveChannels))) : null,
+    b.minAccountAgeDays !== undefined ? Math.max(0, Math.round(Number(b.minAccountAgeDays))) : null,
+    universalRules ? JSON.stringify(universalRules) : null,
+    specificRules ? JSON.stringify(specificRules) : null,
+    b.requiresTechnicalReview !== undefined ? (b.requiresTechnicalReview ? 1 : 0) : null,
+    b.description !== undefined ? String(b.description).trim() : null,
+    b.active !== undefined ? (b.active ? 1 : 0) : null,
+    now,
+    tierKey
+  );
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_PUBLISHER_TIER_UPDATED',
+    targetType: 'publisher_tier_config',
+    targetId: tierKey,
+    details: b,
+  });
+
+  res.json({ updated: true, tiers: listPublisherTierConfigs(false) });
+});
+
+workspaceRouter.post(
+  '/admin/influencer-applications/:publisherId/decide',
+  authenticateSession,
+  requireCapability('verify_influencers', 'super_admin', 'ops_admin', 'superviseur', 'compliance_officer', 'moderator'),
+  (req: AuthRequest, res) => {
+    const db = getDb();
+    const pub = db
+      .prepare('SELECT * FROM publisher_profiles WHERE id = ?')
+      .get(req.params.publisherId) as Record<string, unknown> | undefined;
+    if (!pub) {
+      res.status(404).json({ error: 'Profil éditeur introuvable.' });
+      return;
+    }
+
+    const b = req.body ?? {};
+    const decision = String(b.decision || 'approved');
+    if (!['approved', 'rejected', 'downgrade_standard'].includes(decision)) {
+      res.status(400).json({ error: 'Décision invalide.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const note = b.note ? String(b.note).trim().slice(0, 600) : '';
+    const requestedTier = pub.influencer_requested_tier ? String(pub.influencer_requested_tier) : 'influencer';
+    const requestedOrFallback = requestedTier === 'creator' ? 'creator' : 'influencer';
+    const nextTier =
+      decision === 'approved'
+        ? b.approvedTier === 'creator' || b.approvedTier === 'influencer'
+          ? String(b.approvedTier)
+          : requestedOrFallback
+        : 'standard';
+
+    const nextInfluencerStatus =
+      decision === 'approved' ? 'approved' : decision === 'rejected' ? 'rejected' : 'none';
+
+    const nextVerification = decision === 'approved' ? 'verified' : String(pub.verification_status || 'pending');
+
+    db.prepare(`
+      UPDATE publisher_profiles
+      SET publisher_tier = ?,
+          influencer_status = ?,
+          verification_status = ?,
+          influencer_reviewed_at = ?,
+          influencer_reviewed_by = ?,
+          influencer_review_note = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      nextTier,
+      nextInfluencerStatus,
+      nextVerification,
+      now,
+      req.user!.id,
+      note || (decision === 'approved' ? 'Audit technique validé par WhatsAds.' : decision === 'rejected' ? 'Critères techniques non validés.' : 'Rétrogradé au statut Particulier Simple.'),
+      now,
+      req.params.publisherId
+    );
+
+    try {
+      computePublisherTrustScore(req.params.publisherId);
+    } catch {
+      // non-blocking trust refresh
+    }
+
+    const tierMap = getPublisherTierMap();
+    const effectiveTier = resolveEffectiveTierConfig(nextTier, tierMap);
+
+    sendNotification({
+      userId: String(pub.user_id),
+      title:
+        decision === 'approved'
+          ? `Félicitations ! Statut ${effectiveTier.label} validé`
+          : decision === 'rejected'
+          ? 'Révision demande Influenceur / Créateur'
+          : 'Mise à jour de votre statut éditeur',
+      body:
+        decision === 'approved'
+          ? `Le service technique WhatsAds a validé votre profil au rang « ${effectiveTier.label} » (${effectiveTier.pricePercent}% du barème).${note ? ` Note : ${note}` : ''}`
+          : decision === 'rejected'
+          ? `Votre demande n’a pas encore été validée : ${note || 'consultez les critères techniques et complétez vos preuves.'}`
+          : `Votre compte a été replacé au statut Particulier Simple (100%).${note ? ` Note : ${note}` : ''}`,
+      channel: 'in_app',
+      linkView: 'publisher',
+    });
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_INFLUENCER_DECIDED',
+      targetType: 'publisher_profile',
+      targetId: req.params.publisherId,
+      details: { decision, nextTier, nextInfluencerStatus, note },
+    });
+
+    res.json({
+      decided: true,
+      publisherId: req.params.publisherId,
+      publisherTier: effectiveTier.tierKey,
+      publisherTierLabel: effectiveTier.label,
+      tierPricePercent: effectiveTier.pricePercent,
+      influencerStatus: nextInfluencerStatus,
+    });
+  }
+);
+
+// ============================================================
+// PUBLIC SITE CONFIG, TRUST RECEIPT, CONTACT & GENUIS ANALYTICS
+// ============================================================
+
+workspaceRouter.get('/public/site-config', (req, res) => {
+  const db = getDb();
+  const config = getPublicSiteConfig();
+  const requestedCountry = req.query.country ? String(req.query.country).toUpperCase().trim() : '';
+  const requestedCurrency = req.query.currency ? String(req.query.currency).toUpperCase().trim() : '';
+  const detectedCountry = requestedCountry || detectCountryFromHeaders(req.headers) || 'BJ';
+  const pricing = resolvePublicPricingSnapshot({
+    countryCode: detectedCountry,
+    currencyOverride: requestedCurrency || undefined,
+  });
+  const ledger = verifyLedgerIntegrity();
+  const blockedEvents = (
+    db.prepare("SELECT COUNT(*) as cnt FROM tracking_events WHERE status = 'rejected' OR is_bot_flagged = 1").get() as {
+      cnt: number;
+    }
+  ).cnt;
+  const activeChannels = (
+    db.prepare('SELECT COUNT(*) as cnt FROM publisher_channels WHERE active = 1').get() as { cnt: number }
+  ).cnt;
+  const campaignsTotal = (db.prepare('SELECT COUNT(*) as cnt FROM campaigns').get() as { cnt: number }).cnt;
+
+  res.json({
+    config,
+    pricing,
+    faqs: getPublicFaqItems(pricing),
+    trust: {
+      ledgerBalanced: ledger.balanced,
+      ledgerTransactionsCount: ledger.transactionCount,
+      fraudBlockedCount: Number(blockedEvents || 0),
+      activeChannelsCount: Number(activeChannels || 0),
+      campaignsTotal: Number(campaignsTotal || 0),
+      zeroContactExport: true,
+    },
+  });
+});
+
+workspaceRouter.post('/public/faqs/:id/feedback', (req, res) => {
+  const rawAction = String(req.body?.action || 'view').trim().toLowerCase();
+  if (!['view', 'yes', 'no'].includes(rawAction)) {
+    res.status(400).json({ error: 'Action FAQ invalide.' });
+    return;
+  }
+  const ok = recordFaqInteraction(String(req.params.id), rawAction as 'view' | 'yes' | 'no');
+  if (!ok) {
+    res.status(404).json({ error: 'Question FAQ introuvable.' });
+    return;
+  }
+  res.json({ recorded: true });
+});
+
+workspaceRouter.post('/public/contact', (req, res) => {
+  const b = req.body ?? {};
+  const name = String(b.name || '').trim();
+  const email = String(b.email || '').trim().toLowerCase();
+  const phone = b.phone ? String(b.phone).trim().slice(0, 40) : null;
+  const topic = String(b.topic || 'general').trim().slice(0, 60);
+  const message = String(b.message || '').trim();
+
+  if (name.length < 2 || name.length > 120) {
+    res.status(400).json({ error: 'Veuillez indiquer votre nom complet (min. 2 caractères).' });
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 180) {
+    res.status(400).json({ error: 'Adresse email invalide.' });
+    return;
+  }
+  if (message.length < 10 || message.length > 4000) {
+    res.status(400).json({ error: 'Votre message doit contenir entre 10 et 4000 caractères.' });
+    return;
+  }
+
+  const db = getDb();
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const ipHash = hashToken(`${req.ip || '0.0.0.0'}:contact`);
+
+  db.prepare(`
+    INSERT INTO contact_messages (id, name, email, phone, topic, message, status, ip_hash, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?)
+  `).run(id, name, email, phone, topic, message, ipHash, now);
+
+  // Also log conversion in Genuis Analytics if enabled
+  const siteCfg = getPublicSiteConfig();
+  if (siteCfg.genuisAnalyticsEnabled) {
+    const dayKey = now.slice(0, 10);
+    db.prepare(`
+      INSERT INTO genuis_analytics_events (id, event_type, page_path, referrer_host, country_code, device_type, session_hash, created_at)
+      VALUES (?, 'contact_submit', '/?page=contact', ?, ?, ?, ?, ?)
+    `).run(
+      randomUUID(),
+      req.headers.host || null,
+      detectCountryFromHeaders(req.headers) || 'BJ',
+      /mobile|android|iphone/i.test(String(req.headers['user-agent'] || '')) ? 'mobile' : 'desktop',
+      hashToken(`${req.ip || ''}:${req.headers['user-agent'] || ''}:${dayKey}`).slice(0, 24),
+      now
+    );
+  }
+
+  // Notify admins in-app
+  const admins = db
+    .prepare("SELECT id FROM users WHERE role IN ('super_admin', 'ops_admin', 'support') AND status = 'active'")
+    .all() as Array<{ id: string }>;
+  for (const admin of admins) {
+    sendNotification({
+      userId: admin.id,
+      title: `Nouveau message Contact · ${name}`,
+      body: `[${topic}] ${message.slice(0, 120)}`,
+      channel: 'in_app',
+      dedupKey: `contact_${id}_${admin.id}`,
+    });
+  }
+
+  // Forward via SMTP if configured (non-blocking)
+  if (siteCfg.contactEmail) {
+    void sendSmtpEmail({
+      to: siteCfg.contactEmail,
+      subject: `[WhatsAds Contact] ${topic} — ${name}`,
+      text: `Nom : ${name}\nEmail : ${email}\nTéléphone : ${phone || 'Non fourni'}\nSujet : ${topic}\n\nMessage :\n${message}`,
+    });
+  }
+
+  res.status(201).json({
+    submitted: true,
+    id,
+    message: 'Votre message a bien été transmis à l’équipe WhatsAds.',
+  });
+});
+
+workspaceRouter.post('/public/analytics/track', (req, res) => {
+  const siteCfg = getPublicSiteConfig();
+  if (!siteCfg.genuisAnalyticsEnabled) {
+    res.json({ tracked: false, reason: 'disabled' });
+    return;
+  }
+
+  const b = req.body ?? {};
+  const allowedEvents = new Set([
+    'pageview',
+    'page_leave',
+    'web_vitals',
+    'service_view',
+    'creator_showcase_view',
+    'badge_embed',
+    'funnel_step',
+    'contact_submit',
+    'auth_view',
+    'cta_click',
+    'faq_open',
+    'faq_miss',
+  ]);
+  const eventType = allowedEvents.has(String(b.eventType)) ? String(b.eventType) : 'pageview';
+  const pagePath = String(b.pagePath || '/').trim().slice(0, 180) || '/';
+  const ua = String(req.headers['user-agent'] || '');
+
+  const geoUa = resolveBehavioralGeoAndUa({
+    headers: req.headers,
+    timezone: b.timezone ? String(b.timezone) : null,
+    clientCountry: b.countryCode ? String(b.countryCode) : null,
+    clientCity: b.city ? String(b.city) : null,
+    referrer: typeof b.referrer === 'string' ? b.referrer : null,
+    utmSource: b.utmSource ? String(b.utmSource) : null,
+  });
+
+  const now = new Date().toISOString();
+  const dayKey = now.slice(0, 10);
+  const sessionHash = hashToken(`${req.ip || '0.0.0.0'}:${ua}:${dayKey}`).slice(0, 24);
+  const durationMs = Number.isFinite(Number(b.durationMs)) ? Math.max(0, Math.min(3_600_000, Math.round(Number(b.durationMs)))) : 0;
+  const scrollDepth = Number.isFinite(Number(b.scrollDepth)) ? Math.max(0, Math.min(100, Math.round(Number(b.scrollDepth)))) : 0;
+  const serviceTag = b.serviceTag ? String(b.serviceTag).trim().slice(0, 80) : null;
+  const previousPath = b.previousPath ? String(b.previousPath).trim().slice(0, 180) : null;
+  const lcpMs = Number.isFinite(Number(b.lcpMs)) && Number(b.lcpMs) > 0 ? Math.min(60_000, Math.round(Number(b.lcpMs))) : null;
+  const inpMs = Number.isFinite(Number(b.inpMs)) && Number(b.inpMs) >= 0 ? Math.min(10_000, Math.round(Number(b.inpMs))) : null;
+  const clsScore = Number.isFinite(Number(b.clsScore)) && Number(b.clsScore) >= 0 ? Math.min(10, Number(Number(b.clsScore).toFixed(4))) : null;
+  const ttfbMs = Number.isFinite(Number(b.ttfbMs)) && Number(b.ttfbMs) > 0 ? Math.min(30_000, Math.round(Number(b.ttfbMs))) : null;
+  const utmSource = b.utmSource ? String(b.utmSource).trim().slice(0, 80) : null;
+  const utmMedium = b.utmMedium ? String(b.utmMedium).trim().slice(0, 80) : null;
+  const utmCampaign = b.utmCampaign ? String(b.utmCampaign).trim().slice(0, 80) : null;
+  const userRole = b.userRole ? String(b.userRole).trim().slice(0, 40) : null;
+
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO genuis_analytics_events (
+      id, event_type, page_path, referrer_host, country_code, device_type, session_hash, created_at,
+      city, region, os_name, browser_name, traffic_source, duration_ms, scroll_depth,
+      service_tag, previous_path, lcp_ms, inp_ms, cls_score, ttfb_ms,
+      utm_source, utm_medium, utm_campaign, user_role
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    randomUUID(),
+    eventType,
+    pagePath,
+    geoUa.referrerHost,
+    geoUa.countryCode,
+    geoUa.deviceType,
+    sessionHash,
+    now,
+    geoUa.city,
+    geoUa.region,
+    geoUa.osName,
+    geoUa.browserName,
+    geoUa.trafficSource,
+    durationMs,
+    scrollDepth,
+    serviceTag,
+    previousPath,
+    lcpMs,
+    inpMs,
+    clsScore,
+    ttfbMs,
+    utmSource,
+    utmMedium,
+    utmCampaign,
+    userRole
+  );
+
+  res.status(201).json({ tracked: true });
+});
+
+// ============================================================
+// ADMIN SITE SETTINGS, GENUIS SEO, GENUIS ANALYTICS, SMTP & OTP
+// ============================================================
+
+workspaceRouter.get('/admin/site-settings', authenticateSession, requireRoles('super_admin', 'ops_admin'), (_req, res) => {
+  res.json({ settings: getAdminSiteSettings() });
+});
+
+workspaceRouter.put('/admin/site-settings', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const updated = saveAdminSiteSettings(req.body ?? {}, { markAdminCustomized: true });
+  try {
+    runDailySeoAudit('admin_settings_update');
+  } catch {
+    // non-blocking
+  }
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_SITE_SETTINGS_UPDATED',
+    targetType: 'system_settings',
+    details: {
+      siteName: updated.siteName,
+      seoTitle: updated.seoTitle,
+      googleAnalyticsId: updated.googleAnalyticsId,
+      genuisAnalyticsEnabled: updated.genuisAnalyticsEnabled,
+      smtpEnabled: updated.smtpEnabled,
+      otpLength: updated.otpLength,
+    },
+  });
+  res.json({ updated: true, settings: updated });
+});
+
+workspaceRouter.post(
+  '/admin/site-settings/test-smtp',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    const recipient = String(req.body?.to || req.user!.email || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+      res.status(400).json({ error: 'Adresse email destinataire invalide pour le test SMTP.' });
+      return;
+    }
+
+    const cfg = getPublicSiteConfig();
+    const result = await sendSmtpEmail({
+      to: recipient,
+      subject: `[Test SMTP] ${cfg.siteName} — Configuration opérationnelle`,
+      text: `Ceci est un email de test envoyé depuis l’espace Réglages Site & SEO de ${cfg.siteName}.\n\nSi vous recevez ce message, votre serveur SMTP est correctement configuré.`,
+      forceEvenIfDisabled: true,
+    });
+
+    if (!result.sent) {
+      res.status(400).json({ error: result.reason || 'Impossible d’envoyer l’email de test SMTP.' });
+      return;
+    }
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_SMTP_TEST_SENT',
+      targetType: 'system_settings',
+      details: { to: recipient, messageId: result.messageId },
+    });
+
+    res.json({ sent: true, messageId: result.messageId, to: recipient });
+  }
+);
+
+workspaceRouter.post(
+  '/admin/site-settings/test-twilio',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    const rawPhone = String(req.body?.phone || req.user!.phone || '').trim();
+    const countryCode = String(req.body?.countryCode || req.user!.countryCode || 'BJ').trim().toUpperCase();
+    const phoneCheck = await validatePhoneRealness(rawPhone, countryCode);
+    if (!phoneCheck.valid) {
+      res.status(400).json({ error: phoneCheck.reason || 'Numéro mobile invalide pour le test Twilio.' });
+      return;
+    }
+
+    const testCode = generateOtpCode(6);
+    const smsRes = await sendTwilioOtpSms({
+      to: phoneCheck.normalizedPhone,
+      code: testCode,
+      expiryMinutes: 5,
+    });
+
+    if (!smsRes.sent) {
+      res.status(400).json({ error: smsRes.error || 'Impossible d’envoyer le SMS de test Twilio.' });
+      return;
+    }
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_TWILIO_TEST_SENT',
+      targetType: 'system_settings',
+      details: { to: phoneCheck.normalizedPhone, messageId: smsRes.messageId, lineType: phoneCheck.lineType, carrier: phoneCheck.carrier },
+    });
+
+    res.json({
+      sent: true,
+      to: phoneCheck.normalizedPhone,
+      messageId: smsRes.messageId,
+      lineType: phoneCheck.lineType,
+      carrier: phoneCheck.carrier || null,
+    });
+  }
+);
+
+workspaceRouter.get(
+  '/admin/site-settings/genuis-analytics',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (_req, res) => {
+    const db = getDb();
+    const since7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    const summary7d = db
+      .prepare(`
+        SELECT
+          COUNT(*) as totalEvents,
+          SUM(CASE WHEN event_type = 'pageview' THEN 1 ELSE 0 END) as pageviews,
+          SUM(CASE WHEN event_type = 'contact_submit' THEN 1 ELSE 0 END) as contactSubmits,
+          COUNT(DISTINCT session_hash) as uniqueVisitors
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+      `)
+      .get(since7d) as { totalEvents: number; pageviews: number; contactSubmits: number; uniqueVisitors: number };
+
+    const summary30d = db
+      .prepare(`
+        SELECT
+          COUNT(*) as totalEvents,
+          SUM(CASE WHEN event_type = 'pageview' THEN 1 ELSE 0 END) as pageviews,
+          COUNT(DISTINCT session_hash) as uniqueVisitors
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+      `)
+      .get(since30d) as { totalEvents: number; pageviews: number; uniqueVisitors: number };
+
+    const topPages = db
+      .prepare(`
+        SELECT page_path as pagePath, COUNT(*) as hits,
+               ROUND(AVG(CASE WHEN duration_ms > 0 THEN duration_ms / 1000.0 END), 1) as avgDwellSec,
+               ROUND(AVG(CASE WHEN scroll_depth > 0 THEN scroll_depth END), 0) as avgScrollPct
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY page_path
+        ORDER BY hits DESC
+        LIMIT 10
+      `)
+      .all(since30d) as Array<{ pagePath: string; hits: number; avgDwellSec: number | null; avgScrollPct: number | null }>;
+
+    const byDevice = db
+      .prepare(`
+        SELECT COALESCE(device_type, 'desktop') as deviceType, COUNT(*) as hits
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY device_type
+        ORDER BY hits DESC
+      `)
+      .all(since30d) as Array<{ deviceType: string; hits: number }>;
+
+    const byCountry = db
+      .prepare(`
+        SELECT COALESCE(country_code, 'BJ') as countryCode, COUNT(*) as hits
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY country_code
+        ORDER BY hits DESC
+        LIMIT 10
+      `)
+      .all(since30d) as Array<{ countryCode: string; hits: number }>;
+
+    const byCity = db
+      .prepare(`
+        SELECT COALESCE(city, 'Cotonou') as city, COALESCE(country_code, 'BJ') as countryCode, COUNT(*) as hits
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY city, country_code
+        ORDER BY hits DESC
+        LIMIT 10
+      `)
+      .all(since30d) as Array<{ city: string; countryCode: string; hits: number }>;
+
+    const byOs = db
+      .prepare(`
+        SELECT COALESCE(os_name, 'Inconnu') as osName, COUNT(*) as hits
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY os_name
+        ORDER BY hits DESC
+        LIMIT 8
+      `)
+      .all(since30d) as Array<{ osName: string; hits: number }>;
+
+    const byBrowser = db
+      .prepare(`
+        SELECT COALESCE(browser_name, 'Navigateur') as browserName, COUNT(*) as hits
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY browser_name
+        ORDER BY hits DESC
+        LIMIT 8
+      `)
+      .all(since30d) as Array<{ browserName: string; hits: number }>;
+
+    const bySource = db
+      .prepare(`
+        SELECT COALESCE(traffic_source, 'direct') as source, COUNT(*) as hits
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY traffic_source
+        ORDER BY hits DESC
+        LIMIT 8
+      `)
+      .all(since30d) as Array<{ source: string; hits: number }>;
+
+    const topServices = db
+      .prepare(`
+        SELECT COALESCE(service_tag, page_path) as serviceTag, COUNT(*) as hits,
+               ROUND(AVG(CASE WHEN duration_ms > 0 THEN duration_ms / 1000.0 END), 1) as avgDwellSec
+        FROM genuis_analytics_events
+        WHERE created_at >= ? AND service_tag IS NOT NULL AND LENGTH(service_tag) > 0
+        GROUP BY COALESCE(service_tag, page_path)
+        ORDER BY hits DESC
+        LIMIT 8
+      `)
+      .all(since30d) as Array<{ serviceTag: string; hits: number; avgDwellSec: number | null }>;
+
+    const navigationFlows = db
+      .prepare(`
+        SELECT previous_path as fromPath, page_path as toPath, COUNT(*) as transitions
+        FROM genuis_analytics_events
+        WHERE created_at >= ? AND previous_path IS NOT NULL AND LENGTH(previous_path) > 0 AND previous_path != page_path
+        GROUP BY previous_path, page_path
+        ORDER BY transitions DESC
+        LIMIT 10
+      `)
+      .all(since30d) as Array<{ fromPath: string; toPath: string; transitions: number }>;
+
+    const dailyTrend = db
+      .prepare(`
+        SELECT SUBSTR(created_at, 1, 10) as day,
+               COUNT(*) as totalHits,
+               COUNT(DISTINCT session_hash) as uniqueVisitors
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY SUBSTR(created_at, 1, 10)
+        ORDER BY day ASC
+      `)
+      .all(since7d) as Array<{ day: string; totalHits: number; uniqueVisitors: number }>;
+
+    const contactMessages = db
+      .prepare('SELECT id, name, email, phone, topic, message, status, created_at FROM contact_messages ORDER BY created_at DESC LIMIT 30')
+      .all();
+
+    res.json({
+      summary7d: {
+        totalEvents: Number(summary7d?.totalEvents || 0),
+        pageviews: Number(summary7d?.pageviews || 0),
+        contactSubmits: Number(summary7d?.contactSubmits || 0),
+        uniqueVisitors: Number(summary7d?.uniqueVisitors || 0),
+      },
+      summary30d: {
+        totalEvents: Number(summary30d?.totalEvents || 0),
+        pageviews: Number(summary30d?.pageviews || 0),
+        uniqueVisitors: Number(summary30d?.uniqueVisitors || 0),
+      },
+      topPages,
+      byDevice,
+      byCountry,
+      byCity,
+      byOs,
+      byBrowser,
+      bySource,
+      topServices,
+      navigationFlows,
+      dailyTrend,
+      contactMessages,
+    });
+  }
+);
+
+workspaceRouter.patch(
+  '/admin/contact-messages/:id',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin', 'support'),
+  (req, res) => {
+    const status = String(req.body?.status || '');
+    if (!['new', 'replied', 'archived'].includes(status)) {
+      res.status(400).json({ error: 'Statut invalide.' });
+      return;
+    }
+    const db = getDb();
+    db.prepare('UPDATE contact_messages SET status = ? WHERE id = ?').run(status, req.params.id);
+    res.json({ updated: true, status });
+  }
+);
+
+workspaceRouter.post(
+  '/admin/otp/generate',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const phone = String(req.body?.phone || '').trim();
+    const purpose = String(req.body?.purpose || 'support_verify').trim().slice(0, 40);
+    const deliverEmail = Boolean(req.body?.sendEmail);
+    const deliverSms = Boolean(req.body?.sendSms);
+
+    if ((!email || !email.includes('@')) && !phone) {
+      res.status(400).json({ error: 'Adresse email ou numéro de téléphone utilisateur requis pour générer un OTP.' });
+      return;
+    }
+
+    const db = getDb();
+    const targetUser = (email && email.includes('@')
+      ? db.prepare('SELECT id, email, phone, full_name FROM users WHERE LOWER(email) = ?').get(email)
+      : db.prepare('SELECT id, email, phone, full_name FROM users WHERE phone = ?').get(phone)) as
+      | { id: string; email: string; phone: string | null; full_name: string }
+      | undefined;
+
+    if (!targetUser) {
+      res.status(404).json({ error: 'Aucun compte utilisateur enregistré avec cet identifiant.' });
+      return;
+    }
+
+    const otpConfig = getOtpConfig();
+    const otpCode = generateOtpCode(otpConfig.length);
+    const now = new Date().toISOString();
+    const expiryMinutes = otpConfig.expiryMinutes || 5;
+    const expiresAt = new Date(Date.now() + expiryMinutes * 60 * 1000).toISOString();
+    const challengeId = randomUUID();
+    const channel: 'email' | 'sms' = deliverSms && targetUser.phone ? 'sms' : 'email';
+    const target = channel === 'sms' && targetUser.phone ? targetUser.phone : targetUser.email;
+
+    db.prepare(`
+      INSERT INTO otp_challenges (id, user_id, channel, target, code_hash, purpose, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(challengeId, targetUser.id, channel, target, hashOtpCode(otpCode, targetUser.id), purpose, expiresAt, now);
+
+    sendNotification({
+      userId: targetUser.id,
+      title: 'Code OTP de sécurité WhatsAds',
+      body: `Code généré par le support (${purpose}) : ${otpCode} — valable ${expiryMinutes} minutes.`,
+      channel: 'in_app',
+    });
+
+    let emailDelivered = false;
+    if (deliverEmail && !targetUser.email.endsWith('@mobile.whatsads.com')) {
+      const mailRes = await sendSmtpEmail({
+        to: targetUser.email,
+        subject: 'Votre code OTP WhatsAds',
+        text: `Bonjour ${targetUser.full_name},\n\nVoici votre code de vérification OTP WhatsAds : ${otpCode}\nMotif : ${purpose}\nValidité : ${expiryMinutes} minutes.\n\nSupport WhatsAds`,
+      });
+      emailDelivered = mailRes.sent;
+    }
+
+    let smsDelivered = false;
+    if (deliverSms && targetUser.phone) {
+      const smsRes = await sendTwilioOtpSms({
+        to: targetUser.phone,
+        code: otpCode,
+        expiryMinutes,
+      });
+      smsDelivered = smsRes.sent;
+    }
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_OTP_GENERATED',
+      targetType: 'otp_challenge',
+      targetId: challengeId,
+      details: { targetUserId: targetUser.id, purpose, channel, deliverEmail, emailDelivered, deliverSms, smsDelivered },
+    });
+
+    res.status(201).json({
+      challengeId,
+      otpCode,
+      targetEmail: targetUser.email,
+      targetPhone: targetUser.phone,
+      targetName: targetUser.full_name,
+      purpose,
+      channel,
+      length: otpConfig.length,
+      expiryMinutes,
+      expiresAt,
+      emailDelivered,
+      smsDelivered,
+    });
+  }
+);
+
+// ============================================================
+// ADMIN DYNAMIC FAQ MANAGEMENT
+// ============================================================
+
+workspaceRouter.get('/admin/faqs', authenticateSession, requireRoles('super_admin', 'ops_admin'), (_req, res) => {
+  res.json({ faqs: getAdminFaqItems() });
+});
+
+workspaceRouter.post('/admin/faqs', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  try {
+    const created = createFaqItem(req.body ?? {});
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_FAQ_CREATED',
+      targetType: 'faq_item',
+      targetId: created.id,
+      details: { category: created.category, question: created.question.slice(0, 100) },
+    });
+    res.status(201).json({ faq: created });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de la création de la question FAQ.' });
+  }
+});
+
+workspaceRouter.put('/admin/faqs/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  try {
+    const updated = updateFaqItem(String(req.params.id), req.body ?? {});
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_FAQ_UPDATED',
+      targetType: 'faq_item',
+      targetId: updated.id,
+      details: { category: updated.category, active: updated.active },
+    });
+    res.json({ faq: updated });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de mettre à jour cette question FAQ.' });
+  }
+});
+
+workspaceRouter.delete('/admin/faqs/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const deleted = deleteFaqItem(String(req.params.id));
+  if (!deleted) {
+    res.status(404).json({ error: 'Question FAQ introuvable.' });
+    return;
+  }
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_FAQ_DELETED',
+    targetType: 'faq_item',
+    targetId: String(req.params.id),
+  });
+  res.json({ deleted: true });
+});
+
+// ============================================================
+// ADMIN SOVEREIGN SEO WAR ROOM, KEYWORD RADAR, COMPETITORS, BOT LOGS & GA4 COMPARATOR
+// ============================================================
+
+workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('super_admin', 'ops_admin'), (_req, res) => {
+  const db = getDb();
+  const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const keywords = db
+    .prepare('SELECT * FROM seo_keywords_radar ORDER BY opportunity_score DESC, last_checked_at DESC LIMIT 80')
+    .all();
+  const competitors = db
+    .prepare('SELECT * FROM seo_competitors ORDER BY created_at DESC LIMIT 25')
+    .all();
+  const audits = db
+    .prepare('SELECT * FROM seo_daily_audits ORDER BY audit_date DESC LIMIT 14')
+    .all() as Array<Record<string, unknown>>;
+  const botCrawls = db
+    .prepare('SELECT * FROM seo_bot_crawl_logs ORDER BY created_at DESC LIMIT 40')
+    .all();
+  const botStats = db
+    .prepare(`
+      SELECT bot_name as botName, COUNT(*) as hits, MAX(created_at) as lastSeen
+      FROM seo_bot_crawl_logs
+      WHERE created_at >= ?
+      GROUP BY bot_name
+      ORDER BY hits DESC
+    `)
+    .all(since30d);
+
+  const ga4Snapshots = db
+    .prepare('SELECT * FROM ga4_comparison_snapshots ORDER BY created_at DESC LIMIT 8')
+    .all();
+
+  const { comparison, decisions, vitals7d } = buildGa4ComparisonAndDecisions();
+
+  const showcaseCreators = db
+    .prepare(`
+      SELECT id, public_name as publicName, public_slug as publicSlug, country_code as countryCode, city,
+             trust_score as trustScore, COALESCE(showcase_views, 0) as showcaseViews,
+             COALESCE(badge_embed_count, 0) as badgeEmbedCount,
+             COALESCE(public_showcase_enabled, 1) as showcaseEnabled
+      FROM publisher_profiles
+      ORDER BY (COALESCE(showcase_views, 0) + COALESCE(badge_embed_count, 0)) DESC, trust_score DESC
+      LIMIT 30
+    `)
+    .all();
+
+  const faqMisses = db
+    .prepare(`
+      SELECT page_path as query, COUNT(*) as count, MAX(created_at) as lastAskedAt
+      FROM genuis_analytics_events
+      WHERE event_type = 'faq_miss' AND created_at >= ?
+      GROUP BY page_path
+      ORDER BY count DESC
+      LIMIT 15
+    `)
+    .all(since30d);
+
+  const topCities = db
+    .prepare(`
+      SELECT COALESCE(city, 'Cotonou') as city, COALESCE(country_code, 'BJ') as countryCode,
+             COUNT(*) as hits,
+             ROUND(AVG(CASE WHEN duration_ms > 0 THEN duration_ms / 1000.0 END), 1) as avgDwellSec
+      FROM genuis_analytics_events
+      WHERE created_at >= ?
+      GROUP BY city, country_code
+      ORDER BY hits DESC
+      LIMIT 12
+    `)
+    .all(since30d);
+
+  const topServices = db
+    .prepare(`
+      SELECT COALESCE(service_tag, page_path) as serviceTag, COUNT(*) as hits,
+             ROUND(AVG(CASE WHEN duration_ms > 0 THEN duration_ms / 1000.0 END), 1) as avgDwellSec,
+             ROUND(AVG(CASE WHEN scroll_depth > 0 THEN scroll_depth END), 0) as avgScrollPct
+      FROM genuis_analytics_events
+      WHERE created_at >= ?
+      GROUP BY COALESCE(service_tag, page_path)
+      ORDER BY hits DESC
+      LIMIT 12
+    `)
+    .all(since30d);
+
+  const navigationFlows = db
+    .prepare(`
+      SELECT previous_path as fromPath, page_path as toPath, COUNT(*) as transitions
+      FROM genuis_analytics_events
+      WHERE created_at >= ? AND previous_path IS NOT NULL AND LENGTH(previous_path) > 0 AND previous_path != page_path
+      GROUP BY previous_path, page_path
+      ORDER BY transitions DESC
+      LIMIT 12
+    `)
+    .all(since30d);
+
+  const activeFaqRow = db.prepare('SELECT COUNT(*) as cnt FROM faq_items WHERE active = 1').get() as { cnt: number };
+
+  res.json({
+    keywords,
+    competitors,
+    audits: audits.map((a) => ({
+      ...a,
+      ga4Comparison: JSON.parse(String(a.ga4_comparison_json || '{}')),
+      autoDecisions: JSON.parse(String(a.auto_decisions_json || '[]')),
+      checks: JSON.parse(String(a.checks_json || '[]')),
+    })),
+    liveChecks: buildAuditChecksWithProposals(),
+    autoPilotEnabled: isSeoAutoPilotEnabled(),
+    activeFaqCount: Number(activeFaqRow?.cnt || 0),
+    botCrawls,
+    botStats,
+    ga4Snapshots,
+    liveComparison: comparison,
+    liveDecisions: decisions,
+    vitals7d,
+    showcaseCreators,
+    faqMisses,
+    topCities,
+    topServices,
+    navigationFlows,
+    indexNowKey: getIndexNowKey(),
+    programmaticPagesCount: SEO_PRIORITY_COUNTRIES.length * SEO_CHANNEL_CATALOG.length,
+    channelsCatalog: SEO_CHANNEL_CATALOG,
+    gscConfig: getGscAdminConfig(),
+  });
+});
+
+workspaceRouter.post(
+  '/admin/seo/keywords/discover',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const result = await discoverCountryKeywords({
+        countryCode: req.body?.countryCode ? String(req.body.countryCode) : 'BJ',
+        channelType: req.body?.channelType ? String(req.body.channelType) : 'whatsapp_status',
+        seed: req.body?.seed ? String(req.body.seed) : undefined,
+        language: req.body?.language ? String(req.body.language) : undefined,
+      });
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_SEO_KEYWORDS_DISCOVERED',
+        targetType: 'seo_keywords_radar',
+        details: { countryCode: req.body?.countryCode || 'BJ', discovered: result.discovered },
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Échec de génération de mots-clés.' });
+    }
+  }
+);
+
+workspaceRouter.get(
+  '/admin/seo/keywords/:id/preview-faq',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    try {
+      const preview = previewSeoFaqFromKeyword(String(req.params.id));
+      res.json(preview);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Mot-clé introuvable.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/keywords/:id/create-faq',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    try {
+      const b = req.body ?? {};
+      const created = createSeoFaqFromKeyword(String(req.params.id), {
+        question: typeof b.question === 'string' ? b.question : undefined,
+        answer: typeof b.answer === 'string' ? b.answer : undefined,
+        publishImmediately: typeof b.publishImmediately === 'boolean' ? b.publishImmediately : true,
+      });
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: created.published ? 'ADMIN_SEO_KEYWORD_TO_FAQ' : 'ADMIN_SEO_KEYWORD_TO_FAQ_DRAFT',
+        targetType: 'faq_items',
+        targetId: created.faqId,
+        details: { keywordId: req.params.id, question: created.question, published: created.published },
+      });
+      res.status(201).json(created);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de créer la FAQ.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/keywords/:id/integrate',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    try {
+      const target = String(req.body?.target || '').trim();
+      if (!['local_page', 'global_seo', 'genuis_focus', 'ignore'].includes(target)) {
+        return res.status(400).json({ error: 'Cible d’intégration invalide.' });
+      }
+      const result = integrateKeywordTarget(
+        String(req.params.id),
+        target as 'local_page' | 'global_seo' | 'genuis_focus' | 'ignore'
+      );
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_SEO_KEYWORD_INTEGRATED',
+        targetType: 'seo_keywords_radar',
+        targetId: String(req.params.id),
+        details: { target, status: result.status },
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’intégrer ce mot-clé.' });
+    }
+  }
+);
+
+workspaceRouter.get(
+  '/admin/seo/search-console',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (_req, res) => {
+    res.json({ config: getGscAdminConfig() });
+  }
+);
+
+workspaceRouter.put(
+  '/admin/seo/search-console',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    try {
+      const config = saveGscAdminConfig((req.body ?? {}) as Record<string, unknown>);
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_GSC_CONFIG_UPDATED',
+        targetType: 'system_settings',
+        details: { enabled: config.enabled, authMode: config.authMode, siteUrl: config.siteUrl },
+      });
+      res.json({ ok: true, config });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Configuration Google Search Console invalide.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/search-console/test',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (_req, res) => {
+    try {
+      const result = await testGoogleSearchConsoleConnection();
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Échec de connexion à Google Search Console.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/search-console/sync',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const result = await syncGoogleSearchConsoleData({
+        days: req.body?.days ? Number(req.body.days) : 30,
+        siteUrl: req.body?.siteUrl ? String(req.body.siteUrl) : undefined,
+      });
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_GSC_DATA_SYNCED',
+        targetType: 'seo_keywords_radar',
+        details: { siteUrl: result.siteUrl, syncedRows: result.syncedRows, countriesCount: result.countriesCount },
+      });
+      res.json({ ...result, config: getGscAdminConfig() });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Échec de synchronisation Search Console.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/keywords/import-metrics',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    try {
+      const sourceType = req.body?.sourceType === 'google_ads' ? 'google_ads' : 'search_console';
+      const result = importExternalKeywordMetrics({
+        sourceType,
+        defaultCountryCode: req.body?.defaultCountryCode ? String(req.body.defaultCountryCode) : 'BJ',
+        defaultChannelType: req.body?.defaultChannelType ? String(req.body.defaultChannelType) : undefined,
+        csvText: req.body?.csvText ? String(req.body.csvText) : '',
+      });
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_SEO_METRICS_IMPORTED',
+        targetType: 'seo_keywords_radar',
+        details: { sourceType: result.sourceType, importedCount: result.importedCount },
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Échec d’importation des volumes réels.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/competitors',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const rawDomain = String(req.body?.domain || '').trim();
+      const name = String(req.body?.name || '').trim() || rawDomain;
+      const countryCode = String(req.body?.countryCode || 'BJ').toUpperCase().slice(0, 4);
+      const safeUrl = await assertSafePublicHttpUrl(rawDomain);
+      const domain = safeUrl.hostname.toLowerCase();
+
+      const db = getDb();
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO seo_competitors (id, domain, name, country_code, status, created_at)
+        VALUES (?, ?, ?, ?, 'active', ?)
+        ON CONFLICT(domain) DO UPDATE SET name = excluded.name, country_code = excluded.country_code
+      `).run(id, domain, name.slice(0, 120), countryCode, now);
+
+      const saved = db.prepare('SELECT id FROM seo_competitors WHERE domain = ?').get(domain) as { id: string };
+      const crawled = await crawlCompetitorSite(saved.id);
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_SEO_COMPETITOR_ADDED',
+        targetType: 'seo_competitors',
+        targetId: saved.id,
+        details: { domain },
+      });
+      res.status(201).json({ competitor: crawled });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Domaine concurrent invalide.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/competitors/:id/crawl',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const competitor = await crawlCompetitorSite(String(req.params.id));
+      res.json({ competitor });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’analyser ce concurrent.' });
+    }
+  }
+);
+
+workspaceRouter.delete(
+  '/admin/seo/competitors/:id',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    const db = getDb();
+    db.prepare('DELETE FROM seo_competitors WHERE id = ?').run(String(req.params.id));
+    res.json({ deleted: true });
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/audit/run',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    const audit = runDailySeoAudit('admin_manual');
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_SEO_AUDIT_RUN',
+      targetType: 'seo_daily_audits',
+      details: { overallScore: audit.overall_score },
+    });
+    res.json({ audit });
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/ga4-snapshot',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    const b = req.body ?? {};
+    const result = saveGa4SnapshotAndCompare({
+      periodLabel: b.periodLabel === '30d' ? '30d' : '7d',
+      gaSessions: Number(b.gaSessions || 0),
+      gaUsers: Number(b.gaUsers || 0),
+      gaPageviews: Number(b.gaPageviews || 0),
+      gaConversions: Number(b.gaConversions || 0),
+      gaBounceRate: Number(b.gaBounceRate || 0),
+      gaTopCountries: Array.isArray(b.gaTopCountries) ? b.gaTopCountries : [],
+      gaTopPages: Array.isArray(b.gaTopPages) ? b.gaTopPages : [],
+    });
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_GA4_COMPARISON_SYNCED',
+      targetType: 'ga4_comparison_snapshots',
+      targetId: result.snapshotId,
+    });
+    res.status(201).json(result);
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/indexnow',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    const baseUrl = resolvePublicBaseUrl(req);
+    const result = await pingIndexNow(baseUrl, Array.isArray(req.body?.urls) ? req.body.urls : undefined);
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_SEO_INDEXNOW_PING',
+      targetType: 'system_settings',
+      details: result,
+    });
+    res.json(result);
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/audit/apply-fix',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    try {
+      const b = req.body ?? {};
+      const result = applySeoAuditFix({
+        checkKey: String(b.checkKey || ''),
+        mode: b.mode === 'manual' ? 'manual' : 'auto',
+        customValue: typeof b.customValue === 'string' ? b.customValue : undefined,
+        proposalIndex: b.proposalIndex !== undefined ? Number(b.proposalIndex) : 0,
+      });
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_SEO_AUDIT_FIX_APPLIED',
+        targetType: 'system_settings',
+        targetId: result.checkKey,
+        details: { mode: result.mode, overallScore: result.audit?.overall_score },
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’appliquer la correction SEO.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/auto-pilot',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    const enabled = Boolean(req.body?.enabled);
+    setSeoAutoPilotEnabled(enabled);
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_SEO_AUTO_PILOT_TOGGLED',
+      targetType: 'system_settings',
+      details: { enabled },
+    });
+    res.json({ ok: true, autoPilotEnabled: enabled });
+  }
+);
+
+workspaceRouter.get(
+  '/admin/seo/speed-diagnostic',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (_req, res) => {
+    res.json(inspectSpeedAndLcpAssets());
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/media/compress',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const b = req.body ?? {};
+      if (b.compressAllHeavy === true) {
+        const bulk = await compressAllHeavyWarRoomMedia();
+        logAudit({
+          actorUserId: req.user!.id,
+          actorRole: req.user!.role,
+          action: 'ADMIN_SEO_MEDIA_BULK_COMPRESSED',
+          targetType: 'seo_media',
+          details: { optimizedCount: bulk.optimizedCount, totalSavedKb: bulk.totalSavedKb },
+        });
+        res.json(bulk);
+        return;
+      }
+
+      const sourceType = b.sourceType === 'media_asset' ? 'media_asset' : 'local_file';
+      const target = String(b.target || '').trim();
+      if (!target) {
+        res.status(400).json({ error: 'Média cible manquant.' });
+        return;
+      }
+
+      const mode = b.mode === 'manual' ? 'manual' : 'auto';
+      const result = await compressWarRoomMediaAsset({
+        sourceType,
+        target,
+        mode,
+        quality: b.quality !== undefined ? Number(b.quality) : undefined,
+        maxWidth: b.maxWidth !== undefined ? Number(b.maxWidth) : undefined,
+        crf: b.crf !== undefined ? Number(b.crf) : undefined,
+        targetFormat:
+          b.targetFormat === 'webp' || b.targetFormat === 'jpeg' || b.targetFormat === 'mp4' || b.targetFormat === 'keep'
+            ? b.targetFormat
+            : undefined,
+      });
+
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_SEO_MEDIA_COMPRESSED',
+        targetType: sourceType,
+        targetId: target.slice(0, 140),
+        details: {
+          mode,
+          mediaType: result.mediaType,
+          originalKb: result.originalKb,
+          compressedKb: result.compressedKb,
+          savedPercent: result.savedPercent,
+        },
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de la compression du média.' });
+    }
+  }
+);

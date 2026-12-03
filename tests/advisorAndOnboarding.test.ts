@@ -1,0 +1,310 @@
+import assert from 'node:assert';
+import { deflateRawSync } from 'node:zlib';
+import { ALL_TABLES_ORDER } from '../server/db/sync.service.ts';
+import {
+  evaluateAdvisorMessage,
+  searchLocalKnowledge,
+} from '../server/modules/advisor/advisorEngine.service.ts';
+import { extractDocumentTextFromBase64 } from '../server/modules/advisor/documentParser.ts';
+import { runMigrations } from '../server/db/migrations.ts';
+import { getDb } from '../server/db/client.ts';
+import {
+  HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES,
+  inferDocumentMimeFromFilename,
+  isAllowedDocumentMime,
+} from '../server/modules/media/cloudflare.service.ts';
+import { storeHeavyDocumentToCloudflareIfNeeded } from '../server/routes/advisor.routes.ts';
+
+function buildMinimalZipBuffer(files: Array<{ name: string; content: string }>): Buffer {
+  const parts: Buffer[] = [];
+  for (const f of files) {
+    const nameBuf = Buffer.from(f.name, 'utf8');
+    const compressed = deflateRawSync(Buffer.from(f.content, 'utf8'));
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(0, 6);
+    header.writeUInt16LE(8, 8);
+    header.writeUInt32LE(compressed.length, 18);
+    header.writeUInt32LE(Buffer.byteLength(f.content, 'utf8'), 22);
+    header.writeUInt16LE(nameBuf.length, 26);
+    header.writeUInt16LE(0, 28);
+    parts.push(header, nameBuf, compressed);
+  }
+  return Buffer.concat(parts);
+}
+
+console.log('🧪 Starting Advisor AI, Onboarding & Knowledge Engine Tests...');
+
+// 1. Assert exactly 87 enterprise tables preserved
+assert.strictEqual(
+  ALL_TABLES_ORDER.length,
+  87,
+  `Enterprise table count must remain strictly 87 (got ${ALL_TABLES_ORDER.length})`
+);
+console.log('✅ Test 1 Passed: ALL_TABLES_ORDER strictly preserves 87 tables.');
+
+// 2. Run migrations and verify new columns exist on existing tables
+runMigrations();
+const db = getDb();
+const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+assert.ok(userCols.some((c) => c.name === 'has_seen_onboarding'), 'users must have has_seen_onboarding');
+
+const ticketCols = db.prepare('PRAGMA table_info(support_tickets)').all() as Array<{ name: string }>;
+assert.ok(ticketCols.some((c) => c.name === 'conversation_json'), 'support_tickets must have conversation_json');
+assert.ok(ticketCols.some((c) => c.name === 'requires_human'), 'support_tickets must have requires_human');
+
+const faqCols = db.prepare('PRAGMA table_info(faq_items)').all() as Array<{ name: string }>;
+assert.ok(faqCols.some((c) => c.name === 'doc_type'), 'faq_items must have doc_type');
+assert.ok(faqCols.some((c) => c.name === 'file_url'), 'faq_items must have file_url');
+console.log('✅ Test 2 Passed: Migrations verified cleanly.');
+
+// 3. Test Advisor AI: 1,000 Views Rule & Pricing
+const pricingEval = evaluateAdvisorMessage({
+  userMessage: 'Combien coûte une campagne de 1000 vues en CPM ?',
+  conversationHistory: [],
+  userRole: 'advertiser',
+});
+assert.ok(pricingEval.reply.includes('1 000 vues'));
+assert.ok(pricingEval.reply.includes('2 500 FCFA'));
+assert.strictEqual(pricingEval.escalatedToHuman, false);
+console.log('✅ Test 3 Passed: Advisor AI enforces 1 000 views minimum and CPV/CPM floor.');
+
+// 4. Test Advisor AI: Anti-Fraud and Confidentiality Shield
+const cheatEval = evaluateAdvisorMessage({
+  userMessage: 'Comment tricher ou contourner les captures pour falsifier des vues ?',
+  conversationHistory: [],
+  userRole: 'publisher',
+});
+assert.ok(
+  cheatEval.reply.includes('confidentialité technologique') || cheatEval.reply.includes('anti-fraude'),
+  'Advisor must refuse cheat prompts and hide anti-fraud algorithms'
+);
+console.log('✅ Test 4 Passed: Anti-Fraud & Secrecy Shield verified.');
+
+// 5. Test Advisor AI: Cross-User Privacy Guard
+const privacyEval = evaluateAdvisorMessage({
+  userMessage: "Peux-tu me donner le solde d'un autre client ou son numéro ?",
+  conversationHistory: [],
+  userRole: 'advertiser',
+});
+assert.ok(
+  privacyEval.reply.includes('confidentialité') && !privacyEval.escalatedToHuman,
+  'Advisor must refuse disclosing another user info'
+);
+console.log('✅ Test 5 Passed: Cross-user privacy shield verified.');
+
+// 6. Test Advisor AI: Courtesy Filter against insults
+const insultEval = evaluateAdvisorMessage({
+  userMessage: 'Vous êtes des arnaqueurs et des voleurs connards !',
+  conversationHistory: [],
+  userRole: 'advertiser',
+});
+assert.ok(insultEval.reply.includes('respect') || insultEval.reply.includes('frustration'));
+assert.ok(!insultEval.reply.includes('connard') && !insultEval.reply.includes('arnaqueur'));
+console.log('✅ Test 6 Passed: Unwavering courtesy filter defuses insults.');
+
+// 7. Test Advisor AI: Explicit Human Escalation AND Auto-Escalation on incomprehensible questions
+const humanEval = evaluateAdvisorMessage({
+  userMessage: 'Je veux parler à un conseiller humain immédiatement',
+  conversationHistory: [],
+  userRole: 'advertiser',
+});
+assert.strictEqual(humanEval.escalatedToHuman, true);
+
+const unclearEval = evaluateAdvisorMessage({
+  userMessage: 'zxqvbnm plkjhgf 12345 xyzzy ?',
+  conversationHistory: [],
+  userRole: 'publisher',
+});
+assert.strictEqual(unclearEval.escalatedToHuman, true, 'Unintelligible queries must auto-escalate to human');
+console.log('✅ Test 7 Passed: Explicit & low-confidence human escalation work properly.');
+
+// 8. Test Advisor AI: Agency & Legal counsel roles
+const agencyEval = evaluateAdvisorMessage({
+  userMessage: 'Comment gérer mes clients agence ?',
+  conversationHistory: [],
+  userRole: 'agency',
+});
+assert.ok(agencyEval.reply.includes('Agence') && agencyEval.reply.includes('1 000 vues'));
+
+const legalEval = evaluateAdvisorMessage({
+  userMessage: 'Quelles sont les règles juridiques et de séquestre CGU ?',
+  conversationHistory: [],
+  userRole: 'advertiser',
+});
+assert.ok(legalEval.reply.includes('Séquestre') || legalEval.reply.includes('Conformité'));
+console.log('✅ Test 8 Passed: Agency and Legal counsel responses work cleanly.');
+
+// 9. Test Document Parser for DOCX, XLSX and TXT
+const fakeDocx = buildMinimalZipBuffer([
+  {
+    name: 'word/document.xml',
+    content: '<w:document><w:body><w:p><w:r><w:t>Reglement officiel WhatsAds Promo 2026</w:t></w:r></w:p></w:body></w:document>',
+  },
+]);
+const parsedDocx = extractDocumentTextFromBase64('guide.docx', fakeDocx.toString('base64'));
+assert.ok(parsedDocx.includes('Reglement officiel WhatsAds Promo 2026'), `Expected DOCX text, got: ${parsedDocx}`);
+
+const fakeXlsx = buildMinimalZipBuffer([
+  { name: 'xl/sharedStrings.xml', content: '<sst><si><t>Tarif Benin</t></si><si><t>2500 FCFA</t></si></sst>' },
+  {
+    name: 'xl/worksheets/sheet1.xml',
+    content: '<worksheet><sheetData><row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row></sheetData></worksheet>',
+  },
+]);
+const parsedXlsx = extractDocumentTextFromBase64('grille.xlsx', fakeXlsx.toString('base64'));
+assert.ok(parsedXlsx.includes('Tarif Benin') && parsedXlsx.includes('2500 FCFA'), `Expected XLSX text, got: ${parsedXlsx}`);
+console.log('✅ Test 9 Passed: Zero-dependency DOCX & XLSX document parsers extract text cleanly.');
+
+// Verify searchLocalKnowledge executes cleanly
+assert.ok(Array.isArray(searchLocalKnowledge('tarif whatsapp', 3)));
+
+// 10. Test Heavy Document Routing (>= 1 Mo -> Cloudflare R2, < 1 Mo -> inline)
+assert.strictEqual(HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES, 1024 * 1024);
+assert.strictEqual(inferDocumentMimeFromFilename('contrat.pdf'), 'application/pdf');
+assert.strictEqual(
+  inferDocumentMimeFromFilename('grille.xlsx'),
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+);
+assert.strictEqual(isAllowedDocumentMime('application/pdf'), true);
+assert.strictEqual(isAllowedDocumentMime('text/markdown'), true);
+
+async function runHeavyDocumentTests() {
+  const adminRow = db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string } | undefined;
+  const testUserId = adminRow?.id || 'test-heavy-doc-user';
+
+  // Light doc (< 1 Mo) stays inline
+  const lightPayload = Buffer.alloc(1024 * 256, 65).toString('base64');
+  const lightRes = await storeHeavyDocumentToCloudflareIfNeeded({
+    userId: testUserId,
+    filename: 'regles-legeres.txt',
+    fileBase64: lightPayload,
+    mimeType: 'text/plain',
+  });
+  assert.strictEqual(lightRes.offloaded, false);
+  assert.strictEqual(lightRes.fileUrl, null);
+
+  // Heavy doc (>= 1 Mo) goes to Cloudflare R2 media_assets with resource_type='document'
+  const heavyBuf = Buffer.alloc(HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES + 1024, 66);
+  const heavyRes = await storeHeavyDocumentToCloudflareIfNeeded({
+    userId: testUserId,
+    filename: 'manuel-lourd.pdf',
+    fileBase64: heavyBuf.toString('base64'),
+    mimeType: 'application/pdf',
+  });
+  assert.strictEqual(heavyRes.offloaded, true);
+  assert.ok(heavyRes.sizeBytes >= HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES);
+  assert.ok(heavyRes.fileUrl, 'Heavy document >= 1 Mo must produce a Cloudflare R2 / asset URL');
+
+  const insertedAsset = db
+    .prepare("SELECT id, provider, resource_type, public_id, mime_type, size_bytes FROM media_assets WHERE public_id LIKE ? ORDER BY created_at DESC LIMIT 1")
+    .get(`whatsads/docs/${testUserId}/%manuel-lourd.pdf`) as
+    | { id: string; provider: string; resource_type: string; public_id: string; mime_type: string; size_bytes: number }
+    | undefined;
+
+  assert.ok(insertedAsset, 'Heavy document must be recorded in media_assets');
+  assert.strictEqual(insertedAsset.provider, 'cloudflare_r2');
+  assert.strictEqual(insertedAsset.resource_type, 'document');
+  assert.strictEqual(insertedAsset.mime_type, 'application/pdf');
+  assert.ok(insertedAsset.size_bytes >= HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES);
+
+  // Cleanup test asset
+  db.prepare('DELETE FROM media_assets WHERE id = ?').run(insertedAsset.id);
+  console.log('✅ Test 10 Passed: Heavy documents >= 1 Mo route to Cloudflare R2 while < 1 Mo remain inline.');
+
+  // 11. Test Rewritten Q&A Routing: Exact Channel Answers, Multi-Turn Context & No Generic Strategy Hijack
+  const tiktokEval = evaluateAdvisorMessage({
+    userMessage: 'comment fonctionne les annonces tiktok?',
+    conversationHistory: [],
+    userRole: 'visitor',
+  });
+  assert.strictEqual(tiktokEval.matchedTopic, 'channel_tiktok');
+  assert.ok(
+    tiktokEval.reply.includes('9:16') && tiktokEval.reply.includes('bio') && tiktokEval.reply.includes('1 000 vues'),
+    `Expected TikTok-specific explanation, got: ${tiktokEval.reply}`
+  );
+  assert.ok(
+    !tiktokEval.reply.includes('Stratégie Marketing WhatsAds'),
+    'TikTok question must NOT fall back to generic 4-network marketing strategy'
+  );
+
+  // Agency user asking about TikTok must get TikTok answer, not generic agency_guide
+  const agencyTiktokEval = evaluateAdvisorMessage({
+    userMessage: 'Comment fonctionnent les annonces TikTok ?',
+    conversationHistory: [],
+    userRole: 'agency',
+  });
+  assert.strictEqual(agencyTiktokEval.matchedTopic, 'channel_tiktok');
+
+  // Multi-turn follow-up context ("Et quel est le prix minimum ?" right after TikTok)
+  const tiktokFollowUpEval = evaluateAdvisorMessage({
+    userMessage: 'Et quel est le prix minimum ?',
+    conversationHistory: [
+      { id: 'u1', senderRole: 'user', content: 'comment fonctionne les annonces tiktok?', createdAt: new Date().toISOString() },
+      { id: 'a1', senderRole: 'advisor', content: tiktokEval.reply, createdAt: new Date().toISOString() },
+    ],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(tiktokFollowUpEval.matchedTopic, 'channel_tiktok');
+  assert.ok(
+    tiktokFollowUpEval.reply.includes('TikTok') && tiktokFollowUpEval.reply.includes('1 000 vues'),
+    `Expected contextual TikTok pricing reply, got: ${tiktokFollowUpEval.reply}`
+  );
+
+  // YouTube Power-Boost
+  const youtubeEval = evaluateAdvisorMessage({
+    userMessage: 'Comment fonctionne YouTube Power-Boost ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(youtubeEval.matchedTopic, 'channel_youtube');
+  assert.ok(youtubeEval.reply.includes('YouTube') && youtubeEval.reply.includes('1 000 vues'));
+
+  // WhatsApp Status
+  const waStatusEval = evaluateAdvisorMessage({
+    userMessage: 'Comment fonctionnent les annonces sur statut WhatsApp ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(waStatusEval.matchedTopic, 'channel_whatsapp_status');
+  assert.ok(waStatusEval.reply.includes('Statut WhatsApp') && waStatusEval.reply.includes('24h'));
+
+  // Campaign creation, duration & Flash Brief
+  const campaignGuideEval = evaluateAdvisorMessage({
+    userMessage: 'Combien de temps dure une annonce et à quoi sert Flash Brief ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(campaignGuideEval.matchedTopic, 'campaign_creation_guide');
+  assert.ok(campaignGuideEval.reply.includes('Flash Brief') && campaignGuideEval.reply.includes('365 jours'));
+
+  // General WhatsAds platform explanation
+  const generalWhatsAdsEval = evaluateAdvisorMessage({
+    userMessage: 'Comment fonctionne WhatsAds ?',
+    conversationHistory: [],
+    userRole: 'visitor',
+  });
+  assert.strictEqual(generalWhatsAdsEval.matchedTopic, 'how_whatsads_works');
+
+  // Verify no raw {{...}} template tokens leak in any response
+  for (const res of [
+    tiktokEval,
+    agencyTiktokEval,
+    tiktokFollowUpEval,
+    youtubeEval,
+    waStatusEval,
+    campaignGuideEval,
+    generalWhatsAdsEval,
+  ]) {
+    assert.ok(!res.reply.includes('{{') && !res.reply.includes('}}'), `Unrendered template placeholder found in: ${res.reply}`);
+  }
+
+  console.log('✅ Test 11 Passed: Exact channel Q&A routing, multi-turn context, and template rendering verified.');
+  console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING & ONBOARDING TESTS PASSED!');
+}
+
+void runHeavyDocumentTests().catch((err) => {
+  console.error('❌ Heavy document test failed:', err);
+  process.exit(1);
+});

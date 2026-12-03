@@ -1,0 +1,1247 @@
+import { Router, type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { getDb } from '../db/client.ts';
+import {
+  authenticateSession,
+  extractSessionTokenFromRequest,
+  requireRoles,
+  type AuthRequest,
+} from '../modules/identity/auth.middleware.ts';
+import { hashToken } from '../modules/identity/auth.service.ts';
+import {
+  evaluateAdvisorMessage,
+  type AdvisorMessage,
+} from '../modules/advisor/advisorEngine.service.ts';
+import { extractDocumentTextFromBase64 } from '../modules/advisor/documentParser.ts';
+import {
+  HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES,
+  inferDocumentMimeFromFilename,
+  isAllowedDocumentMime,
+  uploadBufferToCloudflareR2,
+} from '../modules/media/cloudflare.service.ts';
+import {
+  broadcastSystemEvent,
+  broadcastToAdminSockets,
+  sendNotification,
+} from '../modules/notifications/notifications.service.ts';
+import { schedulePostgresAutoSync } from '../db/sync.service.ts';
+import type { UserRole } from '../../src/types/whatsads.ts';
+
+export const advisorRouter = Router();
+
+const ADVISOR_ADMIN_ROLES: UserRole[] = [
+  'super_admin',
+  'ops_admin',
+  'finance_admin',
+  'support',
+  'moderator',
+  'superviseur',
+];
+
+interface VisitorChatPayload {
+  conversation: AdvisorMessage[];
+  requiresHuman: boolean;
+  assignedAgentId: string | null;
+  unreadAdmin: boolean;
+  unreadUser: boolean;
+  roleContext: string;
+  updatedAt: string;
+}
+
+/**
+ * Resolves either an authenticated WhatsAds user (from Bearer/cookie session)
+ * or a persistent guest visitor tracked via X-WhatsAds-Visitor-Id.
+ */
+function resolveUserOrVisitor(req: Request): {
+  userId: string;
+  isVisitor: boolean;
+  role: string;
+  fullName: string;
+} {
+  const { token: rawToken } = extractSessionTokenFromRequest(req);
+  if (rawToken) {
+    try {
+      const db = getDb();
+      const row = db
+        .prepare(`
+          SELECT s.expires_at, s.revoked_at, u.id, u.role, u.full_name, u.status
+          FROM sessions s
+          JOIN users u ON u.id = s.user_id
+          WHERE s.token_hash = ?
+        `)
+        .get(hashToken(rawToken)) as
+        | {
+            expires_at: string;
+            revoked_at: string | null;
+            id: string;
+            role: string;
+            full_name: string;
+            status: string;
+          }
+        | undefined;
+
+      if (row && !row.revoked_at && new Date(row.expires_at).getTime() > Date.now() && row.status === 'active') {
+        return {
+          userId: row.id,
+          isVisitor: false,
+          role: row.role || 'advertiser',
+          fullName: row.full_name || 'Partenaire',
+        };
+      }
+    } catch {
+      // Fallback to visitor mode if token lookup fails
+    }
+  }
+
+  const visitorHeader = String(req.headers['x-whatsads-visitor-id'] || '').trim();
+  const visitorId =
+    visitorHeader && /^[a-zA-Z0-9_-]{8,64}$/.test(visitorHeader)
+      ? visitorHeader
+      : 'visitor_' + randomUUID().slice(0, 12);
+
+  return {
+    userId: visitorId,
+    isVisitor: true,
+    role: 'visitor',
+    fullName: 'Visiteur WhatsAds',
+  };
+}
+
+function parseVisitorMessagePayload(raw: string): VisitorChatPayload {
+  try {
+    const parsed = JSON.parse(raw) as Partial<VisitorChatPayload>;
+    return {
+      conversation: Array.isArray(parsed.conversation) ? parsed.conversation : [],
+      requiresHuman: Boolean(parsed.requiresHuman),
+      assignedAgentId: parsed.assignedAgentId || null,
+      unreadAdmin: Boolean(parsed.unreadAdmin),
+      unreadUser: Boolean(parsed.unreadUser),
+      roleContext: parsed.roleContext || 'visitor',
+      updatedAt: parsed.updatedAt || new Date().toISOString(),
+    };
+  } catch {
+    return {
+      conversation: [],
+      requiresHuman: false,
+      assignedAgentId: null,
+      unreadAdmin: false,
+      unreadUser: false,
+      roleContext: 'visitor',
+      updatedAt: new Date().toISOString(),
+    };
+  }
+}
+
+function notifyAdminsForEscalation(params: {
+  ticketId: string;
+  userId: string;
+  fullName: string;
+  role: string;
+  lastMessage: string;
+  now: string;
+}) {
+  broadcastToAdminSockets('advisor:human_requested', {
+    ticketId: params.ticketId,
+    userId: params.userId,
+    userFullName: params.fullName,
+    userRole: params.role,
+    lastMessage: params.lastMessage,
+    priority: 'urgent',
+    timestamp: params.now,
+  });
+
+  const db = getDb();
+  const adminUsers = db
+    .prepare("SELECT id FROM users WHERE role LIKE '%admin%' OR role IN ('support', 'moderator', 'superviseur') LIMIT 8")
+    .all() as Array<{ id: string }>;
+  for (const adm of adminUsers) {
+    sendNotification({
+      userId: adm.id,
+      title: '🚨 Demande de Conseiller Humain WhatsAds',
+      body: `${params.fullName} (${params.role}) demande un relais humain : "${params.lastMessage.slice(0, 100)}"`,
+      channel: 'in_app',
+      linkView: 'admin',
+    });
+  }
+}
+
+// 1. Post a new message into the Advisor Live Chat (authenticated users -> support_tickets, guests -> contact_messages)
+advisorRouter.post('/chat', (req: Request, res: Response): void => {
+  try {
+    const { message, ticketId } = req.body as { message?: string; ticketId?: string };
+    const rawMsg = String(message || '').trim();
+    if (!rawMsg) {
+      res.status(400).json({ error: 'Message requis.' });
+      return;
+    }
+
+    const { userId, isVisitor, role, fullName } = resolveUserOrVisitor(req);
+    const db = getDb();
+    const now = new Date().toISOString();
+
+    const userMsgObj: AdvisorMessage = {
+      id: randomUUID(),
+      senderRole: 'user',
+      content: rawMsg,
+      createdAt: now,
+    };
+
+    // A. Guest visitor storage path in contact_messages (avoids support_tickets FK on users(id))
+    if (isVisitor) {
+      const visitorEmail = `${userId}@visitor.whatsads.local`;
+      const row = (ticketId
+        ? db.prepare("SELECT * FROM contact_messages WHERE id = ? AND topic = 'advisor_visitor_chat'").get(ticketId)
+        : db
+            .prepare(
+              "SELECT * FROM contact_messages WHERE email = ? AND topic = 'advisor_visitor_chat' ORDER BY created_at DESC LIMIT 1"
+            )
+            .get(visitorEmail)) as
+        | { id: string; message: string; status: string; created_at: string }
+        | undefined;
+
+      const currentId = row?.id || randomUUID();
+      const payload = row
+        ? parseVisitorMessagePayload(row.message)
+        : {
+            conversation: [] as AdvisorMessage[],
+            requiresHuman: false,
+            assignedAgentId: null as string | null,
+            unreadAdmin: false,
+            unreadUser: false,
+            roleContext: 'visitor',
+            updatedAt: now,
+          };
+
+      payload.conversation.push(userMsgObj);
+
+      if (payload.requiresHuman && payload.assignedAgentId) {
+        payload.unreadAdmin = true;
+        payload.updatedAt = now;
+        db.prepare('UPDATE contact_messages SET message = ?, status = ? WHERE id = ?').run(
+          JSON.stringify(payload),
+          'in_progress',
+          currentId
+        );
+
+        broadcastSystemEvent(payload.assignedAgentId, 'advisor:user_message', {
+          ticketId: currentId,
+          userFullName: fullName,
+          message: rawMsg,
+          createdAt: now,
+        });
+        broadcastToAdminSockets('advisor:user_message', {
+          ticketId: currentId,
+          userFullName: fullName,
+          message: rawMsg,
+          createdAt: now,
+        });
+
+        res.json({
+          ticketId: currentId,
+          visitorId: userId,
+          messages: payload.conversation,
+          requiresHuman: true,
+          assignedAgent: true,
+          waitingForHuman: true,
+        });
+        return;
+      }
+
+      const evaluation = evaluateAdvisorMessage({
+        userMessage: rawMsg,
+        conversationHistory: payload.conversation,
+        userRole: 'visitor',
+        userName: fullName,
+        userId,
+      });
+
+      const botMsgObj: AdvisorMessage = {
+        id: randomUUID(),
+        senderRole: 'advisor',
+        content: evaluation.reply,
+        createdAt: new Date().toISOString(),
+        agentName: 'Conseiller WhatsAds',
+      };
+      payload.conversation.push(botMsgObj);
+      if (evaluation.escalatedToHuman) {
+        payload.requiresHuman = true;
+        payload.unreadAdmin = true;
+      }
+      payload.updatedAt = now;
+
+      const statusVal = payload.requiresHuman ? 'urgent' : 'open';
+      if (!row) {
+        db.prepare(`
+          INSERT INTO contact_messages (id, name, email, phone, topic, message, status, created_at)
+          VALUES (?, ?, ?, NULL, 'advisor_visitor_chat', ?, ?, ?)
+        `).run(currentId, fullName, visitorEmail, JSON.stringify(payload), statusVal, now);
+      } else {
+        db.prepare('UPDATE contact_messages SET message = ?, status = ? WHERE id = ?').run(
+          JSON.stringify(payload),
+          statusVal,
+          currentId
+        );
+      }
+
+      if (evaluation.escalatedToHuman) {
+        notifyAdminsForEscalation({
+          ticketId: currentId,
+          userId,
+          fullName,
+          role: 'visitor',
+          lastMessage: rawMsg,
+          now,
+        });
+      }
+
+      schedulePostgresAutoSync();
+      res.json({
+        ticketId: currentId,
+        visitorId: userId,
+        messages: payload.conversation,
+        reply: evaluation.reply,
+        requiresHuman: payload.requiresHuman,
+        suggestedQuickActions: evaluation.suggestedQuickActions || [],
+      });
+      return;
+    }
+
+    // B. Authenticated User storage path in support_tickets
+    const ticketRow = (ticketId
+      ? db.prepare('SELECT * FROM support_tickets WHERE id = ? AND user_id = ?').get(ticketId, userId)
+      : db
+          .prepare(
+            "SELECT * FROM support_tickets WHERE user_id = ? AND is_live_chat = 1 AND status IN ('open', 'in_progress') ORDER BY created_at DESC LIMIT 1"
+          )
+          .get(userId)) as
+      | {
+          id: string;
+          user_id: string;
+          subject: string;
+          status: string;
+          conversation_json: string | null;
+          role_context: string;
+          requires_human: number;
+          assigned_agent_id: string | null;
+        }
+      | undefined;
+
+    let conversation: AdvisorMessage[] = [];
+    const currentTicketId = ticketRow?.id || randomUUID();
+
+    if (ticketRow?.conversation_json) {
+      try {
+        conversation = JSON.parse(ticketRow.conversation_json) as AdvisorMessage[];
+      } catch {
+        conversation = [];
+      }
+    }
+
+    if (!ticketRow) {
+      const subject = `Conseiller WhatsAds (${role})`;
+      db.prepare(`
+        INSERT INTO support_tickets (
+          id, user_id, subject, category, message, status, role_context, is_live_chat, requires_human, unread_admin, unread_user, created_at, updated_at
+        ) VALUES (?, ?, ?, 'advisor_live', ?, 'open', ?, 1, 0, 0, 0, ?, ?)
+      `).run(currentTicketId, userId, subject, rawMsg.slice(0, 500), role, now, now);
+    }
+
+    conversation.push(userMsgObj);
+
+    const isHumanActive = Boolean(ticketRow?.requires_human && ticketRow.assigned_agent_id);
+    if (isHumanActive) {
+      db.prepare(`
+        UPDATE support_tickets
+        SET conversation_json = ?, role_context = ?, unread_admin = 1, updated_at = ?
+        WHERE id = ?
+      `).run(JSON.stringify(conversation), role, now, currentTicketId);
+
+      broadcastSystemEvent(ticketRow!.assigned_agent_id!, 'advisor:user_message', {
+        ticketId: currentTicketId,
+        userFullName: fullName,
+        message: rawMsg,
+        createdAt: now,
+      });
+      broadcastToAdminSockets('advisor:user_message', {
+        ticketId: currentTicketId,
+        userFullName: fullName,
+        message: rawMsg,
+        createdAt: now,
+      });
+
+      res.json({
+        ticketId: currentTicketId,
+        messages: conversation,
+        requiresHuman: true,
+        assignedAgent: true,
+        waitingForHuman: true,
+      });
+      return;
+    }
+
+    const evaluation = evaluateAdvisorMessage({
+      userMessage: rawMsg,
+      conversationHistory: conversation,
+      userRole: role,
+      userName: fullName,
+      userId,
+    });
+
+    const botMsgObj: AdvisorMessage = {
+      id: randomUUID(),
+      senderRole: 'advisor',
+      content: evaluation.reply,
+      createdAt: new Date().toISOString(),
+      agentName: 'Conseiller WhatsAds',
+    };
+    conversation.push(botMsgObj);
+
+    const requiresHuman = evaluation.escalatedToHuman ? 1 : (ticketRow?.requires_human ?? 0);
+    const unreadAdmin = evaluation.escalatedToHuman ? 1 : 0;
+
+    db.prepare(`
+      UPDATE support_tickets
+      SET conversation_json = ?, role_context = ?, requires_human = ?, unread_admin = ?, updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(conversation), role, requiresHuman, unreadAdmin, now, currentTicketId);
+
+    if (evaluation.escalatedToHuman) {
+      notifyAdminsForEscalation({
+        ticketId: currentTicketId,
+        userId,
+        fullName,
+        role,
+        lastMessage: rawMsg,
+        now,
+      });
+    }
+
+    schedulePostgresAutoSync();
+
+    res.json({
+      ticketId: currentTicketId,
+      messages: conversation,
+      reply: evaluation.reply,
+      requiresHuman: Boolean(requiresHuman),
+      suggestedQuickActions: evaluation.suggestedQuickActions || [],
+    });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Erreur conseiller.',
+    });
+  }
+});
+
+// 2. Get current active conversation for signed-in user or guest visitor
+advisorRouter.get('/my-session', (req: Request, res: Response): void => {
+  try {
+    const { userId, isVisitor, role, fullName } = resolveUserOrVisitor(req);
+    const db = getDb();
+
+    if (isVisitor) {
+      const visitorEmail = `${userId}@visitor.whatsads.local`;
+      const row = db
+        .prepare(
+          "SELECT id, message FROM contact_messages WHERE email = ? AND topic = 'advisor_visitor_chat' ORDER BY created_at DESC LIMIT 1"
+        )
+        .get(visitorEmail) as { id: string; message: string } | undefined;
+
+      const parsed = row ? parseVisitorMessagePayload(row.message) : null;
+      res.json({
+        ticketId: row?.id || null,
+        visitorId: userId,
+        messages: parsed?.conversation || [],
+        requiresHuman: Boolean(parsed?.requiresHuman),
+        isAssignedToHuman: Boolean(parsed?.assignedAgentId),
+        role,
+        fullName,
+      });
+      return;
+    }
+
+    const row = db
+      .prepare(
+        "SELECT * FROM support_tickets WHERE user_id = ? AND is_live_chat = 1 AND status IN ('open', 'in_progress') ORDER BY created_at DESC LIMIT 1"
+      )
+      .get(userId) as
+      | {
+          id: string;
+          status: string;
+          conversation_json: string | null;
+          requires_human: number;
+          assigned_agent_id: string | null;
+        }
+      | undefined;
+
+    let messages: AdvisorMessage[] = [];
+    if (row?.conversation_json) {
+      try {
+        messages = JSON.parse(row.conversation_json) as AdvisorMessage[];
+      } catch {
+        messages = [];
+      }
+    }
+
+    res.json({
+      ticketId: row?.id || null,
+      messages,
+      requiresHuman: Boolean(row?.requires_human),
+      isAssignedToHuman: Boolean(row?.assigned_agent_id),
+      role,
+      fullName,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement session.' });
+  }
+});
+
+// 3. Admin: List all live chats (authenticated users + visitor chats)
+advisorRouter.get(
+  '/admin/conversations',
+  authenticateSession,
+  requireRoles(...ADVISOR_ADMIN_ROLES),
+  (_req: AuthRequest, res: Response): void => {
+    try {
+      const db = getDb();
+      const ticketRows = db
+        .prepare(`
+          SELECT t.id, t.user_id, t.subject, t.status, t.role_context, t.requires_human,
+                 t.assigned_agent_id, t.unread_admin, t.created_at, t.updated_at,
+                 u.full_name as user_full_name, u.email as user_email, u.phone as user_phone,
+                 t.conversation_json
+          FROM support_tickets t
+          LEFT JOIN users u ON u.id = t.user_id
+          WHERE t.is_live_chat = 1
+          ORDER BY t.requires_human DESC, t.unread_admin DESC, t.updated_at DESC
+          LIMIT 100
+        `)
+        .all() as Array<{
+          id: string;
+          user_id: string;
+          subject: string;
+          status: string;
+          role_context: string;
+          requires_human: number;
+          assigned_agent_id: string | null;
+          unread_admin: number;
+          created_at: string;
+          updated_at: string;
+          user_full_name: string | null;
+          user_email: string | null;
+          user_phone: string | null;
+          conversation_json: string | null;
+        }>;
+
+      const visitorRows = db
+        .prepare(
+          "SELECT id, name, email, message, status, created_at FROM contact_messages WHERE topic = 'advisor_visitor_chat' ORDER BY created_at DESC LIMIT 60"
+        )
+        .all() as Array<{
+          id: string;
+          name: string;
+          email: string;
+          message: string;
+          status: string;
+          created_at: string;
+        }>;
+
+      const authFormatted = ticketRows.map((r) => {
+        let msgList: AdvisorMessage[] = [];
+        try {
+          if (r.conversation_json) msgList = JSON.parse(r.conversation_json) as AdvisorMessage[];
+        } catch {}
+        const lastMsg = msgList[msgList.length - 1];
+        return {
+          id: r.id,
+          userId: r.user_id,
+          userName: r.user_full_name || 'Utilisateur WhatsAds',
+          userEmail: r.user_email || 'Non renseigné',
+          userPhone: r.user_phone || null,
+          roleContext: r.role_context || 'advertiser',
+          status: r.status,
+          requiresHuman: Boolean(r.requires_human),
+          assignedAgentId: r.assigned_agent_id,
+          unreadAdmin: Boolean(r.unread_admin),
+          lastMessageSnippet: lastMsg ? lastMsg.content.slice(0, 90) : r.subject,
+          lastMessageSender: lastMsg?.senderRole || 'system',
+          updatedAt: r.updated_at,
+          totalMessages: msgList.length,
+        };
+      });
+
+      const visitorFormatted = visitorRows.map((vr) => {
+        const parsed = parseVisitorMessagePayload(vr.message);
+        const lastMsg = parsed.conversation[parsed.conversation.length - 1];
+        const visitorId = vr.email.replace('@visitor.whatsads.local', '');
+        return {
+          id: vr.id,
+          userId: visitorId,
+          userName: vr.name || 'Visiteur WhatsAds',
+          userEmail: 'Visiteur non inscrit',
+          userPhone: null,
+          roleContext: parsed.roleContext || 'visitor',
+          status: parsed.assignedAgentId ? 'in_progress' : vr.status === 'urgent' ? 'open' : vr.status,
+          requiresHuman: parsed.requiresHuman,
+          assignedAgentId: parsed.assignedAgentId,
+          unreadAdmin: parsed.unreadAdmin,
+          lastMessageSnippet: lastMsg ? lastMsg.content.slice(0, 90) : 'Discussion visiteur',
+          lastMessageSender: lastMsg?.senderRole || 'system',
+          updatedAt: parsed.updatedAt || vr.created_at,
+          totalMessages: parsed.conversation.length,
+        };
+      });
+
+      const combined = [...authFormatted, ...visitorFormatted].sort((a, b) => {
+        if (a.requiresHuman !== b.requiresHuman) return a.requiresHuman ? -1 : 1;
+        if (a.unreadAdmin !== b.unreadAdmin) return a.unreadAdmin ? -1 : 1;
+        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+      });
+
+      res.json({ conversations: combined.slice(0, 100) });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement chats.' });
+    }
+  }
+);
+
+// 4. Admin: Get full conversation details
+advisorRouter.get(
+  '/admin/conversation/:id',
+  authenticateSession,
+  requireRoles(...ADVISOR_ADMIN_ROLES),
+  (req: AuthRequest, res: Response): void => {
+    try {
+      const db = getDb();
+      const row = db
+        .prepare(`
+          SELECT t.*, u.full_name as user_full_name, u.email as user_email, u.phone as user_phone
+          FROM support_tickets t
+          LEFT JOIN users u ON u.id = t.user_id
+          WHERE t.id = ? AND t.is_live_chat = 1
+        `)
+        .get(req.params.id) as
+        | {
+            id: string;
+            user_id: string;
+            status: string;
+            role_context: string;
+            requires_human: number;
+            assigned_agent_id: string | null;
+            conversation_json: string | null;
+            created_at: string;
+            updated_at: string;
+            user_full_name: string | null;
+            user_email: string | null;
+            user_phone: string | null;
+          }
+        | undefined;
+
+      if (row) {
+        db.prepare('UPDATE support_tickets SET unread_admin = 0 WHERE id = ?').run(row.id);
+        let messages: AdvisorMessage[] = [];
+        try {
+          if (row.conversation_json) messages = JSON.parse(row.conversation_json) as AdvisorMessage[];
+        } catch {}
+
+        res.json({
+          conversation: {
+            id: row.id,
+            userId: row.user_id,
+            userName: row.user_full_name || 'Utilisateur WhatsAds',
+            userEmail: row.user_email || 'Non renseigné',
+            userPhone: row.user_phone,
+            roleContext: row.role_context,
+            status: row.status,
+            requiresHuman: Boolean(row.requires_human),
+            assignedAgentId: row.assigned_agent_id,
+            messages,
+            createdAt: row.created_at,
+            updatedAt: row.updated_at,
+          },
+        });
+        return;
+      }
+
+      const visitorRow = db
+        .prepare("SELECT * FROM contact_messages WHERE id = ? AND topic = 'advisor_visitor_chat'")
+        .get(req.params.id) as
+        | { id: string; name: string; email: string; message: string; status: string; created_at: string }
+        | undefined;
+
+      if (!visitorRow) {
+        res.status(404).json({ error: 'Conversation introuvable.' });
+        return;
+      }
+
+      const parsed = parseVisitorMessagePayload(visitorRow.message);
+      if (parsed.unreadAdmin) {
+        parsed.unreadAdmin = false;
+        db.prepare('UPDATE contact_messages SET message = ? WHERE id = ?').run(JSON.stringify(parsed), visitorRow.id);
+      }
+
+      res.json({
+        conversation: {
+          id: visitorRow.id,
+          userId: visitorRow.email.replace('@visitor.whatsads.local', ''),
+          userName: visitorRow.name || 'Visiteur WhatsAds',
+          userEmail: 'Visiteur non inscrit',
+          userPhone: null,
+          roleContext: parsed.roleContext || 'visitor',
+          status: parsed.assignedAgentId ? 'in_progress' : visitorRow.status,
+          requiresHuman: parsed.requiresHuman,
+          assignedAgentId: parsed.assignedAgentId,
+          messages: parsed.conversation,
+          createdAt: visitorRow.created_at,
+          updatedAt: parsed.updatedAt || visitorRow.created_at,
+        },
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur détail chat.' });
+    }
+  }
+);
+
+// 5. Admin: Take over the chat in real time
+advisorRouter.post(
+  '/admin/take-over',
+  authenticateSession,
+  requireRoles(...ADVISOR_ADMIN_ROLES),
+  (req: AuthRequest, res: Response): void => {
+    try {
+      const { ticketId } = req.body as { ticketId: string };
+      if (!ticketId) {
+        res.status(400).json({ error: 'ticketId requis.' });
+        return;
+      }
+
+      const db = getDb();
+      const now = new Date().toISOString();
+      const takeoverMsg: AdvisorMessage = {
+        id: randomUUID(),
+        senderRole: 'human_agent',
+        content: `👋 Bonjour, je suis ${req.user!.fullName}, responsable chez WhatsAds. Je prends personnellement le relais pour vous assister. Comment puis-je vous aider ?`,
+        createdAt: now,
+        agentName: req.user!.fullName,
+      };
+
+      const ticket = db.prepare('SELECT id, user_id, conversation_json FROM support_tickets WHERE id = ?').get(ticketId) as
+        | { id: string; user_id: string; conversation_json: string | null }
+        | undefined;
+
+      if (ticket) {
+        let messages: AdvisorMessage[] = [];
+        try {
+          if (ticket.conversation_json) messages = JSON.parse(ticket.conversation_json) as AdvisorMessage[];
+        } catch {}
+        messages.push(takeoverMsg);
+
+        db.prepare(`
+          UPDATE support_tickets
+          SET assigned_agent_id = ?, status = 'in_progress', requires_human = 1,
+              conversation_json = ?, unread_admin = 0, unread_user = 1, updated_at = ?
+          WHERE id = ?
+        `).run(req.user!.id, JSON.stringify(messages), now, ticketId);
+
+        broadcastSystemEvent(ticket.user_id, 'advisor:agent_joined', {
+          ticketId,
+          agentName: req.user!.fullName,
+          message: takeoverMsg,
+        });
+        schedulePostgresAutoSync();
+        res.json({ ok: true, messages });
+        return;
+      }
+
+      const visitorRow = db
+        .prepare("SELECT id, email, message FROM contact_messages WHERE id = ? AND topic = 'advisor_visitor_chat'")
+        .get(ticketId) as { id: string; email: string; message: string } | undefined;
+
+      if (!visitorRow) {
+        res.status(404).json({ error: 'Conversation introuvable.' });
+        return;
+      }
+
+      const parsed = parseVisitorMessagePayload(visitorRow.message);
+      parsed.conversation.push(takeoverMsg);
+      parsed.assignedAgentId = req.user!.id;
+      parsed.requiresHuman = true;
+      parsed.unreadAdmin = false;
+      parsed.unreadUser = true;
+      parsed.updatedAt = now;
+
+      db.prepare('UPDATE contact_messages SET message = ?, status = ? WHERE id = ?').run(
+        JSON.stringify(parsed),
+        'in_progress',
+        ticketId
+      );
+
+      const visitorId = visitorRow.email.replace('@visitor.whatsads.local', '');
+      broadcastSystemEvent(visitorId, 'advisor:agent_joined', {
+        ticketId,
+        agentName: req.user!.fullName,
+        message: takeoverMsg,
+      });
+
+      schedulePostgresAutoSync();
+      res.json({ ok: true, messages: parsed.conversation });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur prise de relais.' });
+    }
+  }
+);
+
+// 6. Admin: Reply to user
+advisorRouter.post(
+  '/admin/reply',
+  authenticateSession,
+  requireRoles(...ADVISOR_ADMIN_ROLES),
+  (req: AuthRequest, res: Response): void => {
+    try {
+      const { ticketId, reply } = req.body as { ticketId: string; reply: string };
+      const cleanReply = String(reply || '').trim();
+      if (!ticketId || !cleanReply) {
+        res.status(400).json({ error: 'ticketId et réponse requis.' });
+        return;
+      }
+
+      const db = getDb();
+      const now = new Date().toISOString();
+      const newMsg: AdvisorMessage = {
+        id: randomUUID(),
+        senderRole: 'human_agent',
+        content: cleanReply,
+        createdAt: now,
+        agentName: req.user!.fullName,
+      };
+
+      const ticket = db.prepare('SELECT id, user_id, conversation_json FROM support_tickets WHERE id = ?').get(ticketId) as
+        | { id: string; user_id: string; conversation_json: string | null }
+        | undefined;
+
+      if (ticket) {
+        let messages: AdvisorMessage[] = [];
+        try {
+          if (ticket.conversation_json) messages = JSON.parse(ticket.conversation_json) as AdvisorMessage[];
+        } catch {}
+        messages.push(newMsg);
+
+        db.prepare(`
+          UPDATE support_tickets
+          SET conversation_json = ?, unread_user = 1, unread_admin = 0, updated_at = ?
+          WHERE id = ?
+        `).run(JSON.stringify(messages), now, ticketId);
+
+        broadcastSystemEvent(ticket.user_id, 'advisor:agent_message', {
+          ticketId,
+          agentName: req.user!.fullName,
+          message: newMsg,
+          createdAt: now,
+        });
+        schedulePostgresAutoSync();
+        res.json({ ok: true, messages });
+        return;
+      }
+
+      const visitorRow = db
+        .prepare("SELECT id, email, message FROM contact_messages WHERE id = ? AND topic = 'advisor_visitor_chat'")
+        .get(ticketId) as { id: string; email: string; message: string } | undefined;
+
+      if (!visitorRow) {
+        res.status(404).json({ error: 'Conversation introuvable.' });
+        return;
+      }
+
+      const parsed = parseVisitorMessagePayload(visitorRow.message);
+      parsed.conversation.push(newMsg);
+      parsed.unreadAdmin = false;
+      parsed.unreadUser = true;
+      parsed.updatedAt = now;
+
+      db.prepare('UPDATE contact_messages SET message = ? WHERE id = ?').run(JSON.stringify(parsed), ticketId);
+
+      const visitorId = visitorRow.email.replace('@visitor.whatsads.local', '');
+      broadcastSystemEvent(visitorId, 'advisor:agent_message', {
+        ticketId,
+        agentName: req.user!.fullName,
+        message: newMsg,
+        createdAt: now,
+      });
+
+      schedulePostgresAutoSync();
+      res.json({ ok: true, messages: parsed.conversation });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur envoi réponse.' });
+    }
+  }
+);
+
+// 7. Admin: Return control back to the AI Advisor
+advisorRouter.post(
+  '/admin/release-to-bot',
+  authenticateSession,
+  requireRoles(...ADVISOR_ADMIN_ROLES),
+  (req: AuthRequest, res: Response): void => {
+    try {
+      const { ticketId } = req.body as { ticketId: string };
+      const db = getDb();
+      const now = new Date().toISOString();
+      const handoffMsg: AdvisorMessage = {
+        id: randomUUID(),
+        senderRole: 'advisor',
+        content: `🤖 Je reprends le relais ! J'espère que l'intervention de notre responsable a répondu à vos attentes. Je reste disponible 24/7 pour toute autre question sur WhatsAds.`,
+        createdAt: now,
+        agentName: 'Conseiller WhatsAds',
+      };
+
+      const ticket = db.prepare('SELECT id, user_id, conversation_json FROM support_tickets WHERE id = ?').get(ticketId) as
+        | { id: string; user_id: string; conversation_json: string | null }
+        | undefined;
+
+      if (ticket) {
+        let messages: AdvisorMessage[] = [];
+        try {
+          if (ticket.conversation_json) messages = JSON.parse(ticket.conversation_json) as AdvisorMessage[];
+        } catch {}
+        messages.push(handoffMsg);
+
+        db.prepare(`
+          UPDATE support_tickets
+          SET assigned_agent_id = NULL, requires_human = 0, status = 'open',
+              conversation_json = ?, unread_user = 1, updated_at = ?
+          WHERE id = ?
+        `).run(JSON.stringify(messages), now, ticketId);
+
+        broadcastSystemEvent(ticket.user_id, 'advisor:bot_resumed', {
+          ticketId,
+          message: handoffMsg,
+        });
+        schedulePostgresAutoSync();
+        res.json({ ok: true, messages });
+        return;
+      }
+
+      const visitorRow = db
+        .prepare("SELECT id, email, message FROM contact_messages WHERE id = ? AND topic = 'advisor_visitor_chat'")
+        .get(ticketId) as { id: string; email: string; message: string } | undefined;
+
+      if (!visitorRow) {
+        res.status(404).json({ error: 'Conversation introuvable.' });
+        return;
+      }
+
+      const parsed = parseVisitorMessagePayload(visitorRow.message);
+      parsed.conversation.push(handoffMsg);
+      parsed.assignedAgentId = null;
+      parsed.requiresHuman = false;
+      parsed.unreadAdmin = false;
+      parsed.unreadUser = true;
+      parsed.updatedAt = now;
+
+      db.prepare('UPDATE contact_messages SET message = ?, status = ? WHERE id = ?').run(
+        JSON.stringify(parsed),
+        'open',
+        ticketId
+      );
+
+      const visitorId = visitorRow.email.replace('@visitor.whatsads.local', '');
+      broadcastSystemEvent(visitorId, 'advisor:bot_resumed', {
+        ticketId,
+        message: handoffMsg,
+      });
+
+      schedulePostgresAutoSync();
+      res.json({ ok: true, messages: parsed.conversation });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur retour bot.' });
+    }
+  }
+);
+
+export async function storeHeavyDocumentToCloudflareIfNeeded(params: {
+  userId: string;
+  filename: string;
+  fileBase64: string;
+  mimeType?: string;
+}): Promise<{
+  sizeBytes: number;
+  offloaded: boolean;
+  storedInCloudflare: boolean;
+  fileUrl: string | null;
+}> {
+  const cleanBase64 = params.fileBase64.includes(',')
+    ? params.fileBase64.slice(params.fileBase64.indexOf(',') + 1)
+    : params.fileBase64;
+  const buffer = Buffer.from(cleanBase64, 'base64');
+  const sizeBytes = buffer.byteLength;
+
+  if (sizeBytes < HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES) {
+    return { sizeBytes, offloaded: false, storedInCloudflare: false, fileUrl: null };
+  }
+
+  const assetId = randomUUID();
+  const safeName =
+    String(params.filename || 'document.bin')
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 80) || 'document.bin';
+  const contentType = inferDocumentMimeFromFilename(safeName, params.mimeType);
+  const objectKey = `whatsads/docs/${params.userId}/${assetId}_${safeName}`;
+
+  let r2Uploaded = false;
+  let r2PublicUrl: string | null = null;
+  try {
+    const r2 = await uploadBufferToCloudflareR2({
+      key: objectKey,
+      buffer,
+      contentType,
+    });
+    r2Uploaded = r2.uploaded;
+    r2PublicUrl = r2.publicUrl;
+  } catch {
+    r2Uploaded = false;
+  }
+
+  const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
+  const secureUrl = r2Uploaded && r2PublicUrl ? r2PublicUrl : fallbackUrl;
+  const persistedBase64 = r2Uploaded ? null : buffer.toString('base64');
+  const now = new Date().toISOString();
+
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO media_assets (
+      id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+      data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+    ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'document', ?, ?, 'approved', ?)
+  `).run(
+    assetId,
+    params.userId,
+    objectKey,
+    secureUrl,
+    persistedBase64,
+    contentType,
+    sizeBytes,
+    now
+  );
+
+  return {
+    sizeBytes,
+    offloaded: true,
+    storedInCloudflare: r2Uploaded,
+    fileUrl: secureUrl,
+  };
+}
+
+// 8. Admin: Extract readable text from uploaded document (PDF, DOCX, XLSX, CSV, MD, TXT)
+//    AND automatically store heavy documents (>= 1 Mo) in Cloudflare R2
+advisorRouter.post(
+  '/admin/parse-document',
+  authenticateSession,
+  requireRoles(...ADVISOR_ADMIN_ROLES),
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const { filename, fileBase64, mimeType } = req.body as {
+        filename?: string;
+        fileBase64?: string;
+        mimeType?: string;
+      };
+      if (!filename || !fileBase64) {
+        res.status(400).json({ error: 'Fichier et nom de fichier requis.' });
+        return;
+      }
+
+      const rawBase64 = fileBase64.includes(',') ? fileBase64.slice(fileBase64.indexOf(',') + 1) : fileBase64;
+      const byteLength = Buffer.from(rawBase64, 'base64').byteLength;
+      if (byteLength === 0 || byteLength > 32 * 1024 * 1024) {
+        res.status(400).json({ error: 'Document invalide ou supérieur à 32 Mo.' });
+        return;
+      }
+
+      const resolvedMime = inferDocumentMimeFromFilename(filename, mimeType);
+      const ext = filename.split('.').pop()?.toLowerCase() || '';
+      const allowedExt = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'md', 'txt', 'json'].includes(ext);
+      if (!allowedExt && !isAllowedDocumentMime(resolvedMime)) {
+        res.status(400).json({ error: 'Format de document non pris en charge.' });
+        return;
+      }
+
+      const cloudflareInfo = await storeHeavyDocumentToCloudflareIfNeeded({
+        userId: req.user!.id,
+        filename,
+        fileBase64,
+        mimeType: resolvedMime,
+      });
+
+      const extractedText = extractDocumentTextFromBase64(filename, fileBase64).slice(0, 50000);
+      schedulePostgresAutoSync();
+
+      res.json({
+        ok: true,
+        filename,
+        extractedText,
+        charCount: extractedText.length,
+        sizeBytes: cloudflareInfo.sizeBytes,
+        heavyDocumentOffloadedToCloudflare: cloudflareInfo.offloaded,
+        storedInCloudflare: cloudflareInfo.storedInCloudflare,
+        fileUrl: cloudflareInfo.fileUrl,
+        provider: cloudflareInfo.offloaded ? 'cloudflare_r2' : 'inline_text',
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Erreur extraction document.',
+      });
+    }
+  }
+);
+
+// 9. Admin: Upload knowledge (Text, Markdown, PDF, Word, Excel, Heavy Docs >= 1Mo in Cloudflare R2, Compressed Audio URL)
+advisorRouter.post(
+  '/admin/upload-knowledge',
+  authenticateSession,
+  requireRoles(...ADVISOR_ADMIN_ROLES),
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const {
+        title,
+        content,
+        tags,
+        docType = 'text',
+        sourceFilename,
+        fileBase64,
+        fileUrl,
+        mimeType,
+        savedPercent,
+      } = req.body as {
+        title?: string;
+        content?: string;
+        tags?: string;
+        docType?: 'text' | 'file_pdf' | 'file_word' | 'file_excel' | 'audio_note';
+        sourceFilename?: string;
+        fileBase64?: string;
+        fileUrl?: string;
+        mimeType?: string;
+        savedPercent?: number;
+      };
+
+      const cleanTitle = String(title || sourceFilename || 'Nouvelle Connaissance').trim();
+      let cleanContent = String(content || '').trim();
+      let resolvedFileUrl = fileUrl || null;
+      let offloadedHeavyDoc = false;
+
+      if (!resolvedFileUrl && fileBase64 && sourceFilename && docType !== 'audio_note') {
+        const cfRes = await storeHeavyDocumentToCloudflareIfNeeded({
+          userId: req.user!.id,
+          filename: sourceFilename,
+          fileBase64,
+          mimeType,
+        });
+        if (cfRes.offloaded && cfRes.fileUrl) {
+          resolvedFileUrl = cfRes.fileUrl;
+          offloadedHeavyDoc = true;
+        }
+      }
+
+      if (!cleanContent && fileBase64 && sourceFilename && docType !== 'audio_note') {
+        cleanContent = extractDocumentTextFromBase64(sourceFilename, fileBase64).slice(0, 50000);
+      }
+
+      if (docType === 'audio_note' && !cleanContent) {
+        cleanContent = resolvedFileUrl || fileBase64
+          ? `[Note Vocale / Audio Compressé] : ${cleanTitle} (${sourceFilename || 'audio'}${
+              savedPercent ? `, gain compression ${savedPercent}%` : ''
+            }). Audio stocké sur Cloudflare R2 et indexé pour le conseiller.`
+          : 'Note vocale administrative.';
+      }
+
+      if (!cleanContent && !resolvedFileUrl && !fileBase64) {
+        res.status(400).json({ error: 'Le contenu textuel, document ou fichier audio est requis.' });
+        return;
+      }
+
+      const db = getDb();
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      const extractedTokens = `${cleanTitle} ${tags || ''} ${sourceFilename || ''} ${
+        offloadedHeavyDoc || resolvedFileUrl ? 'cloudflare_r2' : ''
+      }`
+        .trim()
+        .slice(0, 500);
+
+      db.prepare(`
+        INSERT INTO faq_items (
+          id, category, question, answer, tags, sort_order, active, doc_type, source_filename, file_url, extracted_tokens, created_at, updated_at
+        ) VALUES (?, 'advisor_knowledge', ?, ?, ?, 10, 1, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        cleanTitle,
+        cleanContent,
+        tags ? String(tags) : 'connaissance_admin',
+        docType,
+        sourceFilename || null,
+        resolvedFileUrl,
+        extractedTokens,
+        now,
+        now
+      );
+
+      schedulePostgresAutoSync();
+
+      res.json({
+        ok: true,
+        heavyDocumentOffloadedToCloudflare: Boolean(offloadedHeavyDoc || (resolvedFileUrl && docType !== 'audio_note')),
+        knowledgeItem: {
+          id,
+          title: cleanTitle,
+          content: cleanContent,
+          docType,
+          sourceFilename,
+          fileUrl: resolvedFileUrl,
+          createdAt: now,
+        },
+      });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur ajout connaissance.' });
+    }
+  }
+);
+
+// 10. Admin: List knowledge base items
+advisorRouter.get(
+  '/admin/knowledge',
+  authenticateSession,
+  requireRoles(...ADVISOR_ADMIN_ROLES),
+  (_req: AuthRequest, res: Response): void => {
+    try {
+      const db = getDb();
+      const items = db
+        .prepare(`
+          SELECT id, question as title, answer as content, tags, doc_type, source_filename, file_url, created_at, updated_at
+          FROM faq_items
+          WHERE category = 'advisor_knowledge' AND active = 1
+          ORDER BY updated_at DESC
+        `)
+        .all();
+
+      res.json({ items });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement connaissances.' });
+    }
+  }
+);
+
+// 11. Admin: Delete knowledge item
+advisorRouter.delete(
+  '/admin/knowledge/:id',
+  authenticateSession,
+  requireRoles(...ADVISOR_ADMIN_ROLES),
+  (req: AuthRequest, res: Response): void => {
+    try {
+      const db = getDb();
+      db.prepare("UPDATE faq_items SET active = 0 WHERE id = ? AND category = 'advisor_knowledge'").run(
+        req.params.id
+      );
+      schedulePostgresAutoSync();
+      res.json({ ok: true });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression.' });
+    }
+  }
+);

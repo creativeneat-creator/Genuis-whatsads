@@ -1059,7 +1059,13 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
 
     const validPubs: Array<{ id: string; user_id: string; public_name: string }> = [];
     for (const pubId of matchedIds) {
-      const pub = db.prepare('SELECT id, user_id, public_name FROM publisher_profiles WHERE id = ?').get(pubId) as
+      const pub = db.prepare(`
+        SELECT pp.id, pp.user_id, pp.public_name
+        FROM publisher_profiles pp
+        JOIN publisher_channels pc ON pc.publisher_id = pp.id AND pc.channel_type = ? AND pc.active = 1
+        WHERE pp.id = ?
+        LIMIT 1
+      `).get(channelType, pubId) as
         | { id: string; user_id: string; public_name: string }
         | undefined;
       if (pub) validPubs.push(pub);
@@ -1107,10 +1113,11 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
               SELECT DISTINCT pp.user_id
               FROM publisher_profiles pp
               JOIN users u ON u.id = pp.user_id
+              JOIN publisher_channels pc ON pc.publisher_id = pp.id AND pc.channel_type = ? AND pc.active = 1
               WHERE u.status = 'active' AND UPPER(pp.country_code) = ?
               LIMIT 100
             `)
-            .all(countryCode) as Array<{ user_id: string }>;
+            .all(channelType, countryCode) as Array<{ user_id: string }>;
 
           const pubUserIds = new Set<string>(validPubs.map((p) => p.user_id));
           for (const tp of targetPublishers) {

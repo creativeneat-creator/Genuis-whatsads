@@ -313,6 +313,70 @@ publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'supe
   );
   const baseCpcMinor = cpcRule ? Number(cpcRule.recommended_rate_minor) : Number(profile.base_rate_cpc_minor || 25);
 
+  const PLATFORM_CHANNELS: Array<{ channelType: string; label: string }> = [
+    { channelType: 'whatsapp_status', label: 'Statut WhatsApp' },
+    { channelType: 'whatsapp_channel', label: 'Chaîne WhatsApp' },
+    { channelType: 'tiktok', label: 'TikTok' },
+    { channelType: 'youtube', label: 'YouTube' },
+    { channelType: 'instagram', label: 'Instagram' },
+    { channelType: 'facebook', label: 'Facebook' },
+    { channelType: 'telegram', label: 'Telegram' },
+    { channelType: 'web_partner', label: 'Site Web / Blog' },
+  ];
+  const nowIso = new Date().toISOString();
+  const pubCountryUpper = String(profile.country_code || 'BJ').toUpperCase();
+  const activeChanRows = db
+    .prepare(`
+      SELECT c.channel_type,
+             COUNT(*) as available_count,
+             COALESCE(SUM(CASE WHEN c.budget_total_minor > c.budget_spent_minor THEN c.budget_total_minor - c.budget_spent_minor ELSE 0 END), 0) as remaining_minor
+      FROM campaigns c
+      WHERE c.status = 'active'
+        AND (c.moderation_status IS NULL OR c.moderation_status = 'approved')
+        AND c.budget_total_minor > c.budget_spent_minor
+        AND (c.end_date IS NULL OR c.end_date > ?)
+        AND (UPPER(c.country_code) = UPPER(?) OR UPPER(c.country_code) IN ('ALL', 'GLOBAL', ''))
+        AND NOT EXISTS (
+          SELECT 1 FROM reservations r
+          WHERE r.campaign_id = c.id AND r.publisher_id = ? AND r.status IN ('accepted', 'published_declared', 'completed', 'rejected')
+        )
+      GROUP BY c.channel_type
+    `)
+    .all(nowIso, pubCountryUpper, String(profile.id)) as Array<{
+      channel_type: string;
+      available_count: number;
+      remaining_minor: number;
+    }>;
+
+  const activeChanCountMap = new Map(
+    activeChanRows.map((row) => [
+      String(row.channel_type),
+      { count: Number(row.available_count || 0), remainingMinor: Number(row.remaining_minor || 0) },
+    ])
+  );
+  const configuredChannelTypes = Array.from(
+    new Set(
+      (channels as Array<{ channel_type: string; active?: number | boolean }>)
+        .filter((c) => Number(c.active ?? 1) === 1)
+        .map((c) => String(c.channel_type))
+    )
+  );
+  const channelOpportunitiesList = PLATFORM_CHANNELS.map((pc) => {
+    const stats = activeChanCountMap.get(pc.channelType) || { count: 0, remainingMinor: 0 };
+    const isConfiguredByPublisher = configuredChannelTypes.includes(pc.channelType);
+    return {
+      channelType: pc.channelType,
+      label: pc.label,
+      availableCount: stats.count,
+      totalRemainingBudgetMinor: stats.remainingMinor,
+      isConfiguredByPublisher,
+    };
+  });
+  const missingChannelsWithAdsCount = channelOpportunitiesList
+    .filter((c) => !c.isConfiguredByPublisher)
+    .reduce((sum, c) => sum + c.availableCount, 0);
+  const totalAvailableAdsCount = channelOpportunitiesList.reduce((sum, c) => sum + c.availableCount, 0);
+
   res.json({
     profile: {
       ...profile,
@@ -414,6 +478,14 @@ publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'supe
       computedAt: h.computed_at,
     })),
     channels,
+    channelOpportunities: {
+      configuredChannelsCount: configuredChannelTypes.length,
+      configuredChannelTypes,
+      totalAvailableAdsCount,
+      missingChannelsWithAdsCount,
+      currency: String(profile.currency || 'XOF'),
+      channels: channelOpportunitiesList,
+    },
     trustScore: trust,
     reservations: await Promise.all(reservations.map(async (r) => {
       const baseTs = r.published_declared_at ? new Date(String(r.published_declared_at)).getTime() : new Date(String(r.created_at)).getTime();
@@ -896,7 +968,113 @@ publishersRouter.post('/me/channels', authenticateSession, requireRoles('publish
 
   const trust = computePublisherTrustScore(profile.id);
   syncReferenceAggregates(false);
-  res.status(201).json({ id, reachSource: 'DECLARED_BY_PUBLISHER', trustScore: trust });
+
+  // Unlock unallocated active matching campaigns on this newly added channel
+  let unlockedProposalsCount = 0;
+  try {
+    const pubProfileFull = db
+      .prepare('SELECT id, country_code FROM publisher_profiles WHERE id = ?')
+      .get(profile.id) as { id: string; country_code: string } | undefined;
+    const pubCountry = String(pubProfileFull?.country_code || 'BJ').toUpperCase();
+    const candidateCampaigns = db
+      .prepare(`
+        SELECT c.id, c.title, c.country_code, c.channel_type, c.unit_price_minor, c.currency,
+               c.budget_total_minor, c.budget_spent_minor, c.targeting_json, c.creative_json
+        FROM campaigns c
+        WHERE c.status = 'active'
+          AND (c.moderation_status IS NULL OR c.moderation_status = 'approved')
+          AND c.channel_type = ?
+          AND c.budget_total_minor > c.budget_spent_minor
+          AND (c.end_date IS NULL OR c.end_date > ?)
+          AND (UPPER(c.country_code) = UPPER(?) OR UPPER(c.country_code) IN ('ALL', 'GLOBAL', ''))
+          AND NOT EXISTS (
+            SELECT 1 FROM reservations r WHERE r.campaign_id = c.id AND r.publisher_id = ?
+          )
+        ORDER BY c.created_at DESC
+        LIMIT 8
+      `)
+      .all(chType, now, pubCountry, profile.id) as Array<{
+        id: string;
+        title: string;
+        country_code: string;
+        channel_type: string;
+        unit_price_minor: number;
+        currency: string;
+        budget_total_minor: number;
+        budget_spent_minor: number;
+        targeting_json: string | null;
+        creative_json: string | null;
+      }>;
+
+    for (const camp of candidateCampaigns) {
+      if (unlockedProposalsCount >= 3) break;
+      const allocAgg = db
+        .prepare(`
+          SELECT COUNT(*) as cnt, COALESCE(SUM(allocated_budget_minor), 0) as sum_alloc
+          FROM reservations
+          WHERE campaign_id = ? AND status IN ('proposed', 'accepted', 'published_declared', 'completed')
+        `)
+        .get(camp.id) as { cnt: number; sum_alloc: number };
+
+      const remainingCampBudget = Math.max(0, Number(camp.budget_total_minor || 0) - Number(camp.budget_spent_minor || 0));
+      const unallocated = remainingCampBudget - Number(allocAgg?.sum_alloc || 0);
+      if (Number(allocAgg?.cnt || 0) >= 5 || unallocated <= 0) continue;
+
+      let parsedTargeting: unknown = undefined;
+      let parsedCreative: { format?: string; language?: string } = {};
+      try {
+        if (camp.targeting_json) parsedTargeting = JSON.parse(camp.targeting_json);
+      } catch {}
+      try {
+        if (camp.creative_json) parsedCreative = JSON.parse(camp.creative_json);
+      } catch {}
+
+      const matches = matchPublishersForCampaign({
+        countryCode: String(camp.country_code || pubCountry),
+        channelType: chType,
+        format: String(parsedCreative.format || 'image'),
+        unitPriceMinor: Number(camp.unit_price_minor || 25),
+        language: String(parsedCreative.language || 'fr'),
+        targeting: parsedTargeting as Parameters<typeof matchPublishersForCampaign>[0]['targeting'],
+      });
+      const myMatch = matches.find((m) => m.publisherId === profile.id);
+      if (!myMatch) continue;
+
+      const resId = randomUUID();
+      db.prepare(`
+        INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, slots_reserved, status, match_score, match_reasons_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, 'proposed', ?, ?, ?, ?)
+      `).run(
+        resId,
+        camp.id,
+        profile.id,
+        chType,
+        unallocated,
+        myMatch.matchScore,
+        JSON.stringify(myMatch.matchReasons.length > 0 ? myMatch.matchReasons : [`Nouveau canal activé (${chType})`]),
+        now,
+        now
+      );
+
+      sendNotification({
+        userId: req.user!.id,
+        title: `Nouvelle campagne débloquée (${chType})`,
+        body: `Votre nouveau canal vous rend éligible à "${camp.title}" (${unallocated} ${camp.currency} alloués).`,
+        channel: 'in_app',
+        linkView: 'publisher',
+      });
+      unlockedProposalsCount += 1;
+    }
+  } catch {
+    // Non-blocking opportunity unlock
+  }
+
+  res.status(201).json({
+    id,
+    reachSource: 'DECLARED_BY_PUBLISHER',
+    trustScore: trust,
+    unlockedProposalsCount,
+  });
 });
 
 // Update publisher channel (fails if currently in use on active/pending reservations)

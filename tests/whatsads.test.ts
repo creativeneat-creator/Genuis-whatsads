@@ -1868,7 +1868,7 @@ try {
     assert.equal(cert!.userId, createdUserId, 'Witness certificate must carry owner userId for IDOR checks');
     assert.equal(cert!.witnessHtml.includes('<img src=x onerror=alert(1)>'), false, 'Witness certificate campaign title must be escaped');
 
-    // 13e. Channel matching must exclude publishers whose active configured channels exclude requested channelType
+    // 13e. Strict channel matching: 0 channels = 0 matches on ANY channel; missing channel = excluded
     db.prepare(`
       INSERT INTO publisher_profiles (
         id, user_id, public_name, country_code, city, languages_json, categories_json, accepted_formats_json,
@@ -1876,6 +1876,31 @@ try {
         trust_score, created_at, updated_at
       ) VALUES (?, ?, 'OnlyTikTokPub', 'BJ', 'Cotonou', '["fr"]', '["tech"]', '["video"]', 3, 5000, 100, 5000, 'XOF', 80, ?, ?)
     `).run(createdPubId, createdUserId, tsNow, tsNow);
+
+    const zeroChannelWaMatches = matchPublishersForCampaign({
+      countryCode: 'BJ',
+      channelType: 'whatsapp_status',
+      format: 'image',
+      unitPriceMinor: 100,
+    });
+    assert.equal(
+      zeroChannelWaMatches.some((m) => m.publisherId === createdPubId),
+      false,
+      'Publisher with 0 active channels must not match whatsapp_status campaigns'
+    );
+
+    const zeroChannelTikTokMatches = matchPublishersForCampaign({
+      countryCode: 'BJ',
+      channelType: 'tiktok',
+      format: 'video',
+      unitPriceMinor: 100,
+    });
+    assert.equal(
+      zeroChannelTikTokMatches.some((m) => m.publisherId === createdPubId),
+      false,
+      'Publisher with 0 active channels must not match tiktok campaigns'
+    );
+
     db.prepare(`
       INSERT INTO publisher_channels (id, publisher_id, channel_type, handle_or_name, declared_reach, active, created_at)
       VALUES (?, ?, 'tiktok', '@onlytiktok', 5000, 1, ?)

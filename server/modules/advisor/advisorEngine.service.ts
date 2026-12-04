@@ -592,7 +592,7 @@ export function evaluateAdvisorMessage(input: {
           isPublisher ? 'Éditeur' : isAgency ? 'Agence' : isAdvertiser ? 'Annonceur' : 'Visiteur'
         }) :\n\n` +
         (isPublisher
-          ? "• **Pas de campagnes visibles ?** Vérifiez que vous avez connecté au moins un canal (Statut WhatsApp, TikTok, YouTube...) et saisi votre audience.\n• **Capture refusée ?** Veillez à laisser le statut en ligne 20h-24h, à montrer le compteur de vues bien net et sans aucune retouche.\n• **Retrait bloqué ?** Assurez-vous d'avoir certifié votre numéro mobile et défini votre Code PIN financier (onglet Sécurité)."
+          ? "• **Pas de campagnes visibles ?** Tant qu'aucun canal n'est ajouté, vous ne recevez aucune annonce. De même, sans canal TikTok ajouté, vous ne recevez aucune annonce TikTok. Consultez le bloc d'opportunités par canal sur votre accueil pour voir les annonces disponibles à débloquer.\n• **Capture refusée ?** Veillez à laisser le statut en ligne 20h-24h, à montrer le compteur de vues bien net et sans aucune retouche.\n• **Retrait bloqué ?** Assurez-vous d'avoir certifié votre numéro mobile et défini votre Code PIN financier (onglet Sécurité)."
           : "• **Impossible de lancer la campagne ?** Le volume minimal officiel en CPV/CPM est de 1 000 vues (soit dès 2 500 FCFA en zone CFA). Vérifiez que votre portefeuille couvre le budget saisi.\n• **Compte non validé ?** Saisissez le code OTP reçu par e-mail ou SMS (valable 5 minutes).\n• **Visuel rejeté ?** Évitez les contenus trompeurs, violents ou illicites et utilisez un format clair.") +
         "\n\nSi votre blocage persiste, dites-moi « Parler à un humain » et j'alerterai aussitôt un responsable.",
       escalatedToHuman: false,
@@ -1326,7 +1326,7 @@ export function evaluateAdvisorMessage(input: {
           "1. **Respectez l'attente optimale** : Laissez votre statut WhatsApp actif **20h à 24h** afin de capter le maximum de vues avant de prendre la capture (ou activez le renouvellement 24h sur les campagnes multi-jours).\n" +
           "2. **Netteté & Intégrité** : Montrez clairement le compteur de vues sans rogner, flouter ni retoucher l'image.\n" +
           "3. **Calibrage d'Audience** : Partagez votre lien de calibrage pour prouver la réalité géographique de vos contacts et débloquer le badge **Créateur Certifié**.\n" +
-          "4. **Multi-canaux** : Ajoutez aussi vos chaînes WhatsApp, TikTok, Instagram, Facebook ou YouTube pour multiplier les opportunités.",
+          "4. **Multi-canaux & Amis** : Vous ne recevez que les campagnes des canaux activés sur votre profil (0 canal = 0 annonce). Ajoutez vos autres canaux (TikTok, Chaîne WhatsApp, YouTube, Instagram, Facebook) en suivant le compteur d'annonces disponibles par canal et invitez vos amis à vous suivre.",
         escalatedToHuman: false,
         confidenceScore: 0.95,
         matchedTopic: 'publisher_coaching',

@@ -213,6 +213,20 @@ interface PublisherMeResponse {
     reach_source: string;
     metadata_json?: string | null;
   }>;
+  channelOpportunities?: {
+    configuredChannelsCount: number;
+    configuredChannelTypes: string[];
+    totalAvailableAdsCount: number;
+    missingChannelsWithAdsCount: number;
+    currency: string;
+    channels: Array<{
+      channelType: string;
+      label: string;
+      availableCount: number;
+      totalRemainingBudgetMinor: number;
+      isConfiguredByPublisher: boolean;
+    }>;
+  };
   trustScore: {
     score: number;
     tier: string;
@@ -502,6 +516,7 @@ export function PublisherWorkspace({
 
   // Bottom Sheets & Extra Nav Menu state
   const [showAddChannelSheet, setShowAddChannelSheet] = useState(false);
+  const [showChannelOpportunityModal, setShowChannelOpportunityModal] = useState(false);
   const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
   const [newChannelName, setNewChannelName] = useState('');
   const [newChannelType, setNewChannelType] = useState('whatsapp_status');
@@ -1121,7 +1136,7 @@ export function PublisherWorkspace({
       onConfirm: async () => {
         setErr(null);
         try {
-          await apiRequest(endpoint, {
+          const saveRes = await apiRequest<{ unlockedProposalsCount?: number }>(endpoint, {
             method,
             body: {
               channelType: newChannelType,
@@ -1134,7 +1149,14 @@ export function PublisherWorkspace({
           setEditingChannelId(null);
           setChannelMetaInput({});
           setShowAddChannelSheet(false);
-          showSuccess(editingChannelId ? 'Canal modifié avec succès.' : 'Canal de diffusion ajouté à votre profil.');
+          const unlocked = Number(saveRes?.unlockedProposalsCount || 0);
+          showSuccess(
+            editingChannelId
+              ? 'Canal modifié avec succès.'
+              : unlocked > 0
+              ? `Canal ajouté ! ${unlocked} annonce(s) disponible(s) débloquée(s) dans votre onglet Campagnes.`
+              : 'Canal de diffusion ajouté à votre profil.'
+          );
           loadAll();
         } catch (e2: unknown) {
           setErr(e2 instanceof Error ? e2.message : 'Impossible d’enregistrer le canal.');
@@ -1664,6 +1686,77 @@ export function PublisherWorkspace({
       ? 'Modèles de facturation'
       : 'Mon Profil';
 
+  const openAddChannelForType = (channelType: string) => {
+    setEditingChannelId(null);
+    setNewChannelType(channelType);
+    setNewChannelName('');
+    setChannelMetaInput({});
+    setShowAddChannelSheet(true);
+  };
+
+  const renderChannelOpportunityCard = () => {
+    const opp = data?.channelOpportunities;
+    if (!opp) return null;
+    const configuredCount = opp.configuredChannelsCount;
+    const missingChannels = opp.channels.filter((c) => !c.isConfiguredByPublisher);
+
+    const inlineLineText =
+      configuredCount === 0
+        ? opp.totalAvailableAdsCount > 0
+          ? `0 canal actif · ${opp.totalAvailableAdsCount} annonce(s) attendent vos canaux`
+          : '0 canal actif · Ajoutez un canal pour recevoir des annonces'
+        : opp.missingChannelsWithAdsCount > 0
+        ? `+${opp.missingChannelsWithAdsCount} annonce(s) dispo sur vos canaux manquants`
+        : missingChannels.length > 0
+        ? 'Ajoutez plus de canaux & invitez vos amis'
+        : 'Tous vos canaux actifs · Développez votre audience';
+
+    const inlineButtonLabel =
+      configuredCount === 0
+        ? 'Ajouter'
+        : opp.missingChannelsWithAdsCount > 0
+        ? `Voir (+${opp.missingChannelsWithAdsCount})`
+        : 'Voir canaux';
+
+    return (
+      <div
+        className={`rounded-2xl border px-3 py-2 flex flex-nowrap items-center justify-between gap-2 shadow-2xs ${
+          configuredCount === 0
+            ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800/70'
+            : opp.missingChannelsWithAdsCount > 0
+            ? 'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/60'
+            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <Radio
+            className={`w-3.5 h-3.5 shrink-0 ${
+              configuredCount === 0
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-emerald-600 dark:text-emerald-400'
+            }`}
+          />
+          <span className="text-[11px] sm:text-xs font-bold text-slate-900 dark:text-white truncate">
+            {inlineLineText}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowChannelOpportunityModal(true)}
+          className={`h-8 px-3 rounded-xl text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors ${
+            configuredCount === 0
+              ? 'bg-amber-600 hover:bg-amber-700 text-white'
+              : opp.missingChannelsWithAdsCount > 0
+              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+              : 'bg-slate-900 hover:bg-slate-800 dark:bg-emerald-500 dark:text-slate-950 text-white'
+          }`}
+        >
+          {inlineButtonLabel}
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row">
       {/* Desktop Adaptive App Rail (>= md) */}
@@ -1997,6 +2090,9 @@ export function PublisherWorkspace({
                     </button>
                   </div>
 
+                  {/* Per-Channel Opportunities & Missing Channels Prompt */}
+                  {renderChannelOpportunityCard()}
+
                   {/* Native 2x2 Action Tiles Grid (2 rows instead of 4 vertical rows on mobile) */}
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
@@ -2258,18 +2354,24 @@ export function PublisherWorkspace({
                     }}
                   />
 
+                  {renderChannelOpportunityCard()}
+
                   {filteredReservations.length === 0 ? (
                     <div className="bg-white border border-slate-200 rounded-3xl p-8 text-center space-y-3">
                       <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
                         <Megaphone className="w-6 h-6" />
                       </div>
                       <h3 className="text-sm font-bold text-slate-900">Aucune campagne dans cette vue</h3>
-                      <p className="text-xs text-slate-500">
-                        Ajoutez vos canaux et gardez votre profil à jour pour recevoir de nouvelles propositions d’annonceurs.
+                      <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                        {data.channels.length === 0
+                          ? 'Vous n’avez encore ajouté aucun canal : sans canal actif, vous ne recevez les annonces d’aucune plateforme. Ajoutez vos canaux ci-dessus pour débloquer les annonces disponibles.'
+                          : (data.channelOpportunities?.missingChannelsWithAdsCount || 0) > 0
+                          ? `Vous recevez uniquement les campagnes liées à vos canaux actifs. ${data.channelOpportunities?.missingChannelsWithAdsCount} annonce(s) sont disponibles sur d’autres canaux à ajouter ci-dessus !`
+                          : 'Ajoutez vos canaux et invitez vos amis à vous suivre pour recevoir de nouvelles propositions d’annonceurs.'}
                       </p>
                       <button
                         type="button"
-                        onClick={() => setShowAddChannelSheet(true)}
+                        onClick={() => openAddChannelForType(data.channelOpportunities?.channels.find((c) => !c.isConfiguredByPublisher && c.availableCount > 0)?.channelType || 'whatsapp_status')}
                         className="h-11 px-5 rounded-2xl bg-slate-900 text-white text-xs font-bold"
                       >
                         Ajouter un canal
@@ -3618,6 +3720,8 @@ export function PublisherWorkspace({
               {/* TAB 3: CHANNELS */}
               {activeTab === 'channels' && (
                 <div className="space-y-4">
+                  {renderChannelOpportunityCard()}
+
                   <TikTokConnectPanel mode="publisher" onUpdated={loadAll} />
                   <InstagramConnectPanel mode="publisher" onUpdated={loadAll} />
                   <YouTubeConnectPanel mode="publisher" onUpdated={loadAll} />
@@ -5021,6 +5125,166 @@ export function PublisherWorkspace({
           </div>
         </>
       )}
+
+      {/* TRANSPARENT FROSTED MODAL: CHANNEL OPPORTUNITIES & MISSING CHANNELS */}
+      {showChannelOpportunityModal && data?.channelOpportunities && (() => {
+        const opp = data.channelOpportunities;
+        const configuredCount = opp.configuredChannelsCount;
+        const missingChannels = opp.channels.filter((c) => !c.isConfiguredByPublisher);
+        const activeLabels = opp.channels.filter((c) => c.isConfiguredByPublisher).map((c) => c.label);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-md flex items-end sm:items-center justify-center p-3 sm:p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowChannelOpportunityModal(false);
+            }}
+          >
+            <div className="w-full sm:max-w-2xl bg-white/95 dark:bg-slate-900/92 backdrop-blur-xl border border-white/50 dark:border-slate-700/80 rounded-t-3xl sm:rounded-3xl p-5 pb-7 max-h-[88vh] overflow-y-auto shadow-2xl space-y-4">
+              <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${
+                        configuredCount === 0
+                          ? 'bg-amber-200/90 text-amber-950 dark:bg-amber-900/70 dark:text-amber-200'
+                          : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      <Radio className="w-3 h-3" />
+                      {configuredCount === 0
+                        ? '0 canal configuré · Aucune annonce reçue'
+                        : `${configuredCount} canal(aux) actif(s)`}
+                    </span>
+                    {opp.missingChannelsWithAdsCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-slate-900 text-emerald-300 text-[11px] font-extrabold">
+                        <Sparkles className="w-3 h-3" />
+                        +{opp.missingChannelsWithAdsCount} annonce(s) à débloquer
+                      </span>
+                    )}
+                  </div>
+
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                    {configuredCount === 0
+                      ? 'Ajoutez vos canaux pour commencer à recevoir des annonces'
+                      : missingChannels.length > 0
+                      ? opp.missingChannelsWithAdsCount > 0
+                        ? `Ajoutez les canaux manquants pour recevoir +${opp.missingChannelsWithAdsCount} annonce(s) disponible(s)`
+                        : 'Ajoutez d’autres canaux et invitez vos amis pour recevoir plus d’annonces'
+                      : 'Tous les types de canaux sont actifs · Développez votre audience'}
+                  </h3>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowChannelOpportunityModal(false)}
+                  className="w-8 h-8 rounded-full bg-slate-100/90 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0"
+                  aria-label="Fermer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                {configuredCount === 0
+                  ? 'Tant qu’aucun canal n’est ajouté, vous ne recevez les annonces d’aucune plateforme. Ajoutez un canal ci-dessous et invitez vos amis à vous suivre pour multiplier vos revenus.'
+                  : activeLabels.length > 0
+                  ? `Canaux actifs : ${activeLabels.join(', ')}. Vous recevez uniquement les campagnes des canaux que vous avez ajoutés. Ajoutez vos autres canaux et invitez vos amis à vous suivre pour augmenter vos gains.`
+                  : ''}
+              </p>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {opp.channels.map((ch) => {
+                  const meta = CHANNEL_META[ch.channelType] || {
+                    label: ch.label,
+                    bg: 'bg-slate-100',
+                    fg: 'text-slate-700',
+                  };
+                  const hasAds = ch.availableCount > 0;
+                  return (
+                    <div
+                      key={ch.channelType}
+                      className={`rounded-2xl border p-2.5 flex flex-col justify-between gap-2 text-xs transition-colors ${
+                        ch.isConfiguredByPublisher
+                          ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+                          : hasAds
+                          ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700/70'
+                          : 'bg-white/80 dark:bg-slate-900/70 border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-1.5">
+                        <span className="font-bold text-slate-900 dark:text-white leading-tight truncate">
+                          {meta.label}
+                        </span>
+                        {ch.isConfiguredByPublisher ? (
+                          <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold shrink-0">
+                            Actif
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold shrink-0">
+                            Manquant
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5 pt-1">
+                        <span
+                          className={`font-mono text-[11px] font-extrabold ${
+                            hasAds
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {ch.availableCount} {ch.availableCount > 1 ? 'annonces dispos' : 'annonce dispo'}
+                        </span>
+                        {!ch.isConfiguredByPublisher && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowChannelOpportunityModal(false);
+                              openAddChannelForType(ch.channelType);
+                            }}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors shrink-0 ${
+                              hasAds
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                : 'bg-slate-200/80 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            + Ajouter
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowChannelOpportunityModal(false)}
+                  className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Fermer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowChannelOpportunityModal(false);
+                    openAddChannelForType(missingChannels[0]?.channelType || 'whatsapp_status');
+                  }}
+                  className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-500 dark:hover:bg-emerald-400 dark:text-slate-950 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{configuredCount === 0 ? 'Ajouter mon 1er canal' : 'Ajouter un canal'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* SLIDE-UP BOTTOM SHEET 1: ADD / EDIT CHANNEL */}
       {showAddChannelSheet && (

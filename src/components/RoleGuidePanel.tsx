@@ -254,6 +254,15 @@ export function RoleGuidePanel({
 
           {role === 'publisher' && (
             <div className="space-y-3">
+              <div className="rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-4 text-xs text-slate-800 dark:text-slate-200 space-y-1.5">
+                <div className="font-extrabold text-amber-950 dark:text-amber-300 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Règle stricte des canaux : 0 canal ajouté = 0 annonce reçue</span>
+                </div>
+                <p className="leading-relaxed">
+                  Vous ne recevez que les campagnes des canaux que vous avez explicitement ajoutés et activés dans <strong>Canaux</strong> (par exemple, sans canal <strong>TikTok</strong>, vous ne recevrez aucune annonce TikTok). Votre tableau de bord affiche en temps réel le <strong>nombre d’annonces disponibles par canal</strong> pour vous indiquer quels canaux ajouter et vous encourager à inviter vos amis à vous suivre.
+                </p>
+              </div>
               <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/40 p-4 text-xs text-slate-800 dark:text-slate-200 space-y-2">
                 <div className="font-extrabold text-emerald-900 dark:text-emerald-300 flex items-center gap-2">
                   <ClipboardCheck className="w-4 h-4 text-emerald-600 shrink-0" />

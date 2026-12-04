@@ -312,7 +312,7 @@ export function matchPublishersForCampaign(params: {
     .filter(({ row: p, targetEval }) => {
       if (!targetEval.matched) return false;
       const pubChannels = channelsByPub.get(p.id) || [];
-      if (params.channelType && pubChannels.length > 0 && !pubChannels.includes(params.channelType)) {
+      if (params.channelType && !pubChannels.includes(params.channelType)) {
         return false;
       }
       return true;

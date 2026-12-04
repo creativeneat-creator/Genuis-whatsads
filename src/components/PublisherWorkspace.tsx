@@ -83,7 +83,7 @@ import { InstagramConnectPanel } from './InstagramConnectPanel.tsx';
 import { YouTubeConnectPanel } from './YouTubeConnectPanel.tsx';
 import { CommunityWorkspacePanel } from './CommunityWorkspacePanel.tsx';
 import { LocalStoreQrKitModal } from './LocalStoreQrKitModal.tsx';
-import { CampaignAcceptanceModal } from './CampaignAcceptanceModal.tsx';
+import { CampaignAcceptanceModal, type CollectiveGoalModalInfo } from './CampaignAcceptanceModal.tsx';
 import { PublisherFinancialView } from './PublisherFinancialView.tsx';
 import { PhoneCertificationModal } from './PhoneCertificationModal.tsx';
 import {
@@ -280,6 +280,23 @@ interface PublisherMeResponse {
       isAdminSponsored?: boolean;
       guaranteedStatus: string;
     };
+    collectiveGoal?: {
+      isViewGoal: boolean;
+      targetViews: number;
+      totalVerifiedViews: number;
+      remainingViews: number | null;
+      progressPercent: number;
+      budgetTotalMinor: number;
+      budgetSpentMinor: number;
+      remainingBudgetMinor: number;
+      currency: string;
+      activePublishersCount: number;
+      engagedPublishersCount: number;
+      solidarityHoldActive: boolean;
+      solidarityRatio: number;
+      graceHoursRemaining: number;
+      clauseText: string;
+    } | null;
     duration_days?: number;
     end_date?: string | null;
     auto_renew?: number | boolean;
@@ -566,6 +583,7 @@ export function PublisherWorkspace({
     campaignTitle: string;
     billingModel: string;
     wantsAutoRenew?: boolean;
+    collectiveGoal?: CollectiveGoalModalInfo | null;
   } | null>(null);
 
   // Profile form & targeting criteria state
@@ -1197,6 +1215,7 @@ export function PublisherWorkspace({
           campaignTitle: resItem.campaign_title,
           billingModel: resItem.billing_model,
           wantsAutoRenew,
+          collectiveGoal: resItem.collectiveGoal || null,
         });
         return;
       }
@@ -2439,6 +2458,33 @@ export function PublisherWorkspace({
                                 >
                                   Reçu de Séquestre ({r.escrowReceipt.certificateCode})
                                 </button>
+                              </div>
+                            )}
+
+                            {r.collectiveGoal && (
+                              <div className="rounded-2xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 space-y-1.5 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-bold text-slate-900">
+                                    Objectif collectif{r.collectiveGoal.activePublishersCount > 1 ? ` · ${r.collectiveGoal.activePublishersCount} éditeurs en course` : ''}
+                                  </span>
+                                  <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                                    {r.collectiveGoal.targetViews > 0
+                                      ? `${r.collectiveGoal.totalVerifiedViews.toLocaleString('fr-FR')} / ${r.collectiveGoal.targetViews.toLocaleString('fr-FR')} vues (${r.collectiveGoal.progressPercent}%)`
+                                      : `${formatMoney(r.collectiveGoal.budgetSpentMinor, r.collectiveGoal.currency)} / ${formatMoney(r.collectiveGoal.budgetTotalMinor, r.collectiveGoal.currency)} (${r.collectiveGoal.progressPercent}%)`}
+                                  </span>
+                                </div>
+                                <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-emerald-600 rounded-full transition-all"
+                                    style={{ width: `${Math.min(100, Math.max(0, r.collectiveGoal.progressPercent))}%` }}
+                                  />
+                                </div>
+                                <p className="text-[11px] text-slate-600 leading-snug">
+                                  Clôture automatique dès atteinte de l’objectif : vous recevez exactement les gains de vos {r.collectiveGoal.targetViews > 0 ? 'vues' : 'actions'} validées jusqu’à la clôture.
+                                  {r.collectiveGoal.solidarityHoldActive
+                                    ? ` Partage équitable multi-éditeurs actif (${Math.round(r.collectiveGoal.solidarityRatio * 100)}% temporaire pendant encore ${r.collectiveGoal.graceHoursRemaining}h).`
+                                    : ''}
+                                </p>
                               </div>
                             )}
 
@@ -6386,6 +6432,7 @@ export function PublisherWorkspace({
           campaignId={pendingAcceptReservation.campaignId}
           campaignTitle={pendingAcceptReservation.campaignTitle}
           billingModel={pendingAcceptReservation.billingModel}
+          collectiveGoal={pendingAcceptReservation.collectiveGoal}
           onClose={() => setPendingAcceptReservation(null)}
           onApproved={handleCompleteAcceptance}
         />

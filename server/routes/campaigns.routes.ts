@@ -29,6 +29,7 @@ import { matchPublishersForCampaign } from '../modules/reputation/reputation.ser
 import { broadcastToUsers, sendNotification } from '../modules/notifications/notifications.service.ts';
 import { recordWeeklyActivityStreak, rewardReferralIfQualified } from '../modules/community/community.service.ts';
 import { processCampaignAutoRenewals } from '../modules/campaigns/renewal.service.ts';
+import { getCampaignCollectiveGoalState } from '../modules/campaigns/collectiveGoal.service.ts';
 import { logAudit } from '../modules/audit/audit.service.ts';
 import { createHmac } from 'node:crypto';
 import {
@@ -609,6 +610,20 @@ campaignsRouter.get('/', authenticateSession, (req: AuthRequest, res) => {
       targeting: JSON.parse(String(r.targeting_json || '{}')),
       creative: JSON.parse(String(r.creative_json || '{}')),
       variants: JSON.parse(String(r.variants_json || '[]')),
+      collectiveGoal: (() => {
+        const cg = getCampaignCollectiveGoalState(String(r.id));
+        if (!cg) return null;
+        return {
+          isViewGoal: cg.isViewGoal,
+          targetViews: cg.targetViews,
+          totalVerifiedViews: cg.totalVerifiedViews,
+          remainingViews: cg.remainingViews,
+          progressPercent: cg.progressPercent,
+          activePublishersCount: cg.totalParticipatingPublishers,
+          engagedPublishersCount: cg.engagedPublishersCount,
+          solidarityHoldActive: cg.solidarityHoldActive,
+        };
+      })(),
     })),
   });
 });

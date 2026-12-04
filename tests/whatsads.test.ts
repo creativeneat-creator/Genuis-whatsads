@@ -76,6 +76,7 @@ import {
 } from '../server/modules/security/geoRisk.service.ts';
 import {
   evaluateCampaignAbVariants,
+  recordTrackingEvent,
   verifyPostbackSignature,
   verifyTrackingSharedSecret,
 } from '../server/modules/tracking/tracking.service.ts';
@@ -96,6 +97,11 @@ import {
   buildTikTokUgcKitPayload,
   generateTikTokCommentCode,
 } from '../server/modules/tiktok/tiktokUgc.service.ts';
+import {
+  checkAndAutoCloseCampaignIfGoalReached,
+  getCampaignCollectiveGoalState,
+  inviteWaveTwoPublisherOnReject,
+} from '../server/modules/campaigns/collectiveGoal.service.ts';
 import {
   computeCommunityLevel,
   getCommunityWorkspaceData,
@@ -2954,8 +2960,180 @@ try {
   }
 }
 
+// =========================================================================
+// SECTION 20: COLLECTIVE CAMPAIGN GOAL, SOLIDARITY ANTI-MONOPOLY & AUTO-CLOSE
+// =========================================================================
+{
+  const advId = `test-cg-adv-${Date.now()}`;
+  const pubUserA = `test-cg-pua-${Date.now()}`;
+  const pubUserB = `test-cg-pub-${Date.now()}`;
+  const pubUserC = `test-cg-puc-${Date.now()}`;
+  const pubA = `test-cg-pa-${Date.now()}`;
+  const pubB = `test-cg-pb-${Date.now()}`;
+  const pubC = `test-cg-pc-${Date.now()}`;
+  const campViewsId = `test-cg-campv-${Date.now()}`;
+  const campTrackId = `test-cg-campt-${Date.now()}`;
+  const resA = `test-cg-ra-${Date.now()}`;
+  const resB = `test-cg-rb-${Date.now()}`;
+  const resTrackA = `test-cg-rta-${Date.now()}`;
+  const resTrackB = `test-cg-rtb-${Date.now()}`;
+  const linkTrackId = `test-cg-lnk-${Date.now()}`;
+  const linkCode = `cg${Date.now().toString(36)}`;
+  const nowIso = new Date().toISOString();
+  const expiredGraceIso = new Date(Date.now() - 20 * 3600 * 1000).toISOString();
+
+  const platBeforeCg = db.prepare("SELECT available_minor, reserved_minor, spent_minor FROM wallets WHERE id = 'plat_wallet_XOF'").get() as
+    | { available_minor: number; reserved_minor: number; spent_minor: number }
+    | undefined;
+
+  try {
+    for (const [uid, email, role] of [
+      [advId, `${advId}@test.local`, 'advertiser'],
+      [pubUserA, `${pubUserA}@test.local`, 'publisher'],
+      [pubUserB, `${pubUserB}@test.local`, 'publisher'],
+      [pubUserC, `${pubUserC}@test.local`, 'publisher'],
+    ] as const) {
+      db.prepare(
+        "INSERT INTO users (id, email, password_hash, full_name, role, country_code, created_at, updated_at) VALUES (?, ?, 'x', 'CG Tester', ?, 'BJ', ?, ?)"
+      ).run(uid, email, role, nowIso, nowIso);
+      const ownerType = role === 'advertiser' ? 'advertiser' : 'publisher';
+      const reservedInit = role === 'advertiser' ? 10000 : 0;
+      db.prepare(
+        "INSERT OR IGNORE INTO wallets (id, owner_type, owner_id, currency, available_minor, reserved_minor, updated_at) VALUES (?, ?, ?, 'XOF', 50000, ?, ?)"
+      ).run(`w-${uid}`, ownerType, uid, reservedInit, nowIso);
+    }
+
+    for (const [pid, uid, name] of [
+      [pubA, pubUserA, 'Big Pub A'],
+      [pubB, pubUserB, 'Pub B'],
+      [pubC, pubUserC, 'Wave2 Pub C'],
+    ] as const) {
+      db.prepare(`
+        INSERT INTO publisher_profiles (
+          id, user_id, public_name, country_code, city, languages_json, categories_json, accepted_formats_json,
+          availability_slots_per_day, declared_audience_size, base_rate_cpc_minor, base_rate_forfait_minor, currency,
+          trust_score, created_at, updated_at
+        ) VALUES (?, ?, ?, 'BJ', 'Cotonou', '["fr"]', '["commerce"]', '["image"]', 5, 5000, 100, 5000, 'XOF', 85, ?, ?)
+      `).run(pid, uid, name, nowIso, nowIso);
+      db.prepare(
+        "INSERT INTO publisher_channels (id, publisher_id, channel_type, handle_or_name, declared_reach, active, created_at) VALUES (?, ?, 'whatsapp_status', ?, 5000, 1, ?)"
+      ).run(`ch-${pid}`, pid, name, nowIso);
+      db.prepare(
+        "INSERT INTO publisher_channels (id, publisher_id, channel_type, handle_or_name, declared_reach, active, created_at) VALUES (?, ?, 'telegram', ?, 2000, 1, ?)"
+      ).run(`chtg-${pid}`, pid, name, nowIso);
+    }
+
+    // 20a. CPV 5,000-view collective campaign with 2 active publishers
+    db.prepare(`
+      INSERT INTO campaigns (
+        id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency,
+        budget_total_minor, budget_spent_minor, unit_price_minor, country_code, targeting_json, targeting_summary, creative_json, status, created_at, updated_at
+      ) VALUES (?, ?, 'CG 5000 Vues', 'express', 'awareness', 'CPV', 'whatsapp_status', 'XOF', 5000, 0, 1, 'BJ', '{}', 'Bénin', '{}', 'active', ?, ?)
+    `).run(campViewsId, advId, nowIso, nowIso);
+
+    db.prepare(`
+      INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, verified_views, created_at, updated_at)
+      VALUES (?, ?, ?, 'whatsapp_status', 2500, 'accepted', 0, ?, ?)
+    `).run(resA, campViewsId, pubA, nowIso, nowIso);
+    db.prepare(`
+      INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, verified_views, created_at, updated_at)
+      VALUES (?, ?, ?, 'whatsapp_status', 2500, 'proposed', 0, ?, ?)
+    `).run(resB, campViewsId, pubB, nowIso, nowIso);
+
+    // During 12h grace window with sibling B pending, big publisher A cannot consume 100% alone (capped at 65% = 3,250 views)
+    const stateDuringGrace = getCampaignCollectiveGoalState(campViewsId, pubA);
+    assert.ok(stateDuringGrace, 'Collective goal state must be computed');
+    assert.equal(stateDuringGrace!.targetViews, 5000);
+    assert.equal(stateDuringGrace!.solidarityHoldActive, true, 'Solidarity hold must protect pending sibling during grace window');
+    assert.equal(stateDuringGrace!.maxBillableViewsNowForPublisher, 3250, '2-publisher solidarity cap must be 65% (3,250 of 5,000)');
+
+    // Rejecting resB must invite Wave 2 publisher C instead of creating a monopoly
+    db.prepare("UPDATE reservations SET status = 'rejected', allocated_budget_minor = 0 WHERE id = ?").run(resB);
+    const wave2Res = inviteWaveTwoPublisherOnReject(campViewsId, 2500);
+    assert.ok(wave2Res.invitedPublisherId, 'Wave 2 must invite next matching publisher on reject');
+
+    // Once sibling is past grace window (or all siblings reported), solidarity cap lifts so campaign hits 5,000 and auto-closes
+    db.prepare('UPDATE reservations SET created_at = ? WHERE campaign_id = ?').run(expiredGraceIso, campViewsId);
+    const stateAfterGrace = getCampaignCollectiveGoalState(campViewsId, pubA);
+    assert.equal(stateAfterGrace!.solidarityHoldActive, false, 'Solidarity lock must lift automatically after grace period');
+    assert.equal(stateAfterGrace!.maxBillableViewsNowForPublisher, 5000, 'Remaining views unlock up to 5,000 goal so advertiser never gets stuck');
+
+    // Simulate collective views hitting 5,000 across publishers -> automatic closure
+    db.prepare("UPDATE reservations SET status = 'published_declared', verified_views = 3250 WHERE id = ?").run(resA);
+    db.prepare("UPDATE reservations SET status = 'published_declared', verified_views = 1750 WHERE campaign_id = ? AND publisher_id != ? AND status != 'rejected'").run(campViewsId, pubA);
+    const closeOutcome = checkAndAutoCloseCampaignIfGoalReached(campViewsId);
+    assert.equal(closeOutcome.closed, true, 'Campaign must auto-close once total verified views reach 5,000');
+    const closedCamp = db.prepare('SELECT status FROM campaigns WHERE id = ?').get(campViewsId) as { status: string };
+    assert.equal(closedCamp.status, 'completed', 'Auto-closed campaign status must be completed');
+
+    // 20b. Automatic tracking-link channel (Telegram CPC) auto-closes when budget hits 100%
+    db.prepare(`
+      INSERT INTO campaigns (
+        id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency,
+        budget_total_minor, budget_spent_minor, unit_price_minor, country_code, targeting_json, targeting_summary, creative_json, status, created_at, updated_at
+      ) VALUES (?, ?, 'CG Telegram CPC', 'express', 'traffic', 'CPC', 'telegram', 'XOF', 200, 0, 100, 'BJ', '{}', 'Bénin', '{}', 'active', ?, ?)
+    `).run(campTrackId, advId, nowIso, nowIso);
+    db.prepare(`
+      INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, created_at, updated_at)
+      VALUES (?, ?, ?, 'telegram', 100, 'accepted', ?, ?)
+    `).run(resTrackA, campTrackId, pubA, expiredGraceIso, nowIso);
+    db.prepare(`
+      INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, created_at, updated_at)
+      VALUES (?, ?, ?, 'telegram', 100, 'accepted', ?, ?)
+    `).run(resTrackB, campTrackId, pubB, expiredGraceIso, nowIso);
+    db.prepare(`
+      INSERT INTO tracking_links (id, code, campaign_id, reservation_id, publisher_id, destination_url, utm_params, created_at)
+      VALUES (?, ?, ?, ?, ?, 'https://whatsads.app', 'utm_source=whatsads', ?)
+    `).run(linkTrackId, linkCode, campTrackId, resTrackA, pubA, nowIso);
+
+    await recordTrackingEvent({
+      trackingCode: linkCode,
+      eventType: 'click',
+      ip: '41.85.161.10',
+      userAgent: 'Mozilla/5.0 (Linux; Android 13) Mobile Safari/537.36',
+    });
+    await recordTrackingEvent({
+      trackingCode: linkCode,
+      eventType: 'click',
+      ip: '41.85.161.11',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/120.0 Mobile Safari/537.36',
+    });
+    const closedTrackCamp = db.prepare('SELECT status, budget_spent_minor FROM campaigns WHERE id = ?').get(campTrackId) as {
+      status: string;
+      budget_spent_minor: number;
+    };
+    assert.equal(closedTrackCamp.budget_spent_minor, 200, 'CPC tracking events must consume 100% of collective budget');
+    assert.equal(closedTrackCamp.status, 'completed', 'Automatic tracking-link campaign must auto-close once budget reaches 100%');
+  } finally {
+    db.prepare('DELETE FROM fraud_alerts WHERE campaign_id IN (?, ?)').run(campViewsId, campTrackId);
+    db.prepare('DELETE FROM tracking_events WHERE campaign_id IN (?, ?)').run(campViewsId, campTrackId);
+    db.prepare('DELETE FROM tracking_links WHERE campaign_id IN (?, ?)').run(campViewsId, campTrackId);
+    db.prepare('DELETE FROM notifications WHERE user_id IN (?, ?, ?, ?)').run(advId, pubUserA, pubUserB, pubUserC);
+    db.prepare('DELETE FROM audit_logs WHERE target_id IN (?, ?)').run(campViewsId, campTrackId);
+    db.prepare('DELETE FROM reservations WHERE campaign_id IN (?, ?)').run(campViewsId, campTrackId);
+    db.prepare('DELETE FROM campaigns WHERE id IN (?, ?)').run(campViewsId, campTrackId);
+    db.prepare('DELETE FROM publisher_channels WHERE publisher_id IN (?, ?, ?)').run(pubA, pubB, pubC);
+    db.prepare('DELETE FROM publisher_profiles WHERE id IN (?, ?, ?)').run(pubA, pubB, pubC);
+    const txRows = db
+      .prepare('SELECT DISTINCT transaction_id FROM ledger_entries WHERE wallet_id IN (?, ?, ?, ?)')
+      .all(`w-${advId}`, `w-${pubUserA}`, `w-${pubUserB}`, `w-${pubUserC}`) as Array<{ transaction_id: string }>;
+    for (const tx of txRows) {
+      db.prepare('DELETE FROM ledger_entries WHERE transaction_id = ?').run(tx.transaction_id);
+      db.prepare('DELETE FROM ledger_transactions WHERE id = ?').run(tx.transaction_id);
+    }
+    if (platBeforeCg) {
+      db.prepare("UPDATE wallets SET available_minor = ?, reserved_minor = ?, spent_minor = ? WHERE id = 'plat_wallet_XOF'").run(
+        platBeforeCg.available_minor,
+        platBeforeCg.reserved_minor,
+        platBeforeCg.spent_minor
+      );
+    }
+    db.prepare('DELETE FROM wallets WHERE owner_id IN (?, ?, ?, ?)').run(advId, pubUserA, pubUserB, pubUserC);
+    db.prepare('DELETE FROM users WHERE id IN (?, ?, ?, ?)').run(advId, pubUserA, pubUserB, pubUserC);
+  }
+}
+
 const afterLedger = verifyLedgerIntegrity();
 assert.equal(afterLedger.balanced, true, 'Ledger must remain balanced');
-assert.equal(afterLedger.transactionCount, beforeLedger.transactionCount, 'Simulations and non-cash tests must never unbalance ledger');
-
-console.log('ALL WHATSADS CORE TESTS PASSED (87 TABLES + MEDIA COMPRESSION PHOTO/AUDIO/VIDEO + WAR ROOM AUTO/MANUAL COMPRESSOR + SOVEREIGN GENUIS SEO ENGINE & GA4 COMPARATOR + FORENSICS V2 + AUTO-VERIFIED BADGE + SECURITY & ANALYTICS + FEEXPAY/PIONEER100/CPD + YOUTUBE POWER-BOOST + PRORATA + SIMULATOR GOALS/OPTIONS + NETWORK CONFIGS/OAUTH/KILL-SWITCHES + SECURITY HARDENING + 5-MIN OTP LIFECYCLE + BI-CANAL ANTI-FRAUD SHIELD + GLOBAL 195+ COUNTRIES & ZERO-SMS FINANCIAL SECURITY + TIKTOK UGC STUDIO)');
+assert.equal(afterLedger.transactionCount, beforeLedger.transactionCount, 'Tests must restore ledger cleanly');
+console.log('ALL WHATSADS CORE TESTS PASSED (87 TABLES + MEDIA COMPRESSION PHOTO/AUDIO/VIDEO + WAR ROOM AUTO/MANUAL COMPRESSOR + SOVEREIGN GENUIS SEO ENGINE & GA4 COMPARATOR + FORENSICS V2 + AUTO-VERIFIED BADGE + SECURITY & ANALYTICS + FEEXPAY/PIONEER100/CPD + YOUTUBE POWER-BOOST + PRORATA + SIMULATOR GOALS/OPTIONS + NETWORK CONFIGS/OAUTH/KILL-SWITCHES + SECURITY HARDENING + 5-MIN OTP LIFECYCLE + BI-CANAL ANTI-FRAUD SHIELD + GLOBAL 195+ COUNTRIES & ZERO-SMS FINANCIAL SECURITY + TIKTOK UGC STUDIO + COLLECTIVE GOAL AUTO-CLOSE)');

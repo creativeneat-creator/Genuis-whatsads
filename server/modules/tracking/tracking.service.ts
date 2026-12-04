@@ -10,6 +10,10 @@ import { recordWeeklyActivityStreak, rewardReferralIfQualified } from '../commun
 import { extractRequestTelemetry, WORLD_COUNTRY_META } from './telemetry.service.ts';
 import { decryptSensitivePii } from '../security/piiCrypto.ts';
 import { applyTikTokWhatsAppBridge } from '../tiktok/tiktokUgc.service.ts';
+import {
+  checkAndAutoCloseCampaignIfGoalReached,
+  getCampaignCollectiveGoalState,
+} from '../campaigns/collectiveGoal.service.ts';
 
 const BOT_UA_REGEX = /(bot|crawler|spider|headless|phantom|selenium|puppeteer|playwright|curl|wget|python-requests|httpclient)/i;
 
@@ -346,7 +350,18 @@ export function recordTrackingEvent(params: {
   let publisherNetMinor = 0;
 
   if (isBillable && link.publisher_id) {
+    const collectiveState = getCampaignCollectiveGoalState(campaign.id, link.publisher_id);
     const remainingBudget = Math.max(0, campaign.budget_total_minor - campaign.budget_spent_minor);
+    const publisherAvailableBudget = collectiveState
+      ? collectiveState.maxBillableBudgetNowForPublisherMinor
+      : remainingBudget;
+    const heldBySolidarity = Boolean(
+      collectiveState &&
+        collectiveState.solidarityHoldActive &&
+        remainingBudget > 0 &&
+        publisherAvailableBudget <= 0
+    );
+
     if (billingModelUpper === 'CPM' && params.eventType === 'impression') {
       const impStats = db
         .prepare(`
@@ -362,17 +377,19 @@ export function recordTrackingEvent(params: {
       const targetCumulativeGross = Math.floor((cumulativeImpressions * campaign.unit_price_minor) / 1000);
       const dueDelta = Math.max(0, targetCumulativeGross - Number(impStats.already_settled_gross || 0));
       if (dueDelta > 0) {
-        if (remainingBudget >= dueDelta) {
+        if (publisherAvailableBudget >= dueDelta) {
           grossSpendMinor = dueDelta;
           commissionMinor = Math.round((grossSpendMinor * campaign.commission_bps) / 10000);
           publisherNetMinor = grossSpendMinor - commissionMinor;
-        } else if (remainingBudget > 0) {
-          grossSpendMinor = remainingBudget;
+        } else if (publisherAvailableBudget > 0) {
+          grossSpendMinor = publisherAvailableBudget;
           commissionMinor = Math.round((grossSpendMinor * campaign.commission_bps) / 10000);
           publisherNetMinor = grossSpendMinor - commissionMinor;
         } else {
           status = 'pending';
-          rejectionReason = 'Plafond budgétaire campagne atteint.';
+          rejectionReason = heldBySolidarity
+            ? 'Partage équitable multi-éditeurs actif : part temporairement réservée aux autres éditeurs en cours.'
+            : 'Plafond budgétaire campagne atteint.';
         }
       }
     } else {
@@ -386,16 +403,18 @@ export function recordTrackingEvent(params: {
       }
       const targetUnitGross =
         billingModelUpper === 'HYBRIDE' && params.eventType === 'conversion'
-          ? Math.min(remainingBudget, campaign.unit_price_minor * hybridMultiplier)
+          ? Math.min(publisherAvailableBudget, campaign.unit_price_minor * hybridMultiplier)
           : campaign.unit_price_minor;
 
-      if (targetUnitGross > 0 && remainingBudget >= targetUnitGross) {
+      if (targetUnitGross > 0 && publisherAvailableBudget >= targetUnitGross) {
         grossSpendMinor = targetUnitGross;
         commissionMinor = Math.round((grossSpendMinor * campaign.commission_bps) / 10000);
         publisherNetMinor = grossSpendMinor - commissionMinor;
       } else {
         status = 'pending';
-        rejectionReason = 'Plafond budgétaire campagne atteint.';
+        rejectionReason = heldBySolidarity
+          ? 'Partage équitable multi-éditeurs actif : part temporairement réservée aux autres éditeurs en cours.'
+          : 'Plafond budgétaire campagne atteint.';
       }
     }
   }
@@ -547,7 +566,7 @@ export function recordTrackingEvent(params: {
     } catch {}
   }
 
-  // Proactive 80% campaign budget consumption alert (deduplicated)
+  // Proactive 80% campaign budget consumption alert & automatic closure at 100%
   if (grossSpendMinor > 0 && campaign.budget_total_minor > 0) {
     const newSpent = campaign.budget_spent_minor + grossSpendMinor;
     const ratio = newSpent / campaign.budget_total_minor;
@@ -560,6 +579,9 @@ export function recordTrackingEvent(params: {
         dedupKey: `budget_80_${campaign.id}`,
       });
     }
+  }
+  if (status === 'validated') {
+    checkAndAutoCloseCampaignIfGoalReached(campaign.id);
   }
 
   // Agency strict per-client monthly budget cap alerts (80% warning + 100% cap alert)

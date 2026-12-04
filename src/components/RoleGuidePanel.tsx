@@ -543,6 +543,9 @@ export function RoleGuidePanel({
                 <li>• <strong>P3 — API Officielle Plateforme</strong> : Données récupérées via connexion officielle (TikTok API, YouTube Data API v3, Meta).</li>
                 <li>• <strong>P4 — Attribution WhatsAds</strong> : Clics uniques <code>/t/...</code>, scans QR Code, Pont WhatsApp pré-rempli et conversions <code>+1 client</code>.</li>
               </ul>
+              <div className="mt-2 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800/60 p-2.5 text-sky-950 dark:text-sky-200 leading-relaxed">
+                <strong>Objectif Collectif &amp; Clôture Automatique (8 canaux) :</strong> Dès qu’au moins 2 éditeurs participent à une campagne, un partage temporaire équitable empêche un seul gros éditeur d’absorber toute l’annonce seul, tout en laissant la campagne atteindre 100 % de son objectif (sans blocage rigide). Dès que la somme des vues/actions ou du budget atteint 100 %, l’annonce est <strong>automatiquement clôturée</strong> et chaque éditeur perçoit ses gains exacts jusqu’à la clôture.
+              </div>
               {role === 'publisher' && (
                 <div className="mt-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 p-2.5 text-emerald-900 dark:text-emerald-200">
                   <strong>Paiements Éditeurs :</strong> Code PIN financier à 4 chiffres (zéro SMS payant) et retraits Mobile Money dès <strong>500 FCFA</strong> (compte Pioneer) ou <strong>2 500 FCFA</strong> (Standard).

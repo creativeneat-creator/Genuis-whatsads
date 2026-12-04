@@ -237,7 +237,7 @@ export function AdminCommunityPanel({
                 className="w-full h-10 border border-slate-300 dark:border-slate-700 rounded-xl px-2.5 bg-white dark:bg-slate-950"
               >
                 <option value="completed_reservations">Diffusions éditeur</option>
-                <option value="worth_p3_verified">Preuves WORTH P3 vérifiées</option>
+                <option value="worth_p3_verified">Preuves WhatsAds P3 vérifiées</option>
                 <option value="validated_clicks">Clics validés générés</option>
                 <option value="launched_campaigns">Campagnes annonceur lancées</option>
                 <option value="rewarded_referrals">Filleuls qualifiés</option>
@@ -254,7 +254,7 @@ export function AdminCommunityPanel({
               >
                 <option value="reliability">Fiabilité</option>
                 <option value="growth">Croissance</option>
-                <option value="worth">Preuves WORTH</option>
+                <option value="worth">Preuves WhatsAds P3</option>
                 <option value="social">Social / Créateurs</option>
                 <option value="referral">Parrainage</option>
               </select>

@@ -11,6 +11,11 @@ import { sendNotification } from '../modules/notifications/notifications.service
 import { recordWeeklyActivityStreak, rewardReferralIfQualified } from '../modules/community/community.service.ts';
 import { processCampaignAutoRenewals } from '../modules/campaigns/renewal.service.ts';
 import {
+  checkAndAutoCloseCampaignIfGoalReached,
+  getCampaignCollectiveGoalState,
+  inviteWaveTwoPublisherOnReject,
+} from '../modules/campaigns/collectiveGoal.service.ts';
+import {
   confirmCalibrationCountry,
   ensurePublisherCalibrationToken,
   normalizeCountryWeights,
@@ -583,6 +588,27 @@ publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'supe
         creative: parsedCreative,
         matchReasons: JSON.parse(String(r.match_reasons_json || '[]')),
         assistedSharePayload,
+        collectiveGoal: (() => {
+          const cg = getCampaignCollectiveGoalState(String(r.campaign_id), String(profile.id));
+          if (!cg) return null;
+          return {
+            isViewGoal: cg.isViewGoal,
+            targetViews: cg.targetViews,
+            totalVerifiedViews: cg.totalVerifiedViews,
+            remainingViews: cg.remainingViews,
+            progressPercent: cg.progressPercent,
+            budgetTotalMinor: cg.budgetTotalMinor,
+            budgetSpentMinor: cg.budgetSpentMinor,
+            remainingBudgetMinor: cg.remainingBudgetMinor,
+            currency: cg.currency,
+            activePublishersCount: cg.totalParticipatingPublishers,
+            engagedPublishersCount: cg.engagedPublishersCount,
+            solidarityHoldActive: cg.solidarityHoldActive,
+            solidarityRatio: cg.solidarityRatio,
+            graceHoursRemaining: cg.graceHoursRemaining,
+            clauseText: cg.collectiveClauseText,
+          };
+        })(),
       };
     })),
   });
@@ -1196,7 +1222,7 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
 
   const reservation = db
     .prepare(`
-      SELECT r.*, c.title, c.channel_type, c.advertiser_user_id, c.creative_json, c.currency, COALESCE(c.duration_days, 3) as duration_days, c.end_date,
+      SELECT r.*, c.title, c.channel_type, c.status as campaign_status, c.advertiser_user_id, c.creative_json, c.currency, COALESCE(c.duration_days, 3) as duration_days, c.end_date,
              c.youtube_pack, COALESCE(c.youtube_target_views, 0) as youtube_target_views,
              COALESCE(c.youtube_target_subscribers, 0) as youtube_target_subscribers,
              COALESCE(c.youtube_target_likes, 0) as youtube_target_likes,
@@ -1213,6 +1239,7 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
         status: string;
         title: string;
         channel_type: string;
+        campaign_status: string;
         advertiser_user_id: string;
         creative_json: string;
         currency: string;
@@ -1235,6 +1262,7 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
   const now = new Date().toISOString();
 
   if (action === 'reject') {
+    let freedForWaveTwo = 0;
     withTransaction((database) => {
       const currentRes = database
         .prepare('SELECT status, allocated_budget_minor FROM reservations WHERE id = ?')
@@ -1244,7 +1272,17 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
 
       const freedMinor = Math.max(0, Number(currentRes?.allocated_budget_minor || 0));
       if (freedMinor > 0 && currentRes?.status !== 'rejected') {
-        const siblings = database
+        freedForWaveTwo = freedMinor;
+        database
+          .prepare('UPDATE reservations SET allocated_budget_minor = 0, updated_at = ? WHERE id = ?')
+          .run(now, reservation.id);
+      }
+    });
+
+    if (freedForWaveTwo > 0) {
+      const wave2 = inviteWaveTwoPublisherOnReject(reservation.campaign_id, freedForWaveTwo);
+      if (!wave2.invitedPublisherId) {
+        const siblings = db
           .prepare(`
             SELECT id FROM reservations
             WHERE campaign_id = ? AND id != ? AND status IN ('proposed', 'accepted', 'published_declared')
@@ -1253,23 +1291,31 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
           .all(reservation.campaign_id, reservation.id) as Array<{ id: string }>;
 
         if (siblings.length > 0) {
-          const share = Math.floor(freedMinor / siblings.length);
-          const remainder = freedMinor - share * siblings.length;
+          const share = Math.floor(freedForWaveTwo / siblings.length);
+          const remainder = freedForWaveTwo - share * siblings.length;
           siblings.forEach((sib, idx) => {
             const delta = share + (idx === 0 ? remainder : 0);
             if (delta > 0) {
-              database
-                .prepare('UPDATE reservations SET allocated_budget_minor = allocated_budget_minor + ?, updated_at = ? WHERE id = ?')
-                .run(delta, now, sib.id);
+              db.prepare('UPDATE reservations SET allocated_budget_minor = allocated_budget_minor + ?, updated_at = ? WHERE id = ?').run(
+                delta,
+                now,
+                sib.id
+              );
             }
           });
-          database
-            .prepare('UPDATE reservations SET allocated_budget_minor = 0, updated_at = ? WHERE id = ?')
-            .run(now, reservation.id);
         }
       }
-    });
+    }
+
     res.json({ status: 'rejected' });
+    return;
+  }
+
+  const closeCheck = checkAndAutoCloseCampaignIfGoalReached(reservation.campaign_id);
+  if (reservation.campaign_status !== 'active' || closeCheck.closed) {
+    res.status(409).json({
+      error: 'Cette campagne vient d’atteindre son objectif collectif et est automatiquement clôturée.',
+    });
     return;
   }
 

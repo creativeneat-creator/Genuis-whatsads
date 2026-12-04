@@ -4,7 +4,11 @@ import { logWorthAudit } from '../worth/policy.service.ts';
 import { submitAndEvaluateWorthProof } from '../worth/evidenceEngine.service.ts';
 import { holdWorthReservationGains, settleWorthDocumentedViews } from '../finance/ledger.service.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
-import { isAllowedMediaMime, uploadBufferToCloudflareR2 } from '../media/cloudflare.service.ts';
+import { uploadBufferToCloudflareR2, isAllowedMediaMime } from '../media/cloudflare.service.ts';
+import {
+  checkAndAutoCloseCampaignIfGoalReached,
+  getCampaignCollectiveGoalState,
+} from '../campaigns/collectiveGoal.service.ts';
 import { decryptTikTokToken, encryptTikTokToken, isSafeHttpUrl } from './tiktok.crypto.ts';
 import {
   fetchTikTokUserInfo,
@@ -674,8 +678,23 @@ export async function recordTikTokSnapshotAndEvaluate(params: {
   const maxCap = assoc.max_billable_views_cap ? Number(assoc.max_billable_views_cap) : null;
   let billableDeltaViews = 0;
 
-  if ((decisionCode === 'A' || decisionCode === 'B') && deltaViews > 0) {
-    billableDeltaViews = maxCap ? Math.max(0, Math.min(deltaViews, maxCap - Number(assoc.verified_views || 0))) : deltaViews;
+  const collectiveState = getCampaignCollectiveGoalState(String(assoc.campaign_id), String(assoc.publisher_id));
+  const candidateDeltaViews = Math.max(0, viewCount - Number(assoc.verified_views || 0));
+
+  if ((decisionCode === 'A' || decisionCode === 'B') && candidateDeltaViews > 0) {
+    if (collectiveState && collectiveState.status !== 'active') {
+      billableDeltaViews = 0;
+      publicReason = 'Campagne déjà clôturée : objectif collectif atteint.';
+    } else if (collectiveState && collectiveState.maxBillableViewsNowForPublisher !== null) {
+      billableDeltaViews = Math.max(0, Math.min(candidateDeltaViews, collectiveState.maxBillableViewsNowForPublisher));
+      if (candidateDeltaViews > billableDeltaViews && collectiveState.solidarityHoldActive) {
+        publicReason = `${publicReason} Partage équitable multi-éditeurs actif (${Math.round(collectiveState.solidarityRatio * 100)}% temporaire pendant encore ${collectiveState.graceHoursRemaining}h).`;
+      }
+    } else {
+      billableDeltaViews = maxCap
+        ? Math.max(0, Math.min(candidateDeltaViews, maxCap - Number(assoc.verified_views || 0)))
+        : candidateDeltaViews;
+    }
   }
 
   let grossSettlementMinor = 0;
@@ -689,7 +708,17 @@ export async function recordTikTokSnapshotAndEvaluate(params: {
     const rawGross =
       billingUpper === 'CPV' ? billableDeltaViews * unitPrice : Math.round((billableDeltaViews * unitPrice) / 1000);
     const remainingCamp = Math.max(0, Number(assoc.budget_total_minor || 0) - Number(assoc.budget_spent_minor || 0));
-    grossSettlementMinor = assoc.is_admin_sponsored ? rawGross : Math.min(rawGross, remainingCamp);
+    const collectiveCapMinor = collectiveState
+      ? collectiveState.maxBillableBudgetNowForPublisherMinor
+      : remainingCamp;
+    grossSettlementMinor = assoc.is_admin_sponsored ? rawGross : Math.min(rawGross, remainingCamp, collectiveCapMinor);
+
+    if (!assoc.is_admin_sponsored && grossSettlementMinor < rawGross) {
+      billableDeltaViews =
+        billingUpper === 'CPV'
+          ? Math.max(0, Math.floor(grossSettlementMinor / unitPrice))
+          : Math.max(0, Math.floor((grossSettlementMinor * 1000) / unitPrice));
+    }
   }
 
   const now = new Date().toISOString();
@@ -961,6 +990,8 @@ export async function recordTikTokSnapshotAndEvaluate(params: {
     linkView: 'advertiser',
   });
 
+  const autoClose = checkAndAutoCloseCampaignIfGoalReached(String(assoc.campaign_id));
+
   return {
     snapshotId,
     proofId,
@@ -978,6 +1009,7 @@ export async function recordTikTokSnapshotAndEvaluate(params: {
     publicReason,
     grossSettlementMinor,
     publisherNetMinor,
+    campaignAutoClosed: autoClose.closed,
     currency: String(assoc.currency || 'XOF'),
     caseOpened: Boolean(createdCaseId),
     capturedAt: now,

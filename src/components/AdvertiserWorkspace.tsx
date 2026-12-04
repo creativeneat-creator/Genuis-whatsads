@@ -75,6 +75,16 @@ interface CampaignItem {
   duration_days?: number;
   end_date?: string | null;
   is_flash_brief?: number | boolean;
+  collectiveGoal?: {
+    isViewGoal: boolean;
+    targetViews: number;
+    totalVerifiedViews: number;
+    remainingViews: number | null;
+    progressPercent: number;
+    activePublishersCount: number;
+    engagedPublishersCount: number;
+    solidarityHoldActive: boolean;
+  } | null;
 }
 
 interface AdvertiserProfile {
@@ -1022,6 +1032,18 @@ export function AdvertiserWorkspace({
                             {(c.verified_views || c.reported_views || c.estimated_views || 0).toLocaleString('fr-FR')} vues · {c.valid_clicks} clics · {c.valid_conversions} ventes
                           </span>
                         </div>
+                        {c.collectiveGoal && (
+                          <div className="mt-1.5 text-[11px] text-slate-600 flex items-center justify-between gap-2">
+                            <span>
+                              {c.collectiveGoal.activePublishersCount} éditeur(s) · Clôture auto à 100%
+                            </span>
+                            {c.collectiveGoal.targetViews > 0 && (
+                              <span className="font-mono font-bold text-slate-800">
+                                {c.collectiveGoal.totalVerifiedViews.toLocaleString('fr-FR')} / {c.collectiveGoal.targetViews.toLocaleString('fr-FR')} vues
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </button>
                     );
                   })}

@@ -60,7 +60,7 @@ const TEN_CLAUSES_SUMMARY = [
   '02 · Publication obligatoire du visuel officiel attribué par WhatsAds sans recadrage ni remplacement.',
   '03 · Capture originale immédiate sans retouche ni modification via logiciel d’édition.',
   '04 · Respect des jalons (T+6h, T+18h, T+24h) avec code session éphémère à usage unique.',
-  '05 · Rémunération exclusivement incrémentale (delta net) dans le plafond de campagne.',
+  '05 · Objectif collectif partagé (65 % / 60 % solidaire 12h si ≥ 2 éditeurs) ; clôture auto à 100 % avec paiement exact jusqu’à la clôture.',
   '06 · Transparence honnête P1–P4 : les compteurs Statut sont des « Vues documentées P3 ».',
   '07 · Intégrité appareil tolérante : Web/Android/iOS standards restent admissibles.',
   '08 · Aucune rémunération en cas d’anomalie avérée, d’altération ou de collusion.',

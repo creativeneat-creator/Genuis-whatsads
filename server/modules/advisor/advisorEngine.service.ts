@@ -700,7 +700,101 @@ export function evaluateAdvisorMessage(input: {
       'recommandation',
     ]);
 
+  const isAskingAntiMonopoly =
+    hasAny(normalizedMsg, [
+      'anti-monopole',
+      'antimonopole',
+      'monopole',
+      'monopol',
+      'objectif collectif',
+      'cloture automatique',
+      'cloture auto',
+      'cloturer automatiquement',
+      'ferme automatiquement',
+      'vague 2',
+      'solidarite',
+      'partage equitable',
+      'tout consommer',
+      'tous consommer',
+      'consomme a lui seul',
+      'un seul editeur',
+      'gros editeur',
+      'surplus',
+      'quota individuel',
+      '65%',
+      '60%',
+      '65 %',
+      '60 %',
+    ]) ||
+    /\b(un\s+seul|gros)\s+(editeur|createur)\b/i.test(normalizedMsg) ||
+    (/\b(5000|5\s*000)\b/.test(normalizedMsg) &&
+      hasAny(normalizedMsg, ['editeur', 'plusieurs', 'cloture', 'ferm', 'partage', 'limite', 'bloque', 'atteint']));
+
   const candidates: Array<{ topic: string; score: number; build: () => AdvisorEvaluationResult }> = [];
+
+  // Intent A1: Politique Anti-Monopole, Objectif Collectif, Solidarité 12h, Vague 2 & Clôture Automatique (8 canaux)
+  if (isAskingAntiMonopoly) {
+    const score =
+      26 +
+      countMatches(normalizedMsg, [
+        'monopole',
+        'anti-monopole',
+        'objectif collectif',
+        'cloture',
+        'vague 2',
+        'solidarite',
+        '5000',
+        'editeur',
+        'surplus',
+        '8 canaux',
+      ]) *
+        2;
+
+    candidates.push({
+      topic: 'anti_monopoly_collective_goal',
+      score,
+      build: () => {
+        const roleAdvice = isPublisher
+          ? "**Ce que cela change pour vous (Éditeur) :**\n" +
+            "• Vous n'êtes jamais bloqué sur un petit quota rigide, mais si au moins 2 éditeurs participent, le plus rapide respecte temporairement 65 % (à 2) ou 60 % (à 3+) pendant 12h pour laisser la place aux confrères.\n" +
+            "• Aucune promesse de « bonus » flou : dès que le total collectif atteint 100 %, l'annonce se clôture automatiquement et vous touchez **100 % des gains exacts** de vos vues ou actions validées jusqu'à la clôture."
+          : isAgency
+          ? "**Ce que cela garantit pour votre Agence & vos Clients :**\n" +
+            "• Vos campagnes profitent d'une vraie diversité de créateurs sur les 8 canaux au lieu d'être aspirées par un seul compte.\n" +
+            "• En cas de refus, un créateur de remplacement est sollicité automatiquement (**Vague 2**) et la clôture à 100 % empêche tout dépassement de budget client."
+          : isAdmin
+          ? "**Référentiel Opérationnel (8 canaux) :**\n" +
+            "• Moteur centralisé (`collectiveGoal.service.ts`) branché sur `evidenceEngine`, `tiktok.proof`, `tracking.service` et `renewal.service` (paramètre `anti_monopoly_grace_hours` = 12h par défaut).\n" +
+            "• Remplacement Vague 2 déclenché sur refus, levée auto après 12h ou participation des confrères, puis clôture atomique à 100 % avec notifications temps réel."
+          : "**Ce que cela garantit pour votre campagne (Annonceur) :**\n" +
+            "• Votre budget finance plusieurs éditeurs complémentaires (audience variée) au lieu d'être consommé par un seul gros compte.\n" +
+            "• Si les autres éditeurs tardent au bout de 12h, le plafond temporaire se lève automatiquement pour ne jamais bloquer la livraison, et la facturation s'arrête pile à 100 %.";
+
+        return {
+          reply:
+            "**Politique Anti-Monopole, Objectif Collectif & Clôture Automatique (Active sur les 8 canaux) :**\n\n" +
+            "1. **Objectif collectif sans quota figé** : Les vues ou le budget (ex. **5 000 vues**) sont partagés collectivement entre les éditeurs éligibles. Aucun quota personnel rigide ne bloque la campagne si un participant reçoit moins d'audience.\n" +
+            "2. **Solidarité temporaire de 12h (65 % / 60 %)** : Dès que **2 éditeurs ou plus** participent et que d'autres n'ont pas encore soumis, un éditeur très rapide est temporairement plafonné à **65 %** (à 2) ou **60 %** (à 3+) pendant **12 heures**. Passé 12h ou dès la participation des autres, ce seuil se lève automatiquement.\n" +
+            "3. **Remplacement Vague 2 sur refus** : Si un éditeur refuse une mission, WhatsAds invite automatiquement le prochain éditeur compatible avant toute redistribution.\n" +
+            "4. **Clôture automatique à 100 % sur les 8 canaux** : Que ce soit sur Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram ou Web (en CPV, CPM, CPC, CPL, CPA, Hybride, Forfait ou CPD), dès que le cumul validé atteint **100 %**, la campagne est automatiquement clôturée : zéro surplus non payé, zéro dépassement budgétaire.\n\n" +
+            "💡 *Exemple concret (5 000 vues sur 3 éditeurs) :* L'Éditeur A ne peut pas manger les 5 000 vues d'un coup tant que B et C sont dans leur fenêtre de 12h (A plafonne à 60 % = 3 000 vues). Dès que A + B + C totalisent 5 000 vues validées, l'annonce ferme immédiatement et chacun est payé exactement pour ses vues validées jusqu'à la clôture.\n\n" +
+            roleAdvice,
+          escalatedToHuman: false,
+          confidenceScore: 0.98,
+          matchedTopic: 'anti_monopoly_collective_goal',
+          suggestedQuickActions: isPublisher
+            ? [
+                { label: 'Règles de capture & validation', action: 'proof_rules' },
+                { label: 'Comment retirer mes gains ?', action: 'view_payout' },
+              ]
+            : [
+                { label: 'Tarifs & Minimum 1 000 vues', action: 'view_pricing' },
+                { label: 'Lancer une campagne', action: 'open_builder' },
+              ],
+        };
+      },
+    });
+  }
 
   // Intent A0: TikTok vs YouTube Comparison (structural difference)
   if (isAskingTikTokVsYouTube) {
@@ -996,7 +1090,8 @@ export function evaluateAdvisorMessage(input: {
               ctx.minXofCpm
             )} FCFA pour 1 000 vues**). Financièrement, ${ctx.minXofCpv} FCFA × 1 000 = ${formatFr(ctx.minXofCpm)} FCFA !\n` +
             "• **Autres modèles disponibles** : **CPC** (paiement par clic réel), **CPL** (coût par contact), **CPA** (vente), **Forfait**, **Hybride** et **CPD** (jour actif).\n" +
-            "• **Rémunération Éditeur** : Gain net minimum garanti de **1 FCFA par vue certifiée** (soit **1 000 FCFA pour 1 000 vues réelles**), évoluant à la hausse avec le grade du créateur.\n\n" +
+            "• **Rémunération Éditeur** : Gain net minimum garanti de **1 FCFA par vue certifiée** (soit **1 000 FCFA pour 1 000 vues réelles**), évoluant à la hausse avec le grade du créateur.\n" +
+            "• **Objectif Collectif & Clôture Automatique (8 canaux)** : Plusieurs éditeurs participent en parallèle avec un partage équitable temporaire (empêchant un seul gros compte de tout consommer d'un coup), puis dès que l'objectif collectif (ex. 5 000 vues ou 100 % du budget) est atteint, la campagne se clôture automatiquement et chacun est réglé exactement pour ses vues/actions validées jusqu'à la clôture.\n\n" +
             (isAdvertiser || isAgency
               ? "💡 *Conseil CFO :* Démarrez avec un test ciblé sur 1 000 à 4 000 vues (ou au CPC) pour mesurer votre coût par prospect avant d'augmenter le budget."
               : isPublisher
@@ -1296,13 +1391,15 @@ export function evaluateAdvisorMessage(input: {
         reply:
           "**Volet Juridique, Protection & Conformité WhatsAds (Groupe Genuis Box) :**\n\n" +
           "1. **Séquestre Financier (Escrow)** : Le budget déposé par l'annonceur reste protégé sous séquestre WhatsAds et n'est libéré au profit des éditeurs qu'après validation de diffusions conformes. Chaque réservation peut générer un certificat vérifiable.\n" +
-          "2. **Contrats & Engagements** : Chaque mission engage au respect intégral du visuel, du lien traçable et de la durée prévue (20h-24h sur statut WhatsApp).\n" +
-          "3. **Contenus strictement interdits** : Jeux d'argent non agréés, produits médicaux mensongers, haine, escroqueries financières ou contenus adultes entraînent un blocage immédiat.\n" +
-          "4. **Confidentialité & KYC** : Vos justificatifs et coordonnées restent chiffrés et strictement cloisonnés.",
+          "2. **Politique Anti-Monopole & Clôture Auto 100 %** : Sur les 8 canaux, lorsqu'au moins 2 éditeurs participent, un partage solidaire temporaire de 12h (65 % / 60 %) évite le monopole d'un seul compte, puis l'annonce se clôture automatiquement à 100 % avec paiement exact jusqu'à la clôture.\n" +
+          "3. **Contrats & Engagements** : Chaque mission engage au respect intégral du visuel, du lien traçable et de la durée prévue (20h-24h sur statut WhatsApp).\n" +
+          "4. **Contenus strictement interdits** : Jeux d'argent non agréés, produits médicaux mensongers, haine, escroqueries financières ou contenus adultes entraînent un blocage immédiat.\n" +
+          "5. **Confidentialité & KYC** : Vos justificatifs et coordonnées restent chiffrés et strictement cloisonnés.",
         escalatedToHuman: false,
         confidenceScore: 0.93,
         matchedTopic: 'legal_compliance',
         suggestedQuickActions: [
+          { label: 'Politique Anti-Monopole', action: 'ask_anti_monopoly' },
           { label: 'Règles de diffusion', action: 'proof_rules' },
           { label: 'Parler à un responsable', action: 'call_human' },
         ],

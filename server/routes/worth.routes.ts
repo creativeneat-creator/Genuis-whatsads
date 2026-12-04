@@ -20,6 +20,10 @@ import { releaseWorthReservationGains, settleWorthDocumentedViews } from '../mod
 import { isAllowedMediaMime, uploadBufferToCloudflareR2 } from '../modules/media/cloudflare.service.ts';
 import { sendNotification } from '../modules/notifications/notifications.service.ts';
 import { runAutoVerifiedBadgeSweep } from '../modules/reputation/verification.service.ts';
+import {
+  checkAndAutoCloseCampaignIfGoalReached,
+  getCampaignCollectiveGoalState,
+} from '../modules/campaigns/collectiveGoal.service.ts';
 
 export const worthRouter = Router();
 
@@ -1035,14 +1039,23 @@ worthRouter.post('/admin/cases/:id/actions', authenticateSession, requireRoles(.
         caseProofId
       );
 
-      // If CPV/CPM proof had 0 settled so far, settle incrementally once
+      // If CPV/CPM proof had 0 settled so far, settle incrementally respecting collective cap
       const viewsCount = Number(wc.declared_views_count || 0);
       const bm = String(wc.billing_model || '').toUpperCase();
       if ((bm === 'CPV' || bm === 'CPM') && viewsCount > 0 && wc.reservation_id) {
-        const gross =
-          bm === 'CPV'
-            ? viewsCount * Number(wc.unit_price_minor || 1)
-            : Math.round((viewsCount * Number(wc.unit_price_minor || 1000)) / 1000);
+        const collectiveState = getCampaignCollectiveGoalState(
+          String(wc.campaign_id),
+          wc.publisher_id ? String(wc.publisher_id) : undefined
+        );
+        const cappedViews =
+          collectiveState && collectiveState.maxBillableViewsNowForPublisher !== null
+            ? Math.min(viewsCount, collectiveState.maxBillableViewsNowForPublisher)
+            : viewsCount;
+        const unitP = Math.max(1, Number(wc.unit_price_minor || (bm === 'CPV' ? 1 : 1000)));
+        const rawGross = bm === 'CPV' ? cappedViews * unitP : Math.round((cappedViews * unitP) / 1000);
+        const gross = collectiveState
+          ? Math.min(rawGross, collectiveState.maxBillableBudgetNowForPublisherMinor)
+          : rawGross;
         if (gross > 0) {
           try {
             settleWorthDocumentedViews({
@@ -1056,6 +1069,7 @@ worthRouter.post('/admin/cases/:id/actions', authenticateSession, requireRoles(.
               commissionBps: Number(wc.commission_bps || 1500),
               isAdminSponsored: Number(wc.is_admin_sponsored || 0) === 1,
             });
+            checkAndAutoCloseCampaignIfGoalReached(String(wc.campaign_id));
           } catch {}
         }
       }

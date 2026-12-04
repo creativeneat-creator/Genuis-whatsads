@@ -14,6 +14,10 @@ import {
   Ban,
   ArrowRight,
   Layers,
+  Scale,
+  Users,
+  Clock,
+  RefreshCw,
 } from 'lucide-react';
 import { useTheme } from '../lib/theme.ts';
 import { useSiteConfig } from '../lib/siteConfig.ts';
@@ -467,46 +471,46 @@ const BILLING_MODEL_DETAILS: BillingModelDetail[] = [
   },
   {
     code: 'CPV',
-    title: 'Paiement par Vue Documentée WhatsAds P3 (CPV)',
-    subtitle: 'Facturation à la vue sur Statut WhatsApp, TikTok et YouTube (≥ 30s sur vidéo YouTube uniquement)',
+    title: 'Paiement par Vue Documentée & Vérifiée (CPV · 8 Canaux)',
+    subtitle: 'Facturation à la vue sur les 8 canaux avec objectif collectif et clôture automatique à 100 %',
     icon: Eye,
-    trigger: '1 vue documentée incrémentale validée (Niveau P3, Décision A ou B) après soumission de capture originale WhatsApp, relevé TikTok ou Proof-of-Watch YouTube ≥ 30s. Volume minimum officiel : 1 000 vues.',
-    viewsRole: 'Sur YouTube, le CPV porte exclusivement sur les vues de la vidéo YouTube (≥ 30s), sans aucun lien avec les vues du Statut WhatsApp. Aucune vue P3 n’est présentée à tort comme spectateur humain certifié.',
+    trigger: '1 vue documentée ou vérifiée incrémentale validée (Statut WA P3, TikTok API/Mark, YouTube ≥ 30s, Chaîne WA, Telegram, Meta ou Web). Volume minimum officiel : 1 000 vues.',
+    viewsRole: 'Sur YouTube, le CPV porte exclusivement sur les vues de la vidéo YouTube (≥ 30s), sans aucun lien avec les vues du Statut WhatsApp. Sur tous les canaux, les vues cumulées alimentent l’objectif collectif jusqu’à la clôture automatique à 100 %.',
     howItWorks:
-      'Sur Statut WhatsApp, l’éditeur publie le visuel officiel et soumet des captures originales aux jalons programmés. Sur TikTok, la vidéo reçoit un WhatsAds Mark et des relevés Display API. Sur YouTube Power-Boost, la lecture vidéo ≥ 30s et les captures sont contrôlées par le même moteur anti-fraude P3 (SHA-256, dHash, anti-retouche) et tout abonnement rémunéré inclut un verrou anti-désabonnement de 30 jours. Toute commande CPV impose un minimum officiel de 1 000 vues.',
+      'Sur Statut WhatsApp, l’éditeur publie le visuel officiel et soumet des captures originales aux jalons programmés. Sur TikTok, Telegram, Meta, Chaîne WA, YouTube (≥ 30s) et Web, les vues sont relevées via API, Proof-of-Watch ou suivi vérifié. Lorsqu’au moins 2 éditeurs participent, une réserve solidaire temporaire de 12h (65 % à 2 / 60 % à 3+) évite qu’un seul compte consomme tout l’objectif ; dès 100 % atteints, la campagne se clôture automatiquement et chacun perçoit exactement ses vues validées jusqu’à la clôture.',
     advertiserPros: [
-      'Vous payez strictement les vues documentées P3 validées incrémentalement (aucune double facturation entre deux relevés).',
-      'Sur YouTube, vous êtes garanti que le CPV finance uniquement des vues sur votre vidéo YouTube (≥ 30s), jamais des vues Statut WhatsApp.',
-      'Transparence P1–P4 : vous distinguez clairement les vues rapportées/observées, les vues documentées P3 et les clics WhatsAds Attribution P4.',
+      'Vous payez strictement les vues validées incrémentalement : zéro double facturation et zéro dépassement après clôture auto à 100 %.',
+      'Sur YouTube, le CPV finance uniquement des vues sur votre vidéo YouTube (≥ 30s), jamais des vues Statut WhatsApp.',
+      'Transparence P1–P4 et diffusion diversifiée multi-éditeurs grâce à la Politique Anti-Monopole + Vague 2.',
     ],
     publisherPros: [
-      'Monétisez directement votre audience Statut WhatsApp, TikTok ou YouTube même lorsque les spectateurs regardent sans cliquer.',
-      'Rémunération automatique rapide sur les preuves propres (Décisions A/B) et droit de recours intégré (Décision C/D).',
+      'Monétisez directement votre audience sur chacun des 8 canaux (≥ 1 XOF net / vue selon palier) même sans clic.',
+      'Rémunération exacte de toutes vos vues validées jusqu’à la clôture collective automatique à 100 %, sans faux espoir de surplus.',
     ],
     agencyAdminNote:
-      'Protocole WhatsAds V1 unifié : WhatsApp Statut + TikTok + YouTube Proof vérifiés dans la même Control Room à coût API quasi nul.',
-    bestFor: 'Campagnes de visibilité locale, notoriété marque, lancement de vidéos YouTube et événements sur Statut WhatsApp, TikTok et YouTube.',
+      'Protocole WhatsAds V1 unifié sur 8 canaux : contrôle P3/API + Politique Anti-Monopole 12h et clôture automatique atomique dès 100 % atteints.',
+    bestFor: 'Notoriété mesurée, lancements de produits, campagnes multi-créateurs sur tous les canaux dès 1 000 vues.',
     whatsappStatusAllowed: true,
   },
   {
     code: 'CPM',
-    title: 'Paiement pour 1 000 vues (CPM · WhatsAds P3 Escrow sur Statut WA, TikTok & YouTube)',
-    subtitle: 'Facturation par tranche de 1 000 impressions ou vues documentées P3 sous séquestre',
+    title: 'Paiement pour 1 000 vues (CPM · 8 Canaux & Séquestre WhatsAds)',
+    subtitle: 'Facturation par tranche de 1 000 vues sur les 8 canaux avec partage solidaire et clôture auto',
     icon: Eye,
-    trigger: 'Tranche de 1 000 impressions mesurées (Chaînes/Web/FB/IG/Telegram) ou vues documentées P3 sous séquestre WhatsAds (Statut WhatsApp, TikTok & YouTube). Volume minimum officiel : 1 000 vues.',
-    viewsRole: 'La vue est ici l’unité facturée principale, complétée par le suivi des clics P4 pour évaluer l’engagement.',
+    trigger: 'Impressions mesurées (Chaînes/Web/FB/IG/Telegram) ou vues documentées P3 / API sous séquestre WhatsAds (Statut WA, TikTok & YouTube). Volume minimum officiel : 1 000 vues.',
+    viewsRole: 'La vue est ici l’unité facturée principale, complétée par le suivi des clics P4 et le compteur collectif temps réel vers la clôture automatique.',
     howItWorks:
-      'Disponible sur Chaîne WhatsApp, Facebook, Instagram, Telegram et Sites & Apps partenaires, et activable sur Statut WhatsApp, TikTok et YouTube sous protocole WhatsAds P3 Escrow (règlement incrémental basé uniquement sur captures originales, relevés API ou Proof-of-Watch ≥ 30s validés), avec un minimum officiel de 1 000 vues sur tous les réseaux.',
+      'Disponible sur les 8 canaux (sous protocole WhatsAds P3 Escrow sur Statut WhatsApp, TikTok et YouTube, et par suivi d’impressions/API sur Chaîne WhatsApp, Facebook, Instagram, Telegram et Sites Web), avec un minimum officiel de 1 000 vues et clôture automatique dès que les participants atteignent 100 % de l’objectif collectif.',
     advertiserPros: [
-      'Idéal pour maximiser la répétition et la mémorisation d’une marque à faible coût unitaire.',
-      'Sur Statut WhatsApp, TikTok et YouTube, le mode WhatsAds P3 Escrow bloque toute facturation sans preuve ou relevé validé.',
+      'Notoriété massive à faible coût unitaire avec garantie de répartition multi-éditeurs (Anti-Monopole 12h + Vague 2).',
+      'Arrêt automatique à 100 % de l’objectif : aucun centime ni vue supplémentaire n’est facturé au-delà du budget réservé.',
     ],
     publisherPros: [
-      'Monétise efficacement les grands statuts WhatsApp, comptes TikTok, chaînes YouTube et sites à fort trafic.',
+      'Monétise efficacement vos audiences Statut WhatsApp, TikTok, YouTube, Chaînes et sites, avec paiement garanti jusqu’à la clôture.',
     ],
     agencyAdminNote:
-      'Sur Statut WhatsApp, TikTok et YouTube, bascule automatiquement en mode WHATSADS P3 Escrow avec contrôle qualité et gel ciblé en cas d’anomalie.',
-    bestFor: 'Campagnes branding grand public sur Statuts WhatsApp, TikTok, YouTube (WhatsAds P3), Chaînes, réseaux sociaux et médias web.',
+      'Pilotage homogène sur 8 canaux : protocole WhatsAds P3 Escrow là où l’API manque, suivi temps réel ailleurs, avec clôture automatique à 100 %.',
+    bestFor: 'Campagnes branding grand public à fort volume sur l’ensemble des 8 canaux WhatsAds.',
     whatsappStatusAllowed: true,
   },
   {
@@ -664,15 +668,144 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
           <div className="space-y-1">
             <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>3. Budget réservé &amp; Partage équitable</span>
+              <span>3. Objectif collectif &amp; Clôture auto à 100 %</span>
             </div>
             <p className={`text-xs leading-relaxed ${mutedText}`}>
-              Le budget de l’annonceur est bloqué en sécurité au lancement. L’éditeur touche son gain net à chaque action
-              validée (ou à la clôture d’un Forfait) ; tout budget non consommé reste protégé.
+              Le budget est bloqué en sécurité au lancement. Sur les 8 canaux, la Politique Anti-Monopole partage
+              équitablement l’objectif entre éditeurs puis clôture l’annonce dès que 100 % est atteint, avec paiement exact
+              jusqu’à la clôture.
             </p>
           </div>
         </div>
       </div>
+
+      {/* Dedicated Anti-Monopoly, Collective Goal & Auto-Close Policy Section */}
+      <section
+        id="anti-monopoly-policy"
+        className={`${cardClass} p-5 sm:p-6 space-y-5 border-amber-200/80 dark:border-amber-500/30`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+          <div className="space-y-1 max-w-3xl">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-400">
+              <Scale className="w-4 h-4 shrink-0" />
+              <span>Politique Anti-Monopole &amp; Équité Multi-Éditeurs · Active sur les 8 canaux</span>
+            </div>
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+              Comment WhatsAds empêche un seul éditeur de tout consommer &amp; clôture à 100 %
+            </h3>
+            <p className={`text-xs leading-relaxed ${mutedText}`}>
+              Que votre campagne soit en CPV, CPM, CPC, CPL, CPA, Hybride, Forfait ou CPD sur l’un des 8 canaux
+              (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram, Web), WhatsAds combine
+              objectif collectif, solidarité temporaire de 12h et clôture automatique.
+            </p>
+          </div>
+          <span className="font-mono text-[11px] font-bold px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/30 shrink-0 self-start">
+            65 % (2 éd.) · 60 % (3+ éd.) · 12h max · 100 % Auto-Close
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5 text-xs">
+          <div
+            className={`rounded-xl border p-4 space-y-1.5 ${
+              isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50/80 border-slate-200'
+            }`}
+          >
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Users className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>1. Objectif collectif ouvert</span>
+            </div>
+            <p className={`leading-relaxed ${mutedText}`}>
+              Aucun quota individuel rigide n’est figé par éditeur. Si un participant génère moins de vues ou de clics
+              que prévu, les autres peuvent compléter librement l’objectif sans bloquer l’annonceur.
+            </p>
+          </div>
+
+          <div
+            className={`rounded-xl border p-4 space-y-1.5 ${
+              isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50/80 border-slate-200'
+            }`}
+          >
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>2. Réserve solidaire 12h</span>
+            </div>
+            <p className={`leading-relaxed ${mutedText}`}>
+              Lorsqu’au moins 2 éditeurs participent et qu’un confrère n’a pas encore soumis, le plus rapide est
+              temporairement limité à <strong>65 %</strong> (à 2) ou <strong>60 %</strong> (à 3+) pendant 12h. Passé 12h
+              ou dès leur action, le plafond se lève automatiquement.
+            </p>
+          </div>
+
+          <div
+            className={`rounded-xl border p-4 space-y-1.5 ${
+              isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50/80 border-slate-200'
+            }`}
+          >
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <RefreshCw className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>3. Remplacement Vague 2</span>
+            </div>
+            <p className={`leading-relaxed ${mutedText}`}>
+              Si un éditeur invité refuse la campagne, WhatsAds invite automatiquement le prochain éditeur compatible
+              (Vague 2) pour conserver une diffusion diversifiée avant toute redistribution.
+            </p>
+          </div>
+
+          <div
+            className={`rounded-xl border p-4 space-y-1.5 ${
+              isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50/80 border-slate-200'
+            }`}
+          >
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>4. Clôture auto à 100 %</span>
+            </div>
+            <p className={`leading-relaxed ${mutedText}`}>
+              Dès que le cumul des participants atteint 100 % de l’objectif ou du budget, l’annonce se ferme
+              automatiquement sur tous les canaux et chacun reçoit ses gains exacts jusqu’à la clôture.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+          <div
+            className={`lg:col-span-7 rounded-xl border p-4 space-y-2 ${
+              isDark ? 'bg-emerald-950/25 border-emerald-800/60' : 'bg-emerald-50/70 border-emerald-200'
+            }`}
+          >
+            <div className="font-bold text-emerald-900 dark:text-emerald-300">
+              Exemple concret : Campagne de 5 000 vues partagée entre 3 éditeurs (A, B, C)
+            </div>
+            <p className={`leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+              Même si l’Éditeur A réalise souvent 5 000 vues à lui seul, la présence de B et C active la fenêtre
+              solidaire de 12h : A peut d’abord valider jusqu’à <strong>60 % (3 000 vues)</strong>, laissant{' '}
+              <strong>2 000 vues</strong> pour B et C. Dès que les preuves cumulées de A + B + C atteignent{' '}
+              <strong>5 000 vues</strong>, la campagne se clôture automatiquement à 100 % : pas de surplus non payé, pas
+              de rumeur de bonus perdu. Et si B et C restent muets au bout de 12h, le verrou se lève afin que
+              l’annonceur obtienne bien ses 5 000 vues !
+            </p>
+          </div>
+
+          <div
+            className={`lg:col-span-5 rounded-xl border p-4 space-y-2 ${
+              isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="font-bold text-slate-900 dark:text-white">
+              Ce que cela garantit pour votre profil ({ROLE_LABELS[perspective]})
+            </div>
+            <p className={`leading-relaxed ${mutedText}`}>
+              {perspective === 'publisher'
+                ? 'Vous gardez une part équitable face aux très gros comptes dès que ≥ 2 éditeurs participent. Même si la campagne atteint 100 % collectivement avant votre chiffre maximum habituel, vous touchez 100 % des vues ou actions validées générées jusqu’à la clôture.'
+                : perspective === 'agency'
+                ? 'Vos clients obtiennent une portée diversifiée sur plusieurs créateurs au lieu d’un seul point de diffusion, avec remplacement automatique Vague 2 en cas de refus et zéro risque de dépassement budgétaire grâce à la clôture à 100 %.'
+                : perspective === 'admin'
+                ? 'Moteur unifié sur 8 canaux (evidenceEngine, tiktok.proof, tracking.service, renewal.service) : fenêtre configurable anti_monopoly_grace_hours (12h par défaut), relance Vague 2 sur refus et clôture atomique avec notifications temps réel.'
+                : 'Votre annonce est diffusée par plusieurs éditeurs complémentaires au lieu d’être monopolisée par un seul compte, tout en garantissant qu’un délai d’attente (12h) ne bloque jamais la livraison finale de votre campagne et que la facturation s’arrête pile à 100 %.'}
+            </p>
+          </div>
+        </div>
+      </section>
 
       {/* Section 1: Detailed Explanation by Diffusion Channel */}
       <div className={`${cardClass} p-5 sm:p-6 space-y-5`}>
@@ -867,10 +1000,10 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
                     <span aria-hidden="true">·</span>
                     <span>
                       {model.code === 'CPM'
-                        ? 'Actif sur Chaînes/FB/IG/TG/Web et sous WhatsAds P3 Escrow sur Statut WA & TikTok P3'
+                        ? 'Actif sur les 8 canaux (WhatsAds P3 Escrow sur WA/TikTok/YT · suivi auto sur Chaînes/Social/Web)'
                         : model.code === 'CPV'
-                        ? 'Spécial Statut WhatsApp & TikTok WhatsAds P3 (vues documentées & incrémentales)'
-                        : 'Actif sur Statut WhatsApp, TikTok et tous les canaux'}
+                        ? 'Actif sur les 8 canaux · objectif collectif + clôture auto à 100 % (min. 1 000 vues)'
+                        : 'Actif sur les 8 canaux · objectif collectif partagé + clôture auto à 100 %'}
                     </span>
                   </div>
 
@@ -1028,19 +1161,19 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
                 <td className={`py-3 px-3 ${mutedText}`}>Base au clic + bonus par vente</td>
               </tr>
               <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
-                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">CPV (WhatsAds P3)</td>
+                <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">CPV (WhatsAds P3 / API)</td>
                 <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé WA, TikTok &amp; YT (≥ 30s vidéo)</td>
-                <td className="py-3 px-3 text-slate-500">Sur Statut WA, TikTok &amp; Vidéo YouTube</td>
-                <td className={`py-3 px-3 ${mutedText}`}>Vues documentées P3 (YT ≠ Statut WA)</td>
-                <td className={`py-3 px-3 ${mutedText}`}>Paie uniquement les vues prouvées &amp; plafonnées</td>
-                <td className={`py-3 px-3 ${mutedText}`}>Monétise l’audience même sans clic</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé (objectif collectif &amp; clôture 100 %)</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Vues P3 / API (min. 1 000 vues · YT ≠ Statut WA)</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Paie uniquement les vues prouvées · arrêt auto 100 %</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Monétise l’audience jusqu’à clôture collective</td>
               </tr>
               <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
                 <td className="py-3 px-3 font-mono font-bold text-slate-900 dark:text-white">CPM</td>
                 <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">WhatsAds P3 sur WA, TikTok &amp; YT</td>
-                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé</td>
+                <td className="py-3 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">Autorisé (partage anti-monopole &amp; clôture 100 %)</td>
                 <td className={`py-3 px-3 ${mutedText}`}>Tranche de 1 000 vues min. (plancher {pricing.formatted.minCpm})</td>
-                <td className={`py-3 px-3 ${mutedText}`}>Notoriété massive à faible coût</td>
+                <td className={`py-3 px-3 ${mutedText}`}>Notoriété massive multi-éditeurs à faible coût</td>
                 <td className={`py-3 px-3 ${mutedText}`}>Rémunération nette dès {pricing.formatted.minPublisherNetCpv}/vue</td>
               </tr>
               <tr className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>

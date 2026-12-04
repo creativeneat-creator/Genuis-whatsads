@@ -7,6 +7,10 @@ import { analyzeProofMedia } from './vision.service.ts';
 import { holdWorthReservationGains, settleWorthDocumentedViews } from '../finance/ledger.service.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
 import { dispatchForensicsSignal } from './signalBus.service.ts';
+import {
+  checkAndAutoCloseCampaignIfGoalReached,
+  getCampaignCollectiveGoalState,
+} from '../campaigns/collectiveGoal.service.ts';
 import type { WorthDecisionCode, WorthProofLevel } from '../../../src/types/whatsads.ts';
 
 function upsertFraudRelation(
@@ -260,9 +264,7 @@ export async function submitAndEvaluateWorthProof(params: {
   }
 
   const billingUpperPre = String(resRow.billing_model || '').toUpperCase();
-  const isViewSettlementModel =
-    billingUpperPre === 'CPV' ||
-    (billingUpperPre === 'CPM' && ['whatsapp_status', 'tiktok', 'youtube'].includes(resRow.channel_type));
+  const isViewSettlementModel = billingUpperPre === 'CPV' || billingUpperPre === 'CPM';
   const ocrUnreadableForBilling =
     analysis.ocrViewsExtracted === null && isViewSettlementModel && params.declaredViewsCount > 0;
   if (ocrUnreadableForBilling) {
@@ -363,48 +365,67 @@ export async function submitAndEvaluateWorthProof(params: {
     proofLevel = 'P1';
     publicReason = 'Preuve placée en vérification complémentaire (droit de recours ouvert).';
     internalReason = `Decision D hold: high=${highCount}, auth=${authenticityScore}, signals=${riskSignals.map((s) => s.code).join(',')}`;
-  } else if (
-    !ocrUnreadableForBilling &&
-    authenticityScore >= Math.min(minAuth, policy.rules.minAuthenticityDecisionA) &&
-    viewsDocScore >= policy.rules.minViewsDocDecisionA &&
-    params.captureType !== 'MANUAL_OBSERVED'
-  ) {
-    decisionCode = 'A';
-    proofLevel = verifiedInteractionsCount > 0 ? 'P4' : 'P3';
-    billableViews = rawDelta;
-    publicReason =
-      verifiedInteractionsCount > 0
-        ? 'Affichage documenté validé (P3) avec interactions Tracking WhatsAds vérifiées (P4).'
-        : 'Affichage documenté validé par WhatsAds Proof Intelligence (P3).';
-  } else if (
-    !ocrUnreadableForBilling &&
-    authenticityScore >= policy.rules.minAuthenticityDecisionB &&
-    viewsDocScore >= policy.rules.minViewsDocDecisionB &&
-    params.captureType !== 'MANUAL_OBSERVED'
-  ) {
-    decisionCode = 'B';
-    proofLevel = 'P3';
-    // Conservative cap on Decision B (85% of raw delta)
-    billableViews = Math.floor(rawDelta * 0.85);
-    publicReason = 'Affichage documenté validé avec plafonnement prudent (Décision B — P3).';
   } else {
-    decisionCode = 'C';
-    proofLevel = 'P2';
-    publicReason =
-      'Capture recevable au niveau P2 mais insuffisante pour facturer les vues : soumettez une nouvelle capture nette avec compteur visible.';
+    const alreadyVerifiedViews = Number(resRow.verified_views || 0);
+    const candidateViewsA = monotonyValid ? Math.max(0, observedCount - alreadyVerifiedViews) : rawDelta;
+    const candidateViewsB = monotonyValid
+      ? Math.max(0, Math.floor(observedCount * 0.85) - alreadyVerifiedViews)
+      : Math.floor(rawDelta * 0.85);
+
+    if (
+      !ocrUnreadableForBilling &&
+      authenticityScore >= Math.min(minAuth, policy.rules.minAuthenticityDecisionA) &&
+      viewsDocScore >= policy.rules.minViewsDocDecisionA &&
+      params.captureType !== 'MANUAL_OBSERVED'
+    ) {
+      decisionCode = 'A';
+      proofLevel = verifiedInteractionsCount > 0 ? 'P4' : 'P3';
+      billableViews = candidateViewsA;
+      publicReason =
+        verifiedInteractionsCount > 0
+          ? 'Affichage documenté validé (P3) avec interactions Tracking WhatsAds vérifiées (P4).'
+          : 'Affichage documenté validé par WhatsAds Proof Intelligence (P3).';
+    } else if (
+      !ocrUnreadableForBilling &&
+      authenticityScore >= policy.rules.minAuthenticityDecisionB &&
+      viewsDocScore >= policy.rules.minViewsDocDecisionB &&
+      params.captureType !== 'MANUAL_OBSERVED'
+    ) {
+      decisionCode = 'B';
+      proofLevel = 'P3';
+      // Conservative cap on Decision B (85% of observed total net of prior verified views)
+      billableViews = candidateViewsB;
+      publicReason = 'Affichage documenté validé avec plafonnement prudent (Décision B — P3).';
+    } else {
+      decisionCode = 'C';
+      proofLevel = 'P2';
+      publicReason =
+        'Capture recevable au niveau P2 mais insuffisante pour facturer les vues : soumettez une nouvelle capture nette avec compteur visible.';
+    }
   }
 
-  // Apply campaign-level billable views cap if configured
-  if (worthProfile?.max_billable_views_cap && billableViews > 0) {
+  // Apply collective campaign goal & temporary multi-publisher solidarity share across ALL channels
+  const collectiveState = getCampaignCollectiveGoalState(params.campaignId, params.publisherId);
+  if (collectiveState && collectiveState.status !== 'active' && (decisionCode === 'A' || decisionCode === 'B')) {
+    billableViews = 0;
+    publicReason = 'Campagne déjà clôturée : objectif collectif atteint.';
+  } else if (collectiveState && billableViews > 0) {
+    if (collectiveState.maxBillableViewsNowForPublisher !== null && billableViews > collectiveState.maxBillableViewsNowForPublisher) {
+      billableViews = collectiveState.maxBillableViewsNowForPublisher;
+      if (collectiveState.solidarityHoldActive) {
+        publicReason = `${publicReason} Partage équitable multi-éditeurs actif (${Math.round(collectiveState.solidarityRatio * 100)}% temporaire pendant encore ${collectiveState.graceHoursRemaining}h) : le solde restant pourra compléter jusqu’à la clôture à ${collectiveState.targetViews.toLocaleString('fr-FR')} vues.`;
+      } else if (collectiveState.remainingViews !== null && collectiveState.remainingViews <= billableViews) {
+        publicReason = `${publicReason} Objectif collectif de ${collectiveState.targetViews.toLocaleString('fr-FR')} vues atteint : clôture automatique de la campagne.`;
+      }
+    }
+  } else if (worthProfile?.max_billable_views_cap && billableViews > 0) {
     const remainingCap = Math.max(0, worthProfile.max_billable_views_cap - Number(resRow.verified_views || 0));
     billableViews = Math.min(billableViews, remainingCap);
   }
 
-  // 8. Calculate Settlement on CPV or WhatsAds-gated CPM (WhatsApp Status, TikTok & YouTube)
+  // 8. Calculate Settlement on CPV or CPM across all supported channels
   const billingUpper = String(resRow.billing_model || '').toUpperCase();
-  const supportsViewBilling =
-    billingUpper === 'CPV' ||
-    (billingUpper === 'CPM' && ['whatsapp_status', 'tiktok', 'youtube'].includes(resRow.channel_type));
+  const supportsViewBilling = billingUpper === 'CPV' || billingUpper === 'CPM';
 
   let grossSettlementMinor = 0;
   let publisherNetMinor = 0;
@@ -416,15 +437,26 @@ export async function submitAndEvaluateWorthProof(params: {
   const purgeAfter = new Date(Date.now() + policy.rules.rawProofRetentionDays * 24 * 3600 * 1000).toISOString();
 
   if ((decisionCode === 'A' || decisionCode === 'B') && supportsViewBilling && billableViews > 0) {
+    const unitPrice = Math.max(1, Number(resRow.unit_price_minor || (billingUpper === 'CPV' ? 1 : 1000)));
     const rawGross =
       billingUpper === 'CPV'
-        ? billableViews * Number(resRow.unit_price_minor || 1)
-        : Math.round((billableViews * Number(resRow.unit_price_minor || 1000)) / 1000);
+        ? billableViews * unitPrice
+        : Math.round((billableViews * unitPrice) / 1000);
     const campRemaining = Math.max(0, Number(resRow.budget_total_minor || 0) - Number(resRow.budget_spent_minor || 0));
+    const collectiveBudgetCap = collectiveState
+      ? collectiveState.maxBillableBudgetNowForPublisherMinor
+      : campRemaining;
     grossSettlementMinor =
       Number(resRow.is_admin_sponsored || 0) === 1
         ? rawGross
-        : Math.min(rawGross, campRemaining, Math.max(0, Number(resRow.allocated_budget_minor || rawGross)));
+        : Math.min(rawGross, campRemaining, collectiveBudgetCap);
+
+    if (grossSettlementMinor < rawGross && Number(resRow.is_admin_sponsored || 0) !== 1) {
+      billableViews =
+        billingUpper === 'CPV'
+          ? Math.max(0, Math.floor(grossSettlementMinor / unitPrice))
+          : Math.max(0, Math.floor((grossSettlementMinor * 1000) / unitPrice));
+    }
 
     if (grossSettlementMinor > 0) {
       const settled = settleWorthDocumentedViews({
@@ -783,6 +815,8 @@ export async function submitAndEvaluateWorthProof(params: {
     }
   } catch {}
 
+  const autoClose = checkAndAutoCloseCampaignIfGoalReached(params.campaignId);
+
   // Return strictly sanitized summary (NO internal weights/thresholds/risk rules exposed to publisher)
   return {
     proofId,
@@ -798,6 +832,16 @@ export async function submitAndEvaluateWorthProof(params: {
     publisherNetMinor,
     currency: resRow.currency,
     caseOpened: Boolean(createdCaseId),
+    campaignAutoClosed: autoClose.closed,
+    collectiveProgress: autoClose.state
+      ? {
+          targetViews: autoClose.state.targetViews,
+          totalVerifiedViews: autoClose.state.totalVerifiedViews,
+          remainingViews: autoClose.state.remainingViews,
+          progressPercent: autoClose.state.progressPercent,
+          solidarityHoldActive: autoClose.state.solidarityHoldActive,
+        }
+      : null,
     submittedAt: now,
   };
 }

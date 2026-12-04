@@ -35,6 +35,16 @@ export interface PublicFaqItem {
 
 const VALID_CATEGORIES: readonly FaqCategory[] = ['general', 'advertiser', 'publisher', 'agency'];
 
+function normalizeFaqQuestionKey(raw: string): string {
+  return String(raw || '')
+    .replace(/\{\{site_name\}\}/gi, 'whatsads')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
 export function normalizeFaqCategory(raw: unknown): FaqCategory {
   const val = String(raw || '').trim().toLowerCase();
   return (VALID_CATEGORIES as readonly string[]).includes(val) ? (val as FaqCategory) : 'general';
@@ -888,6 +898,163 @@ function ensureDefaultFaqsSeeded(): void {
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }
+
+  const faqV12Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v12_anti_monopoly_collective'")
+    .get() as { value: string } | undefined;
+
+  if (faqV12Flag?.value !== 'true') {
+    const v12Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'general',
+        question: 'Comment fonctionne la Politique Anti-Monopole, l’objectif collectif et la clôture automatique sur {{site_name}} ?',
+        answer:
+          'Sur l’ensemble des 8 canaux (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram et Web) et pour tous les modèles de facturation (CPV, CPM, CPC, CPL, CPA, Hybride, Forfait, CPD), l’objectif d’une campagne est collectif et sans quota individuel bloquant. Dès qu’au moins 2 éditeurs participent, une réserve solidaire temporaire de 12 heures (65 % à 2 éditeurs ; 60 % à 3+ éditeurs) empêche qu’un seul gros compte consomme toute l’annonce avant les autres, puis se lève automatiquement après 12h ou dès leur participation. Dès que le total cumulé atteint 100 %, la campagne se clôture automatiquement : chaque éditeur perçoit exactement ses gains validés jusqu’à la clôture et l’annonceur ne subit aucun dépassement.',
+        tags: 'politique anti-monopole objectif collectif cloture automatique 8 canaux solidarite 12h 60% 65% vague 2',
+        sortOrder: 3,
+      },
+      {
+        category: 'advertiser',
+        question: 'Un seul gros éditeur peut-il consommer 100 % de mon budget ou de mes 5 000 vues si plusieurs éditeurs sont éligibles ?',
+        answer:
+          'Non. Grâce à la Politique Anti-Monopole {{site_name}}, si au moins 2 éditeurs répondent à vos critères, le plus rapide ne peut valider temporairement que 65 % (à 2) ou 60 % (à 3+ éditeurs, soit 3 000 vues sur 5 000) pendant les 12 premières heures tant que les autres éditeurs n’ont pas encore publié/soumis. Si un éditeur refuse, le moteur invite automatiquement un remplaçant (Vague 2). Passé 12h, le verrou se lève pour ne jamais bloquer la livraison de votre campagne, puis l’annonce se clôture automatiquement à 100 % sans aucun surplus facturé.',
+        tags: 'gros editeur monopole 5000 vues partage vague 2 budget protege cloture 100%',
+        sortOrder: 3,
+      },
+      {
+        category: 'publisher',
+        question: 'Que se passe-t-il si l’objectif collectif (ex. 5 000 vues) est atteint avant que j’aie atteint mon maximum habituel ?',
+        answer:
+          'Aucune limite rigide ne vous pénalise, mais comme l’objectif est collectif sur la campagne, dès que la somme des vues ou actions validées de tous les éditeurs participants atteint 100 %, l’annonce est automatiquement clôturée afin d’éviter tout surplus impayé. Vous recevez exactement 100 % des gains correspondant à vos vues ou actions validées jusqu’à la clôture, en toute transparence dans votre portefeuille.',
+        tags: 'objectif collectif cloture avant maximum vues validees paiement exact surplus bonus',
+        sortOrder: 3,
+      },
+      {
+        category: 'agency',
+        question: 'La Politique Anti-Monopole et la clôture automatique s’appliquent-elles aussi aux campagnes gérées par une Agence ?',
+        answer:
+          'Oui, automatiquement sur chacun des 8 canaux et quel que soit le mode de facturation. Vos clients bénéficient d’une portée répartie sur plusieurs créateurs (plafond solidaire temporaire 12h à 65 %/60 %, remplacement Vague 2 sur refus) et d’une protection budgétaire stricte grâce à la clôture automatique dès 100 % d’objectif atteint.',
+        tags: 'agence anti-monopole clients multi-createurs vague 2 cloture automatique budget',
+        sortOrder: 3,
+      },
+    ];
+
+    const checkQ = db.prepare('SELECT id FROM faq_items WHERE LOWER(TRIM(question)) = LOWER(TRIM(?)) LIMIT 1');
+    const updateQ = db.prepare('UPDATE faq_items SET category = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?');
+    const insertQ = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v12Seeds) {
+      const existing = checkQ.get(item.question) as { id: string } | undefined;
+      if (existing) {
+        updateQ.run(item.category, item.answer, item.tags, item.sortOrder, now, existing.id);
+      } else {
+        insertQ.run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v12_anti_monopoly_collective', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV13Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v13_strict_dedup_no_worth'")
+    .get() as { value: string } | undefined;
+
+  if (faqV13Flag?.value !== 'true') {
+    // 1. Supprimer toute ancienne entrée FAQ mentionnant WORTH ou outils de retouche tiers
+    const allFaqRows = db
+      .prepare('SELECT rowid, id, category, question, answer, tags, active, updated_at, created_at FROM faq_items ORDER BY updated_at DESC, rowid DESC')
+      .all() as Array<{
+      rowid: number;
+      id: string;
+      category: string;
+      question: string;
+      answer: string;
+      tags: string;
+      active: number;
+      updated_at: string;
+      created_at: string;
+    }>;
+
+    const deleteByIdStmt = db.prepare('DELETE FROM faq_items WHERE id = ?');
+
+    // Legacy superseded / overlapping questions to remove cleanly
+    const legacySupersededKeys = new Set<string>([
+      normalizeFaqQuestionKey('Combien je touche par vue (dès 1 FCFA/vue minimum) et comment est partagé le revenu ?'),
+      normalizeFaqQuestionKey('Combien puis-je gagner en publiant des campagnes sur mes canaux ?'),
+      normalizeFaqQuestionKey('Quand et comment puis-je retirer mes gains ?'),
+      normalizeFaqQuestionKey('Quand mon budget publicitaire est-il débité et que devient la partie non consommée ?'),
+    ]);
+
+    for (const r of allFaqRows) {
+      const q = String(r.question || '');
+      const a = String(r.answer || '');
+      const hasWorthWord = /\bworth\b/i.test(q) || /\bworth\b/i.test(a);
+      const hasEditorTools = /\b(canva|photoshop|snapseed)\b/i.test(a);
+      if (hasWorthWord || hasEditorTools || legacySupersededKeys.has(normalizeFaqQuestionKey(q))) {
+        deleteByIdStmt.run(r.id);
+      }
+    }
+
+    // 2. Harmoniser les intitulés multi-canaux (8 canaux incluant YouTube & Web) et consolider la réponse budget séquestre
+    db.prepare(`
+      UPDATE faq_items
+      SET question = 'Quels réseaux sociaux et canaux sont pris en charge (WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook, Web) ?',
+          answer = '{{site_name}} couvre 8 canaux complémentaires : Statuts WhatsApp (CPV/CPM/CPC/CPL/CPA/Hybride/Forfait/CPD), Chaînes WhatsApp (flux abonnés), TikTok (OAuth officiel, UGC & attribution), YouTube Power-Boost (vues vidéo ≥ 30s Proof-of-Watch & actions certifiées), Canaux Telegram (vérification Bot API), Instagram (Stories & Reels), Pages & Groupes Facebook, ainsi que Sites Web & Kit QR Boutique O2O. Tous les canaux bénéficient de la protection anti-fraude et de la clôture collective automatique à 100 %.',
+          tags = 'whatsapp statut chaine tiktok youtube telegram instagram facebook site web qr boutique canaux reseaux 8 canaux',
+          updated_at = ?
+      WHERE question LIKE 'Quels réseaux sociaux et canaux sont pris en charge%'
+    `).run(now);
+
+    db.prepare(`
+      UPDATE faq_items
+      SET question = 'Puis-je monétiser plusieurs réseaux à la fois (WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Web) ?',
+          answer = 'Oui. Depuis votre Espace Éditeur (onglet Canaux), vous pouvez déclarer et calibrer autant de canaux actifs que vous possédez : Statut WhatsApp, Chaîne WhatsApp, compte TikTok (OAuth), chaîne YouTube (Power-Boost), canal Telegram (Bot API), compte Instagram, Page Facebook ou Site Web. Chaque canal reçoit uniquement les campagnes correspondant aux réseaux que vous avez ajoutés.',
+          tags = 'multi-canaux monetiser whatsapp tiktok youtube telegram facebook instagram site web editeur',
+          updated_at = ?
+      WHERE question LIKE 'Puis-je monétiser plusieurs réseaux à la fois%'
+    `).run(now);
+
+    db.prepare(`
+      UPDATE faq_items
+      SET answer = 'Votre budget de campagne est consigné sous séquestre transparent (#ESC) dans le Grand Livre comptable au lancement. Il n’est définitivement débité et versé aux éditeurs qu’une fois la campagne terminée et ses résultats validés. Si vous arrêtez la campagne ou si l’objectif collectif (100 %) est atteint sans épuiser tout le budget, tout reliquat non consommé est automatiquement recrédité sur votre solde disponible.',
+          updated_at = ?
+      WHERE question = 'Que devient mon budget si ma campagne s’arrête ou si tous les objectifs ne sont pas consommés ?'
+    `).run(now);
+
+    // 3. Déduplication stricte Unicode-aware en conservant uniquement l'entrée active la plus récente
+    const postUpdateRows = db
+      .prepare('SELECT rowid, id, question, active, updated_at FROM faq_items ORDER BY active DESC, updated_at DESC, rowid DESC')
+      .all() as Array<{ rowid: number; id: string; question: string; active: number; updated_at: string }>;
+
+    const seenKeys = new Set<string>();
+    for (const r of postUpdateRows) {
+      const key = normalizeFaqQuestionKey(r.question);
+      if (!key || seenKeys.has(key)) {
+        deleteByIdStmt.run(r.id);
+      } else {
+        seenKeys.add(key);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v13_strict_dedup_no_worth', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
 }
 
 function applyDynamicSiteTokens(
@@ -961,18 +1128,29 @@ export function getPublicFaqItems(pricing?: ResolvedPublicPricingSnapshot): Publ
       SELECT id, category, question, answer, tags, sort_order
       FROM faq_items
       WHERE active = 1
-      ORDER BY sort_order ASC, created_at ASC
+      ORDER BY sort_order ASC, updated_at DESC, created_at ASC
     `)
     .all() as Array<Record<string, unknown>>;
 
-  return rows.map((row) => ({
-    id: String(row.id),
-    category: normalizeFaqCategory(row.category),
-    question: applyDynamicSiteTokens(String(row.question || ''), cfg, effectivePricing),
-    answer: applyDynamicSiteTokens(String(row.answer || ''), cfg, effectivePricing),
-    tags: String(row.tags || ''),
-    sortOrder: Number(row.sort_order ?? 0),
-  }));
+  const seenQuestions = new Set<string>();
+  const deduped: PublicFaqItem[] = [];
+  for (const row of rows) {
+    const question = applyDynamicSiteTokens(String(row.question || ''), cfg, effectivePricing);
+    const answer = applyDynamicSiteTokens(String(row.answer || ''), cfg, effectivePricing);
+    if (/\bworth\b/i.test(question) || /\bworth\b/i.test(answer)) continue;
+    const key = normalizeFaqQuestionKey(question);
+    if (!key || seenQuestions.has(key)) continue;
+    seenQuestions.add(key);
+    deduped.push({
+      id: String(row.id),
+      category: normalizeFaqCategory(row.category),
+      question,
+      answer,
+      tags: String(row.tags || ''),
+      sortOrder: Number(row.sort_order ?? 0),
+    });
+  }
+  return deduped;
 }
 
 export function getAdminFaqItems(): FaqItemRecord[] {

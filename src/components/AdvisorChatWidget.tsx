@@ -147,6 +147,7 @@ export function AdvisorChatWidget({
 
   const quickSuggestions = isAdmin
     ? [
+        'Politique anti-monopole & clôture auto',
         'Expliquer TikTok UGC à mon équipe',
         'Différence TikTok vs YouTube',
         'Comment l’éditeur épingle le commentaire ?',
@@ -154,6 +155,7 @@ export function AdvisorChatWidget({
       ]
     : isAdvertiser
     ? [
+        'Politique anti-monopole & clôture auto',
         'Comment marche le Brief Créateur TikTok ?',
         'À quoi sert le 1er commentaire épinglé ?',
         'Combien coûte 1 000 vues ?',
@@ -162,6 +164,7 @@ export function AdvisorChatWidget({
       ]
     : isPublisher
     ? [
+        'Politique anti-monopole & clôture auto',
         'Comment publier une annonce TikTok ?',
         'Comment épingler le 1er commentaire ?',
         'Comment fonctionne le guide étape par étape ?',
@@ -170,6 +173,7 @@ export function AdvisorChatWidget({
       ]
     : isAgency
     ? [
+        'Politique anti-monopole & clôture auto',
         'Comment gérer TikTok UGC pour mes clients ?',
         'Comment gérer mes clients ?',
         'Tarifs agence 1 000 vues min',
@@ -177,6 +181,7 @@ export function AdvisorChatWidget({
       ]
     : [
         'Comment fonctionne WhatsAds ?',
+        'Politique anti-monopole & clôture auto',
         'Comment marchent les annonces TikTok ?',
         'Quels sont les tarifs officiels ?',
         'Parler à un conseiller humain',

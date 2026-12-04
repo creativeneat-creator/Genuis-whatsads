@@ -384,6 +384,93 @@ async function runHeavyDocumentTests() {
   );
 
   console.log('✅ Test 12 Passed: Upgraded built-in zero-API advisor & FAQ v11 guides verified.');
+
+  // 13. Test Anti-Monopoly Policy, Collective Goal, Solidarity 12h Window, Wave 2 & 8-Channel Auto-Close (Advisor & FAQ v12)
+  const advMonopolyEval = evaluateAdvisorMessage({
+    userMessage: 'Comment empêchez-vous qu’un seul gros éditeur de 5000 vues consomme toute ma campagne sur TikTok ou Statut WhatsApp ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(advMonopolyEval.matchedTopic, 'anti_monopoly_collective_goal');
+  assert.ok(
+    advMonopolyEval.reply.includes('65 %') &&
+      advMonopolyEval.reply.includes('60 %') &&
+      advMonopolyEval.reply.includes('12 heures') &&
+      advMonopolyEval.reply.includes('Vague 2') &&
+      advMonopolyEval.reply.includes('8 canaux') &&
+      advMonopolyEval.reply.includes('100 %'),
+    `Expected complete advertiser anti-monopoly reply, got: ${advMonopolyEval.reply}`
+  );
+
+  const pubMonopolyEval = evaluateAdvisorMessage({
+    userMessage: 'Politique anti-monopole & clôture auto : que se passe-t-il si les 5000 vues sont atteintes avant moi ?',
+    conversationHistory: [],
+    userRole: 'publisher',
+  });
+  assert.strictEqual(pubMonopolyEval.matchedTopic, 'anti_monopoly_collective_goal');
+  assert.ok(
+    pubMonopolyEval.reply.includes('Éditeur') &&
+      pubMonopolyEval.reply.includes('100 % des gains exacts') &&
+      pubMonopolyEval.reply.includes('clôture'),
+    `Expected publisher collective auto-close reassurance, got: ${pubMonopolyEval.reply}`
+  );
+
+  const agencyMonopolyEval = evaluateAdvisorMessage({
+    userMessage: 'Comment s’applique la politique anti-monopole et la clôture automatique ?',
+    conversationHistory: [],
+    userRole: 'agency',
+  });
+  assert.strictEqual(agencyMonopolyEval.matchedTopic, 'anti_monopoly_collective_goal');
+  assert.ok(agencyMonopolyEval.reply.includes('Agence') && agencyMonopolyEval.reply.includes('Vague 2'));
+
+  const adminMonopolyEval = evaluateAdvisorMessage({
+    userMessage: 'Explique la politique anti-monopole et objectif collectif',
+    conversationHistory: [],
+    userRole: 'super_admin',
+  });
+  assert.strictEqual(adminMonopolyEval.matchedTopic, 'anti_monopoly_collective_goal');
+  assert.ok(adminMonopolyEval.reply.includes('collectiveGoal.service.ts') && adminMonopolyEval.reply.includes('8 canaux'));
+
+  const faqV12Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v12_anti_monopoly_collective'")
+    .get() as { value: string } | undefined;
+  assert.strictEqual(faqV12Flag?.value, 'true', 'faq_v12_anti_monopoly_collective must be seeded');
+  assert.ok(
+    publicFaqs.some((f) => f.question.includes('Politique Anti-Monopole') && f.answer.includes('12 heures')),
+    'v12 FAQ explaining Anti-Monopoly Policy and 12h solidarity window must be present'
+  );
+
+  console.log('✅ Test 13 Passed: Anti-Monopoly Policy, Collective Goal, Wave 2 & 8-channel Auto-Close advisor & FAQ v12 verified.');
+
+  // 14. Test FAQ v13 Strict Deduplication & Zero-WORTH Branding Cleanup
+  const freshPublicFaqs = getPublicFaqItems();
+  const faqV13Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v13_strict_dedup_no_worth'")
+    .get() as { value: string } | undefined;
+  assert.strictEqual(faqV13Flag?.value, 'true', 'faq_v13_strict_dedup_no_worth must be applied');
+
+  const normQ = (q: string) =>
+    q
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+
+  const seenFaqKeys = new Set<string>();
+  for (const item of freshPublicFaqs) {
+    assert.ok(!/\bworth\b/i.test(item.question), `FAQ question must not contain WORTH: ${item.question}`);
+    assert.ok(!/\bworth\b/i.test(item.answer), `FAQ answer must not contain WORTH: ${item.question}`);
+    const key = normQ(item.question);
+    assert.ok(!seenFaqKeys.has(key), `Duplicate FAQ question found: ${item.question}`);
+    seenFaqKeys.add(key);
+  }
+  assert.ok(
+    freshPublicFaqs.some((f) => f.question.includes('Politique Anti-Monopole')),
+    'Updated v12 Anti-Monopoly FAQ must remain present after deduplication'
+  );
+
+  console.log(`✅ Test 14 Passed: ${freshPublicFaqs.length} unique FAQs with 0 duplicates and 0 WORTH references verified.`);
   console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING & ONBOARDING TESTS PASSED!');
 }
 

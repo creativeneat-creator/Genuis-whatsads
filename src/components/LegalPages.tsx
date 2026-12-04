@@ -209,6 +209,10 @@ const PUBLISHER_RULES = [
     title: '9. YouTube Power-Boost : CPV Vidéo YouTube (≠ Statut WA) & Pénalité de désabonnement 30j',
     body: 'Sur le canal YouTube, le CPV rémunère exclusivement les vues réelles sur la vidéo YouTube (minimum 30 secondes de lecture validée) et n’est jamais lié aux vues sur le Statut WhatsApp. Clause Anti-Triche & Pénalité de désabonnement : si un utilisateur s’abonne pour toucher une rémunération puis se désabonne dans les 30 jours, son Score de Confiance WhatsAds est automatiquement rétrogradé (-15 pts) et l’intégralité des gains correspondants est récupérée via le Grand Livre à double entrée.',
   },
+  {
+    title: '10. Politique Anti-Monopole, Objectif Collectif & Clôture Automatique (8 canaux)',
+    body: 'Sur l’ensemble des 8 canaux (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram, Web), l’objectif d’une campagne (ex. 5 000 vues ou budget total) est un objectif collectif partagé sans quota individuel garanti. Lorsqu’au moins 2 éditeurs participent, un partage solidaire temporaire s’applique pendant 12 heures (plafond temporaire de 65 % à 2 éditeurs ou 60 % à 3+ éditeurs tant que les autres éditeurs n’ont pas encore soumis), puis se lève automatiquement après 12h ou dès leur participation. Dès que l’objectif collectif cumulé atteint 100 %, la campagne est automatiquement clôturée et vous percevez les gains exacts de toutes vos vues ou actions validées jusqu’à la clôture.',
+  },
 ];
 
 const ADVERTISER_RULES = [
@@ -225,8 +229,8 @@ const ADVERTISER_RULES = [
     body: 'L’activation d’une campagne dans l’un des 195+ pays couverts requiert un solde disponible suffisant dans votre portefeuille (multi-devises). Le budget alloué est réservé en compartiment séquestre au sein du Grand Livre à double entrée, sans aucune confirmation SMS intrusive à chaque publication, et n’est consommé qu’au fur et à mesure des interactions réellement validées.',
   },
   {
-    title: '4. Modèles de facturation & simulation basée sur données réelles',
-    body: 'WhatsAds prend en charge 7 modèles stricts : CPV (Coût par Vue documentée dès 2,5 FCFA), CPC (Coût par Clic), CPM (Coût par 1 000 affichages), CPL (Coût par Prospect), CPA (Coût par Vente), Forfait Publication et CPD (Coût par Jour). Les simulations sur le site reposent sur les barèmes réels configurés par l’administration, la garantie de rémunération nette et les portées réelles des créateurs actifs.',
+    title: '4. Modèles de facturation (8 modèles) & simulation basée sur données réelles',
+    body: 'WhatsAds prend en charge 8 modèles officiels sur l’ensemble des 8 canaux : CPV (Coût par Vue documentée dès 2,5 FCFA), CPM (Coût par 1 000 vues), CPC (Coût par Clic), CPL (Coût par Prospect), CPA (Coût par Vente), HYBRIDE (Clic + Vente), FORFAIT Publication et CPD (Coût par Jour). Les simulations sur le site reposent sur les barèmes réels configurés par l’administration, la garantie de rémunération nette et les portées réelles des créateurs actifs.',
   },
   {
     title: '5. Zéro Frais sur Fraude & protection intégrale du budget',
@@ -239,6 +243,10 @@ const ADVERTISER_RULES = [
   {
     title: '7. Relation commerciale finale & SAV',
     body: 'WhatsAds agit en qualité d’infrastructure technologique et d’intermédiaire publicitaire de confiance. La livraison des biens, la facturation client finale et le service après-vente relèvent exclusivement de la responsabilité de l’Annonceur.',
+  },
+  {
+    title: '8. Politique Anti-Monopole, Vague 2 & Clôture Automatique à 100 %',
+    body: 'Lorsqu’au moins 2 éditeurs répondent à vos critères, WhatsAds protège la diversité de diffusion grâce à une fenêtre de solidarité temporaire de 12h (65 % / 60 %) qui se lève automatiquement ensuite pour éviter tout blocage de livraison. Si un éditeur refuse l’invitation, un remplaçant éligible est automatiquement sollicité (Vague 2). Dès que le total cumulé atteint 100 % de l’objectif ou du budget, la campagne se clôture automatiquement sans aucun dépassement budgétaire.',
   },
 ];
 
@@ -265,8 +273,8 @@ const WHATSADS_POLICY_TEN_CLAUSES = [
   },
   {
     num: '05',
-    title: 'Facturation exclusivement incrémentale (Gain net / Delta)',
-    body: 'Seule l’augmentation nette des vues, clics ou prospects observée pendant la période effective de la mission est prise en compte, dans la limite exacte du plafond budgétaire alloué par l’annonceur.',
+    title: 'Facturation incrémentale, Objectif Collectif Anti-Monopole & Clôture Automatique',
+    body: 'Seule l’augmentation nette des vues, clics ou prospects observée pendant la mission est rémunérée dans la limite de l’objectif collectif de campagne (8 canaux). En présence d’au moins 2 éditeurs, une réserve de solidarité temporaire de 12 heures (65 % pour 2 éditeurs ; 60 % pour 3+) empêche qu’un seul éditeur consomme 100 % du budget avant le passage des autres, puis se lève automatiquement après 12h ou dès leur participation. Dès que l’objectif collectif atteint 100 %, l’annonce se clôture automatiquement et chaque éditeur perçoit ses gains exacts jusqu’à la clôture.',
   },
   {
     num: '06',
@@ -319,6 +327,10 @@ const AGENCY_RULES = [
   {
     title: '6. Cessation de mandat & portabilité',
     body: 'En cas de fin de collaboration entre une Agence et un client, les campagnes actives doivent être clôturées proprement et les budgets non consommés restitués conformément au mode de facturation convenu et aux écritures du Grand Livre.',
+  },
+  {
+    title: '7. Équité multi-éditeurs, remplacement Vague 2 & clôture à 100 %',
+    body: 'Les campagnes pilotées par une Agence bénéficient automatiquement de la Politique Anti-Monopole WhatsAds sur tous les canaux : répartition solidaire temporaire pendant 12h dès 2 éditeurs, invitation automatique d’un créateur de remplacement (Vague 2) en cas de refus, et clôture automatique à 100 % de l’objectif collectif sans dépassement budgétaire client.',
   },
 ];
 
@@ -690,6 +702,13 @@ export function LegalPages({
                       </button>
                     );
                   })}
+                  <a
+                    href="#terms-anti-monopoly"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-300/30 transition-all"
+                  >
+                    <Scale className="w-3.5 h-3.5" />
+                    <span>Politique Anti-Monopole</span>
+                  </a>
                 </div>
               </div>
             </section>
@@ -818,6 +837,97 @@ export function LegalPages({
                     </div>
                   );
                 })}
+              </div>
+            </section>
+
+            {/* DEDICATED ANTI-MONOPOLY, COLLECTIVE GOAL & AUTO-CLOSE SECTION */}
+            <section
+              id="terms-anti-monopoly"
+              className="bg-white border border-amber-200 rounded-3xl overflow-hidden shadow-2xs scroll-mt-24"
+            >
+              <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-emerald-950 text-white p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800">
+                <div className="space-y-1.5">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-400/20 border border-amber-300/35 text-amber-200 text-[11px] font-bold">
+                    <Scale className="w-3.5 h-3.5" />
+                    Politique Anti-Monopole &amp; Équité Multi-Éditeurs · 8 Canaux
+                  </div>
+                  <h2 className="font-display text-xl sm:text-2xl font-bold">
+                    Politique Anti-Monopole, Objectif Collectif &amp; Clôture Automatique
+                  </h2>
+                  <p className="text-xs text-slate-300 max-w-3xl">
+                    Comment WhatsAds empêche qu’un seul gros éditeur consomme 100 % d’une campagne multi-éditeurs tout en
+                    garantissant à l’annonceur d’atteindre son objectif et à chaque éditeur d’être réglé au prorata exact
+                    jusqu’à la clôture.
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] text-amber-200 bg-amber-500/15 border border-amber-400/30 px-3 py-1.5 rounded-xl shrink-0">
+                  8 Canaux · 65 % / 60 % (12h) · 100 % Auto-Close
+                </span>
+              </div>
+
+              <div className="p-5 sm:p-7 space-y-5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/80 space-y-1.5">
+                    <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <Users className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>1. Objectif collectif sans quota individuel figé</span>
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Lorsqu’une annonce (ex. 5 000 vues en CPV/CPM ou budget CPC/CPL/CPA/Hybride) est attribuée à
+                      plusieurs éditeurs, l’objectif porte sur l’ensemble de la campagne. Aucun éditeur n’est enfermé
+                      dans un quota rigide qui risquerait de bloquer la campagne si un participant reçoit peu d’audience.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/80 space-y-1.5">
+                    <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>2. Solidarité temporaire de 12h (65 % à 2 / 60 % à 3+ éditeurs)</span>
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Si au moins 2 éditeurs participent et qu’un autre éditeur invité n’a pas encore soumis de preuve
+                      ni d’action, un éditeur très rapide reste temporairement plafonné à <strong>65 %</strong> (à 2
+                      éditeurs) ou <strong>60 %</strong> (à 3+ éditeurs) pendant <strong>12 heures</strong>. Passé 12h
+                      ou dès participation des autres éditeurs, la limite se lève automatiquement afin que l’annonceur ne
+                      perde jamais son objectif.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/80 space-y-1.5">
+                    <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <Share2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>3. Remplacement automatique Vague 2 en cas de refus</span>
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Si un éditeur refuse une mission proposée, le moteur d’appariement invite automatiquement un autre
+                      éditeur éligible correspondant au ciblage avant toute redistribution sur les éditeurs restants,
+                      maintenant la diversité d’audience.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/80 space-y-1.5">
+                    <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>4. Clôture automatique à 100 % sur les 8 canaux &amp; paiement exact</span>
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Dès que la somme des vues documentées/API (ou actions/budget validés) des participants atteint
+                      100 % de l’objectif sur Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook,
+                      Telegram ou Web, la campagne passe automatiquement en statut <strong>Terminée</strong>. Aucun
+                      surplus impayé ni rumeur de bonus perdu n’est possible : chacun touche exactement les gains
+                      validés jusqu’à la clôture.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-slate-700 leading-relaxed">
+                  <strong className="text-emerald-900">Exemple concret (5 000 vues sur 3 éditeurs) :</strong>{' '}
+                  L’annonce vise 5 000 vues collectives. Pendant les 12 premières heures, tant que l’Éditeur B ou C n’a
+                  pas encore publié/soumis, l’Éditeur A (même avec 5 000 vues habituelles) est temporairement limité à
+                  60 % (3 000 vues), laissant 2 000 vues accessibles à B et C. Dès que les preuves cumulées de A + B + C
+                  atteignent 5 000 vues validées, l’annonce se clôture automatiquement à 100 % et chacun reçoit le
+                  paiement exact de ses vues validées jusqu’à cet instant.
+                </div>
               </div>
             </section>
 

@@ -331,7 +331,7 @@ export function AdminSanctionsPanel({
               <div className="flex items-center gap-2">
                 <h3 className="text-base font-extrabold">Espace Conformité, Surveillance &amp; Sanctions Éditeurs</h3>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 uppercase">
-                  Worth AI Forensics V2
+                  WhatsAds AI Forensics V2
                 </span>
               </div>
               <p className="text-xs text-slate-300">
@@ -450,7 +450,7 @@ export function AdminSanctionsPanel({
                 <span className="w-6 h-6 rounded-full bg-slate-200 text-slate-700 font-bold flex items-center justify-center text-[11px]">1</span>
                 <div className="font-bold text-slate-800">Détection d'Anomalie</div>
                 <p className="text-slate-500 text-[11px] leading-relaxed">
-                  L'IA Worth Forensics ou l'auditeur repère un retard de pointage (6h, 18h, 24h), une netteté insuffisante (photo floue) ou un pHash en doublon.
+                  L'IA WhatsAds Forensics ou l'auditeur repère un retard de pointage (6h, 18h, 24h), une netteté insuffisante (photo floue) ou un pHash en doublon.
                 </p>
               </div>
 
@@ -740,7 +740,7 @@ export function AdminSanctionsPanel({
                 File d'Attente Semi-Automatique : Infractions Détectées par l'IA
               </h4>
               <p className="text-xs text-slate-500">
-                L'IA Worth Forensics a pré-analysé ces cas. Vérifiez l'élément de preuve et appliquez la sanction suggérée en un seul clic ou accordez une grâce.
+                L'IA WhatsAds Forensics a pré-analysé ces cas. Vérifiez l'élément de preuve et appliquez la sanction suggérée en un seul clic ou accordez une grâce.
               </p>
             </div>
             <span className="text-xs font-mono font-bold px-3 py-1 bg-amber-50 text-amber-800 rounded-xl border border-amber-200">

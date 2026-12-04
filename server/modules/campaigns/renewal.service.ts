@@ -2,6 +2,7 @@ import { getDb, withTransaction } from '../../db/client.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
 import { logAudit } from '../audit/audit.service.ts';
 import { settleCpdDayReservation, settleForfaitReservation } from '../finance/ledger.service.ts';
+import { checkAndAutoCloseCampaignIfGoalReached } from './collectiveGoal.service.ts';
 
 const TWENTY_FOUR_HOURS_MS = 24 * 3600 * 1000;
 
@@ -329,6 +330,16 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
   } catch (err) {
     console.warn('[WhatsAds Renewal] Erreur cycle renouvellement auto 24h:', err);
   }
+
+  try {
+    const activeCampIds = db
+      .prepare("SELECT id FROM campaigns WHERE status = 'active'")
+      .all() as Array<{ id: string }>;
+    for (const c of activeCampIds) {
+      const closed = checkAndAutoCloseCampaignIfGoalReached(c.id);
+      if (closed.closed) expiredCampaigns += 1;
+    }
+  } catch {}
 
   return { expiredCampaigns, renewedReservations, settledCpdDays };
 }

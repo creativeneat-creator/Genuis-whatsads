@@ -29,6 +29,10 @@ import { getUserPayoutPreference, parsePaymentMethodRow, upsertUserPayoutPrefere
 import { computePublisherTrustScore } from '../modules/reputation/reputation.service.ts';
 import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
 import {
+  checkAndAutoCloseCampaignIfGoalReached,
+  getCampaignCollectiveGoalState,
+} from '../modules/campaigns/collectiveGoal.service.ts';
+import {
   evaluatePublisherEligibility,
   getPublisherTierMap,
   listPublisherTierConfigs,
@@ -1200,7 +1204,7 @@ workspaceRouter.post(
     const db = getDb();
     const reservation = db
       .prepare(`
-        SELECT r.id, r.campaign_id, r.reported_views, r.verified_views, r.allocated_budget_minor,
+        SELECT r.id, r.campaign_id, r.publisher_id, r.reported_views, r.verified_views, r.allocated_budget_minor,
                pp.user_id as publisher_user_id, c.title as campaign_title, c.advertiser_user_id,
                c.billing_model, c.channel_type, c.unit_price_minor, c.currency, c.commission_bps,
                c.budget_total_minor, c.budget_spent_minor, c.is_admin_sponsored
@@ -1213,6 +1217,7 @@ workspaceRouter.post(
       | {
           id: string;
           campaign_id: string;
+          publisher_id: string;
           reported_views: number;
           verified_views: number;
           allocated_budget_minor: number;
@@ -1236,35 +1241,52 @@ workspaceRouter.post(
     }
 
     const prevVerifiedViews = Math.max(0, Number(reservation.verified_views || 0));
-    const approvedCount =
+    const requestedApproved =
       normalizedDecision === 'verified'
         ? Math.max(0, Math.round(Number(verifiedViews ?? reservation.reported_views ?? 0)))
         : prevVerifiedViews;
-    const now = new Date().toISOString();
 
-    db.prepare(`
-      UPDATE reservations
-      SET verified_views = ?, views_verification_status = ?, updated_at = ?
-      WHERE id = ?
-    `).run(approvedCount, normalizedDecision, now, reservation.id);
+    const collectiveState = getCampaignCollectiveGoalState(
+      reservation.campaign_id,
+      reservation.publisher_id
+    );
+    let deltaViews = normalizedDecision === 'verified' ? Math.max(0, requestedApproved - prevVerifiedViews) : 0;
+    if (
+      normalizedDecision === 'verified' &&
+      collectiveState &&
+      collectiveState.maxBillableViewsNowForPublisher !== null
+    ) {
+      deltaViews = Math.min(deltaViews, collectiveState.maxBillableViewsNowForPublisher);
+    }
+    let approvedCount = normalizedDecision === 'verified' ? prevVerifiedViews + deltaViews : prevVerifiedViews;
+    const now = new Date().toISOString();
 
     let settledGrossMinor = 0;
     const billingUpper = String(reservation.billing_model || '').toUpperCase();
-    const supportsViewSettlement =
-      billingUpper === 'CPV' ||
-      (billingUpper === 'CPM' && ['whatsapp_status', 'tiktok', 'youtube'].includes(reservation.channel_type));
-    const deltaViews = normalizedDecision === 'verified' ? Math.max(0, approvedCount - prevVerifiedViews) : 0;
+    const supportsViewSettlement = billingUpper === 'CPV' || billingUpper === 'CPM';
 
     if (normalizedDecision === 'verified' && supportsViewSettlement && deltaViews > 0) {
+      const unitP = Math.max(1, Number(reservation.unit_price_minor || (billingUpper === 'CPV' ? 1 : 1000)));
       const rawGross =
         billingUpper === 'CPV'
-          ? deltaViews * Number(reservation.unit_price_minor || 1)
-          : Math.round((deltaViews * Number(reservation.unit_price_minor || 1000)) / 1000);
+          ? deltaViews * unitP
+          : Math.round((deltaViews * unitP) / 1000);
       const campRemaining = Math.max(0, Number(reservation.budget_total_minor || 0) - Number(reservation.budget_spent_minor || 0));
+      const collectiveCap = collectiveState
+        ? collectiveState.maxBillableBudgetNowForPublisherMinor
+        : campRemaining;
       settledGrossMinor =
         Number(reservation.is_admin_sponsored || 0) === 1
           ? rawGross
-          : Math.min(rawGross, campRemaining, Math.max(0, Number(reservation.allocated_budget_minor || rawGross)));
+          : Math.min(rawGross, campRemaining, collectiveCap);
+
+      if (Number(reservation.is_admin_sponsored || 0) !== 1 && settledGrossMinor < rawGross) {
+        deltaViews =
+          billingUpper === 'CPV'
+            ? Math.max(0, Math.floor(settledGrossMinor / unitP))
+            : Math.max(0, Math.floor((settledGrossMinor * 1000) / unitP));
+        approvedCount = prevVerifiedViews + deltaViews;
+      }
 
       if (settledGrossMinor > 0) {
         settleWorthDocumentedViews({
@@ -1279,6 +1301,16 @@ workspaceRouter.post(
           isAdminSponsored: Number(reservation.is_admin_sponsored || 0) === 1,
         });
       }
+    }
+
+    db.prepare(`
+      UPDATE reservations
+      SET verified_views = ?, views_verification_status = ?, updated_at = ?
+      WHERE id = ?
+    `).run(approvedCount, normalizedDecision, now, reservation.id);
+
+    if (normalizedDecision === 'verified') {
+      checkAndAutoCloseCampaignIfGoalReached(reservation.campaign_id);
     }
 
     sendNotification({

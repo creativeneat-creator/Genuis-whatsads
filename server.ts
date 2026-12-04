@@ -80,7 +80,7 @@ async function initializePersistenceAndSeeds() {
   setInterval(() => {
     try {
       const renewed = processCampaignAutoRenewals();
-      if (renewed && (Number((renewed as { renewedCount?: number }).renewedCount || 0) > 0 || Number((renewed as { cpdSettledCount?: number }).cpdSettledCount || 0) > 0)) {
+      if (renewed && (Number(renewed.renewedReservations || 0) > 0 || Number(renewed.expiredCampaigns || 0) > 0 || Number(renewed.settledCpdDays || 0) > 0)) {
         schedulePostgresAutoSync();
       }
       inspectTreasuryAnomalies();

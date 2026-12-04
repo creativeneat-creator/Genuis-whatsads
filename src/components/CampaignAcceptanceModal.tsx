@@ -2,16 +2,30 @@ import { useState, useEffect } from 'react';
 import { ShieldCheck, AlertTriangle, FileText, CheckCircle2, X, Lock, Check } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 
+export interface CollectiveGoalModalInfo {
+  isViewGoal?: boolean;
+  targetViews?: number;
+  totalVerifiedViews?: number;
+  remainingViews?: number | null;
+  progressPercent?: number;
+  budgetTotalMinor?: number;
+  currency?: string;
+  activePublishersCount?: number;
+  clauseText?: string;
+}
+
 export function CampaignAcceptanceModal({
   campaignId,
   campaignTitle,
   billingModel,
+  collectiveGoal,
   onClose,
   onApproved,
 }: {
   campaignId: string;
   campaignTitle: string;
   billingModel: string;
+  collectiveGoal?: CollectiveGoalModalInfo | null;
   onClose: () => void;
   onApproved: () => void;
 }) {
@@ -162,6 +176,19 @@ export function CampaignAcceptanceModal({
 
             <div className="p-2.5 rounded-xl bg-white border border-slate-200">
               <strong className="text-slate-900">4. Échelle des Sanctions :</strong> Avertissement formel (1er manquement) &rarr; Déduction financière &rarr; Suspension 14 jours &amp; Rétrogradation Standard &rarr; Bannissement définitif et saisie des gains en cas de récidive ou fraude.
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+              <strong className="text-emerald-950">5. Objectif Collectif &amp; Clôture Automatique (tous canaux) :</strong>{' '}
+              {collectiveGoal?.clauseText ||
+                'Cette annonce est diffusée en parallèle par plusieurs éditeurs éligibles pour atteindre un objectif collectif global (vues ou budget). Aucun quota individuel bloquant n’est garanti : dès que l’objectif collectif global est atteint, la campagne est automatiquement clôturée et vous percevez exactement les gains des vues ou actions validées générées jusqu’à la clôture.'}
+              {collectiveGoal && collectiveGoal.targetViews && collectiveGoal.targetViews > 0 ? (
+                <div className="mt-1.5 font-mono text-[10px] font-bold text-emerald-900">
+                  Progression actuelle : {(collectiveGoal.totalVerifiedViews || 0).toLocaleString('fr-FR')} /{' '}
+                  {collectiveGoal.targetViews.toLocaleString('fr-FR')} vues ({collectiveGoal.progressPercent ?? 0}%)
+                  {collectiveGoal.activePublishersCount ? ` · ${collectiveGoal.activePublishersCount} éditeur(s)` : ''}
+                </div>
+              ) : null}
             </div>
           </div>
         </div>

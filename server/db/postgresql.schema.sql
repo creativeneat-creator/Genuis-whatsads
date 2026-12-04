@@ -336,6 +336,14 @@ CREATE TABLE IF NOT EXISTS reservations (
   views_verification_status TEXT NOT NULL DEFAULT 'none',
   cpd_days_settled INTEGER NOT NULL DEFAULT 0,
   cpd_last_settled_at TIMESTAMPTZ,
+  ugc_draft_status TEXT NOT NULL DEFAULT 'none',
+  ugc_draft_video_url TEXT,
+  ugc_draft_note TEXT,
+  ugc_draft_submitted_at TIMESTAMPTZ,
+  ugc_draft_reviewed_at TIMESTAMPTZ,
+  ugc_draft_auto_approve_at TIMESTAMPTZ,
+  tiktok_comment_code TEXT,
+  tiktok_comment_leads INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

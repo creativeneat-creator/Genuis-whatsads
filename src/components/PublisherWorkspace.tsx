@@ -76,6 +76,7 @@ import { LocalContactPrefixAnalyzer, WhatsAppCalibrationCard } from './AudienceC
 import { WorldTrafficMap, type WorldTrafficEvent } from './WorldTrafficMap.tsx';
 import { PublisherContactsPanel } from './PublisherContactsPanel.tsx';
 import { BillingModelsGuidePage } from './BillingModelsGuidePage.tsx';
+import { RoleGuidePanel } from './RoleGuidePanel.tsx';
 import { WorthPublisherPanel } from './WorthPublisherPanel.tsx';
 import { TikTokConnectPanel } from './TikTokConnectPanel.tsx';
 import { InstagramConnectPanel } from './InstagramConnectPanel.tsx';
@@ -109,7 +110,7 @@ import {
   getDefaultPrefixForCountry,
 } from '../lib/targetingCatalog.ts';
 
-type PublisherAppTab = 'home' | 'traffic_map' | 'campaigns' | 'contacts' | 'channels' | 'wallet' | 'community' | 'tips' | 'billing_guide' | 'profile';
+type PublisherAppTab = 'home' | 'traffic_map' | 'campaigns' | 'guide' | 'contacts' | 'channels' | 'wallet' | 'community' | 'tips' | 'billing_guide' | 'profile';
 type CampaignFilter = 'all' | 'proposed' | 'active' | 'done';
 
 interface PublisherWorkspaceProps {
@@ -447,6 +448,7 @@ export function PublisherWorkspace({
         'home',
         'traffic_map',
         'campaigns',
+        'guide',
         'contacts',
         'channels',
         'wallet',
@@ -640,6 +642,30 @@ export function PublisherWorkspace({
   const [uploadingUgcDraftId, setUploadingUgcDraftId] = useState<string | null>(null);
   const [ugcDraftNotes, setUgcDraftNotes] = useState<Record<string, string>>({});
   const [downloadingStickerId, setDownloadingStickerId] = useState<string | null>(null);
+  const [recentlyAcceptedId, setRecentlyAcceptedId] = useState<string | null>(null);
+  const [guideExpandedMap, setGuideExpandedMap] = useState<Record<string, boolean>>({});
+  const [guideStepDoneMap, setGuideStepDoneMap] = useState<Record<string, Record<string, boolean>>>(() => {
+    try {
+      const raw = window.localStorage.getItem('whatsads_pub_guide_v1');
+      if (raw) return JSON.parse(raw) as Record<string, Record<string, boolean>>;
+    } catch {}
+    return {};
+  });
+
+  const markGuideStep = useCallback((reservationId: string, stepKey: string, done = true) => {
+    setGuideStepDoneMap((prev) => {
+      const curr = prev[reservationId] || {};
+      if (curr[stepKey] === done) return prev;
+      const next = {
+        ...prev,
+        [reservationId]: { ...curr, [stepKey]: done },
+      };
+      try {
+        window.localStorage.setItem('whatsads_pub_guide_v1', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
 
   // "Je suis Influenceur / Créateur" Technical Application state
   const [showInfluencerModal, setShowInfluencerModal] = useState(false);
@@ -1185,10 +1211,12 @@ export function PublisherWorkspace({
         method: 'POST',
         body: { action: 'accept', autoRenew: wantsAutoRenew },
       });
+      setRecentlyAcceptedId(id);
+      setGuideExpandedMap((prev) => ({ ...prev, [id]: true }));
       showSuccess(
         wantsAutoRenew
-          ? 'Offre acceptée avec renouvellement 24h activé. Certificat témoin horodaté transmis à l’administration.'
-          : 'Offre acceptée : certificat témoin d’approbation scellé et lien de diffusion prêt.'
+          ? 'Offre acceptée ! Suivez le guide interactif étape par étape affiché sur la carte.'
+          : 'Offre acceptée : votre guide interactif pas-à-pas est prêt ci-dessous.'
       );
       loadAll();
     } catch (e2: unknown) {
@@ -1398,10 +1426,19 @@ export function PublisherWorkspace({
   };
 
   const copyShareUrl = async (id: string, url: string) => {
+    const baseResId = id.replace(/-(ytscript|script|pin|post|px)$/, '');
+    if (id.endsWith('-pin')) {
+      markGuideStep(baseResId, 'pin_comment', true);
+    } else if (id.endsWith('-script') || id === baseResId) {
+      markGuideStep(baseResId, 'bio_sticker', true);
+      markGuideStep(baseResId, 'copy_kit', true);
+    } else if (id.endsWith('-post') || id.endsWith('-ytscript') || id.endsWith('-px')) {
+      markGuideStep(baseResId, 'copy_kit', true);
+    }
     try {
       await navigator.clipboard.writeText(url);
       setCopiedId(id);
-      showSuccess('Lien de partage copié.');
+      showSuccess(id.endsWith('-pin') ? '1er commentaire copié ! Épinglez-le sous votre vidéo TikTok.' : 'Lien / texte de partage copié.');
       setTimeout(() => setCopiedId(null), 2000);
     } catch {
       showSuccess(`Lien : ${url}`);
@@ -1586,6 +1623,7 @@ export function PublisherWorkspace({
     { id: 'home', label: 'Accueil', icon: Home },
     { id: 'traffic_map', label: 'Carte des Visites', icon: Globe },
     { id: 'campaigns', label: 'Campagnes', icon: Megaphone, badge: proposedCount || undefined },
+    { id: 'guide', label: 'Guide Éditeur', icon: BookOpen },
     { id: 'contacts', label: 'Contacts', icon: Users },
     { id: 'channels', label: 'Canaux', icon: Radio },
     { id: 'wallet', label: 'Gains', icon: Wallet },
@@ -1600,7 +1638,7 @@ export function PublisherWorkspace({
     ['home', 'campaigns', 'contacts', 'wallet', 'profile'].includes(t.id)
   );
   const mobileExtraTabs = navTabs.filter((t) =>
-    ['channels', 'community', 'tips', 'billing_guide', 'traffic_map'].includes(t.id)
+    ['guide', 'channels', 'community', 'tips', 'billing_guide', 'traffic_map'].includes(t.id)
   );
 
   const activeTabTitle =
@@ -1610,6 +1648,8 @@ export function PublisherWorkspace({
       ? 'Carte des Visites'
       : activeTab === 'campaigns'
       ? 'Campagnes'
+      : activeTab === 'guide'
+      ? 'Guide Éditeur & Créateur'
       : activeTab === 'contacts'
       ? 'Mes Contacts & Actions'
       : activeTab === 'channels'
@@ -2300,6 +2340,341 @@ export function PublisherWorkspace({
                               </div>
                             )}
 
+                            {/* Automatic Non-Modal Interactive Step-by-Step Mission Guide */}
+                            {['accepted', 'published_declared'].includes(r.status) && (() => {
+                              const kit = r.tiktokUgcKit || r.assistedSharePayload?.tiktokUgcKit || null;
+                              const commentCode = r.tiktok_comment_code || kit?.tiktokCommentCode || null;
+                              const isTikTokMission = r.channel_type === 'tiktok' || Boolean(r.assistedSharePayload?.isTikTok);
+                              const isYouTubeMission = r.channel_type === 'youtube' || Boolean(r.assistedSharePayload?.isYouTube);
+                              const isWhatsAppMission = !r.channel_type || r.channel_type === 'whatsapp_status' || r.channel_type === 'whatsapp_channel';
+                              const isUgcBrief = isTikTokMission && kit?.tiktokBriefMode === 'creator_ugc';
+                              const requiresDraft =
+                                isTikTokMission &&
+                                Boolean(kit?.tiktokUgcRequirePreApproval || r.creative?.tiktokUgcRequirePreApproval);
+                              const draftStatus = r.ugc_draft_status || 'none';
+                              const isPublished = r.status === 'published_declared';
+                              const hasViewsProof =
+                                Number(r.reported_views || 0) > 0 ||
+                                Number(r.verified_views || 0) > 0 ||
+                                Boolean(r.views_proof_url);
+                              const manualDone = guideStepDoneMap[r.id] || {};
+
+                              interface InteractiveMissionStep {
+                                key: string;
+                                title: string;
+                                detail: string;
+                                done: boolean;
+                                blockedReason?: string;
+                                actionLabel?: string;
+                                onAction?: () => void;
+                              }
+
+                              const steps: InteractiveMissionStep[] = isTikTokMission
+                                ? [
+                                    {
+                                      key: 'media_brief',
+                                      title: isUgcBrief
+                                        ? 'Lire le storyboard (3 scènes) & préparer la vidéo 9:16'
+                                        : 'Télécharger la vidéo ou le visuel fourni',
+                                      detail: isUgcBrief
+                                        ? `Respectez le format (${kit?.tiktokUgcFormatLabel || 'UGC'}), durée ~${kit?.tiktokUgcDurationSec || 20}s et les consignes. Téléchargez les photos d’appui si fournies.`
+                                        : 'Récupérez le média officiel ci-dessous pour le poster fidèlement sur votre compte TikTok.',
+                                      done:
+                                        Boolean(manualDone.media_brief) ||
+                                        (requiresDraft && draftStatus !== 'none') ||
+                                        isPublished,
+                                      actionLabel: 'Voir le storyboard / brief',
+                                      onAction: () => {
+                                        markGuideStep(r.id, 'media_brief', true);
+                                        setActiveTikTokTabs((prev) => ({ ...prev, [r.id]: 'storyboard' }));
+                                      },
+                                    },
+                                    ...(requiresDraft
+                                      ? [
+                                          {
+                                            key: 'draft_24h',
+                                            title: 'Envoyer le brouillon privé (validation max 24h)',
+                                            detail:
+                                              draftStatus === 'approved'
+                                                ? 'Brouillon approuvé par l’annonceur : vous êtes autorisé à publier sur TikTok.'
+                                                : draftStatus === 'revision_requested'
+                                                ? `Retouche demandée : ${r.ugc_draft_note || 'corrigez et renvoyez votre brouillon vidéo.'}`
+                                                : draftStatus === 'submitted'
+                                                ? 'Brouillon envoyé ! L’annonceur a 24h pour valider (auto-approbation passé ce délai). Attendez avant de poster sur TikTok.'
+                                                : 'Obligatoire avant de publier sur TikTok : importez votre vidéo montée ici pour vérification.',
+                                            done: draftStatus === 'approved' || isPublished,
+                                            actionLabel: draftStatus === 'approved' ? 'Brouillon validé ✓' : 'Ouvrir Brouillon 24h',
+                                            onAction: () => setActiveTikTokTabs((prev) => ({ ...prev, [r.id]: 'draft' })),
+                                          },
+                                        ]
+                                      : []),
+                                    {
+                                      key: 'bio_sticker',
+                                      title: 'Mettre le lien /t/... en bio & poser le Sticker QR',
+                                      detail:
+                                        'TikTok ne rend pas les liens cliquables en légende : collez votre lien /t/... dans votre bio TikTok et posez le Sticker PNG transparent sur la vidéo.',
+                                      done: Boolean(manualDone.bio_sticker) || isPublished,
+                                      actionLabel: 'Ouvrir Bio & Sticker QR',
+                                      onAction: () => setActiveTikTokTabs((prev) => ({ ...prev, [r.id]: 'sticker' })),
+                                    },
+                                    ...(commentCode
+                                      ? [
+                                          {
+                                            key: 'pin_comment',
+                                            title: `Poster & épingler le 1er commentaire (${commentCode})`,
+                                            detail:
+                                              'Dès la mise en ligne sur TikTok, postez ce commentaire et épinglez-le manuellement tout en haut (TikTok bloque l’épinglage par API).',
+                                            done: Boolean(manualDone.pin_comment) || isPublished,
+                                            actionLabel:
+                                              copiedId === `${r.id}-pin` ? 'Commentaire copié ✓' : 'Copier le 1er commentaire',
+                                            onAction: () => {
+                                              setActiveTikTokTabs((prev) => ({ ...prev, [r.id]: 'comment' }));
+                                              if (r.assistedSharePayload) {
+                                                void copyShareUrl(
+                                                  `${r.id}-pin`,
+                                                  kit?.tiktokCommentPinText ||
+                                                    `📌 Offre officielle : lien dans ma bio 👆 ou code ${commentCode} sur WhatsApp !`
+                                                );
+                                              }
+                                            },
+                                          },
+                                        ]
+                                      : []),
+                                    {
+                                      key: 'publish_and_views',
+                                      title: 'Confirmer la diffusion & associer la vidéo / vues',
+                                      detail:
+                                        requiresDraft && draftStatus !== 'approved'
+                                          ? 'En attente de validation du brouillon 24h avant de confirmer la publication.'
+                                          : 'Une fois en ligne sur TikTok, cliquez « Confirmer la diffusion effectuée », collez le lien public de la vidéo (ou OAuth) et déclarez vos vues + capture Analytics.',
+                                      done: isPublished && hasViewsProof,
+                                      blockedReason:
+                                        requiresDraft && draftStatus !== 'approved'
+                                          ? 'En attente de validation du brouillon 24h'
+                                          : undefined,
+                                      actionLabel: !isPublished
+                                        ? requiresDraft && draftStatus !== 'approved'
+                                          ? 'Brouillon requis'
+                                          : 'Confirmer la diffusion'
+                                        : 'Déclarer vues / OAuth',
+                                      onAction: () => {
+                                        if (!isPublished && !(requiresDraft && draftStatus !== 'approved')) {
+                                          declarePublished(r.id);
+                                        }
+                                      },
+                                    },
+                                  ]
+                                : isYouTubeMission
+                                ? [
+                                    {
+                                      key: 'copy_kit',
+                                      title: 'Ouvrir la vidéo YouTube & suivre le pack',
+                                      detail: `Regardez la vidéo YouTube au moins ${ytProtectionRules.minWatchSeconds}s et réalisez les actions du pack (le CPV YouTube mesure la vidéo YouTube, jamais WhatsApp).`,
+                                      done: Boolean(manualDone.copy_kit) || isPublished,
+                                      actionLabel: 'Marquer comme fait',
+                                      onAction: () => markGuideStep(r.id, 'copy_kit', !manualDone.copy_kit),
+                                    },
+                                    {
+                                      key: 'retention_30d',
+                                      title: `Conserver l’abonnement ${ytProtectionRules.retentionDays} jours`,
+                                      detail: `Ne vous désabonnez pas avant ${ytProtectionRules.retentionDays} jours, sinon les gains sont récupérés automatiquement (-${ytProtectionRules.unsubscribePenaltyPts} pts de confiance).`,
+                                      done: Boolean(manualDone.retention_30d) || isPublished,
+                                      actionLabel: 'Compris ✓',
+                                      onAction: () => markGuideStep(r.id, 'retention_30d', true),
+                                    },
+                                    {
+                                      key: 'publish_and_views',
+                                      title: 'Confirmer l’action & soumettre la preuve YouTube',
+                                      detail:
+                                        'Cliquez « Confirmer la diffusion effectuée », puis remplissez le bloc Vérification Action YouTube ci-dessous avec votre capture nette.',
+                                      done: isPublished && hasViewsProof,
+                                      actionLabel: !isPublished ? 'Confirmer la diffusion' : undefined,
+                                      onAction: !isPublished ? () => declarePublished(r.id) : undefined,
+                                    },
+                                  ]
+                                : isWhatsAppMission
+                                ? [
+                                    {
+                                      key: 'copy_kit',
+                                      title: 'Télécharger le visuel & copier le lien dédié',
+                                      detail: 'Utilisez le média officiel ci-dessous sans modifier ni masquer le message ou votre lien /t/...',
+                                      done: Boolean(manualDone.copy_kit) || isPublished,
+                                      actionLabel: 'Marquer prêt',
+                                      onAction: () => markGuideStep(r.id, 'copy_kit', !manualDone.copy_kit),
+                                    },
+                                    {
+                                      key: 'share_confirm',
+                                      title: 'Publier sur WhatsApp (20h–24h) & confirmer',
+                                      detail:
+                                        'Appuyez sur « Partager sur WhatsApp », gardez le statut visible 20h à 24h, puis cliquez immédiatement « Confirmer la diffusion effectuée ».',
+                                      done: isPublished,
+                                      actionLabel: !isPublished ? 'Confirmer la diffusion' : 'Diffusion confirmée ✓',
+                                      onAction: !isPublished ? () => declarePublished(r.id) : undefined,
+                                    },
+                                    {
+                                      key: 'views_proof',
+                                      title: 'Envoyer la capture des vues après 20h–24h',
+                                      detail:
+                                        'Prenez une capture originale non retouchée montrant le compteur de vues exact, saisissez le chiffre et cliquez « Enregistrer vues ».',
+                                      done: hasViewsProof,
+                                    },
+                                  ]
+                                : [
+                                    {
+                                      key: 'copy_kit',
+                                      title: 'Télécharger le visuel & copier le texte + lien /t/...',
+                                      detail: `Préparez votre publication pour ${CHANNEL_META[r.channel_type || '']?.label || r.channel_type} avec le lien traçable fourni.`,
+                                      done: Boolean(manualDone.copy_kit) || isPublished,
+                                      actionLabel: 'Copier texte + lien',
+                                      onAction: () => {
+                                        if (r.assistedSharePayload) {
+                                          void copyShareUrl(`${r.id}-post`, r.assistedSharePayload.shareText);
+                                        }
+                                      },
+                                    },
+                                    {
+                                      key: 'share_confirm',
+                                      title: 'Publier sur votre canal & confirmer la diffusion',
+                                      detail:
+                                        'Une fois le post publié (ou la balise installée pour un site web), cliquez sur « Confirmer la diffusion effectuée ».',
+                                      done: isPublished,
+                                      actionLabel: !isPublished ? 'Confirmer la diffusion' : 'Confirmée ✓',
+                                      onAction: !isPublished ? () => declarePublished(r.id) : undefined,
+                                    },
+                                    {
+                                      key: 'views_proof',
+                                      title: 'Déclarer les vues & joindre une capture nette',
+                                      detail: 'Indiquez vos vues obtenues et joignez la capture originale pour déclencher le suivi.',
+                                      done: hasViewsProof,
+                                    },
+                                  ];
+
+                              const completedCount = steps.filter((s) => s.done).length;
+                              const nextStep = steps.find((s) => !s.done) || null;
+                              const isExpanded =
+                                guideExpandedMap[r.id] !== undefined
+                                  ? guideExpandedMap[r.id]
+                                  : r.status === 'accepted' || recentlyAcceptedId === r.id;
+
+                              return (
+                                <div
+                                  className={`rounded-2xl border p-3.5 space-y-3 text-xs transition-all ${
+                                    recentlyAcceptedId === r.id
+                                      ? 'border-emerald-400 bg-emerald-50/90 ring-2 ring-emerald-200'
+                                      : 'border-slate-200 bg-slate-50/90'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <BookOpen className="w-4 h-4 text-emerald-700 shrink-0" />
+                                      <div className="min-w-0">
+                                        <div className="font-extrabold text-slate-900 truncate">
+                                          {recentlyAcceptedId === r.id
+                                            ? 'Mission acceptée — Guide interactif pas-à-pas'
+                                            : 'Guide interactif de la mission (étape par étape)'}
+                                        </div>
+                                        <div className="text-[11px] text-slate-600 truncate">
+                                          {nextStep
+                                            ? `Prochaine action : ${nextStep.title}`
+                                            : 'Toutes les étapes sont complètes ✓'}
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className="font-mono text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-lg">
+                                        {completedCount}/{steps.length}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setGuideExpandedMap((prev) => ({ ...prev, [r.id]: !isExpanded }))
+                                        }
+                                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700"
+                                      >
+                                        {isExpanded ? 'Masquer' : 'Afficher le guide'}
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                                    <div
+                                      className="h-full bg-emerald-600 transition-all duration-300"
+                                      style={{
+                                        width: `${Math.round((completedCount / Math.max(1, steps.length)) * 100)}%`,
+                                      }}
+                                    />
+                                  </div>
+
+                                  {isExpanded && (
+                                    <div className="space-y-2 pt-0.5">
+                                      {steps.map((st, idx) => {
+                                        const isNext = nextStep?.key === st.key;
+                                        return (
+                                          <div
+                                            key={st.key}
+                                            className={`rounded-xl border p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-colors ${
+                                              st.done
+                                                ? 'bg-white/70 border-emerald-200 text-slate-500'
+                                                : isNext
+                                                ? 'bg-white border-emerald-400 shadow-xs'
+                                                : 'bg-white/80 border-slate-200'
+                                            }`}
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() => markGuideStep(r.id, st.key, !st.done)}
+                                              className="flex items-start gap-2.5 text-left min-w-0 flex-1"
+                                              title="Cliquer pour cocher / décocher manuellement cette étape"
+                                            >
+                                              <span
+                                                className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-extrabold shrink-0 ${
+                                                  st.done
+                                                    ? 'bg-emerald-600 text-white'
+                                                    : isNext
+                                                    ? 'bg-slate-900 text-white'
+                                                    : 'bg-slate-200 text-slate-700'
+                                                }`}
+                                              >
+                                                {st.done ? <Check className="w-3 h-3" /> : idx + 1}
+                                              </span>
+                                              <div className="min-w-0">
+                                                <div
+                                                  className={`font-bold text-xs ${
+                                                    st.done ? 'line-through text-slate-500' : 'text-slate-900'
+                                                  }`}
+                                                >
+                                                  {st.title}
+                                                </div>
+                                                <p className="text-[11px] text-slate-600 leading-relaxed mt-0.5">
+                                                  {st.detail}
+                                                </p>
+                                              </div>
+                                            </button>
+                                            {st.actionLabel && st.onAction && (
+                                              <button
+                                                type="button"
+                                                disabled={Boolean(st.blockedReason)}
+                                                onClick={st.onAction}
+                                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 self-start sm:self-center ${
+                                                  st.blockedReason
+                                                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                                    : isNext
+                                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                                    : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                                                }`}
+                                              >
+                                                {st.actionLabel}
+                                              </button>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
                             {r.status !== 'proposed' && Number(r.duration_days || 1) > 1 && (
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-semibold ${
@@ -2699,6 +3074,7 @@ export function PublisherWorkspace({
                                                       commentCode,
                                                       brandName: r.creative?.brandName || r.campaign_title,
                                                     });
+                                                    markGuideStep(r.id, 'bio_sticker', true);
                                                     showSuccess('Sticker PNG transparent téléchargé pour CapCut / TikTok.');
                                                   } catch {
                                                     setErr('Impossible de générer le Sticker PNG.');
@@ -2926,16 +3302,29 @@ export function PublisherWorkspace({
                                   </button>
                                 )}
 
-                                {r.status === 'accepted' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => declarePublished(r.id)}
-                                    className="h-12 w-full rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold flex items-center justify-center gap-2"
-                                  >
-                                    <CheckCircle2 className="w-4 h-4" />
-                                    Confirmer la diffusion effectuée
-                                  </button>
-                                )}
+                                {r.status === 'accepted' && (() => {
+                                  const draftPreApprovalPending =
+                                    r.channel_type === 'tiktok' &&
+                                    Boolean(r.tiktokUgcKit?.tiktokUgcRequirePreApproval || r.creative?.tiktokUgcRequirePreApproval) &&
+                                    r.ugc_draft_status !== 'approved';
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={draftPreApprovalPending}
+                                      onClick={() => declarePublished(r.id)}
+                                      className={`h-12 w-full rounded-2xl text-sm font-bold flex items-center justify-center gap-2 ${
+                                        draftPreApprovalPending
+                                          ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                                          : 'bg-slate-900 hover:bg-slate-800 text-white'
+                                      }`}
+                                    >
+                                      <CheckCircle2 className="w-4 h-4" />
+                                      {draftPreApprovalPending
+                                        ? 'Validation brouillon 24h requise avant diffusion'
+                                        : 'Confirmer la diffusion effectuée'}
+                                    </button>
+                                  );
+                                })()}
 
                                 <p className="text-[11px] text-slate-500 leading-relaxed">
                                   Lien dédié : <span className="font-mono text-slate-700">{r.assistedSharePayload.trackingShortUrl}</span>
@@ -3358,6 +3747,16 @@ export function PublisherWorkspace({
 
               {/* TAB 5: ASTUCES & IN-PUSH */}
               {activeTab === 'tips' && <TipsPanel />}
+
+              {/* TAB: GUIDE ÉDITEUR & CRÉATEUR */}
+              {activeTab === 'guide' && (
+                <RoleGuidePanel
+                  role="publisher"
+                  onOpenBillingGuide={() => setActiveTab('billing_guide')}
+                  onOpenAdvisor={onOpenAdvisor}
+                  onNavigateTab={(t) => setActiveTab(t as PublisherAppTab)}
+                />
+              )}
 
               {/* TAB: EXPLICATION DES MODÈLES DE FACTURATION */}
               {activeTab === 'billing_guide' && <BillingModelsGuidePage userRole="publisher" />}

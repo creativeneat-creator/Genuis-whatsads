@@ -69,6 +69,10 @@ export function OnboardingGuideModal({
           detail: 'WhatsApp Status, Canaux WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram & Web Partenaire.',
         },
         {
+          label: 'TikTok Relais vs Brief Créateur (UGC)',
+          detail: 'Importez une vidéo 9:16 prête ou confiez vos photos + consignes aux créateurs (storyboard 3 scènes, brouillon 24h optionnel, 1er commentaire épinglé & Pont WhatsApp). Sur YouTube Power-Boost, vous boostez directement votre propre vidéo YouTube (≥ 30s).',
+        },
+        {
           label: 'Minimum Officiel 1 000 Vues',
           detail: 'En CPV (coût par vue) et CPM (coût par mille), le volume minimum est garanti à 1 000 vues certifiées.',
         },
@@ -77,7 +81,7 @@ export function OnboardingGuideModal({
           detail: 'Choisissez entre CPV/CPM (visibilité), CPC (clics vers votre site), CPL (leads qualifiés) ou Forfaits journaliers.',
         },
       ],
-      tipBox: 'Conseil stratégie : Pour une vente rapide au Bénin, Côte d’Ivoire ou Togo, combinez Statuts WhatsApp et TikTok !',
+      tipBox: 'Conseil stratégie : Pour une vente rapide au Bénin, Côte d’Ivoire ou Togo, combinez Statuts WhatsApp et TikTok Brief UGC !',
     },
     {
       id: 'adv_step_2',
@@ -145,8 +149,8 @@ export function OnboardingGuideModal({
           detail: 'Consultez le nombre exact d’impressions, de clics uniques et le détail des publications de vos diffuseurs.',
         },
         {
-          label: 'Assistance & Conseiller IA 24/7',
-          detail: 'Notre conseiller virtuel et notre équipe support restent à votre écoute pour maximiser votre retour sur investissement.',
+          label: 'Assistance & Conseiller Intégré 24/7',
+          detail: 'Notre conseiller intégré WhatsAds (100 % interne, sans API externe) et notre équipe support répondent à toutes vos questions en direct.',
         },
       ],
       tipBox: 'Félicitations ! Vous êtes prêt à lancer votre première campagne et booster votre chiffre d’affaires.',
@@ -172,8 +176,8 @@ export function OnboardingGuideModal({
           detail: 'Profitez des tarifs préférentiels agence tout en respectant le plancher officiel de 1 000 vues minimum en CPV/CPM.',
         },
         {
-          label: 'Comptes Sociaux Autorisés',
-          detail: 'Connectez en toute sécurité les chaînes YouTube, TikTok ou pages Meta de vos clients pour une diffusion fluide.',
+          label: 'Comptes Sociaux Cloisonnés par Client',
+          detail: 'Connectez les mandats OAuth YouTube, TikTok ou Meta client par client : aucun mélange ni accès aux stats privées des créateurs tiers.',
         },
       ],
       tipBox: 'Conseil Agence : Renseignez le profil de votre société (registre, site web) pour inspirer une confiance immédiate.',
@@ -181,19 +185,19 @@ export function OnboardingGuideModal({
     {
       id: 'ag_step_2',
       badge: 'Étape 2 sur 4',
-      title: 'Pilotez les Campagnes & Budgets',
-      subtitle: 'Optimisez le ROAS multi-canaux de chaque client avec précision.',
+      title: 'Pilotez les Campagnes & Briefs UGC',
+      subtitle: 'Optimisez le ROAS multi-canaux et protégez la marque de chaque client.',
       illustrationIcon: Megaphone,
       colorClass: 'text-blue-400',
       bgLightClass: 'bg-blue-500/10 border-blue-500/20',
       keyPoints: [
         {
-          label: '8 Réseaux en 1 Clic',
-          detail: 'Combinez WhatsApp Status, TikTok, YouTube, Instagram, Facebook et Telegram selon l’audience de chaque client.',
+          label: 'TikTok Brief UGC & Pré-validation 24h',
+          detail: 'Activez le Brief Créateur + validation brouillon 24h pour approuver les vidéos avant publication, puis suivez les codes 1er commentaire (+1 client).',
         },
         {
           label: 'Séquestre & Multi-Devises',
-          detail: 'Payez par Mobile Money ou carte bancaire avec protection totale du solde non consommé.',
+          detail: 'Payez par Mobile Money ou carte bancaire avec protection totale du solde non consommé et rapports clients certifiés.',
         },
       ],
       tipBox: 'Testez toujours un duo WhatsApp + TikTok dès 1 000 vues pour prouver le ROI dès la première semaine.',
@@ -275,19 +279,19 @@ export function OnboardingGuideModal({
       bgLightClass: 'bg-blue-500/10 border-blue-500/20',
       keyPoints: [
         {
-          label: 'Téléchargez le Visuel Officiel',
-          detail: 'Récupérez l’image ou la vidéo ainsi que le texte exact fourni dans votre espace WhatsAds.',
+          label: 'Guide Interactif Automatique sur Chaque Mission',
+          detail: 'Dès que vous acceptez une offre, un guide interactif pas-à-pas s’affiche directement sur la carte (sans fenêtre bloquante) pour vous indiquer exactement chaque action à faire.',
         },
         {
-          label: 'Respectez la Consigne de Publication',
-          detail: 'Publiez fidèlement sur vos statuts ou vos réseaux sans déformation ni modification du texte officiel.',
+          label: 'TikTok (Relais, Brief UGC & 1er Commentaire)',
+          detail: 'Selon le mode, suivez le storyboard 3 scènes, envoyez votre brouillon 24h si demandé, placez votre lien /t/... en bio + Sticker PNG, puis postez et épinglez manuellement le 1er commentaire avec votre code.',
         },
         {
-          label: 'Durée Minimale Requise',
-          detail: 'Laissez la publication active le temps demandé (généralement 20h à 24h sur WhatsApp) pour cumuler un maximum de vues.',
+          label: 'Statuts WhatsApp (20h–24h) & YouTube (≥ 30s / 30j)',
+          detail: 'Sur WhatsApp, gardez le statut actif 20h à 24h. Sur YouTube Power-Boost, regardez ≥ 30s et maintenez tout abonnement au moins 30 jours.',
         },
       ],
-      tipBox: 'Règle d’or : Ne supprimez jamais un statut avant la fin du temps imparti, sinon la rémunération ne pourra pas être validée.',
+      tipBox: 'Règle d’or : Suivez la « Prochaine action recommandée » affichée dans le guide interactif de votre mission pour ne jamais vous tromper.',
     },
     {
       id: 'pub_step_3',

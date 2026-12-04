@@ -880,6 +880,14 @@ async function runSyncDatabaseToPostgres(): Promise<{
       ALTER TABLE faq_items ADD COLUMN IF NOT EXISTS source_filename TEXT;
       ALTER TABLE faq_items ADD COLUMN IF NOT EXISTS file_url TEXT;
       ALTER TABLE faq_items ADD COLUMN IF NOT EXISTS extracted_tokens TEXT;
+      ALTER TABLE reservations ADD COLUMN IF NOT EXISTS ugc_draft_status TEXT NOT NULL DEFAULT 'none';
+      ALTER TABLE reservations ADD COLUMN IF NOT EXISTS ugc_draft_video_url TEXT;
+      ALTER TABLE reservations ADD COLUMN IF NOT EXISTS ugc_draft_note TEXT;
+      ALTER TABLE reservations ADD COLUMN IF NOT EXISTS ugc_draft_submitted_at TIMESTAMPTZ;
+      ALTER TABLE reservations ADD COLUMN IF NOT EXISTS ugc_draft_reviewed_at TIMESTAMPTZ;
+      ALTER TABLE reservations ADD COLUMN IF NOT EXISTS ugc_draft_auto_approve_at TIMESTAMPTZ;
+      ALTER TABLE reservations ADD COLUMN IF NOT EXISTS tiktok_comment_code TEXT;
+      ALTER TABLE reservations ADD COLUMN IF NOT EXISTS tiktok_comment_leads INTEGER NOT NULL DEFAULT 0;
     `);
     await activeClient.query(`
       DO $$

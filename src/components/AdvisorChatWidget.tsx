@@ -141,34 +141,44 @@ export function AdvisorChatWidget({
   const isAdvertiser = userRole === 'advertiser' || userRole === 'client';
   const isPublisher = userRole === 'publisher' || userRole === 'creator' || userRole === 'influencer';
   const isAgency = userRole === 'agency';
+  const isAdmin =
+    userRole.includes('admin') ||
+    ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(userRole);
 
-  const quickSuggestions = isAdvertiser
+  const quickSuggestions = isAdmin
     ? [
+        'Expliquer TikTok UGC à mon équipe',
+        'Différence TikTok vs YouTube',
+        'Comment l’éditeur épingle le commentaire ?',
+        'Comment fonctionne ce chat interne ?',
+      ]
+    : isAdvertiser
+    ? [
+        'Comment marche le Brief Créateur TikTok ?',
+        'À quoi sert le 1er commentaire épinglé ?',
         'Combien coûte 1 000 vues ?',
-        'Comment recharger mon solde ?',
-        'Quel réseau choisir pour vendre ?',
-        'Diagnostiquer mon blocage',
+        'Différence TikTok vs YouTube',
         'Parler à un conseiller humain',
       ]
     : isPublisher
     ? [
+        'Comment publier une annonce TikTok ?',
+        'Comment épingler le 1er commentaire ?',
+        'Comment fonctionne le guide étape par étape ?',
         'Quel est le seuil de retrait ?',
-        'Comment soumettre ma capture ?',
-        'Comment augmenter mes gains ?',
-        'Diagnostiquer mon compte',
         'Parler à un conseiller humain',
       ]
     : isAgency
     ? [
+        'Comment gérer TikTok UGC pour mes clients ?',
         'Comment gérer mes clients ?',
         'Tarifs agence 1 000 vues min',
-        'Rapports certifiés partageables',
         'Parler à un conseiller humain',
       ]
     : [
         'Comment fonctionne WhatsAds ?',
+        'Comment marchent les annonces TikTok ?',
         'Quels sont les tarifs officiels ?',
-        'Comment gagner en tant qu’éditeur ?',
         'Parler à un conseiller humain',
       ];
 
@@ -255,13 +265,15 @@ export function AdvisorChatWidget({
             id: 'welcome_init',
             senderRole: 'advisor',
             content:
-              `👋 Bonjour ${userName} ! Je suis votre conseiller officiel WhatsAds 24/7.\n\n` +
-              (isAdvertiser
-                ? "Je vous accompagne pour lancer vos campagnes, cibler votre audience et maximiser vos résultats (dès 1 000 vues en CPV/CPM)."
+              `👋 Bonjour ${userName} ! Je suis votre conseiller intégré officiel WhatsAds (100 % interne, sans API externe).\n\n` +
+              (isAdmin
+                ? "Mode Supervision Équipe & Partenaires prêt : demandez-moi de détailler le mécanisme TikTok Relais/UGC, les commentaires épinglés, YouTube Power-Boost ou la grille tarifaire."
+                : isAdvertiser
+                ? "Je vous accompagne pour lancer vos campagnes (WhatsApp, TikTok Relais/Brief UGC, YouTube Power-Boost...) dès 1 000 vues en CPV/CPM."
                 : isPublisher
-                ? "Je suis là pour vous aider à connecter vos canaux, soumettre vos captures et retirer vos gains sans frais cachés."
+                ? "Je vous guide pas à pas pour publier vos missions (WhatsApp, TikTok 1er commentaire, YouTube...), soumettre vos preuves et retirer vos gains."
                 : isAgency
-                ? "Je vous assiste pour piloter vos comptes clients, optimiser les marges agence et partager des rapports certifiés."
+                ? "Je vous assiste pour piloter vos comptes clients, valider les brouillons UGC 24h et partager des rapports certifiés."
                 : "Je suis à votre disposition pour vous orienter et répondre à toutes vos questions sur la plateforme.") +
               "\n\nComment puis-je vous aider aujourd'hui ?",
             createdAt: new Date().toISOString(),
@@ -271,7 +283,7 @@ export function AdvisorChatWidget({
         }
       })
       .catch(() => {});
-  }, [userId, userRole, userName, isAdvertiser, isPublisher, isAgency]);
+  }, [userId, userRole, userName, isAdvertiser, isPublisher, isAgency, isAdmin]);
 
   // Listen to authenticated WebSocket events forwarded by App.tsx
   useEffect(() => {
@@ -566,7 +578,7 @@ export function AdvisorChatWidget({
                         Responsable alerté • En attente
                       </span>
                     ) : (
-                      <span>En ligne • Assistance & Orientation 24/7</span>
+                      <span>En ligne • Moteur interne 24/7 (sans API externe)</span>
                     )}
                   </p>
                 </div>
@@ -644,7 +656,7 @@ export function AdvisorChatWidget({
                       ) : (
                         <>
                           <Bot className="h-3 w-3 text-teal-400" />
-                          <span className="text-teal-400 font-semibold">Conseiller Virtuel</span>
+                          <span className="text-teal-400 font-semibold">Conseiller WhatsAds (Interne)</span>
                         </>
                       )}
                       <span>• {new Date(msg.createdAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>

@@ -510,7 +510,7 @@ export function AdminAdvisorSupervisionPanel() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-xl font-bold text-white tracking-tight">
-                Conseiller Virtuel & Relais Humain
+                Conseiller WhatsAds Intégré (Sans API externe) &amp; Relais Humain
               </h2>
               {urgentCount > 0 && (
                 <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 animate-pulse">
@@ -520,7 +520,7 @@ export function AdminAdvisorSupervisionPanel() {
               )}
             </div>
             <p className="text-xs text-slate-400">
-              Supervision en direct des échanges, relais support humain et enrichissement du cerveau (PDF, Word, Excel, Audio compressé)
+              Moteur interne 100 % local : supervision en direct, relais support humain et enrichissement du cerveau (PDF, Word, Excel, Audio compressé)
             </p>
           </div>
         </div>

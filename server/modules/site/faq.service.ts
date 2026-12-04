@@ -803,6 +803,91 @@ function ensureDefaultFaqsSeeded(): void {
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }
+
+  const faqV11Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v11_tiktok_ugc_guides'")
+    .get() as { value: string } | undefined;
+
+  if (faqV11Flag?.value !== 'true') {
+    const v11Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'advertiser',
+        question: 'Comment fonctionnent les annonces TikTok (Vidéo prête vs Brief Créateur UGC) sur {{site_name}} ?',
+        answer:
+          'Sur TikTok, vous choisissez entre 2 modes dès la création :\n1. **Vidéo prête (Relais)** : vous fournissez votre vidéo verticale 9:16 déjà montée et le créateur la publie avec votre lien /t/... en bio.\n2. **Brief Créateur (UGC)** : vous envoyez jusqu’à 4 photos produit, votre message, la langue et vos conditions de tournage. {{site_name}} génère un storyboard en 3 scènes pour le créateur, avec option de **Pré-validation brouillon (24h)** avant mise en ligne publique.\nCôté attribution, vous combinez le lien en bio /t/..., le Sticker QR PNG transparent, le **1er commentaire épinglé** (code unique créateur ex. AMIN-4F9A avec bouton « +1 client ») et le **Pont WhatsApp pré-rempli**. Modèles disponibles : Forfait, CPC, Hybride, CPL, CPA ou CPV/CPM P3 (1 000 vues min.).',
+        tags: 'tiktok video prete relais brief createur ugc storyboard brouillon 24h sticker qr 1er commentaire pont whatsapp 1000 vues',
+        sortOrder: 1,
+      },
+      {
+        category: 'publisher',
+        question: 'Comment l’éditeur publie une campagne TikTok et pourquoi doit-il épingler le 1er commentaire lui-même ?',
+        answer:
+          'Dès que vous acceptez une mission TikTok, un **guide interactif pas-à-pas (sans fenêtre bloquante)** s’affiche automatiquement sur votre carte mission :\n1. Lisez le **Storyboard (3 scènes)** ou téléchargez la vidéo fournie.\n2. Si la **Pré-validation 24h** est activée, déposez votre montage privé avant de poster sur TikTok (s’il n’y a pas de réponse après 24h, il est approuvé automatiquement).\n3. Mettez votre lien `/t/...` dans votre **bio TikTok** (car les liens en description TikTok ne sont pas cliquables) et posez le **Sticker QR PNG transparent** fourni sur votre vidéo (CapCut / TikTok).\n4. Juste après publication, postez le commentaire prêt contenant votre code unique et **épinglez-le manuellement en 1er commentaire** (l’API TikTok interdit aux applications tierces de poster ou d’épingler un commentaire automatiquement). Chaque client citant ce code ou cliquant votre lien bio vous est attribué.',
+        tags: 'editeur createur tiktok commentaire epingle manuellement api bio sticker png brouillon 24h guide interactif',
+        sortOrder: 1,
+      },
+      {
+        category: 'general',
+        question: 'Peut-on utiliser le même système Brief UGC, Bio et 1er commentaire épinglé sur YouTube ?',
+        answer:
+          'Non, ce n’est ni nécessaire ni identique, car **YouTube Power-Boost** fonctionne différemment de TikTok :\n• **Sur TikTok**, des créateurs externes publient sur leurs propres comptes et les liens en description ne sont pas cliquables — d’où le besoin du mode Relais / Brief UGC, du lien en bio, du Sticker QR PNG et du 1er commentaire épinglé.\n• **Sur YouTube Power-Boost**, l’annonceur promeut **sa propre vidéo YouTube existante** pour obtenir des vues qualifiées (≥ 30s Proof-of-Watch, min. 1 000 vues en CPV/CPM) et des actions vérifiées (abonnés sous verrou 30 jours, likes, commentaires). De plus, les liens en description ou commentaire YouTube sont déjà nativement cliquables.',
+        tags: 'youtube difference tiktok ugc power boost 30s verrou 30 jours commentaire epingle lien cliquable',
+        sortOrder: 4,
+      },
+      {
+        category: 'agency',
+        question: 'Comment une agence gère-t-elle les campagnes TikTok UGC, les brouillons 24h et ses clients ?',
+        answer:
+          'Pour chaque marque cliente, l’agence peut choisir **Vidéo prête** ou **Brief Créateur (UGC)** et activer la **Pré-validation brouillon 24h** afin de garantir le respect strict de l’image de marque (brand-safety) avant toute mise en ligne. Depuis l’espace Agence, les mandats **OAuth TikTok** sont strictement cloisonnés client par client (sans accès aux stats privées des créateurs tiers). L’agence attribue les clients citant les codes commentaire (`+1 client`) dans le détail de campagne et partage des rapports certifiés séparant vues documentées P3 et clics/ventes P4 sans exposer ses marges.',
+        tags: 'agence tiktok ugc brouillon 24h brand safety oauth cloisonnement client rapports marges code commentaire',
+        sortOrder: 2,
+      },
+      {
+        category: 'publisher',
+        question: 'Comment fonctionne le guide interactif automatique lorsque j’accepte une mission ?',
+        answer:
+          'Pour que vous ne soyez jamais perdu ou fatigué, chaque mission acceptée affiche directement sur sa carte (sans modal gênante) un **Guide interactif pas-à-pas** adapté au réseau (TikTok Relais/UGC, Statut WhatsApp, YouTube Power-Boost, Facebook, Instagram, Telegram, Web). Il vous montre votre **Prochaine action recommandée**, une barre de progression et coche automatiquement vos étapes dès que vous copiez votre lien/commentaire, téléchargez le Sticker PNG, envoyez votre brouillon ou confirmez votre diffusion.',
+        tags: 'guide interactif automatique sans modal editeur mission acceptee etapes prochaine action',
+        sortOrder: 2,
+      },
+      {
+        category: 'general',
+        question: 'Comment fonctionne le Conseiller WhatsAds dans le chat (utilise-t-il une API externe) ?',
+        answer:
+          'Non : le **Conseiller WhatsAds** fonctionne à **100 % sur notre moteur intégré interne**, sans aucune API externe tierce. Vos échanges restent confidentiels sur nos serveurs. Le chat croise la base de connaissances officielle mise à jour par l’administration, vos paramètres tarifaires en direct (planchers CPV/CPM 1 000 vues, paiements locaux), le diagnostic temps réel de votre propre compte et peut alerter instantanément un responsable humain en cas de besoin spécifique.',
+        tags: 'conseiller chat interne sans api externe moteur local confidentialite support humain',
+        sortOrder: 5,
+      },
+    ];
+
+    const checkQ = db.prepare('SELECT id FROM faq_items WHERE LOWER(TRIM(question)) = LOWER(TRIM(?)) LIMIT 1');
+    const updateQ = db.prepare('UPDATE faq_items SET category = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?');
+    const insertQ = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v11Seeds) {
+      const existing = checkQ.get(item.question) as { id: string } | undefined;
+      if (existing) {
+        updateQ.run(item.category, item.answer, item.tags, item.sortOrder, now, existing.id);
+      } else {
+        insertQ.run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v11_tiktok_ugc_guides', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
 }
 
 function applyDynamicSiteTokens(

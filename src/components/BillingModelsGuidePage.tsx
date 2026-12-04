@@ -191,39 +191,42 @@ const CHANNEL_DETAILS: ChannelDetail[] = [
   },
   {
     id: 'tiktok',
-    label: 'TikTok (OAuth Proof P3, Vidéos 9:16 & Lien en bio)',
+    label: 'TikTok (Relais Vidéo, Brief Créateur UGC, Bio/QR & 1er Commentaire Épinglé)',
     shortLabel: 'TikTok',
     formatSummary:
-      'Vidéo verticale courte (15s à 60s) associée par OAuth officiel TikTok Login Kit ou lien public, marquée par WhatsAds TikTok Mark avec lien court /t/... en bio et QR Code incrusté.',
+      'Double mode au choix dès la création : « Vidéo prête (Relais) » ou « Brief Créateur (UGC) » (photos produit + consignes transformées en storyboard 3 scènes, avec sas Brouillon 24h optionnel), lien /t/... en bio, Sticker QR PNG transparent pour CapCut, 1er commentaire épinglé avec code unique et Pont WhatsApp pré-rempli.',
     viewsMechanism:
-      'Via connexion OAuth autorisée (Display API v2) et relevés périodiques, WhatsAds collecte les compteurs TikTok rapportés (view_count, like_count, comment_count, share_count, follower_count) complétés par WhatsAds TikTok Mark et captures Analytics optionnelles. Ces compteurs restent strictement libellés « Vues TikTok rapportées » (jamais certifiées comme spectateurs humains uniques).',
+      'Via connexion OAuth autorisée (Display API v2) et relevés périodiques, WhatsAds collecte les compteurs TikTok rapportés (view_count, like_count, comment_count, share_count, follower_count) complétés par WhatsAds TikTok Mark et captures Analytics R2. Ces compteurs restent strictement libellés « Vues TikTok rapportées » (jamais certifiées comme spectateurs humains uniques).',
     clicksMechanism:
-      'Chaque visiteur qui appuie sur le lien en bio TikTok, sur le sticker Lien ou scanne le QR Code affiché dans la vidéo est suivi séparément par WhatsAds Attribution (/t/...), avec filtrage anti-bot, prospects (CPL), ventes (CPA) et gestion des remboursements/annulations.',
+      'TikTok ne rendant pas les liens cliquables en description et bloquant l’épinglage automatique par API tierce, l’éditeur place son lien /t/... en bio, pose le Sticker QR PNG transparent et épingle manuellement son 1er commentaire avec son code unique (ex. AMIN-4F9A). Les clics bio/QR passent par WhatsAds Attribution (/t/...), le Pont WhatsApp pré-remplit le code créateur, et l’annonceur peut attribuer +1 client sur les acheteurs citant ce code en DM.',
     cpmAllowed: true,
     cpmPolicyNote:
       'Les campagnes CPV et CPM sur TikTok sont encadrées par le protocole WhatsAds TikTok Proof P3 : règlement strictement incrémental (delta entre deux relevés validés), contrôle antifraude local et plafonnement par le budget séquestre.',
     recommendedModels: ['FORFAIT', 'CPC', 'CPV', 'CPM', 'HYBRIDE', 'CPL', 'CPA'],
     concreteExample: {
-      scenario: 'Campagne vidéo 9:16 avec 6 créateurs TikTok connectés en CPV/CPM WhatsAds P3 ou Hybride (Clic + Vente)',
-      budget: '90 000 XOF réservés',
+      scenario: 'Campagne Brief Créateur (UGC) 20s avec pré-validation brouillon 24h, Sticker QR et code épinglé en 1er commentaire',
+      budget: '90 000 XOF réservés sous Séquestre #ESC',
       outcome:
-        'Les relevés API Display + TikTok Mark valident 45 000 vues documentées incrémentales (séparées des 820 clics et ventes mesurés par WhatsAds Attribution).',
+        'Les créateurs soumettent leurs brouillons vidéo avant publication (validés sous 24h), épinglent leur code en 1er commentaire et génèrent 45 000 vues documentées P3 + 820 clics/clients attribués.',
     },
     advantagesByRole: {
       advertiser: [
-        'Séparation honnête des 3 familles : données API TikTok rapportées, preuves complémentaires (Mark + captures R2) et interactions WhatsAds Attribution.',
-        'En CPC, CPL, CPA ou Hybride, l’exposition vidéo obtenue sans clic reste gratuite ; en CPV/CPM, seules les vues incrémentales validées sont réglées.',
-        'Une variation d’abonnés du compte créateur est affichée comme croissance nette globale du compte, sans attribution abusive.',
+        'Deux façons de lancer : importez votre vidéo 9:16 prête, ou activez le Brief Créateur (UGC) avec photos produit, consignes et validation brouillon 24h avant mise en ligne.',
+        'Double attribution des ventes : lien /t/... en bio + Pont WhatsApp pré-rempli + attribution manuelle (+1 client) lorsqu’un prospect cite le code du 1er commentaire.',
+        'Séparation honnête des 3 couches : vues TikTok API rapportées, preuves R2/Mark et interactions WhatsAds Attribution (jamais fusionnées ni gonflées).',
       ],
       publisher: [
-        'Connectez votre compte créateur en un clic via TikTok Login Kit et associez directement vos vidéos avec code WhatsAds TikTok Mark.',
-        'Monétisez vos vues documentées (CPV/CPM P3), vos vidéos au Forfait ou vos clics & ventes en Hybride.',
+        'Un guide interactif automatique pas-à-pas (sans modal) s’affiche dès l’acceptation : Storyboard 3 scènes → Brouillon 24h (si requis) → Bio & Sticker PNG transparent → 1er commentaire prêt à copier & épingler.',
+        'Protection créateur 24h : si l’annonceur ne répond pas dans les 24h après dépôt du brouillon, celui-ci est approuvé automatiquement.',
+        'Monétisez vos vues documentées (CPV/CPM P3), vos vidéos au Forfait ou vos clics/clients code commentaire en Hybride.',
       ],
       agency: [
-        'Connectez uniquement les comptes explicitement mandatés par client, avec cloisonnement strict entre clients et créateurs tiers.',
+        'En Brief Créateur (UGC), la pré-validation 24h garantit une maîtrise totale de l’image de marque (brand-safety) avant publication sur TikTok.',
+        'Cloisonnement strict des mandats OAuth client par client et rapports publics certifiés sans jamais exposer vos marges ni les stats privées de créateurs tiers.',
       ],
       admin: [
-        'Supervision unifiée dans la WhatsAds Control Room : comptes autorisés, snapshots API, signaux TikTok Fraud AI et reversals d’attribution.',
+        'Supervision complète dans la WhatsAds Control Room (onglet Supervision TikTok) avec référentiel opérationnel équipe & partenaires.',
+        'Contrôle unifié des comptes OAuth chiffrés AES-256-GCM, snapshots API delta P3, signaux TikTok Fraud AI, brouillons UGC et différence structurelle avec YouTube Power-Boost.',
       ],
     },
   },

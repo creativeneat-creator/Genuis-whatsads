@@ -34,6 +34,7 @@ import {
   Layers,
   ShoppingBag,
   Send,
+  BookOpen,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api.ts';
 import type { PayoutMethodType, PayoutPreference } from '../types/whatsads.ts';
@@ -46,6 +47,7 @@ import { TipInPushBanner, TipsPanel } from './TipsPanel.tsx';
 import { AppDownloadLinksBar } from './AppDownloadLinksBar.tsx';
 import { TikTokConnectPanel } from './TikTokConnectPanel.tsx';
 import { CommunityWorkspacePanel } from './CommunityWorkspacePanel.tsx';
+import { RoleGuidePanel } from './RoleGuidePanel.tsx';
 
 interface CampaignItem {
   id: string;
@@ -109,10 +111,10 @@ export function AdvertiserWorkspace({
   onUserFullNameChange,
 }: {
   onCreateCampaign?: () => void;
-  initialTab?: 'campaigns' | 'community' | 'profile' | 'tips';
+  initialTab?: 'campaigns' | 'guide' | 'community' | 'profile' | 'tips';
   onUserFullNameChange?: (fullName: string) => void;
 }) {
-  const [activeTab, setActiveTab] = useState<'campaigns' | 'community' | 'profile' | 'tips'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'campaigns' | 'guide' | 'community' | 'profile' | 'tips'>(initialTab);
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
@@ -181,6 +183,37 @@ export function AdvertiserWorkspace({
       reversalsCount: number;
     };
   } | null>(null);
+  const [tiktokUgcData, setTiktokUgcData] = useState<{
+    campaignId: string;
+    channelType: string;
+    briefMode: 'ready_video' | 'creator_ugc';
+    ugcFormat: string;
+    ugcDurationSec: number;
+    ugcConditions: string;
+    requirePreApproval: boolean;
+    whatsappBridgeEnabled: boolean;
+    commentCodeEnabled: boolean;
+    creators: Array<{
+      reservation_id: string;
+      status: string;
+      ugc_draft_status: 'none' | 'submitted' | 'approved' | 'revision_requested';
+      ugc_draft_video_url: string | null;
+      ugc_draft_note: string | null;
+      ugc_draft_submitted_at: string | null;
+      ugc_draft_reviewed_at: string | null;
+      ugc_draft_auto_approve_at: string | null;
+      tiktok_comment_code: string | null;
+      tiktok_comment_leads: number;
+      reported_views: number;
+      public_name: string;
+      city: string | null;
+      validated_clicks: number;
+    }>;
+  } | null>(null);
+  const [ugcFeedbackDrafts, setUgcFeedbackDrafts] = useState<Record<string, string>>({});
+  const [ugcActionLoadingId, setUgcActionLoadingId] = useState<string | null>(null);
+  const [commentCodeInput, setCommentCodeInput] = useState('');
+  const [commentCodeConfirming, setCommentCodeConfirming] = useState(false);
   const [abData, setAbData] = useState<{
     abTestEnabled: boolean;
     abAutoAllocate: boolean;
@@ -303,6 +336,7 @@ export function AdvertiserWorkspace({
     apiRequest<typeof forecastReality>(`/api/v1/campaigns/${selectedId}/forecast-reality`).then(setForecastReality).catch(() => {});
     apiRequest<typeof worthSummary>(`/api/v1/worth/campaigns/${selectedId}/summary`).then(setWorthSummary).catch(() => setWorthSummary(null));
     apiRequest<typeof tiktokSummary>(`/api/v1/tiktok/campaigns/${selectedId}/summary`).then(setTiktokSummary).catch(() => setTiktokSummary(null));
+    apiRequest<NonNullable<typeof tiktokUgcData>>(`/api/v1/campaigns/${selectedId}/tiktok-ugc`).then(setTiktokUgcData).catch(() => setTiktokUgcData(null));
     apiRequest<NonNullable<typeof abData>>(`/api/v1/campaigns/${selectedId}/ab-variants`).then(setAbData).catch(() => setAbData(null));
     apiRequest<NonNullable<typeof capiKit>>(`/api/v1/campaigns/${selectedId}/capi-kit`).then(setCapiKit).catch(() => setCapiKit(null));
   }, [selectedId]);
@@ -354,6 +388,65 @@ export function AdvertiserWorkspace({
       setActionErr(e instanceof Error ? e.message : 'Erreur évaluation A/B.');
     } finally {
       setEvaluatingAb(false);
+    }
+  };
+
+  const handleReviewTikTokDraft = async (
+    campaignId: string,
+    reservationId: string,
+    decision: 'approve' | 'request_revision'
+  ) => {
+    const feedback = (ugcFeedbackDrafts[reservationId] || '').trim();
+    if (decision === 'request_revision' && !feedback) {
+      setActionErr('Veuillez préciser en une phrase la retouche souhaitée avant d’envoyer.');
+      return;
+    }
+    setUgcActionLoadingId(reservationId);
+    setActionErr(null);
+    try {
+      await apiRequest(`/api/v1/campaigns/${campaignId}/tiktok-ugc/${reservationId}/review`, {
+        method: 'POST',
+        body: { decision, feedback: feedback || undefined },
+      });
+      const refreshed = await apiRequest<NonNullable<typeof tiktokUgcData>>(`/api/v1/campaigns/${campaignId}/tiktok-ugc`);
+      setTiktokUgcData(refreshed);
+      setUgcFeedbackDrafts((prev) => ({ ...prev, [reservationId]: '' }));
+      setActionMsg(
+        decision === 'approve'
+          ? 'Brouillon vidéo approuvé : le créateur est notifié et peut publier sur TikTok.'
+          : 'Demande de retouche envoyée au créateur.'
+      );
+    } catch (e: unknown) {
+      setActionErr(e instanceof Error ? e.message : 'Erreur lors de la validation du brouillon.');
+    } finally {
+      setUgcActionLoadingId(null);
+    }
+  };
+
+  const handleConfirmTikTokCommentCode = async (campaignId: string, codeOverride?: string) => {
+    const code = (codeOverride ?? commentCodeInput).trim().toUpperCase();
+    if (!code || code.length < 3) {
+      setActionErr('Saisissez un code commentaire créateur valide (ex: AMIN-4F9A).');
+      return;
+    }
+    setCommentCodeConfirming(true);
+    setActionErr(null);
+    try {
+      const res = await apiRequest<{ publisherName: string; commentCode: string; tiktokCommentLeads: number }>(
+        `/api/v1/campaigns/${campaignId}/tiktok-ugc/confirm-comment-code`,
+        {
+          method: 'POST',
+          body: { commentCode: code },
+        }
+      );
+      const refreshed = await apiRequest<NonNullable<typeof tiktokUgcData>>(`/api/v1/campaigns/${campaignId}/tiktok-ugc`);
+      setTiktokUgcData(refreshed);
+      if (!codeOverride) setCommentCodeInput('');
+      setActionMsg(`Client attribué à ${res.publisherName} via le code ${res.commentCode} (${res.tiktokCommentLeads} au total).`);
+    } catch (e: unknown) {
+      setActionErr(e instanceof Error ? e.message : 'Code commentaire introuvable sur cette campagne.');
+    } finally {
+      setCommentCodeConfirming(false);
     }
   };
 
@@ -652,6 +745,17 @@ export function AdvertiserWorkspace({
             }`}
           >
             📢 Campagnes ({campaigns.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('guide')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'guide'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-emerald-600" /> Guide Annonceur
           </button>
           <button
             type="button"
@@ -1212,6 +1316,222 @@ export function AdvertiserWorkspace({
                     </div>
                   )}
 
+                  {/* TikTok UGC Draft Pre-Approval (24h) & Pinned Comment Codes */}
+                  {selectedCamp.channel_type === 'tiktok' &&
+                    tiktokUgcData &&
+                    (tiktokUgcData.creators.length > 0 ||
+                      tiktokUgcData.briefMode === 'creator_ugc' ||
+                      tiktokUgcData.requirePreApproval ||
+                      tiktokUgcData.commentCodeEnabled) && (
+                      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                              Studio UGC TikTok · Brouillons &amp; Codes 1er Commentaire
+                            </div>
+                            <h4 className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                              {tiktokUgcData.briefMode === 'creator_ugc'
+                                ? `Brief Créateur (${tiktokUgcData.ugcDurationSec}s · ${tiktokUgcData.ugcFormat})`
+                                : 'Suivi créateurs & codes épinglés'}
+                            </h4>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            {tiktokUgcData.requirePreApproval && (
+                              <span className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                                Pré-validation 24h
+                              </span>
+                            )}
+                            {tiktokUgcData.whatsappBridgeEnabled && (
+                              <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+                                Pont WhatsApp actif
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <details className="rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+                          <summary className="font-bold text-slate-900 dark:text-white cursor-pointer select-none">
+                            Comment piloter vos créateurs TikTok, brouillons 24h et codes commentaire ?
+                          </summary>
+                          <ul className="mt-2 space-y-1 list-disc pl-4 leading-relaxed text-[11px]">
+                            <li>
+                              <strong>Pré-validation 24h :</strong> Si activée, le créateur dépose son montage privé ici avant toute publication TikTok. Approuvez pour débloquer sa mise en ligne, ou demandez 1 retouche (auto-validé après 24h sans réponse).
+                            </li>
+                            <li>
+                              <strong>1er commentaire épinglé :</strong> L’éditeur épingle manuellement son code unique sous sa vidéo TikTok (ex. <code className="font-mono">AMIN-4F9A</code>). Lorsqu’un prospect vous écrit en DM ou WhatsApp avec ce code, cliquez sur <strong>+1 client</strong> ci-dessous pour créditer le créateur.
+                            </li>
+                            <li>
+                              <strong>Lien en bio &amp; Pont WhatsApp :</strong> Les clics depuis la bio/QR sont mesurés via <code className="font-mono">/t/...</code>, et si votre destination est WhatsApp, le message client arrive déjà pré-rempli avec le code créateur.
+                            </li>
+                          </ul>
+                        </details>
+
+                        {tiktokUgcData.commentCodeEnabled && (
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-2xl p-3 text-xs">
+                            <span className="font-semibold text-slate-700 dark:text-slate-200 shrink-0">
+                              Client reçu via code en commentaire / DM :
+                            </span>
+                            <div className="flex items-center gap-2 flex-1 min-w-0">
+                              <input
+                                type="text"
+                                value={commentCodeInput}
+                                onChange={(e) => setCommentCodeInput(e.target.value.toUpperCase())}
+                                placeholder="Ex: AMIN-4F9A"
+                                className="flex-1 min-w-0 h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs uppercase"
+                              />
+                              <button
+                                type="button"
+                                disabled={commentCodeConfirming}
+                                onClick={() => handleConfirmTikTokCommentCode(selectedCamp.id)}
+                                className="h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold whitespace-nowrap shrink-0"
+                              >
+                                {commentCodeConfirming ? 'Validation...' : 'Attribuer +1 client'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {tiktokUgcData.creators.length === 0 ? (
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            Aucun créateur n’a encore accepté cette mission TikTok. Dès qu’un créateur accepte, son code commentaire et ses brouillons vidéo apparaîtront ici.
+                          </p>
+                        ) : (
+                          <div className="space-y-3">
+                            {tiktokUgcData.creators.map((creator) => {
+                              const draftStatus = creator.ugc_draft_status || 'none';
+                              const isBusy = ugcActionLoadingId === creator.reservation_id;
+                              return (
+                                <div
+                                  key={creator.reservation_id}
+                                  className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <span className="font-bold text-slate-900 dark:text-white">
+                                        {creator.public_name}
+                                      </span>
+                                      {creator.city && (
+                                        <span className="text-slate-500 dark:text-slate-400"> · {creator.city}</span>
+                                      )}
+                                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+                                        {creator.validated_clicks} clic(s) bio · {creator.tiktok_comment_leads} client(s) code ·{' '}
+                                        {creator.reported_views.toLocaleString('fr-FR')} vues déclarées
+                                      </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {creator.tiktok_comment_code && (
+                                        <button
+                                          type="button"
+                                          disabled={commentCodeConfirming}
+                                          onClick={() =>
+                                            handleConfirmTikTokCommentCode(selectedCamp.id, creator.tiktok_comment_code!)
+                                          }
+                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-mono font-bold text-[11px]"
+                                          title="Attribuer +1 client mentionnant ce code"
+                                        >
+                                          <span>{creator.tiktok_comment_code}</span>
+                                          <span className="font-sans text-[10px] underline">+1 client</span>
+                                        </button>
+                                      )}
+                                      {tiktokUgcData.requirePreApproval && (
+                                        <span
+                                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                                            draftStatus === 'approved'
+                                              ? 'bg-emerald-100 text-emerald-800'
+                                              : draftStatus === 'submitted'
+                                              ? 'bg-sky-100 text-sky-800'
+                                              : draftStatus === 'revision_requested'
+                                              ? 'bg-amber-100 text-amber-800'
+                                              : 'bg-slate-100 text-slate-600'
+                                          }`}
+                                        >
+                                          {draftStatus === 'approved'
+                                            ? 'Brouillon approuvé ✓'
+                                            : draftStatus === 'submitted'
+                                            ? 'Brouillon à valider'
+                                            : draftStatus === 'revision_requested'
+                                            ? 'Retouche demandée'
+                                            : 'Aucun brouillon envoyé'}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {creator.ugc_draft_video_url && (
+                                    <div className="space-y-2 pt-1">
+                                      <video
+                                        src={creator.ugc_draft_video_url}
+                                        controls
+                                        playsInline
+                                        className="w-full max-w-md max-h-60 rounded-xl bg-black border border-slate-200 dark:border-slate-700"
+                                      />
+                                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                                        {creator.ugc_draft_submitted_at && (
+                                          <span>Soumis le {formatDateTime(creator.ugc_draft_submitted_at)}</span>
+                                        )}
+                                        {draftStatus === 'submitted' && creator.ugc_draft_auto_approve_at && (
+                                          <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                                            Auto-validé le {formatDateTime(creator.ugc_draft_auto_approve_at)} sans réponse
+                                          </span>
+                                        )}
+                                      </div>
+                                      {creator.ugc_draft_note && (
+                                        <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 rounded-xl px-3 py-2">
+                                          Note : {creator.ugc_draft_note}
+                                        </p>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {tiktokUgcData.requirePreApproval &&
+                                    (draftStatus === 'submitted' || draftStatus === 'revision_requested') && (
+                                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            handleReviewTikTokDraft(selectedCamp.id, creator.reservation_id, 'approve')
+                                          }
+                                          className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold whitespace-nowrap shrink-0"
+                                        >
+                                          {isBusy ? 'Enregistrement...' : 'Approuver et autoriser publication'}
+                                        </button>
+                                        <input
+                                          type="text"
+                                          value={ugcFeedbackDrafts[creator.reservation_id] || ''}
+                                          onChange={(e) =>
+                                            setUgcFeedbackDrafts((prev) => ({
+                                              ...prev,
+                                              [creator.reservation_id]: e.target.value,
+                                            }))
+                                          }
+                                          placeholder="Préciser la retouche souhaitée (ex: remonter le QR code)..."
+                                          className="flex-1 min-w-0 h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() =>
+                                            handleReviewTikTokDraft(
+                                              selectedCamp.id,
+                                              creator.reservation_id,
+                                              'request_revision'
+                                            )
+                                          }
+                                          className="h-9 px-3.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 font-bold whitespace-nowrap shrink-0"
+                                        >
+                                          Demander retouche
+                                        </button>
+                                      </div>
+                                    )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                   {/* A/B Variants & Auto-Allocation 80% */}
                   {abData && abData.variants.length > 0 && (
                     <div className="bg-white border border-slate-200 rounded-3xl p-5 space-y-3">
@@ -1424,6 +1744,19 @@ export function AdvertiserWorkspace({
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB: GUIDE ANNONCEUR */}
+      {activeTab === 'guide' && (
+        <RoleGuidePanel
+          role="advertiser"
+          onCreateCampaign={onCreateCampaign}
+          onNavigateTab={(t) => {
+            if (t === 'campaigns' || t === 'guide' || t === 'community' || t === 'profile' || t === 'tips') {
+              setActiveTab(t);
+            }
+          }}
+        />
       )}
 
       {/* TAB 2: COMMUNITY & PARRAINAGE */}

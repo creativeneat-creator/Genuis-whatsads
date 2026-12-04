@@ -75,6 +75,7 @@ import { SmartFilterBar, matchesSmartQuery } from './components/SmartFilterBar.t
 import { PublisherCard, PublisherDetailModal, formatChannelTypeLabel } from './components/PublisherMarketplaceCard.tsx';
 import { CONTENT_CATEGORY_CATALOG, INTEREST_CATALOG, LANGUAGE_CATALOG } from './lib/targetingCatalog.ts';
 import { BillingModelsGuidePage } from './components/BillingModelsGuidePage.tsx';
+import { RoleGuidePanel } from './components/RoleGuidePanel.tsx';
 import { NotificationCenter, type AppNotificationItem } from './components/NotificationCenter.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
@@ -90,6 +91,7 @@ type WorkspaceTab =
   | 'marketplace'
   | 'wallet'
   | 'billing_guide'
+  | 'role_guide'
   | 'profile'
   | 'agency'
   | 'admin'
@@ -97,6 +99,7 @@ type WorkspaceTab =
   | 'security';
 
 export type AdminSection =
+  | 'guide_admin'
   | 'finance'
   | 'payout_requests'
   | 'payment_methods'
@@ -124,7 +127,8 @@ const ADMIN_SUB_OPTIONS: Array<{
   label: string;
   icon: typeof Landmark;
 }> = [
-  { id: 'advisor_supervision', label: 'Conseiller IA & Support Direct', icon: Bot },
+  { id: 'guide_admin', label: 'Guide Admin & Équipe', icon: BookOpen },
+  { id: 'advisor_supervision', label: 'Conseiller Intégré & Support Direct', icon: Bot },
   { id: 'finance', label: 'Gestion Financière', icon: Landmark },
   { id: 'payout_requests', label: 'Demandes de Paiement', icon: Banknote },
   { id: 'payment_methods', label: 'Modes de Paiement', icon: CreditCard },
@@ -602,6 +606,7 @@ export default function App() {
       'marketplace',
       'wallet',
       'billing_guide',
+      'role_guide',
       'profile',
       'agency',
       'admin',
@@ -1236,6 +1241,8 @@ export default function App() {
     if (user.role === 'super_admin') return true;
     if (caps) {
       switch (sub.id) {
+        case 'guide_admin':
+          return true;
         case 'finance':
           return Boolean(caps.view_treasury || caps.approve_payouts || caps.resolve_disputes);
         case 'payout_requests':
@@ -1274,10 +1281,10 @@ export default function App() {
       }
     }
     if (isFinancier) {
-      return ['finance', 'payout_requests', 'payment_methods', 'pricing'].includes(sub.id);
+      return ['guide_admin', 'finance', 'payout_requests', 'payment_methods', 'pricing'].includes(sub.id);
     }
     if (isSuperviseur) {
-      return ['moderation', 'worth_control_room', 'advisor_supervision', 'monitoring', 'users', 'publisher_tiers', 'bi'].includes(sub.id);
+      return ['guide_admin', 'moderation', 'worth_control_room', 'advisor_supervision', 'monitoring', 'users', 'publisher_tiers', 'bi'].includes(sub.id);
     }
     return true;
   });
@@ -1345,6 +1352,15 @@ export default function App() {
     { id: 'builder', label: 'Créer une campagne', mobileLabel: 'Créer', group: 'Croissance & Réseau', icon: PlusCircle, show: user.role === 'advertiser' || user.role === 'agency' || (isAdmin && !isFinancier && !isSuperviseur), mobilePriority: 3 },
     { id: 'marketplace', label: 'Catalogue Éditeurs', mobileLabel: 'Éditeurs', group: 'Croissance & Réseau', icon: Store, show: !isFinancier, mobilePriority: 7 },
     { id: 'wallet', label: 'Portefeuille & Historique', mobileLabel: 'Solde', group: 'Finances & Sécurité', icon: Wallet, show: !isAdmin || isFinancier, mobilePriority: 4 },
+    {
+      id: 'role_guide',
+      label: isAdmin ? 'Guide Admin & Équipe' : user.role === 'agency' ? 'Guide Agence' : 'Guide Annonceur',
+      mobileLabel: 'Guide',
+      group: 'Pilotage',
+      icon: BookOpen,
+      show: true,
+      mobilePriority: 3,
+    },
     { id: 'billing_guide', label: 'Modèles de facturation', mobileLabel: 'Facturation', group: 'Finances & Sécurité', icon: BookOpen, show: true, mobilePriority: 8 },
     { id: 'profile', label: 'Mon Profil & Exports', mobileLabel: 'Profil', group: 'Finances & Sécurité', icon: User, show: user.role === 'advertiser', mobilePriority: 5 },
     { id: 'security', label: 'Sécurité & Vérification', mobileLabel: 'Sécurité', group: 'Finances & Sécurité', icon: UserCheck, show: true, mobilePriority: 9 },
@@ -1653,6 +1669,18 @@ export default function App() {
             />
           )}
           {activeTab === 'billing_guide' && <BillingModelsGuidePage userRole={user.role} />}
+          {activeTab === 'role_guide' && (
+            <RoleGuidePanel
+              role={isAdmin ? 'admin' : user.role === 'agency' ? 'agency' : 'advertiser'}
+              onCreateCampaign={
+                user.role === 'advertiser' || user.role === 'agency'
+                  ? () => setActiveTab('builder')
+                  : undefined
+              }
+              onOpenBillingGuide={() => setActiveTab('billing_guide')}
+              onOpenAdvisor={() => setAdvisorOpen(true)}
+            />
+          )}
           {activeTab === 'admin' && (
             <AdminBackOffice activeSection={adminSection} onNavigateSection={setAdminSection} />
           )}

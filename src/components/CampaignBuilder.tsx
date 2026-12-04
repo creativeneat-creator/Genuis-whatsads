@@ -1791,10 +1791,10 @@ export function CampaignBuilder({
                     <Video className="w-3.5 h-3.5 text-slate-700 shrink-0" />
                     <span>Mode de création TikTok</span>
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
+                  <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
                     {creative.tiktokBriefMode === 'creator_ugc'
-                      ? 'Vous envoyez vos photos, message et consignes : le créateur tourne et monte la vidéo.'
-                      : 'Vous fournissez déjà la vidéo 9:16 ou le visuel prêt à poster.'}
+                      ? 'Brief Créateur (UGC) : vous envoyez vos photos produit, votre message et vos consignes ; le créateur tourne et monte la vidéo 9:16 avec un storyboard en 3 scènes.'
+                      : 'Vidéo prête (Relais) : vous fournissez déjà votre vidéo verticale 9:16 ou visuel prêt ; le créateur la publie telle quelle avec votre lien en bio.'}
                   </p>
                 </div>
                 <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg shrink-0">
@@ -2116,36 +2116,66 @@ export function CampaignBuilder({
                   </>
                 )}
 
-                <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3 pt-1">
+                <div className="space-y-2.5 pt-1">
                   {creative.tiktokBriefMode === 'creator_ugc' && (
-                    <label className="inline-flex items-start gap-2 text-slate-800 cursor-pointer">
+                    <label className="flex items-start gap-2 text-slate-800 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={Boolean(creative.tiktokUgcRequirePreApproval)}
                         onChange={(e) =>
                           setCreative((prev) => ({ ...prev, tiktokUgcRequirePreApproval: e.target.checked }))
                         }
-                        className="mt-0.5 rounded border-slate-300 text-emerald-600"
+                        className="mt-0.5 rounded border-slate-300 text-emerald-600 shrink-0"
                       />
-                      <span>
-                        <strong>Pré-validation brouillon (24h)</strong> — Valider la vidéo avant sa mise en ligne
+                      <span className="leading-relaxed">
+                        <strong>Pré-validation brouillon (24h)</strong> — Le créateur dépose son montage privé dans WhatsAds avant de poster sur TikTok. Vous avez 24h pour approuver ou demander une retouche (validation automatique passé 24h sans réponse).
                       </span>
                     </label>
                   )}
-                  <label className="inline-flex items-start gap-2 text-slate-800 cursor-pointer">
+                  <label className="flex items-start gap-2 text-slate-800 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={creative.tiktokEnableCommentCode !== false}
                       onChange={(e) =>
                         setCreative((prev) => ({ ...prev, tiktokEnableCommentCode: e.target.checked }))
                       }
-                      className="mt-0.5 rounded border-slate-300 text-emerald-600"
+                      className="mt-0.5 rounded border-slate-300 text-emerald-600 shrink-0"
                     />
-                    <span>
-                      <strong>Code épinglé en 1er commentaire</strong> + <strong>Pont WhatsApp pré-rempli</strong>
+                    <span className="leading-relaxed">
+                      <strong>Code épinglé en 1er commentaire</strong> — WhatsAds génère un code unique par créateur (ex. <code className="font-mono text-[10px] bg-white px-1 py-0.5 rounded border border-slate-200">AMIN-4F9A</code>). Le créateur l’épingle manuellement en 1er commentaire sur TikTok (car TikTok ne permet pas l’épinglage par API) ; vous cliquez « +1 client » dès qu’un prospect le cite.
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={creative.tiktokWhatsappBridge !== false}
+                      onChange={(e) =>
+                        setCreative((prev) => ({ ...prev, tiktokWhatsappBridge: e.target.checked }))
+                      }
+                      className="mt-0.5 rounded border-slate-300 text-emerald-600 shrink-0"
+                    />
+                    <span className="leading-relaxed">
+                      <strong>Pont WhatsApp pré-rempli</strong> — Si votre lien de destination pointe vers WhatsApp, le message client s’ouvre pré-rempli avec le code du créateur pour attribuer automatiquement le prospect ou la vente.
                     </span>
                   </label>
                 </div>
+
+                <details className="rounded-lg bg-white border border-slate-200 px-3 py-2 text-[11px] text-slate-600">
+                  <summary className="font-bold text-slate-800 cursor-pointer select-none">
+                    Comment se déroule la diffusion côté créateur et le suivi WhatsAds ?
+                  </summary>
+                  <ol className="mt-2 space-y-1 list-decimal pl-4 leading-relaxed">
+                    <li>
+                      <strong>Bio + Sticker QR PNG :</strong> Comme TikTok ne rend pas les liens cliquables en légende, chaque créateur place son lien court <code className="font-mono">/t/...</code> en bio et peut incruster le Sticker QR transparent fourni par WhatsAds sur sa vidéo.
+                    </li>
+                    <li>
+                      <strong>1er commentaire épinglé :</strong> L’éditeur copie le commentaire prêt à l’emploi contenant son code unique et l’épingle manuellement tout en haut des commentaires de sa vidéo.
+                    </li>
+                    <li>
+                      <strong>Suivi 3 couches :</strong> WhatsAds sépare strictement les vues TikTok rapportées (Display API v2 + captures R2) des clics et leads attribués (/t/..., Pont WhatsApp et bouton +1 client). Sur YouTube, ce mécanisme n’est pas nécessaire car les liens sont cliquables nativement et la campagne booste directement votre vidéo YouTube (≥ 30s).
+                    </li>
+                  </ol>
+                </details>
               </div>
             )}
 

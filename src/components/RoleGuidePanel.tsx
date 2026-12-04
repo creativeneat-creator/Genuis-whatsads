@@ -1,0 +1,582 @@
+import { useState } from 'react';
+import {
+  BookOpen,
+  Bot,
+  Briefcase,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Eye,
+  Film,
+  Layers,
+  Link2,
+  Lock,
+  MessageCircle,
+  MessageSquarePlus,
+  QrCode,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Video,
+  Wallet,
+  Youtube,
+  AlertTriangle,
+  ArrowRight,
+  Users,
+} from 'lucide-react';
+
+export type GuideRole = 'advertiser' | 'agency' | 'publisher' | 'admin';
+
+interface RoleGuidePanelProps {
+  role: GuideRole;
+  onCreateCampaign?: () => void;
+  onOpenBillingGuide?: () => void;
+  onOpenAdvisor?: () => void;
+  onNavigateTab?: (tab: string) => void;
+}
+
+type ChapterFilter = 'all' | 'overview' | 'tiktok' | 'youtube_others' | 'tracking_finance';
+
+export function RoleGuidePanel({
+  role,
+  onCreateCampaign,
+  onOpenBillingGuide,
+  onOpenAdvisor,
+  onNavigateTab,
+}: RoleGuidePanelProps) {
+  const [chapter, setChapter] = useState<ChapterFilter>('all');
+
+  const roleHeader: Record<
+    GuideRole,
+    { badge: string; title: string; subtitle: string; highlight: string }
+  > = {
+    advertiser: {
+      badge: 'Guide Annonceur',
+      title: 'Guide Complet Annonceur — Canaux, TikTok UGC, YouTube & Tracking',
+      subtitle:
+        'Comprenez exactement comment vos campagnes sont diffusées, comment choisir entre Vidéo prête et Brief Créateur (UGC), comment suivre les codes en commentaire et comment votre budget est protégé sous séquestre.',
+      highlight:
+        'Toutes vos campagnes disposent du tracking traçable /t/..., du séquestre #ESC et du Conseiller Intégré 24/7 (100 % interne, zéro API externe).',
+    },
+    agency: {
+      badge: 'Guide Agence',
+      title: 'Guide Complet Agence — Multi-Clients, Briefs UGC, OAuth Cloisonné & Rapports',
+      subtitle:
+        'Pilotez plusieurs clients annonceurs sans mélange de budgets ni d’accès OAuth, commandez des vidéos UGC sur-mesure avec pré-validation 24h et partagez des rapports publics certifiés sans exposer vos honoraires.',
+      highlight:
+        'Chaque client possède son plafond budgétaire mensuel, son mandat OAuth isolé et ses propres codes d’attribution commentaire.',
+    },
+    publisher: {
+      badge: 'Guide Éditeur & Créateur',
+      title: 'Guide Complet Éditeur — Guide Pas-à-Pas, TikTok Relais/UGC, Commentaires & Gains',
+      subtitle:
+        'Tout ce que vous devez faire mission par mission pour être validé au premier coup : Guide interactif automatique sans fenêtre bloquante, mise en ligne TikTok, épinglage du 1er commentaire, WhatsApp 20–24h, YouTube 30j et retraits Mobile Money.',
+      highlight:
+        'Dès que vous acceptez une mission, un Guide Interactif pas-à-pas s’ouvre automatiquement dans la carte de votre campagne pour vous éviter tout oubli.',
+    },
+    admin: {
+      badge: 'Manuel Opérationnel Admin',
+      title: 'Guide Complet Admin — Architecture Expliquée pour Équipes & Partenaires',
+      subtitle:
+        'Référentiel officiel prêt à être présenté à votre équipe (Support, Modération, Finance, Superviseurs) et à vos partenaires : fonctionnement réel de TikTok, contraintes API, YouTube Power-Boost, cloisonnement Agence, Control Room et Conseiller Intégré.',
+      highlight:
+        'Séparation stricte P1–P4 garantie : aucune vue estimée n’est mélangée aux données certifiées API ou aux clics traçables.',
+    },
+  };
+
+  const meta = roleHeader[role];
+
+  const showSection = (key: Exclude<ChapterFilter, 'all'>) =>
+    chapter === 'all' || chapter === key;
+
+  return (
+    <div className="space-y-5">
+      {/* Header Banner */}
+      <div className="bg-slate-900 dark:bg-slate-950 text-white rounded-3xl p-5 sm:p-7 border border-slate-800 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-bold">
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>{meta.badge}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onCreateCampaign && (
+              <button
+                type="button"
+                onClick={onCreateCampaign}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition-colors"
+              >
+                <span>Créer une campagne</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onOpenBillingGuide && (
+              <button
+                type="button"
+                onClick={onOpenBillingGuide}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                <span>Modèles de facturation</span>
+              </button>
+            )}
+            {onOpenAdvisor && (
+              <button
+                type="button"
+                onClick={onOpenAdvisor}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-emerald-200 text-xs font-semibold transition-colors"
+              >
+                <Bot className="w-3.5 h-3.5" />
+                <span>Conseiller Intégré</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <h2 className="text-lg sm:text-xl font-extrabold tracking-tight">{meta.title}</h2>
+          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-4xl">
+            {meta.subtitle}
+          </p>
+        </div>
+
+        <div className="rounded-2xl bg-emerald-950/60 border border-emerald-700/50 px-3.5 py-2.5 text-xs text-emerald-200 flex items-start gap-2">
+          <Sparkles className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+          <span>{meta.highlight}</span>
+        </div>
+
+        {/* Chapter Filter Bar */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+          {(
+            [
+              { id: 'all', label: 'Tout afficher' },
+              { id: 'overview', label: '1. Vue globale & Rôle' },
+              { id: 'tiktok', label: '2. TikTok (Relais vs UGC & Commentaires)' },
+              { id: 'youtube_others', label: '3. YouTube, WhatsApp & Autres Canaux' },
+              { id: 'tracking_finance', label: '4. Tracking, Paiements & Conseiller Intégré' },
+            ] as Array<{ id: ChapterFilter; label: string }>
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setChapter(item.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                chapter === item.id
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* SECTION 1: ROLE-SPECIFIC OVERVIEW */}
+      {showSection('overview') && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4 shadow-xs">
+          <div className="flex items-center gap-2.5 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
+              <Layers className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                1. Ce que fait WhatsAds pour votre rôle
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Vue d’ensemble du parcours et des protections selon votre espace
+              </p>
+            </div>
+          </div>
+
+          {role === 'advertiser' && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Video className="w-4 h-4 text-emerald-600" />
+                  <span>1. Création guidée</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Choisissez votre canal (WhatsApp Statut/Chaîne, TikTok, YouTube Power-Boost, Facebook, Instagram, Telegram ou Web), votre modèle de facturation et importez vos médias ou rédigez un Brief Créateur UGC.
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Lock className="w-4 h-4 text-emerald-600" />
+                  <span>2. Séquestre #ESC &amp; Vérification</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Votre budget reste bloqué sous séquestre tant que l’éditeur n’a pas publié et prouvé la diffusion (captures originales vérifiées, API ou clics traçables). En TikTok CPV/CPM, le palier démarre à <strong>1 000 vues documentées</strong>.
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <TrendingUp className="w-4 h-4 text-emerald-600" />
+                  <span>3. Suivi &amp; Attribution claire</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Suivez en direct les clics sur vos liens <code>/t/...</code>, les QR Codes scannés, les prospects arrivés via le Pont WhatsApp et attribuez les ventes issues des commentaires TikTok via <strong>+1 client</strong>.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {role === 'agency' && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Briefcase className="w-4 h-4 text-emerald-600" />
+                  <span>1. Portefeuille Multi-Clients isolé</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Créez un dossier par client avec son propre plafond mensuel (alerte automatique à l’approche du seuil), ses campagnes dédiées et sa facturation proforma ou mensuelle groupée.
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>2. Mandats OAuth strictement cloisonnés</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Connectez les comptes TikTok, YouTube ou Instagram de chaque client individuellement. Les statistiques et jetons d’un client ne se mélangent jamais à ceux d’un autre, ni aux stats privées des créateurs tiers.
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Eye className="w-4 h-4 text-emerald-600" />
+                  <span>3. Rapports Certifiés sans exposer vos marges</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Générez un lien de rapport public par client : il affiche les preuves réelles (P1–P4 séparés) sans jamais révéler vos honoraires ou votre marge agence.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {role === 'publisher' && (
+            <div className="space-y-3">
+              <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/40 p-4 text-xs text-slate-800 dark:text-slate-200 space-y-2">
+                <div className="font-extrabold text-emerald-900 dark:text-emerald-300 flex items-center gap-2">
+                  <ClipboardCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Guide Interactif Automatique (sans fenêtre bloquante)</span>
+                </div>
+                <p className="leading-relaxed">
+                  Dès que vous acceptez une campagne dans l’onglet <strong>Campagnes</strong>, une checklist interactive adaptée au canal exact (TikTok Relais, TikTok Brief UGC, Statut WhatsApp, YouTube Power-Boost, Facebook/IG/Telegram/Web) s’ouvre automatiquement dans la carte de la mission. Cochez chaque étape au fur et à mesure : votre progression est sauvegardée localement même si vous fermez la page.
+                </p>
+                {onNavigateTab && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('campaigns')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-colors"
+                  >
+                    <span>Voir mes campagnes &amp; guides interactifs</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {role === 'admin' && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-emerald-600" />
+                  <span>1. Discours équipe &amp; partenaires</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Ce guide synthétise l’architecture réelle de WhatsAds (séquestre <code>#ESC</code>, séparation des mesures P1–P4, workflow TikTok vs YouTube, cloisonnement agences) pour former vos modérateurs, financiers, support et partenaires commerciaux.
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>2. Control Room &amp; Anti-Fraude</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Supervisez les captures WhatsApp (détection OCR / retouche), les brouillons UGC &amp; seuils 1 000 vues TikTok, et les verrous YouTube 30 jours depuis <strong>WhatsAds Control Room</strong>.
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Bot className="w-4 h-4 text-emerald-600" />
+                  <span>3. Conseiller Intégré (0 API externe)</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Notre conseiller chat repose à 100 % sur le moteur interne WhatsAds (FAQ, règles métier, documents PDF/Word/Excel/Audio uploadés). Vous gardez la main via <strong>Conseiller Intégré &amp; Support Direct</strong>.
+                </p>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* SECTION 2: TIKTOK DEEP DIVE (RELAIS vs UGC + COMMENTS + STICKER + TRACKING) */}
+      {showSection('tiktok') && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-5 shadow-xs">
+          <div className="flex items-center gap-2.5 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div className="w-8 h-8 rounded-xl bg-slate-900 dark:bg-slate-800 text-white flex items-center justify-center">
+              <Film className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                2. Fonctionnement complet de TikTok sur WhatsAds (Cas par Cas &amp; Commentaires)
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Relais Vidéo vs Brief Créateur (UGC), pré-validation brouillon 24h, bio /t/..., Sticker PNG et épinglage du 1er commentaire
+              </p>
+            </div>
+          </div>
+
+          {/* Relais vs Brief Créateur UGC */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-2.5">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-white font-extrabold">
+                <span>Cas A — Mode « Relais Vidéo » (Vidéo déjà prête)</span>
+              </div>
+              {role === 'publisher' ? (
+                <ol className="list-decimal list-inside space-y-1.5 text-slate-700 dark:text-slate-300 leading-relaxed">
+                  <li>Téléchargez la vidéo verticale 9:16 déjà préparée par l’annonceur.</li>
+                  <li>Téléchargez le <strong>Sticker PNG transparent</strong> généré par WhatsAds et ajoutez-le si demandé en fin de vidéo dans CapCut/TikTok.</li>
+                  <li>Placez le lien court traçable <code>/t/...</code> dans votre <strong>Bio TikTok</strong>.</li>
+                  <li>Publiez la vidéo, collez le <strong>code unique</strong> en commentaire et <strong>épinglez-le manuellement</strong> en 1er commentaire.</li>
+                  <li>Renseignez l’URL publique de la vidéo dans WhatsAds pour valider la mise en ligne.</li>
+                </ol>
+              ) : (
+                <ul className="space-y-1.5 text-slate-700 dark:text-slate-300 leading-relaxed">
+                  <li>• Vous importez votre propre vidéo verticale 9:16 déjà montée.</li>
+                  <li>• Le créateur vérifié la publie telle quelle avec le texte d’accompagnement, votre lien <code>/t/...</code> en bio TikTok et le Sticker QR PNG si activé.</li>
+                  <li>• Idéal si vous avez déjà un spot finalisé prêt à diffuser rapidement chez plusieurs créateurs.</li>
+                </ul>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/30 p-4 space-y-2.5">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-extrabold">
+                <span>Cas B — Mode « Brief Créateur (UGC) » (Le créateur tourne la vidéo)</span>
+              </div>
+              {role === 'publisher' ? (
+                <ol className="list-decimal list-inside space-y-1.5 text-slate-700 dark:text-slate-200 leading-relaxed">
+                  <li>Récupérez les photos produit / logo et lisez les consignes strictes : <strong>format</strong> (face caméra, démo, voix-off, micro-trottoir), <strong>langue</strong> (FR, EN, Fon, Wolof, Bambara, Nouchi, Pidgin…), <strong>durée min</strong> et <strong>Do’s / Don’ts</strong>.</li>
+                  <li>Suivez le <strong>Storyboard en 3 scènes</strong> : Scène 1 Accroche (0–3s), Scène 2 Démonstration / Preuve, Scène 3 Appel à l’action vers bio &amp; commentaire.</li>
+                  <li><strong>Sas Pré-validation Brouillon (si activé)</strong> : Déposez d’abord votre montage privé dans WhatsAds avant de publier sur TikTok. L’annonceur a <strong>24h</strong> pour approuver ou demander une retouche (auto-approuvé passé 24h).</li>
+                  <li>Une fois approuvé, publiez sur TikTok, mettez <code>/t/...</code> en bio, épinglez le 1er commentaire avec le code et collez l’URL de la vidéo dans WhatsAds.</li>
+                </ol>
+              ) : (
+                <ul className="space-y-1.5 text-slate-700 dark:text-slate-200 leading-relaxed">
+                  <li>• Vous envoyez vos photos produit / captures + votre message clé, sans avoir besoin de monter une vidéo publicitaire.</li>
+                  <li>• Vous cochez les conditions : format imposé (face caméra, démo, voix-off…), langue locale ou internationale, durée minimale, règles « à faire / à éviter » et <strong>Storyboard 3 scènes</strong>.</li>
+                  <li>• Activez l’option <strong>Pré-validation Brouillon 24h</strong> : vous vérifiez la vidéo privée du créateur avant publication (auto-approbation à 24h si vous ne répondez pas).</li>
+                  <li>• Parfait pour l’authenticité et la <em>brand safety</em> {role === 'agency' ? 'de vos clients agence' : 'de votre marque'}.</li>
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {/* Pourquoi Bio + Sticker + 1er commentaire épinglé + Comment le système traque */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4 bg-slate-50/50 dark:bg-slate-950/50">
+            <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <MessageSquarePlus className="w-4 h-4 text-emerald-600" />
+              <span>Pourquoi le lien est en Bio + Commentaire épinglé, et qui fait quoi ?</span>
+            </h4>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-1.5">
+                <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Link2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>1. Lien /t/... en Bio TikTok</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  TikTok ne rend pas les liens cliquables dans les descriptions vidéo. Le lien court WhatsAds <code>/t/...</code> est donc placé en <strong>Bio TikTok</strong> : chaque clic est mesuré en temps réel (IP, pays, appareil, anti-bot) avec redirection vers votre site ou le <strong>Pont WhatsApp pré-rempli</strong>.
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-1.5">
+                <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <QrCode className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>2. Sticker PNG &amp; Outro CapCut</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  WhatsAds génère un sticker PNG à fond transparent prêt pour CapCut/TikTok contenant le QR Code traçable de l’annonceur et le code campagne lisible à l’écran sur les 3 dernières secondes.
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 p-3.5 space-y-1.5">
+                <div className="font-bold text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
+                  <MessageCircle className="w-3.5 h-3.5 text-amber-600" />
+                  <span>3. Épinglage manuel du 1er commentaire</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  <strong>Oui, c’est à l’éditeur de poster et d’épingler le 1er commentaire.</strong> L’API officielle TikTok n’autorise pas une plateforme externe à publier ou épingler un commentaire automatiquement. L’éditeur copie le commentaire avec le code unique (ex. <code>WA-7K2M</code>), le poste sous sa vidéo puis fait <em>Appui long → Épingler</em>.
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/60 p-3.5 space-y-1.5">
+                <div className="font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>4. Tracking &amp; Bouton « +1 client »</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {role === 'publisher'
+                    ? 'Quand un spectateur utilise votre code épinglé pour écrire à l’annonceur ou commander, l’annonceur clique sur « +1 client » sur votre code et votre attribution + prime est enregistrée.'
+                    : role === 'agency'
+                    ? 'Quand votre client vous signale un prospect ou une vente mentionnant le code commentaire (ex. WA-7K2M), cliquez sur « +1 client » dans sa campagne pour créditer l’éditeur et logger la conversion dans le rapport client.'
+                    : role === 'admin'
+                    ? 'Le système suit séparément : (a) TikTok API P3 (vues/likes/partages), (b) liens /t/... & QR + Pont WhatsApp P4, et (c) les conversions comment-code validées par « +1 client » côté Annonceur/Agence.'
+                    : 'Quand un client vous contacte sur WhatsApp ou passe commande en citant le code du commentaire (ex. WA-7K2M), cliquez sur « +1 client » dans votre fiche campagne pour l’attribuer au bon créateur.'}
+                </p>
+              </div>
+            </div>
+
+            {role === 'agency' && (
+              <div className="rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/40 p-3.5 text-xs text-indigo-950 dark:text-indigo-200 space-y-1">
+                <div className="font-extrabold">Cas spécifique Agence : gestion de la boucle Client ↔ Créateurs</div>
+                <p className="leading-relaxed">
+                  1) Créez la campagne TikTok au nom du client sélectionné (Brief UGC + Pré-validation 24h recommandée pour éviter tout aller-retour public).
+                  2) Transmettez au client les codes commentaire générés (ou laissez le Pont WhatsApp pré-remplir automatiquement le code dans son WhatsApp Business).
+                  3) Validez les conversions <strong>+1 client</strong> et partagez le lien de rapport certifié qui sépare stats TikTok API (P3) et clics/conversions WhatsAds (P4), sans jamais exposer vos honoraires.
+                </p>
+              </div>
+            )}
+
+            {role === 'admin' && (
+              <div className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 text-xs text-slate-700 dark:text-slate-300 space-y-1">
+                <div className="font-extrabold text-slate-900 dark:text-white">Point clé à expliquer aux partenaires sur le tracking TikTok</div>
+                <p className="leading-relaxed">
+                  WhatsAds n’invente jamais de vues ni d’achats TikTok hors API. Les vues vidéo proviennent soit de l’API TikTok officielle connectée (<strong>P3</strong>), soit des captures Analytics vérifiées (<strong>R2/Mark</strong>). Les clics bio/QR et le Pont WhatsApp sont mesurés directement par nos serveurs (<strong>P4</strong>), et les ventes citées via le code commentaire sont confirmées humainement via <strong>+1 client</strong>. De plus, en CPV/CPM, aucune facturation vue n’est déclenchée sous <strong>1 000 vues documentées</strong>.
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* SECTION 3: YOUTUBE POWER-BOOST vs TIKTOK + WHATSAPP & AUTRES CANAUX */}
+      {showSection('youtube_others') && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4 shadow-xs">
+          <div className="flex items-center gap-2.5 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+              <Youtube className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                3. YouTube Power-Boost (pourquoi c’est différent de TikTok) &amp; Autres Canaux
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Fonctionnement natif de YouTube, Statut WhatsApp 20–24h, Facebook, Instagram, Telegram &amp; Web
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            <div className="rounded-2xl border border-rose-200 dark:border-rose-800/60 bg-rose-50/50 dark:bg-rose-950/30 p-4 space-y-2">
+              <div className="font-extrabold text-rose-900 dark:text-rose-300 flex items-center gap-2">
+                <Youtube className="w-4 h-4 text-rose-600" />
+                <span>YouTube Power-Boost — Pas besoin du même dispositif que TikTok</span>
+              </div>
+              <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                Contrairement à TikTok, <strong>YouTube rend déjà les liens cliquables</strong> dans la description et les commentaires, et n’est pas basé sur le partage de courtes vidéos ré-uploadées par des tiers.
+              </p>
+              <ul className="space-y-1 text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>Principe</strong> : L’annonceur (ou l’agence) soumet <strong>sa propre vidéo YouTube</strong>. Les éditeurs la regardent, la likent ou s’abonnent directement sur la chaîne cible.</li>
+                <li>• <strong>Règle ≥ 30 secondes</strong> : Chaque vue YouTube exige au moins 30 secondes de visionnage réel pour être comptabilisée.</li>
+                <li>• <strong>Verrou anti-désabonnement 30 jours</strong> : Un éditeur qui se désabonne ou retire son like avant 30 jours subit automatiquement un malus réputation (<code>-15 pts</code>) et une reprise du gain (<em>clawback</em>).</li>
+                <li>• Pas de Sticker CapCut ni de code commentaire à épingler requis sur YouTube.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/30 p-4 space-y-2">
+              <div className="font-extrabold text-emerald-900 dark:text-emerald-300 flex items-center gap-2">
+                <MessageCircle className="w-4 h-4 text-emerald-600" />
+                <span>WhatsApp (Statut &amp; Chaîne) + Facebook, Instagram, Telegram &amp; Web</span>
+              </div>
+              <ul className="space-y-1.5 text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>
+                  • <strong>Statut WhatsApp (20h–24h)</strong> : L’éditeur publie le visuel ou la courte vidéo + le lien court <code>/t/...</code>. Il doit maintenir le statut visible 20h à 24h et déposer des <strong>captures originales non recadrées et non retouchées</strong> (contrôle anti-fraude &amp; OCR automatique).
+                </li>
+                <li>
+                  • <strong>Chaîne WhatsApp / Telegram</strong> : Publication directe avec lien cliquable <code>/t/...</code> et preuve URL / capture d’écran des vues réelles.
+                </li>
+                <li>
+                  • <strong>Facebook, Instagram &amp; Sites Web / Blogs</strong> : Publication du post, Reel/Story ou bannière avec lien traçable <code>/t/...</code> ou QR Code WhatsAds et validation sur preuve vérifiable.
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* SECTION 4: TRACKING P1-P4, PAIEMENTS & CONSEILLER INTERNE */}
+      {showSection('tracking_finance') && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4 shadow-xs">
+          <div className="flex items-center gap-2.5 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                4. Mesure P1–P4, Finances &amp; Conseiller Intégré (Sans API Externe)
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Transparence des niveaux de preuve, retraits / séquestre et assistance intégrée 24/7
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-2">
+              <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Clock className="w-4 h-4 text-emerald-600" />
+                <span>Les 4 niveaux de preuve honnêtes (P1 à P4)</span>
+              </div>
+              <ul className="space-y-1 text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>P1 — Estimé / Déclaré</strong> : Portée théorique ou déclaration initiale (jamais facturée seule).</li>
+                <li>• <strong>P2 — Preuve visuelle / OCR</strong> : Captures originales horodatées vérifiées (WhatsApp Statut, Analytics).</li>
+                <li>• <strong>P3 — API Officielle Plateforme</strong> : Données récupérées via connexion officielle (TikTok API, YouTube Data API v3, Meta).</li>
+                <li>• <strong>P4 — Attribution WhatsAds</strong> : Clics uniques <code>/t/...</code>, scans QR Code, Pont WhatsApp pré-rempli et conversions <code>+1 client</code>.</li>
+              </ul>
+              {role === 'publisher' && (
+                <div className="mt-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 p-2.5 text-emerald-900 dark:text-emerald-200">
+                  <strong>Paiements Éditeurs :</strong> Code PIN financier à 4 chiffres (zéro SMS payant) et retraits Mobile Money dès <strong>500 FCFA</strong> (compte Pioneer) ou <strong>2 500 FCFA</strong> (Standard).
+                </div>
+              )}
+              {(role === 'advertiser' || role === 'agency') && (
+                <div className="mt-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 p-2.5 text-amber-950 dark:text-amber-200 flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Protection budget :</strong> En TikTok CPV/CPM, aucune facturation aux vues ne se déclenche sous 1 000 vues documentées. Votre solde bloqué non consommé vous revient.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/30 p-4 space-y-2.5">
+              <div className="font-extrabold text-emerald-900 dark:text-emerald-300 flex items-center gap-2">
+                <Bot className="w-4 h-4 text-emerald-600" />
+                <span>Conseiller WhatsAds Intégré (100 % Interne — Zéro API Externe)</span>
+              </div>
+              <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+                Le chat en bas à droite n’utilise <strong>aucune API d’intelligence artificielle externe</strong>. C’est un moteur conversationnel propriétaire intégré à WhatsAds qui maîtrise en temps réel :
+              </p>
+              <ul className="space-y-1 text-slate-700 dark:text-slate-200 leading-relaxed">
+                <li>• Le fonctionnement de TikTok (Relais vs UGC, brouillon 24h, bio <code>/t/...</code>, sticker, épinglage du 1er commentaire, Pont WhatsApp, <code>+1 client</code>) ;</li>
+                <li>• La différence avec YouTube Power-Boost (≥ 30s, verrou 30j) ;</li>
+                <li>• Les règles spécifiques à votre rôle (Annonceur, Agence, Éditeur, Admin), votre solde et vos campagnes en cours ;</li>
+                <li>• Le transfert immédiat vers un <strong>agent humain WhatsAds</strong> si votre demande nécessite une action manuelle.</li>
+              </ul>
+              {onOpenAdvisor && (
+                <button
+                  type="button"
+                  onClick={onOpenAdvisor}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-colors"
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  <span>Tester le Conseiller Intégré maintenant</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

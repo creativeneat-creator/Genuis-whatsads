@@ -50,6 +50,7 @@ import {
   Banknote,
   Youtube,
   Bot,
+  BookOpen,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { AdminSanctionsPanel } from './AdminSanctionsPanel.tsx';
@@ -79,6 +80,7 @@ import type { TipItem } from './TipsPanel.tsx';
 import { WorthControlRoomPanel } from './WorthControlRoomPanel.tsx';
 import { AdminCommunityPanel } from './AdminCommunityPanel.tsx';
 import { AdminAdvisorSupervisionPanel } from './AdminAdvisorSupervisionPanel.tsx';
+import { RoleGuidePanel } from './RoleGuidePanel.tsx';
 
 interface DatabaseInventoryPayload {
   engine: string;
@@ -133,6 +135,7 @@ export interface PricingRule {
 }
 
 export type AdminSection =
+  | 'guide_admin'
   | 'finance'
   | 'payout_requests'
   | 'payment_methods'
@@ -2015,6 +2018,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
             {tab === 'database' && <Database className="w-4 h-4" />}
             {tab === 'roles' && <UserCheck className="w-4 h-4" />}
             {tab === 'advisor_supervision' && <Bot className="w-4 h-4 text-emerald-500" />}
+            {tab === 'guide_admin' && <BookOpen className="w-4 h-4 text-emerald-500" />}
           </div>
           <div>
             <div className="text-[11px] text-slate-400 font-medium">Back-Office Administrateur</div>
@@ -2040,7 +2044,8 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               {tab === 'compliance' && 'Conformité & Barème des Sanctions Éditeurs (Statuts WhatsApp, YouTube & Preuves)'}
               {tab === 'database' && `Base de Données & Supabase (${dbInventory?.totalTables || 76} tables)`}
               {tab === 'roles' && 'Gestion des Rôles & Capacités Définissables (Financier, Superviseur...)'}
-              {tab === 'advisor_supervision' && 'Conseiller Virtuel IA, Supervision & Relais Humain'}
+              {tab === 'advisor_supervision' && 'Conseiller Intégré, Supervision & Relais Humain'}
+              {tab === 'guide_admin' && 'Guide Complet Admin — Architecture pour Équipes & Partenaires'}
             </h2>
           </div>
         </div>
@@ -6435,6 +6440,19 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
       {/* TAB: ADVISOR & HUMAN RELAY SUPERVISION */}
       {tab === 'advisor_supervision' && (
         <AdminAdvisorSupervisionPanel />
+      )}
+
+      {/* TAB: GUIDE ADMIN & ÉQUIPE */}
+      {tab === 'guide_admin' && (
+        <RoleGuidePanel
+          role="admin"
+          onNavigateTab={(target) => {
+            if (target === 'control_room') {
+              setTab('worth_control_room');
+              onNavigateSection?.('worth_control_room');
+            }
+          }}
+        />
       )}
 
       {/* Interactive Multi-Criteria Pricing Rule Modal */}

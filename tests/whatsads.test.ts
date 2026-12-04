@@ -91,6 +91,12 @@ import {
 } from '../server/modules/social/social.service.ts';
 import { getTikTokAppCredentials, buildTikTokAuthorizeUrl } from '../server/modules/tiktok/tiktok.api.ts';
 import {
+  applyTikTokWhatsAppBridge,
+  autoApproveExpiredTikTokDrafts,
+  buildTikTokUgcKitPayload,
+  generateTikTokCommentCode,
+} from '../server/modules/tiktok/tiktokUgc.service.ts';
+import {
   computeCommunityLevel,
   getCommunityWorkspaceData,
   getIsoWeekKey,
@@ -2810,8 +2816,121 @@ try {
   assert.equal(unclearEval.escalatedToHuman, true, 'Unintelligible prompt must auto-escalate');
 }
 
+// ============================================================================
+// TEST SUITE 21: TIKTOK CREATOR UGC BRIEF, STORYBOARD, COMMENT CODE & WHATSAPP BRIDGE
+// ============================================================================
+{
+  const commentCode = generateTikTokCommentCode('Amina Style', 'res_ugc_test_1');
+  assert.match(commentCode, /^[A-Z0-9]{2,4}-[A-F0-9]{4}$/, 'Comment code must follow PREFIX-HASH format');
+
+  const kit = buildTikTokUgcKitPayload({
+    creative: {
+      headline: 'Sérum Éclat -20% cette semaine',
+      bodyText: 'Montrez le flacon en lumière naturelle.',
+      description: 'Sérum visage éclat naturel',
+      ctaText: 'Commander sur WhatsApp',
+      destinationUrl: 'https://wa.me/22997000001',
+      mediaUrl: '',
+      logoUrl: '',
+      mediaType: 'image',
+      format: 'story_status',
+      language: 'fr',
+      brandName: 'Beauté Cotonou',
+      tiktokBriefMode: 'creator_ugc',
+      tiktokUgcFormat: 'green_screen',
+      tiktokUgcDurationSec: 20,
+      tiktokUgcLanguage: 'Français naturel',
+      tiktokUgcConditions: 'Citer le prix dès 3 secondes',
+      tiktokUgcRequirePreApproval: true,
+      tiktokUgcSourceAssets: [{ url: 'https://example.com/produit.jpg', label: 'Produit 1' }],
+      tiktokEnableCommentCode: true,
+      tiktokWhatsappBridge: true,
+    },
+    campaignTitle: 'Lancement Sérum Éclat',
+    trackingShortUrl: 'https://whatsads.app/t/abc123',
+    commentCode,
+  });
+
+  assert.equal(kit.tiktokBriefMode, 'creator_ugc');
+  assert.equal(kit.tiktokStoryboard.length, 3, 'TikTok UGC storyboard must contain 3 scenes');
+  assert.ok(kit.tiktokStoryboard[1].instruction.includes('Citer le prix'), 'Proof scene must embed advertiser conditions');
+  assert.ok(kit.tiktokCommentPinText?.includes(commentCode), 'Pinned comment template must embed creator code');
+  assert.equal(kit.tiktokUgcSourceAssets.length, 1);
+
+  const bridgedUrl = applyTikTokWhatsAppBridge('https://wa.me/22997000001', {
+    channelType: 'tiktok',
+    campaignTitle: 'Lancement Sérum Éclat',
+    publisherName: 'Amina Style',
+    commentCode,
+    creativeJson: JSON.stringify({ tiktokWhatsappBridge: true }),
+  });
+  const parsedBridge = new URL(bridgedUrl);
+  assert.ok(
+    parsedBridge.searchParams.get('text')?.includes('Amina Style') &&
+      parsedBridge.searchParams.get('text')?.includes(commentCode),
+    'TikTok WhatsApp bridge must pre-fill creator name and comment code'
+  );
+
+  const nonBridged = applyTikTokWhatsAppBridge('https://wa.me/22997000001', {
+    channelType: 'tiktok',
+    campaignTitle: 'Test',
+    publisherName: 'Amina Style',
+    commentCode,
+    creativeJson: JSON.stringify({ tiktokWhatsappBridge: false }),
+  });
+  assert.equal(nonBridged, 'https://wa.me/22997000001', 'Disabled WhatsApp bridge must keep destination URL untouched');
+
+  // Verify 24h auto-approve expiry helper cleanly approves expired drafts without touching active ones
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  const pastIso = new Date(Date.now() - 3600 * 1000).toISOString();
+  const futureIso = new Date(Date.now() + 12 * 3600 * 1000).toISOString();
+  const uId = `u_ugc_test_${Date.now()}`;
+  const pubId = `pub_ugc_test_${Date.now()}`;
+  const campId = `camp_ugc_test_${Date.now()}`;
+  const resExpired = `res_ugc_exp_${Date.now()}`;
+  const resPending = `res_ugc_pend_${Date.now()}`;
+  try {
+    db.prepare(`
+      INSERT INTO users (id, email, password_hash, role, full_name, country_code, email_verified, created_at, updated_at)
+      VALUES (?, ?, 'hash', 'publisher', 'UGC Tester', 'BJ', 1, ?, ?)
+    `).run(uId, `${uId}@example.com`, nowIso, nowIso);
+    db.prepare(`
+      INSERT INTO publisher_profiles (
+        id, user_id, public_name, country_code, city, languages_json, categories_json, accepted_formats_json,
+        availability_slots_per_day, declared_audience_size, base_rate_cpc_minor, base_rate_forfait_minor, currency,
+        trust_score, created_at, updated_at
+      ) VALUES (?, ?, 'UGC Creator', 'BJ', 'Cotonou', '["fr"]', '["tech"]', '["video"]', 3, 5000, 100, 5000, 'XOF', 80, ?, ?)
+    `).run(pubId, uId, nowIso, nowIso);
+    db.prepare(`
+      INSERT INTO campaigns (id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency, budget_total_minor, unit_price_minor, country_code, targeting_json, targeting_summary, creative_json, status, created_at, updated_at)
+      VALUES (?, ?, 'UGC Camp', 'self_serve', 'traffic', 'CPC', 'tiktok', 'XOF', 10000, 100, 'BJ', '{}', 'Bénin', '{}', 'active', ?, ?)
+    `).run(campId, uId, nowIso, nowIso);
+    db.prepare(`
+      INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, ugc_draft_status, ugc_draft_auto_approve_at, created_at, updated_at)
+      VALUES (?, ?, ?, 'tiktok', 5000, 'accepted', 'submitted', ?, ?, ?)
+    `).run(resExpired, campId, pubId, pastIso, nowIso, nowIso);
+    db.prepare(`
+      INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, ugc_draft_status, ugc_draft_auto_approve_at, created_at, updated_at)
+      VALUES (?, ?, ?, 'tiktok', 5000, 'accepted', 'submitted', ?, ?, ?)
+    `).run(resPending, campId, pubId, futureIso, nowIso, nowIso);
+
+    const autoCount = autoApproveExpiredTikTokDrafts(db, { campaignId: campId });
+    assert.equal(autoCount, 1, 'Exactly one expired UGC draft must auto-approve');
+    const expRow = db.prepare('SELECT ugc_draft_status FROM reservations WHERE id = ?').get(resExpired) as { ugc_draft_status: string };
+    const pendRow = db.prepare('SELECT ugc_draft_status FROM reservations WHERE id = ?').get(resPending) as { ugc_draft_status: string };
+    assert.equal(expRow.ugc_draft_status, 'approved');
+    assert.equal(pendRow.ugc_draft_status, 'submitted');
+  } finally {
+    db.prepare('DELETE FROM reservations WHERE campaign_id = ?').run(campId);
+    db.prepare('DELETE FROM campaigns WHERE id = ?').run(campId);
+    db.prepare('DELETE FROM publisher_profiles WHERE id = ?').run(pubId);
+    db.prepare('DELETE FROM users WHERE id = ?').run(uId);
+  }
+}
+
 const afterLedger = verifyLedgerIntegrity();
 assert.equal(afterLedger.balanced, true, 'Ledger must remain balanced');
 assert.equal(afterLedger.transactionCount, beforeLedger.transactionCount, 'Simulations and non-cash tests must never unbalance ledger');
 
-console.log('ALL WHATSADS CORE TESTS PASSED (87 TABLES + MEDIA COMPRESSION PHOTO/AUDIO/VIDEO + WAR ROOM AUTO/MANUAL COMPRESSOR + SOVEREIGN GENUIS SEO ENGINE & GA4 COMPARATOR + FORENSICS V2 + AUTO-VERIFIED BADGE + SECURITY & ANALYTICS + FEEXPAY/PIONEER100/CPD + YOUTUBE POWER-BOOST + PRORATA + SIMULATOR GOALS/OPTIONS + NETWORK CONFIGS/OAUTH/KILL-SWITCHES + SECURITY HARDENING + 5-MIN OTP LIFECYCLE + BI-CANAL ANTI-FRAUD SHIELD + GLOBAL 195+ COUNTRIES & ZERO-SMS FINANCIAL SECURITY)');
+console.log('ALL WHATSADS CORE TESTS PASSED (87 TABLES + MEDIA COMPRESSION PHOTO/AUDIO/VIDEO + WAR ROOM AUTO/MANUAL COMPRESSOR + SOVEREIGN GENUIS SEO ENGINE & GA4 COMPARATOR + FORENSICS V2 + AUTO-VERIFIED BADGE + SECURITY & ANALYTICS + FEEXPAY/PIONEER100/CPD + YOUTUBE POWER-BOOST + PRORATA + SIMULATOR GOALS/OPTIONS + NETWORK CONFIGS/OAUTH/KILL-SWITCHES + SECURITY HARDENING + 5-MIN OTP LIFECYCLE + BI-CANAL ANTI-FRAUD SHIELD + GLOBAL 195+ COUNTRIES & ZERO-SMS FINANCIAL SECURITY + TIKTOK UGC STUDIO)');

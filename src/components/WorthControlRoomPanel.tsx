@@ -743,6 +743,54 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
       {/* 2B. TIKTOK SUPERVISION */}
       {subTab === 'tiktok' && (
         <div className="space-y-5 text-xs">
+          {/* Guide Opérationnel Admin (Équipe & Partenaires) */}
+          <details open className="bg-white border border-slate-200 rounded-3xl p-5 space-y-3">
+            <summary className="text-sm font-extrabold text-slate-900 cursor-pointer select-none flex flex-wrap items-center justify-between gap-2">
+              <span>Guide Opérationnel Équipe &amp; Partenaires — Mécanisme Complet TikTok (Relais, Brief UGC, Commentaires &amp; YouTube)</span>
+              <span className="font-mono text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
+                Référentiel Admin
+              </span>
+            </summary>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2 text-[11px] text-slate-700 leading-relaxed">
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5">
+                <div className="font-extrabold text-slate-900">1. Double Mode : Vidéo prête vs Brief Créateur (UGC)</div>
+                <p>
+                  <strong>Relais vidéo :</strong> l’annonceur fournit sa vidéo 9:16 déjà prête. <strong>Brief Créateur (UGC) :</strong> l’annonceur envoie jusqu’à 4 photos produit, langue, format (face caméra, démo, fond vert, micro-trottoir), durée et consignes. WhatsAds génère automatiquement un storyboard en 3 scènes (Accroche 0–3s, Corps, Appel à l’action).
+                </p>
+              </div>
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5">
+                <div className="font-extrabold text-slate-900">2. Pré-validation Brouillon (Sas 24h)</div>
+                <p>
+                  Si l’option 24h est activée, le créateur téléverse son montage privé sur R2. Le bouton <em>« Confirmer la diffusion effectuée »</em> reste verrouillé tant que l’annonceur (ou l’agence) n’a pas cliqué sur <strong>Approuver</strong> (ou après expiration automatique du délai de 24h sans réponse, afin de ne jamais bloquer un créateur).
+                </p>
+              </div>
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5">
+                <div className="font-extrabold text-slate-900">3. Bio, Sticker PNG &amp; 1er Commentaire Épinglé</div>
+                <p>
+                  TikTok ne rend pas les liens cliquables en légende et son API interdit de poster/épingler automatiquement des commentaires par app tierce. L’éditeur place donc son lien <code className="font-mono">/t/...</code> en bio, télécharge le <strong>Sticker QR PNG transparent</strong> pour CapCut/TikTok, puis poste et <strong>épingle manuellement</strong> son 1er commentaire avec son code unique (<code className="font-mono">PREFIX-HASH</code>).
+                </p>
+              </div>
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5">
+                <div className="font-extrabold text-slate-900">4. Tracking 3 Couches &amp; Pont WhatsApp</div>
+                <p>
+                  <strong>Couche 1 :</strong> TikTok Display API v2 (vues/likes/commentaires/partages par delta P3). <strong>Couche 2 :</strong> TikTok Mark &amp; captures Analytics R2. <strong>Couche 3 :</strong> WhatsAds Attribution (clics <code className="font-mono">/t/...</code> anti-bot, Pont WhatsApp pré-rempli avec le code créateur, et attribution <code className="font-mono">+1 client</code> par l’annonceur sur DM/commentaires).
+                </p>
+              </div>
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5">
+                <div className="font-extrabold text-slate-900">5. Cas Agence (Multi-Clients &amp; Brand Safety)</div>
+                <p>
+                  Une agence choisit le mode Relais ou UGC au nom de son client, valide les brouillons 24h pour protéger l’image du client, attribue les codes commentaire remontés par le client, et garde ses mandats OAuth strictement cloisonnés par client sans exposer ses marges dans les rapports publics.
+                </p>
+              </div>
+              <div className="rounded-2xl bg-rose-50/60 border border-rose-200 p-3.5 space-y-1.5">
+                <div className="font-extrabold text-rose-950">6. Pourquoi YouTube Power-Boost est différent</div>
+                <p className="text-rose-900">
+                  Sur YouTube, l’annonceur promeut <strong>sa propre vidéo YouTube existante</strong> (vues réelles ≥ 30s et abonnés/likes/commentaires sous verrou anti-désabonnement 30j), et les liens en description/commentaires YouTube sont déjà cliquables. Il n’y a donc ni brief de tournage créateur, ni brouillon 24h, ni besoin d’épinglage manuel de code bio.
+                </p>
+              </div>
+            </div>
+          </details>
+
           {/* Connected OAuth Accounts (no tokens exposed) */}
           <div className="bg-white border border-slate-200 rounded-3xl p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">

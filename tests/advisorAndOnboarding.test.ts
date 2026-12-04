@@ -301,6 +301,89 @@ async function runHeavyDocumentTests() {
   }
 
   console.log('✅ Test 11 Passed: Exact channel Q&A routing, multi-turn context, and template rendering verified.');
+
+  // 12. Test Upgraded Built-In Advisor (Zero External API) for TikTok UGC, 1st Comment Pinning, Interactive Guide, Admin/Agency & YouTube Difference
+  const ugcAdvEval = evaluateAdvisorMessage({
+    userMessage: 'Comment fonctionne le Brief Créateur UGC, le brouillon 24h et le 1er commentaire épinglé sur TikTok ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(ugcAdvEval.matchedTopic, 'channel_tiktok');
+  assert.ok(
+    ugcAdvEval.reply.includes('Brief Créateur') &&
+      ugcAdvEval.reply.includes('24h') &&
+      ugcAdvEval.reply.includes('commentaire'),
+    `Expected advertiser UGC/24h/comment reply, got: ${ugcAdvEval.reply}`
+  );
+
+  const pubCommentEval = evaluateAdvisorMessage({
+    userMessage: 'Comment épingler le 1er commentaire sur TikTok et est-ce à moi de le faire ?',
+    conversationHistory: [],
+    userRole: 'publisher',
+  });
+  assert.strictEqual(pubCommentEval.matchedTopic, 'channel_tiktok');
+  assert.ok(
+    pubCommentEval.reply.includes('manuelle') || pubCommentEval.reply.includes('épingle'),
+    `Expected publisher manual comment pinning guidance, got: ${pubCommentEval.reply}`
+  );
+
+  const pubGuideEval = evaluateAdvisorMessage({
+    userMessage: 'Que faire après avoir accepté une mission ? Comment marche le guide étape par étape ?',
+    conversationHistory: [],
+    userRole: 'publisher',
+  });
+  assert.strictEqual(pubGuideEval.matchedTopic, 'publisher_interactive_guide');
+  assert.ok(pubGuideEval.reply.includes('Prochaine action') && pubGuideEval.reply.includes('Sans fenêtre bloquante'));
+
+  const agencyUgcEval = evaluateAdvisorMessage({
+    userMessage: 'Comment gérer TikTok UGC et OAuth pour mes clients en agence ?',
+    conversationHistory: [],
+    userRole: 'agency',
+  });
+  assert.strictEqual(agencyUgcEval.matchedTopic, 'channel_tiktok');
+  assert.ok(agencyUgcEval.reply.includes('Agence') && agencyUgcEval.reply.includes('OAuth'));
+
+  const adminTeamEval = evaluateAdvisorMessage({
+    userMessage: 'Explique le mécanisme TikTok UGC pour mon équipe et nos partenaires',
+    conversationHistory: [],
+    userRole: 'super_admin',
+  });
+  assert.strictEqual(adminTeamEval.matchedTopic, 'channel_tiktok');
+  assert.ok(
+    adminTeamEval.reply.includes('Référentiel Admin') &&
+      adminTeamEval.reply.includes('Tracking en 3 couches') &&
+      adminTeamEval.reply.includes('YouTube')
+  );
+
+  const compareYtEval = evaluateAdvisorMessage({
+    userMessage: 'Peut-on faire la même chose sur YouTube que sur TikTok ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(compareYtEval.matchedTopic, 'channel_tiktok_vs_youtube');
+  assert.ok(compareYtEval.reply.includes('YouTube Power-Boost') && compareYtEval.reply.includes('cliquables'));
+
+  const internalEngineEval = evaluateAdvisorMessage({
+    userMessage: 'Pourquoi Conseiller IA ? Utilisez-vous une API externe ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(internalEngineEval.matchedTopic, 'about_internal_advisor');
+  assert.ok(internalEngineEval.reply.includes('Zéro API Externe') || internalEngineEval.reply.includes('100 % Interne'));
+
+  // Seed FAQs via getPublicFaqItems and verify v11 TikTok UGC / Guide / Zero-API FAQ items exist
+  const { getPublicFaqItems } = await import('../server/modules/site/faq.service.ts');
+  const publicFaqs = getPublicFaqItems();
+  const faqFlag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v11_tiktok_ugc_guides'")
+    .get() as { value: string } | undefined;
+  assert.strictEqual(faqFlag?.value, 'true', 'faq_v11_tiktok_ugc_guides must be seeded');
+  assert.ok(
+    publicFaqs.some((f) => f.question.includes('1er commentaire') && f.answer.includes('API TikTok')),
+    'v11 FAQ explaining manual 1st comment pinning must be present'
+  );
+
+  console.log('✅ Test 12 Passed: Upgraded built-in zero-API advisor & FAQ v11 guides verified.');
   console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING & ONBOARDING TESTS PASSED!');
 }
 

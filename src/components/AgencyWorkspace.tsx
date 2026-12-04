@@ -25,6 +25,7 @@ import {
   X,
   FileText,
   AlertTriangle,
+  BookOpen,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
@@ -37,6 +38,7 @@ import { AppDownloadLinksBar } from './AppDownloadLinksBar.tsx';
 import { SmartFilterBar, matchesSmartQuery } from './SmartFilterBar.tsx';
 import { TikTokConnectPanel } from './TikTokConnectPanel.tsx';
 import { CommunityWorkspacePanel } from './CommunityWorkspacePanel.tsx';
+import { RoleGuidePanel } from './RoleGuidePanel.tsx';
 
 export interface AgencyClientItem {
   id: string;
@@ -151,7 +153,7 @@ export function AgencyWorkspace({
 }: {
   onInspectMap?: (opts: { clientId?: string; campaignId?: string }) => void;
 } = {}) {
-  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'invoices' | 'community' | 'tips' | 'profile'>('clients');
+  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile'>('clients');
   const [selectedWorkspaceClientId, setSelectedWorkspaceClientId] = useState<string>('ALL');
   const [selectedTikTokClientId, setSelectedTikTokClientId] = useState<string>('');
   const [data, setData] = useState<AgencyData | null>(null);
@@ -736,6 +738,17 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('guide')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
+              activeTab === 'guide'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-emerald-600" /> Guide Agence
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('community')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'community'
@@ -1199,6 +1212,18 @@ export function AgencyWorkspace({
         </div>
       )}
 
+      {/* TAB: GUIDE AGENCE */}
+      {activeTab === 'guide' && (
+        <RoleGuidePanel
+          role="agency"
+          onNavigateTab={(t) => {
+            if (t === 'clients' || t === 'overview' || t === 'invoices' || t === 'guide' || t === 'community' || t === 'tips' || t === 'profile') {
+              setActiveTab(t);
+            }
+          }}
+        />
+      )}
+
       {/* TAB: COMMUNITY & PARRAINAGE */}
       {activeTab === 'community' && (
         <CommunityWorkspacePanel
@@ -1512,6 +1537,44 @@ export function AgencyWorkspace({
               />
             );
           })()}
+
+          {/* Guide Agence : TikTok Relais, Brief UGC, Validation 24h & Attribution */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div>
+              <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Guide Agence : Campagnes TikTok Relais, Brief Créateur (UGC) &amp; Attribution Client
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Comment orchestrer des créateurs TikTok pour vos comptes clients tout en garantissant l’image de marque et le cloisonnement des données.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white">1. Production UGC &amp; Contrôle Brand-Safety (24h)</div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Si votre client n’a pas encore de vidéo 9:16 montée, choisissez <strong>Brief Créateur (UGC)</strong> avec vos photos produit et consignes, et activez la <strong>Pré-validation brouillon 24h</strong>. Votre équipe agence valide ou demande une retouche avant toute mise en ligne publique sur TikTok.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white">2. Lien en bio, 1er commentaire épinglé &amp; Pont WhatsApp</div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Chaque créateur reçoit un lien <code className="font-mono">/t/...</code> en bio, un Sticker QR PNG et un code unique à épingler manuellement en 1er commentaire. Depuis le détail de campagne client, cliquez sur <strong>+1 client</strong> dès qu’un prospect transmis par le client cite ce code.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white">3. Cloisonnement strict des mandats OAuth</div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Le sélecteur ci-dessus associe uniquement le compte TikTok officiel du client mandaté. Aucun autre client de votre portefeuille ni aucun créateur tiers ne partage ses jetons ou statistiques privées.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="font-extrabold text-slate-900 dark:text-white">4. Rapports certifiés (sans exposer vos marges)</div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Les liens de rapport public affichent à votre client les vues TikTok documentées P3 et les clics/ventes P4 séparément, tout en gardant vos honoraires et les reversements créateurs strictement confidentiels.
+                </p>
+              </div>
+            </div>
+          </div>
 
           {/* Rapports Certifiés & Badge Agence Partenaire */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">

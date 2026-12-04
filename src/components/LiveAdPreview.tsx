@@ -131,14 +131,37 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     className="w-full h-full object-cover"
                   />
                 )
+              ) : creative.tiktokBriefMode === 'creator_ugc' &&
+                creative.tiktokUgcSourceAssets &&
+                creative.tiktokUgcSourceAssets[0]?.url &&
+                isSafeHttpUrl(creative.tiktokUgcSourceAssets[0].url) ? (
+                <div className="relative w-full h-full">
+                  <img
+                    src={creative.tiktokUgcSourceAssets[0].url}
+                    alt={creative.headline || 'Photo Brief UGC TikTok'}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover opacity-80"
+                  />
+                  <div className="pointer-events-none absolute inset-x-3 top-11 flex justify-center">
+                    <span className="px-2.5 py-1 rounded-full bg-black/75 border border-cyan-400/40 text-[10px] font-bold text-cyan-200">
+                      Brief UGC ({creative.tiktokUgcDurationSec || 20}s) · Tournage créateur
+                    </span>
+                  </div>
+                </div>
               ) : (
                 <div className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-950 to-rose-950/50 flex flex-col items-center justify-center p-6 text-center space-y-2">
                   <div className="w-11 h-11 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center">
                     <Music2 className="w-5 h-5 text-cyan-300" />
                   </div>
-                  <span className="text-xs font-bold text-white">Aperçu TikTok 9:16</span>
+                  <span className="text-xs font-bold text-white">
+                    {creative.tiktokBriefMode === 'creator_ugc'
+                      ? `Brief Créateur UGC (${creative.tiktokUgcDurationSec || 20}s)`
+                      : 'Aperçu TikTok 9:16'}
+                  </span>
                   <span className="text-[11px] text-slate-300">
-                    Ajoutez une vidéo verticale ou un visuel 9:16 pour simuler le rendu TikTok en direct.
+                    {creative.tiktokBriefMode === 'creator_ugc'
+                      ? 'Le créateur tournera sa vidéo 9:16 à partir de vos consignes et photos d’appui.'
+                      : 'Ajoutez une vidéo verticale ou un visuel 9:16 pour simuler le rendu TikTok en direct.'}
                   </span>
                 </div>
               )}

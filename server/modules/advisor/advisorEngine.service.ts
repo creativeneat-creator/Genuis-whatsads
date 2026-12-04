@@ -361,8 +361,8 @@ function inferConversationContext(history: AdvisorMessage[], normalizedCurrentMs
   isShortFollowUp: boolean;
 } {
   const isShortFollowUp =
-    normalizedCurrentMsg.length <= 45 &&
-    (/\b(et |ca |cela|pour ca|la dessus|le prix|quel prix|combien|et les editeurs|et pour moi|et comment|plus de details|explique)\b/i.test(
+    normalizedCurrentMsg.length <= 55 &&
+    (/\b(et |ca |cela|pour ca|la dessus|le prix|quel prix|combien|et les editeurs|et pour moi|et comment|plus de details|explique|pareil|meme chose|pourquoi|et l agence|et l admin)\b/i.test(
       normalizedCurrentMsg
     ) ||
       !/(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain)/i.test(normalizedCurrentMsg));
@@ -378,8 +378,17 @@ function inferConversationContext(history: AdvisorMessage[], normalizedCurrentMs
       .join(' ')
   );
 
-  if (recentText.includes('tiktok')) return { channel: 'tiktok', isShortFollowUp: true };
-  if (recentText.includes('youtube')) return { channel: 'youtube', isShortFollowUp: true };
+  if (
+    recentText.includes('tiktok') ||
+    recentText.includes('brief createur') ||
+    recentText.includes('1er commentaire') ||
+    recentText.includes('sticker png')
+  ) {
+    return { channel: 'tiktok', isShortFollowUp: true };
+  }
+  if (recentText.includes('youtube') || recentText.includes('power-boost')) {
+    return { channel: 'youtube', isShortFollowUp: true };
+  }
   if (recentText.includes('chaine whatsapp')) return { channel: 'whatsapp_channel', isShortFollowUp: true };
   if (recentText.includes('statut whatsapp') || recentText.includes('whatsapp')) {
     return { channel: 'whatsapp_status', isShortFollowUp: true };
@@ -629,24 +638,52 @@ export function evaluateAdvisorMessage(input: {
     'principe',
   ]);
 
-  const effectiveChannel =
-    normalizedMsg.includes('tiktok') || normalizedMsg.includes('tik tok')
-      ? 'tiktok'
-      : normalizedMsg.includes('youtube') || /\byt\b/.test(normalizedMsg) || normalizedMsg.includes('power boost')
-      ? 'youtube'
-      : normalizedMsg.includes('chaine whatsapp') || normalizedMsg.includes('chaines whatsapp')
-      ? 'whatsapp_channel'
-      : normalizedMsg.includes('whatsapp') || normalizedMsg.includes('statut whatsapp')
-      ? 'whatsapp_status'
-      : normalizedMsg.includes('facebook')
-      ? 'facebook'
-      : normalizedMsg.includes('instagram') || normalizedMsg.includes('reels')
-      ? 'instagram'
-      : normalizedMsg.includes('telegram')
-      ? 'telegram'
-      : hasAny(normalizedMsg, ['web partenaire', 'sites partenaires', 'site web', 'application partenaire'])
-      ? 'web_partner'
-      : followUp.channel;
+  const hasTikTokKeywords =
+    normalizedMsg.includes('tiktok') ||
+    normalizedMsg.includes('tik tok') ||
+    hasAny(normalizedMsg, [
+      'brief createur',
+      'ugc',
+      'storyboard',
+      '1er commentaire',
+      'premier commentaire',
+      'epingle',
+      'brouillon 24h',
+      'pre-validation',
+      'prevalidation',
+      'pont whatsapp',
+      'sticker png',
+      'sticker qr',
+      'capcut',
+      'code commentaire',
+      '+1 client',
+    ]);
+
+  const hasYouTubeKeywords =
+    normalizedMsg.includes('youtube') || /\byt\b/.test(normalizedMsg) || normalizedMsg.includes('power boost');
+
+  const isAskingTikTokVsYouTube =
+    (hasTikTokKeywords && hasYouTubeKeywords) ||
+    (hasYouTubeKeywords &&
+      hasAny(normalizedMsg, ['pareil', 'meme chose', 'difference', 'pas besoin', 'compar', 'pourquoi pas']));
+
+  const effectiveChannel = hasTikTokKeywords
+    ? 'tiktok'
+    : hasYouTubeKeywords
+    ? 'youtube'
+    : normalizedMsg.includes('chaine whatsapp') || normalizedMsg.includes('chaines whatsapp')
+    ? 'whatsapp_channel'
+    : normalizedMsg.includes('whatsapp') || normalizedMsg.includes('statut whatsapp')
+    ? 'whatsapp_status'
+    : normalizedMsg.includes('facebook')
+    ? 'facebook'
+    : normalizedMsg.includes('instagram') || normalizedMsg.includes('reels')
+    ? 'instagram'
+    : normalizedMsg.includes('telegram')
+    ? 'telegram'
+    : hasAny(normalizedMsg, ['web partenaire', 'sites partenaires', 'site web', 'application partenaire'])
+    ? 'web_partner'
+    : followUp.channel;
 
   const isAskingStrategyComparison =
     !effectiveChannel &&
@@ -665,11 +702,70 @@ export function evaluateAdvisorMessage(input: {
 
   const candidates: Array<{ topic: string; score: number; build: () => AdvisorEvaluationResult }> = [];
 
-  // Intent A: Specific Channel — TikTok
+  // Intent A0: TikTok vs YouTube Comparison (structural difference)
+  if (isAskingTikTokVsYouTube) {
+    candidates.push({
+      topic: 'channel_tiktok_vs_youtube',
+      score: 22,
+      build: () => ({
+        reply:
+          "**Pourquoi YouTube Power-Boost est différent de TikTok (et n'utilise pas le même système) :**\n\n" +
+          "1. **TikTok (Relais / Brief Créateur UGC)** : Des créateurs externes publient sur **leurs propres comptes TikTok** (en mode *Vidéo prête* ou *Brief Créateur UGC* avec storyboard 3 scènes et brouillon 24h optionnel). Comme TikTok ne rend pas les liens cliquables en légende, le créateur met le lien `/t/...` en **bio**, ajoute un **Sticker QR PNG** et **épingle manuellement son 1er commentaire** avec son code unique + **Pont WhatsApp**.\n" +
+          `2. **YouTube Power-Boost** : L'annonceur promeut directement **sa propre vidéo YouTube existante** pour obtenir des vues qualifiées (≥ **${ctx.ytMinWatchSeconds} secondes** de lecture réelle, min. **1 000 vues** en CPV/CPM) et des actions certifiées (abonnements maintenus **${ctx.ytRetentionDays} jours**, likes, commentaires).\n` +
+          "3. **Liens déjà cliquables sur YouTube** : Sur YouTube, les URL en description ou commentaire épinglé sont nativement cliquables, donc aucun brief de tournage créateur ni pont bio/commentaire n'est nécessaire.",
+        escalatedToHuman: false,
+        confidenceScore: 0.98,
+        matchedTopic: 'channel_tiktok_vs_youtube',
+        suggestedQuickActions: [
+          { label: 'Détail TikTok UGC & 1er commentaire', action: 'ask_tiktok' },
+          { label: 'Lancer YouTube Power-Boost', action: 'open_builder' },
+        ],
+      }),
+    });
+  }
+
+  // Intent A: Specific Channel — TikTok (Relais, Brief Creator UGC, 24h Draft, Sticker PNG, 1st Comment Pinning, WhatsApp Bridge, Agency & Admin)
   if (effectiveChannel === 'tiktok') {
+    const isAskingCommentPin = hasAny(normalizedMsg, [
+      'commentaire',
+      'epingle',
+      'pin',
+      '+1 client',
+      'dm',
+      'traquer',
+      'attribuer',
+      'code createur',
+    ]);
+    const isAskingUgcDraft = hasAny(normalizedMsg, [
+      'ugc',
+      'brief',
+      'storyboard',
+      'brouillon',
+      'retouche',
+      'tourne',
+      'creer la video',
+      'photos',
+      '24h',
+      'bloque',
+      'desactive',
+    ]);
+    const isAskingStickerWhatsapp = hasAny(normalizedMsg, [
+      'sticker',
+      'capcut',
+      'qr',
+      'pont whatsapp',
+      'pre-rempli',
+      'prerempli',
+    ]);
+    const isAskingAgencyTikTok =
+      isAgency || hasAny(normalizedMsg, ['agence', 'client', 'mandat', 'oauth', 'cloisonn']);
+    const isAskingTeamExplain =
+      isAdmin || hasAny(normalizedMsg, ['equipe', 'partenaire', 'mecanisme', 'expliquer a']);
+
     const score =
-      (normalizedMsg.includes('tiktok') || normalizedMsg.includes('tik tok') ? 10 : 6) +
+      (hasTikTokKeywords ? 12 : 6) +
       (isAskingHowItWorks || normalizedMsg.includes('annonce') ? 4 : 0) +
+      (isAskingCommentPin || isAskingUgcDraft || isAskingStickerWhatsapp ? 4 : 0) +
       (isAskingPricing ? 2 : 0);
 
     candidates.push({
@@ -679,29 +775,72 @@ export function evaluateAdvisorMessage(input: {
         const pricingLine = isAskingPricing
           ? `\n• **Tarifs & Minimum TikTok** : En **CPV / CPM**, le minimum strict est de **1 000 vues documentées** (dès **${formatFr(
               ctx.minXofCpm
-            )} FCFA** pour 1 000 vues annonceur, et **1 FCFA/vue min** côté créateur). En **CPC** (clic lien bio/QR) ou **Forfait**, vous payez uniquement au clic ou au prix fixe convenu.`
+            )} FCFA** pour 1 000 vues annonceur, et **1 FCFA/vue min** côté créateur). En **CPC** (clic lien bio/QR), **Forfait**, **Hybride**, **CPL** ou **CPA**, l'exposition vidéo sans clic reste gratuite.`
           : '';
-        const roleDetail = isPublisher
-          ? "**Côté Éditeur / Créateur TikTok :**\n1. Connectez votre compte via **OAuth officiel TikTok** (permissions maîtrisées, vos statistiques privées restent confidentielles).\n2. Acceptez une campagne et publiez la vidéo 9:16 avec le **marquage / lien en bio** fourni.\n3. Vos compteurs officiels vidéo et clics WhatsAds Attribution sont vérifiés à chaque palier pour créditer vos gains en toute sécurité."
-          : "**Comment fonctionnent les annonces TikTok sur WhatsAds :**\n" +
-            "1. **Format natif 9:16 & Lien traçable** : Les créateurs TikTok vérifiés publient votre vidéo verticale (ou votre créa produit) en y associant votre **lien en bio et/ou QR Code** traçable WhatsAds.\n" +
-            "2. **6 modèles de facturation au choix** : **Forfait Vidéo Sponsorisée** (prix fixe garanti), **CPC** (vues vidéo 100 % gratuites, vous ne payez que les clics réels sur le lien bio/QR), **Hybride** (clic + prime par vente), **CPL** (contact reçu), **CPA** (vente confirmée) ou **CPV/CPM P3** (dès **1 000 vues documentées** minimum).\n" +
-            "3. **Suivi vérifié en 3 couches** : WhatsAds croise les relevés officiels TikTok, les preuves média complémentaires et les interactions mesurées par WhatsAds Attribution. Votre budget reste bloqué sous **séquestre** et aucun clic suspect n'est facturé.";
+
+        let roleDetail = '';
+
+        if (isAskingTeamExplain && !isPublisher) {
+          roleDetail =
+            "**Référentiel Admin Équipe & Partenaires — Mécanisme Complet TikTok (9:16) :**\n" +
+            "1. **Double Mode dès la création** : **Vidéo prête (Relais)** vs **Brief Créateur (UGC)** (jusqu'à 4 photos produit, format, langue, durée, consignes + storyboard automatique en 3 scènes).\n" +
+            "2. **Sas Brouillon 24h (optionnel)** : Si activé, le bouton « Confirmer la diffusion » de l'éditeur reste bloqué jusqu'à validation par l'annonceur/agence (ou auto-approbation après 24h sans réponse).\n" +
+            "3. **Bio, Sticker PNG & 1er Commentaire Épinglé** : TikTok bloque les liens cliquables en description et interdit à une app tierce de poster/épingler un commentaire par API. L'éditeur met donc son lien `/t/...` en **bio**, utilise le **Sticker QR PNG transparent** pour CapCut, puis poste et **épingle manuellement** son 1er commentaire avec son code unique (`PREFIX-HASH`).\n" +
+            "4. **Tracking en 3 couches** : (a) Display API v2 = vues rapportées par delta P3 ; (b) WhatsAds TikTok Mark + captures Analytics R2 ; (c) WhatsAds Attribution = clics bio/QR `/t/...`, **Pont WhatsApp pré-rempli** et bouton `+1 client` sur DM/commentaire.\n" +
+            "5. **Cas Agence & Différence YouTube** : L'agence valide les brouillons 24h pour la brand-safety client avec mandats OAuth strictement cloisonnés par client (sans exposer ses marges). Sur YouTube Power-Boost, aucun UGC/commentaire épinglé n'est requis car la campagne booste la vidéo YouTube existante de l'annonceur (≥ 30s, liens cliquables natifs). Minimum CPV/CPM : **1 000 vues**.";
+        } else if (isPublisher) {
+          const focusComment = isAskingCommentPin
+            ? "📌 **Focus 1er Commentaire (Action manuelle obligatoire) :** L'API TikTok ne permet pas à WhatsAds de commenter ou d'épingler à votre place. Dès votre vidéo 9:16 publiée, copiez le commentaire préparé dans l'onglet **1er Commentaire** de votre kit, publiez-le sous votre vidéo et **épinglez-le tout en haut** (appui long → Épingler). Chaque acheteur qui cite votre code ou passe par votre bio vous est crédité.\n\n"
+            : isAskingUgcDraft
+            ? "🎬 **Focus Brief UGC & Brouillon 24h :** Dans l'onglet **Storyboard (3 scènes)**, suivez l'accroche (0–3s), le corps et l'appel à l'action avec les photos fournies. Si la **Pré-validation 24h** est active, importez votre montage dans l'onglet **Brouillon 24h** avant de poster sur TikTok (le bouton *Confirmer la diffusion* se débloque dès validation ou automatiquement après 24h sans réponse).\n\n"
+            : isAskingStickerWhatsapp
+            ? "🖼️ **Focus Bio & Sticker QR PNG :** TikTok ne rend pas les liens cliquables en description. Collez votre lien `/t/...` dans votre **bio TikTok**, téléchargez le **Sticker PNG transparent** pour l'incruster dans CapCut/TikTok, et si l'annonce pointe vers WhatsApp, le **Pont WhatsApp** pré-remplira automatiquement votre code dans le message client.\n\n"
+            : "";
+
+          roleDetail =
+            focusComment +
+            "**Côté Éditeur / Créateur TikTok (Guide pas-à-pas) :**\n" +
+            "1. **Guide interactif automatique** : Dès que vous acceptez la mission, un guide interactif (sans modal) s'affiche directement sur la carte avec votre **Prochaine action**.\n" +
+            "2. **Vidéo 9:16 (Relais ou Brief UGC)** : Publiez la vidéo fournie ou tournez votre vidéo selon le storyboard 3 scènes (avec sas Brouillon 24h si exigé).\n" +
+            "3. **Bio `/t/...`, Sticker QR PNG & 1er Commentaire épinglé** : Placez le lien en **bio**, posez le sticker sur la vidéo, puis postez et épinglez manuellement le 1er commentaire avec votre code unique.\n" +
+            "4. **Preuve & Rémunération** : Confirmez la diffusion, associez votre vidéo (OAuth TikTok ou lien public) et déclarez vos vues + capture Analytics (dès **1 000 vues** en CPV/CPM P3 ou par clic/client/forfait).";
+        } else if (isAskingAgencyTikTok) {
+          roleDetail =
+            "**Côté Agence — Piloter TikTok Relais & Brief Créateur (UGC) pour vos Clients :**\n" +
+            "1. **Production UGC + Brand-Safety (24h)** : Si votre client n'a pas de vidéo 9:16 prête, activez le **Brief Créateur (UGC)** (photos + consignes → storyboard 3 scènes) avec la **Pré-validation brouillon 24h** pour valider chaque vidéo avant publication.\n" +
+            "2. **Lien en bio `/t/...`, 1er commentaire épinglé & Pont WhatsApp** : L'éditeur place le lien en **bio**, pose le Sticker QR PNG et épingle manuellement son 1er commentaire (`PREFIX-HASH`). Vous attribuez `+1 client` dans la fiche campagne dès que le client signale ce code.\n" +
+            "3. **Cloisonnement OAuth & Rapports certifiés** : Vos mandats OAuth TikTok restent strictement isolés client par client (sans accès aux stats privées de créateurs tiers) et vos rapports clients montrent séparément vues P3 (min. **1 000 vues** en CPV/CPM) et clics/ventes P4 sans exposer vos marges.";
+        } else {
+          const spotlight = isAskingCommentPin
+            ? "📌 **Pourquoi & Comment fonctionne le 1er Commentaire épinglé :** TikTok interdit par API qu'une app tierce poste ou épingle un commentaire. WhatsAds génère donc un code unique par créateur (ex. `AMIN-4F9A`) : le créateur le poste et l'épingle manuellement en 1er commentaire. Lorsqu'un acheteur vous contacte en DM ou sur WhatsApp avec ce code (ou via le **Pont WhatsApp pré-rempli**), vous cliquez sur **« +1 client »** dans le Studio UGC de votre campagne pour attribuer la conversion.\n\n"
+            : isAskingUgcDraft
+            ? "🎬 **Comment fonctionne le Brief Créateur (UGC) & Brouillon 24h :** Au lieu de fournir une vidéo montée, vous importez jusqu'à 4 photos produit, choisissez format/durée/langue et rédigez vos consignes. Le créateur reçoit un storyboard en 3 scènes. Avec l'option **Pré-validation 24h**, il dépose d'abord son montage privé dans WhatsAds : vous approuvez ou demandez 1 retouche avant qu'il ne publie sur TikTok (validation auto après 24h sans réponse).\n\n"
+            : isAskingStickerWhatsapp
+            ? "🖼️ **Lien en bio, Sticker QR PNG & Pont WhatsApp :** Comme TikTok ne rend pas les liens cliquables en description, chaque créateur met votre lien `/t/...` en **bio**, peut incruster le **Sticker PNG transparent** dans CapCut, et si votre destination est WhatsApp, le message du client s'ouvre pré-rempli avec le code du créateur.\n\n"
+            : "";
+
+          roleDetail =
+            spotlight +
+            "**Comment fonctionnent les annonces TikTok (9:16) sur WhatsAds :**\n" +
+            "1. **Double Mode (Vidéo prête vs Brief Créateur UGC)** : Fournissez votre vidéo verticale **9:16** prête (*Relais*), ou envoyez vos photos + consignes pour que les créateurs tournent la vidéo via storyboard 3 scènes (avec option **Pré-validation brouillon 24h**).\n" +
+            "2. **Bio `/t/...`, Sticker QR PNG, 1er Commentaire & Pont WhatsApp** : Le créateur place votre lien traçable en **bio**, télécharge le Sticker QR transparent, épingle manuellement son 1er commentaire avec code unique et active le Pont WhatsApp pré-rempli.\n" +
+            "3. **6 modèles & Suivi en 3 couches** : **Forfait**, **CPC**, **Hybride**, **CPL**, **CPA** ou **CPV/CPM P3** (minimum **1 000 vues**). WhatsAds sépare strictement relevés API TikTok, captures R2/Mark et clics/ventes WhatsAds Attribution, avec budget protégé sous **séquestre**.";
+        }
 
         return {
           reply:
             `${roleDetail}${pricingLine}\n\n` +
-            "Souhaitez-vous chiffrer une campagne TikTok (dès 1 000 vues ou au clic) ou voir comment créer votre annonce ?",
+            "Souhaitez-vous chiffrer une campagne TikTok (dès 1 000 vues ou au clic) ou voir une autre étape du mécanisme ?",
           escalatedToHuman: false,
           confidenceScore: 0.97,
           matchedTopic: 'channel_tiktok',
           suggestedQuickActions: isPublisher
             ? [
-                { label: 'Connecter mon TikTok', action: 'publisher_tips' },
+                { label: 'Guide étape par étape mission', action: 'publisher_guide' },
                 { label: 'Comment retirer mes gains ?', action: 'view_payout' },
               ]
             : [
-                { label: 'Créer une campagne TikTok', action: 'open_builder' },
+                { label: 'Différence TikTok vs YouTube', action: 'compare_tiktok_yt' },
                 { label: 'Estimer mon budget TikTok', action: 'view_pricing' },
               ],
         };
@@ -888,10 +1027,7 @@ export function evaluateAdvisorMessage(input: {
       'expire',
       'renouvellement',
       'flash brief',
-      'qr code',
       'boutique locale',
-      'etape',
-      'brouillon',
     ]) ||
     (/\bcombien\s+de\s+temps\b/i.test(normalizedMsg) && hasAny(normalizedMsg, ['annonce', 'campagne', 'statut', 'dure']))
   ) {
@@ -903,7 +1039,6 @@ export function evaluateAdvisorMessage(input: {
         'expiration',
         'renouvellement',
         'flash brief',
-        'qr code',
         'boutique locale',
       ]) *
         4 +
@@ -918,10 +1053,70 @@ export function evaluateAdvisorMessage(input: {
           "1. **Étape 1 (Objectif & Canal)** : Saisissez le nom, l'objectif, le canal (WhatsApp, TikTok, YouTube, Meta, Telegram, Web) et le modèle (CPV/CPM min **1 000 vues**, CPC, CPL, CPA, Forfait ou CPD).\n" +
           "2. **Durée d'expiration & Renouvellement 24h** : Choisissez une durée de **1 à 365 jours**. Au-delà de 24h sur Statut WhatsApp, les éditeurs peuvent activer le renouvellement automatique 24h jusqu'à expiration de la campagne.\n" +
           "3. **Flash Brief Urgent (optionnel)** : Envoie une notification et une alerte temps réel immédiate aux éditeurs actifs de votre zone pour une diffusion express.\n" +
-          "4. **Étape 2 & 3 (Annonce, Aperçu, Zone & Budget)** : Chargez votre visuel/vidéo, ciblez vos pays/villes/centres d'intérêt et lancez sous protection séquestre.",
+          "4. **Étape 2 & 3 (Annonce, Aperçu, Zone & Budget)** : Chargez votre visuel/vidéo (ou activez le **Brief Créateur UGC** sur TikTok), ciblez vos pays/villes/centres d'intérêt et lancez sous protection séquestre.",
         escalatedToHuman: false,
         confidenceScore: 0.95,
         matchedTopic: 'campaign_creation_guide',
+      }),
+    });
+  }
+
+  // Intent G2: Publisher Interactive Guide & Post-Acceptance Help
+  if (
+    hasAny(normalizedMsg, [
+      'guide interactif',
+      'etape par etape',
+      'apres avoir accepte',
+      'que faire apres',
+      'je suis perdu',
+      'prochaine action',
+      'guide mission',
+    ]) ||
+    (isPublisher && hasAny(normalizedMsg, ['etape', 'comment proceder', 'que faire']))
+  ) {
+    candidates.push({
+      topic: 'publisher_interactive_guide',
+      score: 14,
+      build: () => ({
+        reply:
+          "**Guide Interactif Automatique Éditeur (Sans fenêtre bloquante) :**\n\n" +
+          "Dès que vous acceptez une mission dans **Mes Campagnes**, un panneau **Guide interactif pas-à-pas** s'ouvre directement sur la carte mission et vous indique la **Prochaine action recommandée** :\n" +
+          "• **Sur TikTok** : 1) Storyboard 3 scènes / média ; 2) Brouillon 24h si requis ; 3) Lien `/t/...` en bio + Sticker PNG transparent ; 4) Copier & épingler manuellement le 1er commentaire ; 5) Confirmer la diffusion et associer vidéo/vues.\n" +
+          "• **Sur Statut WhatsApp** : Télécharger le visuel → Partager sur WhatsApp (20h–24h) → Confirmer la diffusion → Envoyer la capture nette des vues.\n" +
+          `• **Sur YouTube Power-Boost** : Regarder ≥ ${ctx.ytMinWatchSeconds}s sur la vidéo YouTube → Conserver l'abonnement ${ctx.ytRetentionDays} jours → Confirmer et soumettre la preuve.\n\n` +
+          "Chaque action (copie de lien, commentaire, téléchargement de sticker) coche automatiquement votre progression !",
+        escalatedToHuman: false,
+        confidenceScore: 0.96,
+        matchedTopic: 'publisher_interactive_guide',
+      }),
+    });
+  }
+
+  // Intent G3: About the 100% Built-in Chat Engine (No external API)
+  if (
+    hasAny(normalizedMsg, [
+      'api externe',
+      'chatgpt',
+      'openai',
+      'gemini',
+      'ia externe',
+      'pourquoi conseiller ia',
+      'chat integre',
+      'moteur interne',
+    ])
+  ) {
+    candidates.push({
+      topic: 'about_internal_advisor',
+      score: 16,
+      build: () => ({
+        reply:
+          "**Fonctionnement du Conseiller WhatsAds (100 % Interne, Zéro API Externe) :**\n\n" +
+          "• **Zéro appel externe** : Ce chat ne dépend d'aucun service d'IA tiers payant ni API externe. Toutes vos questions restent traitées localement sur l'infrastructure WhatsAds.\n" +
+          "• **Cerveau métier connecté** : Le conseiller s'appuie sur la base de connaissances officielle (enrichie en continu par l'admin via textes, PDF, Word, Excel et notes audio), la matrice tarifaire en direct (min. **1 000 vues** CPV/CPM), le contexte exact de votre rôle et le diagnostic de votre propre compte.\n" +
+          "• **Relais humain instantané** : Sur les demandes complexes ou sur simple demande (« Parler à un humain »), il transfère la conversation en temps réel à un responsable WhatsAds.",
+        escalatedToHuman: false,
+        confidenceScore: 0.98,
+        matchedTopic: 'about_internal_advisor',
       }),
     });
   }

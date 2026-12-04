@@ -163,7 +163,7 @@ export function CampaignAcceptanceModal({
 
           <div className="space-y-2 text-[11px] leading-relaxed">
             <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-              <strong className="text-slate-900">1. Jalons de Pointage Obligatoires :</strong> Pour les diffusions sur WhatsApp Statuts ou au CPV/CPM, vous devez transmettre les captures de vos compteurs aux jalons fixés (T+6h, T+18h, T+24h). Tout jalon raté entraîne une pénalité financière automatique sur votre rémunération.
+              <strong className="text-slate-900">1. Jalons de Pointage &amp; Créneau Raté :</strong> Pour les diffusions sur Statut WhatsApp en CPV/CPM, transmettez vos captures aux jalons fixés (T+6h, T+18h, T+24h). Toute capture non envoyée vaut <strong>0 FCFA</strong> : si vous ratez un créneau mais envoyez une capture nette au suivant <em>avant la clôture collective</em>, vos vues cumulées restent rattrapées par différentiel net (en CPD, la journée sans preuve reste non payée).
             </div>
 
             <div className="p-2.5 rounded-xl bg-white border border-slate-200">
@@ -179,9 +179,9 @@ export function CampaignAcceptanceModal({
             </div>
 
             <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-              <strong className="text-emerald-950">5. Objectif Collectif &amp; Clôture Automatique (tous canaux) :</strong>{' '}
+              <strong className="text-emerald-950">5. Objectif Collectif, Solidarité Adaptative &amp; Clôture Automatique (tous canaux) :</strong>{' '}
               {collectiveGoal?.clauseText ||
-                'Cette annonce est diffusée en parallèle par plusieurs éditeurs éligibles pour atteindre un objectif collectif global (vues ou budget). Aucun quota individuel bloquant n’est garanti : dès que l’objectif collectif global est atteint, la campagne est automatiquement clôturée et vous percevez exactement les gains des vues ou actions validées générées jusqu’à la clôture.'}
+                'Cette annonce est diffusée en parallèle par plusieurs éditeurs éligibles pour atteindre un objectif collectif global (vues ou budget) avec partage solidaire adaptatif (65 % / 60 % pendant 6h–24h selon modèle et durée ; 0h en Forfait/CPD). Aucun quota individuel bloquant n’est garanti : dès que l’objectif collectif global est atteint, la campagne est automatiquement clôturée et vous percevez exactement les gains des vues ou actions validées générées jusqu’à la clôture.'}
               {collectiveGoal && collectiveGoal.targetViews && collectiveGoal.targetViews > 0 ? (
                 <div className="mt-1.5 font-mono text-[10px] font-bold text-emerald-900">
                   Progression actuelle : {(collectiveGoal.totalVerifiedViews || 0).toLocaleString('fr-FR')} /{' '}

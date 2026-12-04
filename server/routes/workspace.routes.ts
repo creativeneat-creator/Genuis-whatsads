@@ -30,6 +30,8 @@ import { computePublisherTrustScore } from '../modules/reputation/reputation.ser
 import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
 import {
   checkAndAutoCloseCampaignIfGoalReached,
+  getAdaptiveSolidarityPolicyMatrix,
+  getAntiMonopolyBaseGraceHours,
   getCampaignCollectiveGoalState,
 } from '../modules/campaigns/collectiveGoal.service.ts';
 import {
@@ -450,11 +452,36 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
     `)
     .all(req.user!.id);
 
+  const enrichedAgencyCampaigns = campaigns.map((c) => {
+    const cg = getCampaignCollectiveGoalState(String(c.id));
+    return {
+      ...c,
+      collectiveGoal: cg
+        ? {
+            isViewGoal: cg.isViewGoal,
+            targetViews: cg.targetViews,
+            totalVerifiedViews: cg.totalVerifiedViews,
+            remainingViews: cg.remainingViews,
+            progressPercent: cg.progressPercent,
+            activePublishersCount: cg.totalParticipatingPublishers,
+            engagedPublishersCount: cg.engagedPublishersCount,
+            pendingSiblingsCount: cg.pendingSiblingsCount,
+            solidarityHoldActive: cg.solidarityHoldActive,
+            solidarityRatio: cg.solidarityRatio,
+            graceHours: cg.graceHours,
+            graceHoursRemaining: cg.graceHoursRemaining,
+            gracePolicyLabel: cg.gracePolicyLabel,
+            durationDays: cg.durationDays,
+          }
+        : null,
+    };
+  });
+
   res.json({
     organizations: orgs,
     members,
     clients,
-    campaigns,
+    campaigns: enrichedAgencyCampaigns,
     invoices,
     financialSummary: {
       defaultFeeBps,
@@ -1118,7 +1145,33 @@ workspaceRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMI
            ) as estimated_views
     FROM campaigns c
     ORDER BY c.created_at DESC LIMIT 200
-  `).all();
+  `).all() as Array<Record<string, unknown>>;
+
+  const enrichedAdminCampaigns = campaigns.map((c) => {
+    const cg = getCampaignCollectiveGoalState(String(c.id));
+    return {
+      ...c,
+      collectiveGoal: cg
+        ? {
+            isViewGoal: cg.isViewGoal,
+            targetViews: cg.targetViews,
+            totalVerifiedViews: cg.totalVerifiedViews,
+            remainingViews: cg.remainingViews,
+            progressPercent: cg.progressPercent,
+            activePublishersCount: cg.totalParticipatingPublishers,
+            engagedPublishersCount: cg.engagedPublishersCount,
+            pendingSiblingsCount: cg.pendingSiblingsCount,
+            solidarityHoldActive: cg.solidarityHoldActive,
+            solidarityRatio: cg.solidarityRatio,
+            graceHours: cg.graceHours,
+            graceHoursRemaining: cg.graceHoursRemaining,
+            gracePolicyLabel: cg.gracePolicyLabel,
+            durationDays: cg.durationDays,
+          }
+        : null,
+    };
+  });
+
   const viewProofs = db.prepare(`
     SELECT r.id as reservation_id, r.campaign_id, r.publisher_id, r.status, r.reported_views, r.verified_views,
            r.views_proof_url, r.views_reported_at, r.views_verification_status, r.proof_note,
@@ -1178,9 +1231,35 @@ workspaceRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMI
     `)
     .all();
 
+  const pubTrustStats = db
+    .prepare(`
+      SELECT
+        COUNT(*) as total_publishers,
+        COALESCE(AVG(trust_score), 80) as avg_trust_score,
+        SUM(CASE WHEN trust_score >= 85 THEN 1 ELSE 0 END) as high_trust_publishers
+      FROM publisher_profiles
+    `)
+    .get() as { total_publishers: number; avg_trust_score: number; high_trust_publishers: number } | undefined;
+
+  const autoClosedCountRow = db
+    .prepare("SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'CAMPAIGN_COLLECTIVE_GOAL_AUTO_CLOSED'")
+    .get() as { cnt: number } | undefined;
+
+  const configuredBaseGraceHours = getAntiMonopolyBaseGraceHours();
+  const activeSolidarityCampaignsCount = enrichedAdminCampaigns.filter(
+    (c) =>
+      String((c as Record<string, unknown>).status) === 'active' &&
+      Boolean((c.collectiveGoal as { solidarityHoldActive?: boolean } | null)?.solidarityHoldActive)
+  ).length;
+  const multiPublisherActiveCount = enrichedAdminCampaigns.filter(
+    (c) =>
+      String((c as Record<string, unknown>).status) === 'active' &&
+      Number((c.collectiveGoal as { activePublishersCount?: number } | null)?.activePublishersCount || 0) >= 2
+  ).length;
+
   res.json({
     users,
-    campaigns,
+    campaigns: enrichedAdminCampaigns,
     viewProofs,
     payouts,
     disputes,
@@ -1189,6 +1268,16 @@ workspaceRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMI
     brandSafetyRules,
     settings,
     ledgerIntegrity,
+    trustAndAntiMonopolyOverview: {
+      configuredBaseGraceHours,
+      activeSolidarityCampaignsCount,
+      multiPublisherActiveCount,
+      autoClosedCollectiveCount: Number(autoClosedCountRow?.cnt || 0),
+      averagePublisherTrustScore: Math.round(Number(pubTrustStats?.avg_trust_score ?? 80)),
+      highTrustPublishersCount: Number(pubTrustStats?.high_trust_publishers || 0),
+      totalPublishersCount: Number(pubTrustStats?.total_publishers || 0),
+      adaptiveMatrix: getAdaptiveSolidarityPolicyMatrix(configuredBaseGraceHours),
+    },
     bi: { byCountry: biByCountry, byChannel: biByChannel },
   });
 });

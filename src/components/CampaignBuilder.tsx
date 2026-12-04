@@ -1716,11 +1716,37 @@ export function CampaignBuilder({
                     Expire le : {new Date(Date.now() + durationDays * 24 * 3600 * 1000).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' })}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-600">
-                  {durationDays > 1
-                    ? `Valable ${durationDays} jours (${durationDays * 24}h) : les statuts durent 24h, donc les éditeurs auront l'option « Renouvellement automatique 24h » lors de l'approbation jusqu'à expiration.`
-                    : 'Durée standard de 24h (1 jour) : pas de renouvellement automatique multi-jours.'}
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {billingModel === 'CPD' || billingModel === 'FORFAIT' ? (
+                    <>
+                      Modèle <strong>{billingModel}</strong> sur {durationDays} jour(s) : le budget est structuré sur la durée choisie et chaque journée/forfait n’est libéré qu’après preuve de diffusion valide (0 preuve = 0 FCFA débloqué).
+                    </>
+                  ) : (
+                    <>
+                      <strong>Durée maximale ({durationDays}j) :</strong> si votre objectif ou budget est atteint à 100 % avant le {durationDays}e jour, la campagne se clôture automatiquement sans aucun dépassement ; sinon, tout reliquat non consommé à échéance reste protégé sur votre solde.{' '}
+                      <span className="text-emerald-700 font-semibold">
+                        Fenêtre solidaire anti-monopole :{' '}
+                        {['CPV', 'CPM'].includes(billingModel)
+                          ? channelType === 'whatsapp_status'
+                            ? durationDays <= 3
+                              ? '18h'
+                              : '24h'
+                            : durationDays <= 3
+                            ? '12h'
+                            : '18h'
+                          : durationDays <= 2
+                          ? '6h'
+                          : '12h'}{' '}
+                        (65 % / 60 % dès 2 éditeurs).
+                      </span>
+                    </>
+                  )}
                 </p>
+                {durationDays > 1 && (
+                  <p className="text-[11px] text-slate-500">
+                    Les statuts WhatsApp durent 24h : les éditeurs disposent de l’option « Renouvellement automatique 24h » jusqu’à clôture ou expiration.
+                  </p>
+                )}
               </div>
               <div className="col-span-2 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl p-3.5">
                 <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-100 cursor-pointer">

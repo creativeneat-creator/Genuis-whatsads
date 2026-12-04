@@ -12,6 +12,7 @@ import {
   PlusCircle,
   QrCode,
   ShieldAlert,
+  ShieldCheck,
   TrendingUp,
   Wallet,
   Building2,
@@ -83,7 +84,13 @@ interface CampaignItem {
     progressPercent: number;
     activePublishersCount: number;
     engagedPublishersCount: number;
+    pendingSiblingsCount?: number;
     solidarityHoldActive: boolean;
+    solidarityRatio?: number;
+    graceHours?: number;
+    graceHoursRemaining?: number;
+    gracePolicyLabel?: string;
+    durationDays?: number;
   } | null;
 }
 
@@ -1130,6 +1137,70 @@ export function AdvertiserWorkspace({
                       </div>
                     </div>
                   </div>
+
+                  {/* Confiance Annonceur : Répartition Anti-Monopole, Durée Max & Zéro Vue Fantôme */}
+                  {selectedCamp.collectiveGoal && (
+                    <div className="bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 rounded-3xl p-4 sm:p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-950 dark:text-emerald-200">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>Garantie de Confiance &amp; Protection Budgétaire WhatsAds</span>
+                        </div>
+                        <span className="font-mono text-[10px] font-bold px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300">
+                          {selectedCamp.collectiveGoal.solidarityHoldActive
+                            ? `Partage solidaire actif · reste ${selectedCamp.collectiveGoal.graceHoursRemaining ?? selectedCamp.collectiveGoal.graceHours ?? 12}h (${Math.round((selectedCamp.collectiveGoal.solidarityRatio || 0.65) * 100)} %)`
+                            : selectedCamp.status === 'completed'
+                            ? 'Clôturée à 100 % · Budget protégé'
+                            : selectedCamp.collectiveGoal.graceHours === 0
+                            ? `${selectedCamp.billing_model} · Allocation dédiée`
+                            : 'Livraison collective ouverte jusqu’à 100 %'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
+                        <div className="rounded-2xl bg-white/90 dark:bg-slate-900/85 border border-emerald-100 dark:border-slate-800 p-3 space-y-1">
+                          <div className="font-bold text-slate-900 dark:text-white">
+                            1. Répartition Anti-Monopole ({selectedCamp.collectiveGoal.activePublishersCount} éditeur(s))
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 leading-snug">
+                            {selectedCamp.collectiveGoal.graceHours === 0
+                              ? `Modèle ${selectedCamp.billing_model} : allocation individuelle dédiée avec remplacement Vague 2 sur refus.`
+                              : `Dès 2 éditeurs, aucun compte ne capte 100 % seul (plafond temporaire 65 % / 60 % pendant ${selectedCamp.collectiveGoal.graceHours ?? 12}h), avec relance Vague 2 sur refus.`}
+                          </p>
+                        </div>
+                        <div className="rounded-2xl bg-white/90 dark:bg-slate-900/85 border border-emerald-100 dark:border-slate-800 p-3 space-y-1">
+                          <div className="font-bold text-slate-900 dark:text-white">
+                            2. Durée max {selectedCamp.duration_days || 3}j &amp; Clôture 100 %
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 leading-snug">
+                            Dès que le budget ou l’objectif collectif est atteint à 100 %, la campagne ferme sans dépassement ; tout reliquat non consommé à échéance reste acquis.
+                          </p>
+                        </div>
+                        <div className="rounded-2xl bg-white/90 dark:bg-slate-900/85 border border-emerald-100 dark:border-slate-800 p-3 space-y-1">
+                          <div className="font-bold text-slate-900 dark:text-white">
+                            3. Zéro Vue Fantôme (0 Capture = 0 F)
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 leading-snug">
+                            Les captures manquées ou soumises après clôture sont facturées 0 F ; seul le gain net documenté (P3/API) validé avant clôture est réglé.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-emerald-900 dark:text-emerald-300 pt-1">
+                        <span>
+                          Avancement collectif : {selectedCamp.collectiveGoal.progressPercent}%
+                          {selectedCamp.collectiveGoal.targetViews > 0
+                            ? ` (${selectedCamp.collectiveGoal.totalVerifiedViews.toLocaleString('fr-FR')} / ${selectedCamp.collectiveGoal.targetViews.toLocaleString('fr-FR')} vues)`
+                            : ''}
+                        </span>
+                        {selectedCamp.collectiveGoal.gracePolicyLabel && (
+                          <span className="text-slate-600 dark:text-slate-400">
+                            Règle fenêtre : {selectedCamp.collectiveGoal.gracePolicyLabel}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Prévisions -> Résultats réels */}
                   {forecastReality && (

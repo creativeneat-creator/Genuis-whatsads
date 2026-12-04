@@ -477,18 +477,18 @@ const BILLING_MODEL_DETAILS: BillingModelDetail[] = [
     trigger: '1 vue documentée ou vérifiée incrémentale validée (Statut WA P3, TikTok API/Mark, YouTube ≥ 30s, Chaîne WA, Telegram, Meta ou Web). Volume minimum officiel : 1 000 vues.',
     viewsRole: 'Sur YouTube, le CPV porte exclusivement sur les vues de la vidéo YouTube (≥ 30s), sans aucun lien avec les vues du Statut WhatsApp. Sur tous les canaux, les vues cumulées alimentent l’objectif collectif jusqu’à la clôture automatique à 100 %.',
     howItWorks:
-      'Sur Statut WhatsApp, l’éditeur publie le visuel officiel et soumet des captures originales aux jalons programmés. Sur TikTok, Telegram, Meta, Chaîne WA, YouTube (≥ 30s) et Web, les vues sont relevées via API, Proof-of-Watch ou suivi vérifié. Lorsqu’au moins 2 éditeurs participent, une réserve solidaire temporaire de 12h (65 % à 2 / 60 % à 3+) évite qu’un seul compte consomme tout l’objectif ; dès 100 % atteints, la campagne se clôture automatiquement et chacun perçoit exactement ses vues validées jusqu’à la clôture.',
+      'Sur Statut WhatsApp, l’éditeur publie le visuel officiel et soumet des captures originales aux jalons programmés. Sur TikTok, Telegram, Meta, Chaîne WA, YouTube (≥ 30s) et Web, les vues sont relevées via API, Proof-of-Watch ou suivi vérifié. Lorsqu’au moins 2 éditeurs participent, une réserve solidaire temporaire adaptative (65 % à 2 / 60 % à 3+, fenêtre de 12h–18h sur canaux API/Web et 18h–24h sur Statut WhatsApp selon la durée) évite qu’un seul compte consomme tout l’objectif ; dès 100 % atteints, la campagne se clôture automatiquement et chacun perçoit exactement ses vues validées jusqu’à la clôture.',
     advertiserPros: [
       'Vous payez strictement les vues validées incrémentalement : zéro double facturation et zéro dépassement après clôture auto à 100 %.',
       'Sur YouTube, le CPV finance uniquement des vues sur votre vidéo YouTube (≥ 30s), jamais des vues Statut WhatsApp.',
-      'Transparence P1–P4 et diffusion diversifiée multi-éditeurs grâce à la Politique Anti-Monopole + Vague 2.',
+      'Transparence P1–P4 et diffusion diversifiée multi-éditeurs grâce à la Politique Anti-Monopole adaptative + Vague 2.',
     ],
     publisherPros: [
       'Monétisez directement votre audience sur chacun des 8 canaux (≥ 1 XOF net / vue selon palier) même sans clic.',
       'Rémunération exacte de toutes vos vues validées jusqu’à la clôture collective automatique à 100 %, sans faux espoir de surplus.',
     ],
     agencyAdminNote:
-      'Protocole WhatsAds V1 unifié sur 8 canaux : contrôle P3/API + Politique Anti-Monopole 12h et clôture automatique atomique dès 100 % atteints.',
+      'Protocole WhatsAds V1 unifié sur 8 canaux : contrôle P3/API + Politique Anti-Monopole adaptative (12h–24h en CPV/CPM) et clôture automatique atomique dès 100 % atteints.',
     bestFor: 'Notoriété mesurée, lancements de produits, campagnes multi-créateurs sur tous les canaux dès 1 000 vues.',
     whatsappStatusAllowed: true,
   },
@@ -502,7 +502,7 @@ const BILLING_MODEL_DETAILS: BillingModelDetail[] = [
     howItWorks:
       'Disponible sur les 8 canaux (sous protocole WhatsAds P3 Escrow sur Statut WhatsApp, TikTok et YouTube, et par suivi d’impressions/API sur Chaîne WhatsApp, Facebook, Instagram, Telegram et Sites Web), avec un minimum officiel de 1 000 vues et clôture automatique dès que les participants atteignent 100 % de l’objectif collectif.',
     advertiserPros: [
-      'Notoriété massive à faible coût unitaire avec garantie de répartition multi-éditeurs (Anti-Monopole 12h + Vague 2).',
+      'Notoriété massive à faible coût unitaire avec garantie de répartition multi-éditeurs (Anti-Monopole adaptatif 12h–24h + Vague 2).',
       'Arrêt automatique à 100 % de l’objectif : aucun centime ni vue supplémentaire n’est facturé au-delà du budget réservé.',
     ],
     publisherPros: [
@@ -696,11 +696,11 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
             <p className={`text-xs leading-relaxed ${mutedText}`}>
               Que votre campagne soit en CPV, CPM, CPC, CPL, CPA, Hybride, Forfait ou CPD sur l’un des 8 canaux
               (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram, Web), WhatsAds combine
-              objectif collectif, solidarité temporaire de 12h et clôture automatique.
+              objectif collectif, fenêtre solidaire adaptative (6h–24h ; 0h en Forfait/CPD) et clôture automatique.
             </p>
           </div>
           <span className="font-mono text-[11px] font-bold px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/30 shrink-0 self-start">
-            65 % (2 éd.) · 60 % (3+ éd.) · 12h max · 100 % Auto-Close
+            65 % (2 éd.) · 60 % (3+ éd.) · Adaptatif 6h–24h · 100 % Auto-Close
           </span>
         </div>
 
@@ -712,11 +712,12 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
           >
             <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <Users className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>1. Objectif collectif ouvert</span>
+              <span>1. Objectif collectif &amp; Durée max</span>
             </div>
             <p className={`leading-relaxed ${mutedText}`}>
-              Aucun quota individuel rigide n’est figé par éditeur. Si un participant génère moins de vues ou de clics
-              que prévu, les autres peuvent compléter librement l’objectif sans bloquer l’annonceur.
+              Aucun quota individuel rigide. En CPV/CPM/CPC/CPL/CPA/Hybride, la durée (ex. 7j) est une date limite
+              maximale : si 100 % du budget est atteint avant, l’annonce ferme automatiquement ; sinon le reliquat est
+              protégé. (Utilisez CPD/Forfait pour répartir chaque jour.)
             </p>
           </div>
 
@@ -727,12 +728,13 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
           >
             <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>2. Réserve solidaire 12h</span>
+              <span>2. Réserve solidaire adaptative</span>
             </div>
             <p className={`leading-relaxed ${mutedText}`}>
-              Lorsqu’au moins 2 éditeurs participent et qu’un confrère n’a pas encore soumis, le plus rapide est
-              temporairement limité à <strong>65 %</strong> (à 2) ou <strong>60 %</strong> (à 3+) pendant 12h. Passé 12h
-              ou dès leur action, le plafond se lève automatiquement.
+              Dès 2 éditeurs, le plus rapide plafonne temporairement à <strong>65 %</strong> (à 2) ou{' '}
+              <strong>60 %</strong> (à 3+) : <strong>6h–12h</strong> en CPC/CPL/CPA/Hybride, <strong>12h–18h</strong>{' '}
+              en CPV/CPM API/Web, <strong>18h–24h</strong> sur Statut WhatsApp, et <strong>0h</strong> en Forfait/CPD
+              (allocation déjà dédiée). Un rappel prévient les confrères inactifs avant levée.
             </p>
           </div>
 
@@ -743,11 +745,12 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
           >
             <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <RefreshCw className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>3. Remplacement Vague 2</span>
+              <span>3. Vague 2 &amp; Créneau raté</span>
             </div>
             <p className={`leading-relaxed ${mutedText}`}>
-              Si un éditeur invité refuse la campagne, WhatsAds invite automatiquement le prochain éditeur compatible
-              (Vague 2) pour conserver une diffusion diversifiée avant toute redistribution.
+              Tout refus déclenche une invitation Vague 2. Sur Statut WhatsApp, <strong>0 capture = 0 F</strong> : un
+              créneau raté peut être rattrapé par différentiel net au pointage suivant uniquement s’il est envoyé avant
+              la clôture collective à 100 %.
             </p>
           </div>
 
@@ -778,11 +781,11 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
             </div>
             <p className={`leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
               Même si l’Éditeur A réalise souvent 5 000 vues à lui seul, la présence de B et C active la fenêtre
-              solidaire de 12h : A peut d’abord valider jusqu’à <strong>60 % (3 000 vues)</strong>, laissant{' '}
-              <strong>2 000 vues</strong> pour B et C. Dès que les preuves cumulées de A + B + C atteignent{' '}
-              <strong>5 000 vues</strong>, la campagne se clôture automatiquement à 100 % : pas de surplus non payé, pas
-              de rumeur de bonus perdu. Et si B et C restent muets au bout de 12h, le verrou se lève afin que
-              l’annonceur obtienne bien ses 5 000 vues !
+              solidaire adaptative (ex. 18h sur Statut WhatsApp ≤ 3j, 24h sur ≥ 4j) : A peut d’abord valider jusqu’à{' '}
+              <strong>60 % (3 000 vues)</strong>, laissant <strong>2 000 vues</strong> pour B et C. Dès que les preuves
+              cumulées de A + B + C atteignent <strong>5 000 vues</strong>, la campagne se clôture automatiquement à
+              100 % : pas de surplus non payé, pas de rumeur de bonus perdu. Et si B et C restent muets à l’issue de la
+              fenêtre, le verrou se lève afin que l’annonceur obtienne bien ses 5 000 vues !
             </p>
           </div>
 
@@ -796,12 +799,12 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
             </div>
             <p className={`leading-relaxed ${mutedText}`}>
               {perspective === 'publisher'
-                ? 'Vous gardez une part équitable face aux très gros comptes dès que ≥ 2 éditeurs participent. Même si la campagne atteint 100 % collectivement avant votre chiffre maximum habituel, vous touchez 100 % des vues ou actions validées générées jusqu’à la clôture.'
+                ? 'Vous gardez une part équitable face aux très gros comptes dès que ≥ 2 éditeurs participent. 0 capture validée = 0 F, mais si vous ratez un créneau, vous rattrapez vos vues cumulées au pointage suivant tant que la campagne n’est pas clôturée à 100 %.'
                 : perspective === 'agency'
                 ? 'Vos clients obtiennent une portée diversifiée sur plusieurs créateurs au lieu d’un seul point de diffusion, avec remplacement automatique Vague 2 en cas de refus et zéro risque de dépassement budgétaire grâce à la clôture à 100 %.'
                 : perspective === 'admin'
-                ? 'Moteur unifié sur 8 canaux (evidenceEngine, tiktok.proof, tracking.service, renewal.service) : fenêtre configurable anti_monopoly_grace_hours (12h par défaut), relance Vague 2 sur refus et clôture atomique avec notifications temps réel.'
-                : 'Votre annonce est diffusée par plusieurs éditeurs complémentaires au lieu d’être monopolisée par un seul compte, tout en garantissant qu’un délai d’attente (12h) ne bloque jamais la livraison finale de votre campagne et que la facturation s’arrête pile à 100 %.'}
+                ? 'Moteur unifié sur 8 canaux (collectiveGoal.service, evidenceEngine, tiktok.proof, tracking.service, renewal.service) : matrice adaptative 0h–24h basée sur anti_monopoly_grace_hours (12h réf.), rappel inactivité mi-fenêtre, relance Vague 2 et clôture atomique.'
+                : 'Votre annonce est diffusée par plusieurs éditeurs complémentaires au lieu d’être monopolisée par un seul compte, avec clôture anticipée dès 100 % du budget/objectif atteint sans jamais bloquer la livraison finale.'}
             </p>
           </div>
         </div>

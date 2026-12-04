@@ -621,7 +621,13 @@ campaignsRouter.get('/', authenticateSession, (req: AuthRequest, res) => {
           progressPercent: cg.progressPercent,
           activePublishersCount: cg.totalParticipatingPublishers,
           engagedPublishersCount: cg.engagedPublishersCount,
+          pendingSiblingsCount: cg.pendingSiblingsCount,
           solidarityHoldActive: cg.solidarityHoldActive,
+          solidarityRatio: cg.solidarityRatio,
+          graceHours: cg.graceHours,
+          graceHoursRemaining: cg.graceHoursRemaining,
+          gracePolicyLabel: cg.gracePolicyLabel,
+          durationDays: cg.durationDays,
         };
       })(),
     })),

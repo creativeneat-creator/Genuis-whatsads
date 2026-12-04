@@ -385,7 +385,7 @@ async function runHeavyDocumentTests() {
 
   console.log('✅ Test 12 Passed: Upgraded built-in zero-API advisor & FAQ v11 guides verified.');
 
-  // 13. Test Anti-Monopoly Policy, Collective Goal, Solidarity 12h Window, Wave 2 & 8-Channel Auto-Close (Advisor & FAQ v12)
+  // 13. Test Adaptive Anti-Monopoly Policy, Collective Goal, Solidarity Window, Wave 2 & 8-Channel Auto-Close (Advisor & FAQ v14)
   const advMonopolyEval = evaluateAdvisorMessage({
     userMessage: 'Comment empêchez-vous qu’un seul gros éditeur de 5000 vues consomme toute ma campagne sur TikTok ou Statut WhatsApp ?',
     conversationHistory: [],
@@ -395,7 +395,8 @@ async function runHeavyDocumentTests() {
   assert.ok(
     advMonopolyEval.reply.includes('65 %') &&
       advMonopolyEval.reply.includes('60 %') &&
-      advMonopolyEval.reply.includes('12 heures') &&
+      advMonopolyEval.reply.includes('6h–12h') &&
+      advMonopolyEval.reply.includes('18h–24h') &&
       advMonopolyEval.reply.includes('Vague 2') &&
       advMonopolyEval.reply.includes('8 canaux') &&
       advMonopolyEval.reply.includes('100 %'),
@@ -410,7 +411,8 @@ async function runHeavyDocumentTests() {
   assert.strictEqual(pubMonopolyEval.matchedTopic, 'anti_monopoly_collective_goal');
   assert.ok(
     pubMonopolyEval.reply.includes('Éditeur') &&
-      pubMonopolyEval.reply.includes('100 % des gains exacts') &&
+      pubMonopolyEval.reply.includes('65 %') &&
+      pubMonopolyEval.reply.includes('0 capture validée = 0 FCFA') &&
       pubMonopolyEval.reply.includes('clôture'),
     `Expected publisher collective auto-close reassurance, got: ${pubMonopolyEval.reply}`
   );
@@ -436,11 +438,11 @@ async function runHeavyDocumentTests() {
     .get() as { value: string } | undefined;
   assert.strictEqual(faqV12Flag?.value, 'true', 'faq_v12_anti_monopoly_collective must be seeded');
   assert.ok(
-    publicFaqs.some((f) => f.question.includes('Politique Anti-Monopole') && f.answer.includes('12 heures')),
-    'v12 FAQ explaining Anti-Monopoly Policy and 12h solidarity window must be present'
+    publicFaqs.some((f) => f.question.includes('Politique Anti-Monopole') && f.answer.includes('adaptative')),
+    'FAQ explaining Adaptive Anti-Monopoly Policy must be present'
   );
 
-  console.log('✅ Test 13 Passed: Anti-Monopoly Policy, Collective Goal, Wave 2 & 8-channel Auto-Close advisor & FAQ v12 verified.');
+  console.log('✅ Test 13 Passed: Adaptive Anti-Monopoly Policy, Collective Goal, Wave 2 & 8-channel Auto-Close advisor verified.');
 
   // 14. Test FAQ v13 Strict Deduplication & Zero-WORTH Branding Cleanup
   const freshPublicFaqs = getPublicFaqItems();
@@ -467,10 +469,59 @@ async function runHeavyDocumentTests() {
   }
   assert.ok(
     freshPublicFaqs.some((f) => f.question.includes('Politique Anti-Monopole')),
-    'Updated v12 Anti-Monopoly FAQ must remain present after deduplication'
+    'Updated Anti-Monopoly FAQ must remain present after deduplication'
   );
 
   console.log(`✅ Test 14 Passed: ${freshPublicFaqs.length} unique FAQs with 0 duplicates and 0 WORTH references verified.`);
+
+  // 15. Test FAQ v14 (TikTok & YouTube in overview, Virement bancaire in payments, 7-day early auto-close & missed capture slot FAQs + Advisor)
+  const faqV14Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v14_channels_bank_and_adaptive_rules'")
+    .get() as { value: string } | undefined;
+  assert.strictEqual(faqV14Flag?.value, 'true', 'faq_v14_channels_bank_and_adaptive_rules must be applied');
+
+  const howItWorksFaq = freshPublicFaqs.find((f) => normQ(f.question) === normQ('Comment fonctionne WhatsAds concrètement ?'));
+  assert.ok(howItWorksFaq, 'Comment fonctionne WhatsAds concrètement ? FAQ must exist');
+  assert.ok(
+    howItWorksFaq!.answer.includes('TikTok') && howItWorksFaq!.answer.includes('YouTube'),
+    `Expected TikTok and YouTube in how-it-works FAQ, got: ${howItWorksFaq!.answer}`
+  );
+
+  const paymentFaq = freshPublicFaqs.find((f) => normQ(f.question) === normQ('Quels moyens de paiement et devises sont pris en charge ?'));
+  assert.ok(paymentFaq, 'Quels moyens de paiement et devises sont pris en charge ? FAQ must exist');
+  assert.ok(
+    paymentFaq!.answer.toLowerCase().includes('virement bancaire'),
+    `Expected virement bancaire in payment FAQ, got: ${paymentFaq!.answer}`
+  );
+
+  assert.ok(
+    freshPublicFaqs.some((f) => f.question.includes('7 jours') && f.answer.includes('CPD')),
+    'FAQ explaining 7-day duration vs early auto-close & CPD must be present'
+  );
+  assert.ok(
+    freshPublicFaqs.some(
+      (f) => f.question.includes('créneau de capture') && f.answer.includes('différence nette') && f.answer.includes('0 capture validée = 0 FCFA')
+    ),
+    'FAQ explaining missed capture slot net difference catch-up must be present'
+  );
+
+  const sevenDaysAdvEval = evaluateAdvisorMessage({
+    userMessage: 'Si je choisis 7 jours pour un budget de 10 000 F et que le budget finit avant, que se passe-t-il ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(sevenDaysAdvEval.matchedTopic, 'anti_monopoly_collective_goal');
+  assert.ok(sevenDaysAdvEval.reply.includes('7 jours') && sevenDaysAdvEval.reply.includes('CPD'));
+
+  const missedSlotPubEval = evaluateAdvisorMessage({
+    userMessage: 'Si je rate un créneau de capture sur Statut WhatsApp mais je soumets au créneau suivant, que se passe-t-il ?',
+    conversationHistory: [],
+    userRole: 'publisher',
+  });
+  assert.strictEqual(missedSlotPubEval.matchedTopic, 'anti_monopoly_collective_goal');
+  assert.ok(missedSlotPubEval.reply.includes('différentiel') && missedSlotPubEval.reply.includes('0 capture validée = 0 FCFA'));
+
+  console.log('✅ Test 15 Passed: FAQ v14 (TikTok/YouTube, Virement bancaire, 7-day & missed slot rules) and Advisor verified.');
   console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING & ONBOARDING TESTS PASSED!');
 }
 

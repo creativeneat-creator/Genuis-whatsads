@@ -27,6 +27,8 @@ export interface CollectiveGoalState {
   solidarityRatio: number;
   graceHours: number;
   graceHoursRemaining: number;
+  durationDays: number;
+  gracePolicyLabel: string;
   publisherCurrentVerifiedViews: number;
   publisherCurrentSpentMinor: number;
   maxBillableViewsNowForPublisher: number | null;
@@ -34,7 +36,7 @@ export interface CollectiveGoalState {
   collectiveClauseText: string;
 }
 
-function getAntiMonopolyGraceHours(): number {
+export function getAntiMonopolyBaseGraceHours(): number {
   const db = getDb();
   const row = db
     .prepare("SELECT value FROM system_settings WHERE key = 'anti_monopoly_grace_hours'")
@@ -42,6 +44,85 @@ function getAntiMonopolyGraceHours(): number {
   const parsed = Number(row?.value ?? 12);
   if (!Number.isFinite(parsed)) return 12;
   return Math.max(1, Math.min(72, Math.round(parsed)));
+}
+
+export function resolveAdaptiveGraceHours(params: {
+  billingModel: string;
+  channelType: string;
+  durationDays: number;
+  configuredBaseHours?: number;
+}): { graceHours: number; policyLabel: string } {
+  const model = String(params.billingModel || 'CPC').toUpperCase();
+  const channel = String(params.channelType || 'whatsapp_status').toLowerCase();
+  const days = Math.max(1, Math.round(Number(params.durationDays || 3)));
+  const configuredBase = Number.isFinite(Number(params.configuredBaseHours))
+    ? Math.max(1, Math.min(72, Math.round(Number(params.configuredBaseHours))))
+    : 12;
+
+  if (model === 'FORFAIT' || model === 'CPD') {
+    return {
+      graceHours: 0,
+      policyLabel: '0h (Allocation individuelle dédiée)',
+    };
+  }
+
+  let baseHours = 12;
+  let descriptor = 'Action temps réel';
+
+  if (model === 'CPV' || model === 'CPM') {
+    if (channel === 'whatsapp_status') {
+      baseHours = days <= 3 ? 18 : 24;
+      descriptor = days <= 3 ? 'Statut WhatsApp ≤ 3j (pointages T+6h/T+18h)' : 'Statut WhatsApp ≥ 4j (cycle 24h)';
+    } else {
+      baseHours = days <= 3 ? 12 : 18;
+      descriptor = days <= 3 ? 'Réseaux API/Web ≤ 3j' : 'Réseaux API/Web ≥ 4j';
+    }
+  } else {
+    // CPC, CPL, CPA, HYBRIDE
+    baseHours = days <= 2 ? 6 : 12;
+    descriptor = days <= 2 ? 'Clics/Actions court terme (1–2j)' : 'Clics/Actions standard (≥ 3j)';
+  }
+
+  const effectiveHours =
+    configuredBase === 12
+      ? baseHours
+      : Math.max(1, Math.min(72, Math.round((baseHours * configuredBase) / 12)));
+
+  return {
+    graceHours: effectiveHours,
+    policyLabel: `${effectiveHours}h (${descriptor})`,
+  };
+}
+
+export function getAdaptiveSolidarityPolicyMatrix(configuredBaseHours?: number) {
+  const base = configuredBaseHours ?? getAntiMonopolyBaseGraceHours();
+  return [
+    {
+      segment: 'CPV / CPM · Statut WhatsApp (1–3j)',
+      ...resolveAdaptiveGraceHours({ billingModel: 'CPV', channelType: 'whatsapp_status', durationDays: 3, configuredBaseHours: base }),
+      solidarityRatioLabel: '65 % (2 éd.) / 60 % (3+ éd.)',
+    },
+    {
+      segment: 'CPV / CPM · Statut WhatsApp (4+j / 7j)',
+      ...resolveAdaptiveGraceHours({ billingModel: 'CPV', channelType: 'whatsapp_status', durationDays: 7, configuredBaseHours: base }),
+      solidarityRatioLabel: '65 % (2 éd.) / 60 % (3+ éd.)',
+    },
+    {
+      segment: 'CPV / CPM · TikTok, YouTube, Meta, Telegram, Web',
+      ...resolveAdaptiveGraceHours({ billingModel: 'CPV', channelType: 'tiktok', durationDays: 3, configuredBaseHours: base }),
+      solidarityRatioLabel: '65 % (2 éd.) / 60 % (3+ éd.) · 18h dès 4j',
+    },
+    {
+      segment: 'CPC / CPL / CPA / HYBRIDE (1–2j vs ≥ 3j)',
+      ...resolveAdaptiveGraceHours({ billingModel: 'CPC', channelType: 'whatsapp_status', durationDays: 3, configuredBaseHours: base }),
+      solidarityRatioLabel: '6h (1–2j) / 12h (≥ 3j) · 65 % / 60 %',
+    },
+    {
+      segment: 'FORFAIT & CPD (Coût par Jour)',
+      ...resolveAdaptiveGraceHours({ billingModel: 'FORFAIT', channelType: 'whatsapp_status', durationDays: 7, configuredBaseHours: base }),
+      solidarityRatioLabel: 'Allocation dédiée par éditeur',
+    },
+  ];
 }
 
 function formatSimpleAmount(minor: number, currency: string): string {
@@ -57,6 +138,7 @@ export function getCampaignCollectiveGoalState(
     .prepare(`
       SELECT c.id, c.title, c.advertiser_user_id, c.billing_model, c.channel_type, c.currency,
              c.budget_total_minor, c.budget_spent_minor, c.unit_price_minor, c.status,
+             COALESCE(c.duration_days, 3) as duration_days,
              COALESCE(c.is_admin_sponsored, 0) as is_admin_sponsored,
              c.created_at,
              wcp.max_billable_views_cap
@@ -77,6 +159,7 @@ export function getCampaignCollectiveGoalState(
         budget_spent_minor: number;
         unit_price_minor: number;
         status: string;
+        duration_days: number;
         is_admin_sponsored: number;
         created_at: string;
         max_billable_views_cap: number | null;
@@ -184,13 +267,20 @@ export function getCampaignCollectiveGoalState(
       Math.max(0, Number(pubWorthRow?.worth_gross || 0));
   }
 
-  // Check if solidarity window is active for other pending participating publishers
-  const graceHours = getAntiMonopolyGraceHours();
+  // Check if adaptive solidarity window is active for other pending participating publishers
+  const durationDays = Math.max(1, Math.round(Number(camp.duration_days || 3)));
+  const configuredBaseHours = getAntiMonopolyBaseGraceHours();
+  const { graceHours, policyLabel: gracePolicyLabel } = resolveAdaptiveGraceHours({
+    billingModel,
+    channelType: camp.channel_type,
+    durationDays,
+    configuredBaseHours,
+  });
   const graceMs = graceHours * 3600 * 1000;
   const nowMs = Date.now();
 
   const siblingActivityMap = new Map<string, number>();
-  if (totalParticipatingPublishers >= 2) {
+  if (graceHours > 0 && totalParticipatingPublishers >= 2) {
     const siblingTrackCounts = db
       .prepare(`
         SELECT publisher_id, COUNT(*) as cnt
@@ -207,9 +297,9 @@ export function getCampaignCollectiveGoalState(
   let pendingSiblingsCount = 0;
   let maxGraceRemainingMs = 0;
 
-  if (totalParticipatingPublishers >= 2 && publisherId) {
+  if (graceHours > 0 && totalParticipatingPublishers >= 2) {
     for (const r of resRows) {
-      if (r.publisher_id === publisherId) continue;
+      if (publisherId && r.publisher_id === publisherId) continue;
       if (!['proposed', 'accepted', 'published_declared'].includes(r.status)) continue;
       const sibViews = Math.max(0, Number(r.verified_views || 0));
       const sibEvents = siblingActivityMap.get(r.publisher_id) || 0;
@@ -226,7 +316,7 @@ export function getCampaignCollectiveGoalState(
   }
 
   const solidarityHoldActive =
-    Boolean(publisherId) && totalParticipatingPublishers >= 2 && pendingSiblingsCount >= 1;
+    graceHours > 0 && totalParticipatingPublishers >= 2 && pendingSiblingsCount >= 1;
   const solidarityRatio = !solidarityHoldActive
     ? 1
     : totalParticipatingPublishers === 2
@@ -251,9 +341,11 @@ export function getCampaignCollectiveGoalState(
   }
 
   const collectiveClauseText =
-    targetViews > 0
-      ? `Objectif collectif de ${targetViews.toLocaleString('fr-FR')} vues partagé entre plusieurs éditeurs sur ce canal. Aucun volume individuel fixe n’est bloqué ou garanti : dès que le total des vues validées atteint ${targetViews.toLocaleString('fr-FR')} vues (ou épuisement du budget), l’annonce est automatiquement clôturée et vous recevez les gains exacts de vos vues validées jusqu’à la clôture.`
-      : `Budget collectif de ${formatSimpleAmount(budgetTotalMinor, currency)} partagé entre les éditeurs éligibles sur ce canal. Dès que l’objectif ou le budget global de la campagne est atteint, l’annonce se clôture automatiquement et vous recevez les gains exacts de toutes vos actions validées jusqu’à la clôture.`;
+    billingModel === 'FORFAIT' || billingModel === 'CPD'
+      ? `Campagne ${billingModel} sur ${durationDays} jour(s) avec allocation budgétaire dédiée par éditeur. Chaque journée ou forfait n’est libéré qu’après preuve de diffusion valide (0 capture = 0 F), et l’annonce se clôture automatiquement à échéance ou épuisement global.`
+      : targetViews > 0
+      ? `Objectif collectif de ${targetViews.toLocaleString('fr-FR')} vues partagé entre plusieurs éditeurs (durée max ${durationDays}j, fenêtre solidaire adaptative ${graceHours}h). Aucun quota individuel bloquant : dès que le total validé atteint ${targetViews.toLocaleString('fr-FR')} vues, l’annonce est automatiquement clôturée et vous percevez les gains exacts de vos vues validées jusqu’à la clôture (en cas de créneau raté, envoyez au créneau suivant avant clôture).`
+      : `Budget collectif de ${formatSimpleAmount(budgetTotalMinor, currency)} partagé entre les éditeurs éligibles (durée max ${durationDays}j, fenêtre solidaire adaptative ${graceHours}h). Dès que l’objectif ou le budget global de la campagne est atteint, l’annonce se clôture automatiquement et vous percevez les gains exacts de toutes vos actions validées jusqu’à la clôture.`;
 
   return {
     campaignId: camp.id,
@@ -279,6 +371,8 @@ export function getCampaignCollectiveGoalState(
     solidarityRatio,
     graceHours,
     graceHoursRemaining,
+    durationDays,
+    gracePolicyLabel,
     publisherCurrentVerifiedViews,
     publisherCurrentSpentMinor,
     maxBillableViewsNowForPublisher,

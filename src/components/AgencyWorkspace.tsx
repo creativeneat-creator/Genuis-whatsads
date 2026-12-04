@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Save,
   Share2,
+  ShieldCheck,
   Trash2,
   TrendingUp,
   Trophy,
@@ -126,6 +127,9 @@ interface AgencyData {
     client_id?: string | null;
     client_name?: string | null;
     objective: string;
+    billing_model?: string;
+    channel_type?: string;
+    duration_days?: number;
     budget_total_minor: number;
     budget_spent_minor: number;
     currency: string;
@@ -136,6 +140,22 @@ interface AgencyData {
     reported_views?: number;
     verified_views?: number;
     estimated_views?: number;
+    collectiveGoal?: {
+      isViewGoal: boolean;
+      targetViews: number;
+      totalVerifiedViews: number;
+      remainingViews: number | null;
+      progressPercent: number;
+      activePublishersCount: number;
+      engagedPublishersCount: number;
+      pendingSiblingsCount?: number;
+      solidarityHoldActive: boolean;
+      solidarityRatio?: number;
+      graceHours?: number;
+      graceHoursRemaining?: number;
+      gracePolicyLabel?: string;
+      durationDays?: number;
+    } | null;
   }>;
   financialSummary?: {
     defaultFeeBps: number;
@@ -1742,6 +1762,21 @@ export function AgencyWorkspace({
                 }}
               />
 
+              <div className="rounded-2xl bg-indigo-50/70 border border-indigo-200 p-3.5 text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-indigo-950 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                    Charte de Confiance Clients · Anti-Monopole &amp; Budget Protégé
+                  </span>
+                  <span className="font-mono text-[10px] font-bold text-indigo-800 bg-white border border-indigo-200 px-2 py-0.5 rounded-full">
+                    Vague 2 Auto · Clôture 100 % · 0 Capture = 0 F
+                  </span>
+                </div>
+                <p className="text-[11px] text-indigo-900/85 leading-relaxed">
+                  Chaque campagne client bénéficie d’une diffusion diversifiée multi-éditeurs (fenêtre solidaire adaptative de 6h à 24h selon le modèle et la durée, 0h en Forfait/CPD), du remplacement automatique Vague 2 sur refus et d’une clôture atomique dès 100 % de l’objectif ou du plafond client atteint.
+                </p>
+              </div>
+
               {filteredCampaigns.length === 0 ? (
                 <div className="p-8 text-xs text-slate-500 text-center">
                   Aucune campagne trouvée pour cette recherche.
@@ -1752,7 +1787,7 @@ export function AgencyWorkspace({
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                       <tr>
                         <th className="py-3 px-3">Campagne / Client</th>
-                        <th className="py-3 px-2">Statut</th>
+                        <th className="py-3 px-2">Statut &amp; Confiance</th>
                         <th className="py-3 px-3 text-right">Vues / Clics</th>
                         <th className="py-3 px-3 text-right">Budget engagé</th>
                         <th className="py-3 px-3 text-right">Dépensé</th>
@@ -1766,12 +1801,26 @@ export function AgencyWorkspace({
                         <tr key={c.id} className="hover:bg-slate-50">
                           <td className="py-2.5 px-3">
                             <div className="font-semibold text-slate-900">{c.title}</div>
-                            <div className="text-slate-500 font-mono text-[11px]">{c.client_name || 'Compte propre'}</div>
+                            <div className="text-slate-500 font-mono text-[11px]">
+                              {c.client_name || 'Compte propre'}
+                              {c.billing_model ? ` · ${c.billing_model}` : ''}
+                              {c.duration_days ? ` · ${c.duration_days}j max` : ''}
+                            </div>
                           </td>
                           <td className="py-2.5 px-2 font-mono">
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
                               {c.status}
                             </span>
+                            {c.collectiveGoal && (
+                              <div className="mt-1 text-[10px] text-slate-600 font-sans">
+                                {c.collectiveGoal.activePublishersCount} éditeur(s) · {c.collectiveGoal.progressPercent}% · Clôture 100 %
+                                {c.collectiveGoal.solidarityHoldActive && (
+                                  <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
+                                    Solidaire {c.collectiveGoal.graceHoursRemaining ?? c.collectiveGoal.graceHours}h
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                             {views.toLocaleString('fr-FR')} v · {c.valid_clicks ?? 0} cl

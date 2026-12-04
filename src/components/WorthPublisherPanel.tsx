@@ -60,7 +60,7 @@ const TEN_CLAUSES_SUMMARY = [
   '02 · Publication obligatoire du visuel officiel attribué par WhatsAds sans recadrage ni remplacement.',
   '03 · Capture originale immédiate sans retouche ni modification via logiciel d’édition.',
   '04 · Respect des jalons (T+6h, T+18h, T+24h) avec code session éphémère à usage unique.',
-  '05 · Objectif collectif partagé (65 % / 60 % solidaire 12h si ≥ 2 éditeurs) ; clôture auto à 100 % avec paiement exact jusqu’à la clôture.',
+  '05 · Objectif collectif partagé (65 % / 60 % solidaire adaptatif 6h–24h si ≥ 2 éditeurs) ; clôture auto à 100 % avec paiement exact jusqu’à la clôture.',
   '06 · Transparence honnête P1–P4 : les compteurs Statut sont des « Vues documentées P3 ».',
   '07 · Intégrité appareil tolérante : Web/Android/iOS standards restent admissibles.',
   '08 · Aucune rémunération en cas d’anomalie avérée, d’altération ou de collusion.',
@@ -627,13 +627,16 @@ export function WorthPublisherPanel({
       )}
 
       {/* Capture Rules & Prohibitions Notice */}
-      <div className="rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2.5 text-[11px] text-slate-300 leading-relaxed space-y-1">
-        <div className="font-bold text-amber-300">Règles &amp; Interdits sur les captures :</div>
+      <div className="rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2.5 text-[11px] text-slate-300 leading-relaxed space-y-1.5">
+        <div className="font-bold text-amber-300">Règles, Créneau raté &amp; Interdits sur les captures :</div>
         <p>
           Déposez uniquement une capture brute, originale et complète prise directement sur votre téléphone avec le
           compteur de vues clairement lisible. Tout recadrage, retouche, filtre, collage, masquage d’écran ou
           modification du compteur est strictement interdit et entraîne le rejet de la preuve ainsi que des sanctions sur
           le compte.
+        </p>
+        <p className="text-emerald-300/95">
+          <strong>Créneau raté ?</strong> 0 capture envoyée = 0 FCFA. Si vous ratez un pointage mais envoyez une capture nette au créneau suivant <strong>avant la clôture collective</strong>, vos vues cumulées restent rattrapées par différentiel net dans la limite du budget/objectif restant.
         </p>
       </div>
 

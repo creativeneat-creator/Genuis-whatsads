@@ -101,6 +101,7 @@ import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
   inviteWaveTwoPublisherOnReject,
+  resolveAdaptiveGraceHours,
 } from '../server/modules/campaigns/collectiveGoal.service.ts';
 import {
   computeCommunityLevel,
@@ -3040,12 +3041,39 @@ try {
       VALUES (?, ?, ?, 'whatsapp_status', 2500, 'proposed', 0, ?, ?)
     `).run(resB, campViewsId, pubB, nowIso, nowIso);
 
-    // During 12h grace window with sibling B pending, big publisher A cannot consume 100% alone (capped at 65% = 3,250 views)
+    // Verify adaptive solidarity matrix across billing models, channels & durations
+    assert.equal(resolveAdaptiveGraceHours({ billingModel: 'FORFAIT', channelType: 'whatsapp_status', durationDays: 7 }).graceHours, 0);
+    assert.equal(resolveAdaptiveGraceHours({ billingModel: 'CPD', channelType: 'whatsapp_status', durationDays: 7 }).graceHours, 0);
+    assert.equal(resolveAdaptiveGraceHours({ billingModel: 'CPC', channelType: 'telegram', durationDays: 2 }).graceHours, 6);
+    assert.equal(resolveAdaptiveGraceHours({ billingModel: 'CPC', channelType: 'telegram', durationDays: 5 }).graceHours, 12);
+    assert.equal(resolveAdaptiveGraceHours({ billingModel: 'CPV', channelType: 'tiktok', durationDays: 3 }).graceHours, 12);
+    assert.equal(resolveAdaptiveGraceHours({ billingModel: 'CPV', channelType: 'tiktok', durationDays: 7 }).graceHours, 18);
+    assert.equal(resolveAdaptiveGraceHours({ billingModel: 'CPV', channelType: 'whatsapp_status', durationDays: 3 }).graceHours, 18);
+    assert.equal(resolveAdaptiveGraceHours({ billingModel: 'CPV', channelType: 'whatsapp_status', durationDays: 7 }).graceHours, 24);
+
+    // During adaptive 18h grace window with sibling B pending, big publisher A cannot consume 100% alone (capped at 65% = 3,250 views)
     const stateDuringGrace = getCampaignCollectiveGoalState(campViewsId, pubA);
     assert.ok(stateDuringGrace, 'Collective goal state must be computed');
     assert.equal(stateDuringGrace!.targetViews, 5000);
+    assert.equal(stateDuringGrace!.graceHours, 18, 'Default 3-day whatsapp_status CPV solidarity window must be 18h');
     assert.equal(stateDuringGrace!.solidarityHoldActive, true, 'Solidarity hold must protect pending sibling during grace window');
     assert.equal(stateDuringGrace!.maxBillableViewsNowForPublisher, 3250, '2-publisher solidarity cap must be 65% (3,250 of 5,000)');
+
+    // Global state (without publisherId) must expose pendingSiblingsCount (2 awaiting first validated metric) and solidarityHoldActive
+    const globalStateDuringGrace = getCampaignCollectiveGoalState(campViewsId);
+    assert.ok(globalStateDuringGrace);
+    assert.equal(globalStateDuringGrace!.solidarityHoldActive, true);
+    assert.equal(globalStateDuringGrace!.pendingSiblingsCount, 2);
+
+    // At >= 50% of the 18h window (10h elapsed), renewal loop sends a one-time pre-expiration solidarity inactivity reminder to pending pubB
+    const midWindowIso = new Date(Date.now() - 10 * 3600 * 1000).toISOString();
+    db.prepare('UPDATE reservations SET created_at = ? WHERE id = ?').run(midWindowIso, resB);
+    const midRenewal = processCampaignAutoRenewals();
+    assert.ok((midRenewal.solidarityRemindersSent ?? 0) >= 1, 'Mid-window solidarity reminder must notify pending publisher');
+    const reminderNotif = db
+      .prepare('SELECT title, body FROM notifications WHERE user_id = ? AND title LIKE ? LIMIT 1')
+      .get(pubUserB, '%Rappel solidarité%') as { title: string; body: string } | undefined;
+    assert.ok(reminderNotif && reminderNotif.body.includes('0 capture'), 'Reminder must warn about 0 capture = 0 FCFA');
 
     // Rejecting resB must invite Wave 2 publisher C instead of creating a monopoly
     db.prepare("UPDATE reservations SET status = 'rejected', allocated_budget_minor = 0 WHERE id = ?").run(resB);

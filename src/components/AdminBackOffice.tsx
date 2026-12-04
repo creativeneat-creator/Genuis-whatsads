@@ -211,6 +211,22 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
       youtube_target_likes?: number | null;
       youtube_target_comments?: number | null;
       youtube_pricing_breakdown_json?: string | null;
+      collectiveGoal?: {
+        isViewGoal: boolean;
+        targetViews: number;
+        totalVerifiedViews: number;
+        remainingViews: number | null;
+        progressPercent: number;
+        activePublishersCount: number;
+        engagedPublishersCount: number;
+        pendingSiblingsCount?: number;
+        solidarityHoldActive: boolean;
+        solidarityRatio?: number;
+        graceHours?: number;
+        graceHoursRemaining?: number;
+        gracePolicyLabel?: string;
+        durationDays?: number;
+      } | null;
     }>;
     viewProofs?: Array<{
       reservation_id: string;
@@ -250,6 +266,21 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
     brandSafetyRules: Array<{ id: string; rule_type: string; pattern: string; reason: string }>;
     settings: Record<string, string>;
     ledgerIntegrity: LedgerIntegrityReport;
+    trustAndAntiMonopolyOverview?: {
+      configuredBaseGraceHours: number;
+      activeSolidarityCampaignsCount: number;
+      multiPublisherActiveCount: number;
+      autoClosedCollectiveCount: number;
+      averagePublisherTrustScore: number;
+      highTrustPublishersCount: number;
+      totalPublishersCount: number;
+      adaptiveMatrix: Array<{
+        segment: string;
+        graceHours: number;
+        policyLabel: string;
+        solidarityRatioLabel: string;
+      }>;
+    };
     bi: {
       byCountry: Array<{ country_code: string; campaigns_count: number; total_budget_minor: number; total_spent_minor: number }>;
       byChannel: Array<{ channel_type: string; campaigns_count: number; total_spent_minor: number }>;
@@ -508,6 +539,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
   const [splitCpvCpmPlatformBps, setSplitCpvCpmPlatformBps] = useState('5000');
   const [splitCpcCplPlatformBps, setSplitCpcCplPlatformBps] = useState('3000');
   const [splitCpaForfaitCpdPlatformBps, setSplitCpaForfaitCpdPlatformBps] = useState('2500');
+  const [antiMonopolyGraceHours, setAntiMonopolyGraceHours] = useState('12');
 
   // Admin YouTube Power-Boost Pricing (per 1000 views + prorata) & Default Quantity Presets
   const [ytPricePer1000ViewsMinor, setYtPricePer1000ViewsMinor] = useState('5000');
@@ -753,6 +785,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
           if (res.settings.split_cpv_cpm_platform_bps) setSplitCpvCpmPlatformBps(res.settings.split_cpv_cpm_platform_bps);
           if (res.settings.split_cpc_cpl_platform_bps) setSplitCpcCplPlatformBps(res.settings.split_cpc_cpl_platform_bps);
           if (res.settings.split_cpa_forfait_cpd_platform_bps) setSplitCpaForfaitCpdPlatformBps(res.settings.split_cpa_forfait_cpd_platform_bps);
+          if (res.settings.anti_monopoly_grace_hours) setAntiMonopolyGraceHours(res.settings.anti_monopoly_grace_hours);
           setYtPricePer1000ViewsMinor(res.settings.youtube_price_per_1000_views_minor ?? '5000');
           setYtSubscriberPriceMinor(res.settings.youtube_subscriber_price_minor ?? '150');
           setYtLikePriceMinor(res.settings.youtube_like_price_minor ?? '35');
@@ -1014,6 +1047,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               split_cpv_cpm_platform_bps: splitCpvCpmPlatformBps,
               split_cpc_cpl_platform_bps: splitCpcCplPlatformBps,
               split_cpa_forfait_cpd_platform_bps: splitCpaForfaitCpdPlatformBps,
+              anti_monopoly_grace_hours: antiMonopolyGraceHours,
               youtube_price_per_1000_views_minor: ytPricePer1000ViewsMinor,
               youtube_subscriber_price_minor: ytSubscriberPriceMinor,
               youtube_like_price_minor: ytLikePriceMinor,
@@ -2460,6 +2494,74 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               }
             }
           />
+
+          {/* Confiance Écosystème, Anti-Monopole & Fenêtres Adaptatives */}
+          {data.trustAndAntiMonopolyOverview && (
+            <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/60 rounded-3xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                    Confiance Écosystème, Anti-Monopole &amp; Clôture Automatique (8 Canaux)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Supervision de l’équité multi-éditeurs, des fenêtres adaptatives par modèle/durée et de la fiabilité du réseau.
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/60">
+                  Base référence : {data.trustAndAntiMonopolyOverview.configuredBaseGraceHours}h · Score Confiance moyen : {data.trustAndAntiMonopolyOverview.averagePublisherTrustScore}/100
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Éditeurs Haute Confiance (≥85)</div>
+                  <div className="text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400 mt-0.5">
+                    {data.trustAndAntiMonopolyOverview.highTrustPublishersCount} / {data.trustAndAntiMonopolyOverview.totalPublishersCount}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Campagnes Multi-Éditeurs Actives</div>
+                  <div className="text-lg font-extrabold font-mono text-slate-900 dark:text-white mt-0.5">
+                    {data.trustAndAntiMonopolyOverview.multiPublisherActiveCount}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Réserves Solidaires en Cours</div>
+                  <div className="text-lg font-extrabold font-mono text-amber-700 dark:text-amber-400 mt-0.5">
+                    {data.trustAndAntiMonopolyOverview.activeSolidarityCampaignsCount}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Clôtures Auto à 100 %</div>
+                  <div className="text-lg font-extrabold font-mono text-sky-700 dark:text-sky-400 mt-0.5">
+                    {data.trustAndAntiMonopolyOverview.autoClosedCollectiveCount}
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                    <tr>
+                      <th className="py-2 px-3">Modèle / Canal / Durée</th>
+                      <th className="py-2 px-3">Fenêtre Solidaire Adaptative</th>
+                      <th className="py-2 px-3">Règle Anti-Monopole &amp; Clôture</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {data.trustAndAntiMonopolyOverview.adaptiveMatrix.map((row) => (
+                      <tr key={row.segment}>
+                        <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{row.segment}</td>
+                        <td className="py-2 px-3 font-mono text-emerald-700 dark:text-emerald-400 font-bold">{row.policyLabel}</td>
+                        <td className="py-2 px-3 text-slate-600 dark:text-slate-300">{row.solidarityRatioLabel}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Contrôle des preuves de vues éditeurs (Statuts WhatsApp & Chaînes) */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 space-y-4">
@@ -4403,12 +4505,23 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
                   className="w-full h-12 font-mono border border-slate-300 rounded-2xl px-3.5"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
                 <label className="block font-bold text-slate-700 mb-1">Seuil de double validation admin pour retraits élevés (unités mineures)</label>
                 <input
                   type="number"
                   value={dualApprovalThresholdMinor}
                   onChange={(e) => setDualApprovalThresholdMinor(e.target.value)}
+                  className="w-full h-12 font-mono border border-slate-300 rounded-2xl px-3.5"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Base référence Anti-Monopole (heures · 12 par défaut)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={72}
+                  value={antiMonopolyGraceHours}
+                  onChange={(e) => setAntiMonopolyGraceHours(e.target.value)}
                   className="w-full h-12 font-mono border border-slate-300 rounded-2xl px-3.5"
                 />
               </div>
@@ -5666,6 +5779,24 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
                           <span>•</span>
                           <span>Budget : {c.budget_total_minor.toLocaleString('fr-FR')} {c.currency}</span>
                         </div>
+                        {c.collectiveGoal && (
+                          <div className="mt-1.5 inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-xl bg-emerald-50/80 border border-emerald-200 text-[11px] text-emerald-900 font-medium">
+                            <span>
+                              Confiance Anti-Monopole : <strong>{c.collectiveGoal.activePublishersCount}</strong> éditeur(s) ·{' '}
+                              <strong>{c.collectiveGoal.progressPercent}%</strong> objectif
+                            </span>
+                            {c.collectiveGoal.gracePolicyLabel && (
+                              <span className="font-mono text-[10px] text-emerald-800">
+                                · {c.collectiveGoal.gracePolicyLabel}
+                              </span>
+                            )}
+                            {c.collectiveGoal.solidarityHoldActive && (
+                              <span className="font-mono text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
+                                Solidaire actif ({c.collectiveGoal.graceHoursRemaining}h rest.)
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {c.channel_type === 'youtube' && (c.youtube_pack || (c.youtube_target_views ?? 0) > 0 || (c.youtube_target_subscribers ?? 0) > 0) && (
                           <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] font-mono text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
                             <span className="font-bold">Pack : {c.youtube_pack || 'power_boost'}</span>

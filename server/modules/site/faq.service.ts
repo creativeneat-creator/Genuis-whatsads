@@ -110,8 +110,8 @@ const DEFAULT_FAQ_SEEDS: Array<{
     category: 'general',
     question: 'Quels moyens de paiement et devises sont pris en charge ?',
     answer:
-      'La plateforme est multi-devises (FCFA XOF, XAF, EUR, USD, CAD…) et compatible avec les paiements Mobile Money (MTN, Moov, Orange, Wave, Celtiis selon les pays), les cartes bancaires internationales (Visa, Mastercard) et la passerelle sécurisée FeexPay.',
-    tags: 'paiement mobile money mtn moov orange wave feexpay devise xof xaf eur usd carte',
+      'La plateforme est multi-devises (FCFA XOF, XAF, EUR, USD, CAD…) et compatible avec les paiements Mobile Money (MTN, Moov, Orange, Wave, Celtiis selon les pays), le virement bancaire, les cartes bancaires internationales (Visa, Mastercard) et les passerelles partenaires sécurisées.',
+    tags: 'paiement mobile money mtn moov orange wave virement bancaire feexpay devise xof xaf eur usd carte',
     sortOrder: 7,
   },
   {
@@ -1052,6 +1052,129 @@ function ensureDefaultFaqsSeeded(): void {
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
       VALUES ('faq_v13_strict_dedup_no_worth', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV14Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v14_channels_bank_and_adaptive_rules'")
+    .get() as { value: string } | undefined;
+
+  if (faqV14Flag?.value !== 'true') {
+    const v14Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'general',
+        question: 'Comment fonctionne {{site_name}} concrètement ?',
+        answer:
+          '{{site_name}} met en relation directe les annonceurs (commerces, marques, particuliers) avec des éditeurs, créateurs et agences certifiés sur WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram et web. Vous lancez une annonce, choisissez votre budget et ne financez que les interactions vérifiées.',
+        tags: 'fonctionnement principe demarrer inscription canaux whatsapp tiktok youtube telegram facebook instagram web',
+        sortOrder: 1,
+      },
+      {
+        category: 'general',
+        question: 'Quels moyens de paiement et devises sont pris en charge ?',
+        answer:
+          'La plateforme est multi-devises (XOF, XAF, EUR, USD…) et compatible avec les paiements Mobile Money (MTN, Moov, Orange, Wave, Celtiis selon les pays), le virement bancaire, les cartes bancaires internationales et les règlements partenaires.',
+        tags: 'paiement mobile money mtn moov orange wave virement bancaire devise xof xaf eur usd carte',
+        sortOrder: 7,
+      },
+      {
+        category: 'general',
+        question: 'Comment fonctionne la Politique Anti-Monopole, l’objectif collectif et la clôture automatique sur WhatsAds ?',
+        answer:
+          'Sur l’ensemble des 8 canaux (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram et Web), l’objectif d’une campagne est collectif et sans quota individuel bloquant. Dès qu’au moins 2 éditeurs participent, une réserve solidaire temporaire et adaptative selon le modèle et la durée (6h–12h en CPC/CPL/CPA/Hybride, 12h–18h en CPV/CPM API/Web, 18h–24h en CPV/CPM Statut WhatsApp, et 0h en Forfait/CPD où chaque éditeur a son allocation dédiée) empêche qu’un seul gros compte consomme toute l’annonce avant les autres, puis se lève automatiquement à l’expiration ou dès leur participation. Dès que le total cumulé atteint 100 %, la campagne se clôture automatiquement.',
+        tags: 'anti-monopole objectif collectif cloture automatique 65% 60% fenetre adaptative vague 2 8 canaux',
+        sortOrder: 4,
+      },
+      {
+        category: 'advertiser',
+        question: 'Un seul gros éditeur peut-il consommer 100 % de mon budget ou de mes 5 000 vues si plusieurs éditeurs sont éligibles ?',
+        answer:
+          'Non. Grâce à la Politique Anti-Monopole {{site_name}}, si au moins 2 éditeurs répondent à vos critères, le plus rapide est temporairement plafonné à 65 % (à 2) ou 60 % (à 3+ éditeurs, soit 3 000 vues sur 5 000) pendant une fenêtre adaptative (6h–12h au clic/action, 12h–18h en CPV/CPM API/Web, 18h–24h en Statut WhatsApp, 0h en Forfait/CPD) tant que les autres éditeurs n’ont pas encore soumis. Si un éditeur refuse, le moteur invite automatiquement un remplaçant (Vague 2). Passé le délai, le verrou se lève pour ne jamais bloquer la livraison, puis l’annonce se clôture automatiquement à 100 % sans aucun surplus facturé.',
+        tags: 'gros editeur monopole 5000 vues partage vague 2 budget protege cloture 100%',
+        sortOrder: 3,
+      },
+      {
+        category: 'advertiser',
+        question: 'Si je choisis 7 jours pour un budget de 10 000 F, que se passe-t-il si le budget est atteint avant les 7 jours ?',
+        answer:
+          'En CPV, CPM, CPC, CPL, CPA et Hybride, la durée de 7 jours correspond à une date limite maximale de validité : si vos 10 000 F (ou votre objectif collectif de vues/actions) sont atteints dès le Jour 2 ou le Jour 3, l’annonce se clôture automatiquement à 100 % sans aucun dépassement. Si le budget n’est pas entièrement consommé au bout des 7 jours, tout reliquat reste protégé et recrédité sur votre solde. Pour répartir obligatoirement une présence sur chacun des 7 jours, choisissez le modèle **CPD (Coût par Jour)** ou **Forfait**.',
+        tags: '7 jours duree budget 10000 cloture anticipee cpd forfait reliquat expiration',
+        sortOrder: 4,
+      },
+      {
+        category: 'publisher',
+        question: 'Que se passe-t-il si je rate un créneau de capture sur Statut WhatsApp et que j’envoie au créneau suivant ?',
+        answer:
+          'Vous ne perdez pas les vues cumulées déjà affichées sur votre Statut WhatsApp : le compteur étant cumulatif, notre moteur calcule la différence nette entre la nouvelle capture valide et vos vues déjà payées (0 capture validée = 0 FCFA). Toutefois, vous prenez deux risques : 1) que la campagne atteigne 100 % collectivement et se clôture automatiquement avant votre envoi (0 FCFA après clôture), ou 2) de n’être payé que sur le reliquat restant avant 100 %. Un rappel automatique vous est envoyé avant l’expiration de votre fenêtre de solidarité.',
+        tags: 'creneau rate capture manquee statut whatsapp rattrapage differentiel rappel solidarite',
+        sortOrder: 4,
+      },
+      {
+        category: 'agency',
+        question: 'La Politique Anti-Monopole et la clôture automatique s’appliquent-elles aussi aux campagnes gérées par une Agence ?',
+        answer:
+          'Oui, automatiquement sur chacun des 8 canaux et quel que soit le mode de facturation. Vos clients bénéficient d’une portée répartie sur plusieurs créateurs (fenêtre solidaire adaptative de 6h à 24h à 65 %/60 %, 0h en Forfait/CPD, remplacement Vague 2 sur refus) et d’une protection budgétaire stricte grâce à la clôture automatique dès 100 % d’objectif ou de budget atteint.',
+        tags: 'agence anti-monopole clients multi-createurs vague 2 cloture automatique budget',
+        sortOrder: 3,
+      },
+    ];
+
+    const existingRows = db
+      .prepare('SELECT id, question FROM faq_items')
+      .all() as Array<{ id: string; question: string }>;
+    const existingByKey = new Map<string, string>();
+    for (const er of existingRows) {
+      const k = normalizeFaqQuestionKey(er.question);
+      if (k && !existingByKey.has(k)) {
+        existingByKey.set(k, er.id);
+      }
+    }
+
+    const updateById = db.prepare(
+      'UPDATE faq_items SET category = ?, question = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?'
+    );
+    const insertNew = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v14Seeds) {
+      const targetKey = normalizeFaqQuestionKey(item.question);
+      const existingId = existingByKey.get(targetKey);
+      if (existingId) {
+        updateById.run(item.category, item.question, item.answer, item.tags, item.sortOrder, now, existingId);
+      } else {
+        const newId = randomUUID();
+        insertNew.run(newId, item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+        existingByKey.set(targetKey, newId);
+      }
+    }
+
+    // Re-run Unicode-safe deduplication to ensure zero duplicates
+    const postV14Rows = db
+      .prepare('SELECT rowid, id, question, active, updated_at FROM faq_items ORDER BY active DESC, updated_at DESC, rowid DESC')
+      .all() as Array<{ rowid: number; id: string; question: string; active: number; updated_at: string }>;
+    const delStmt = db.prepare('DELETE FROM faq_items WHERE id = ?');
+    const seenV14 = new Set<string>();
+    for (const r of postV14Rows) {
+      const k = normalizeFaqQuestionKey(r.question);
+      if (!k || seenV14.has(k)) {
+        delStmt.run(r.id);
+      } else {
+        seenV14.add(k);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v14_channels_bank_and_adaptive_rules', 'true', ?)
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }

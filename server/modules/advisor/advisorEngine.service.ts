@@ -256,7 +256,7 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
     if (cpmRow?.m && cpmRow.m > 0) minXofCpm = Number(cpmRow.m);
   } catch {}
 
-  let paymentNames = ['MTN Mobile Money', 'Moov Money', 'Orange Money', 'Wave', 'Visa / Mastercard'];
+  let paymentNames = ['MTN Mobile Money', 'Moov Money', 'Orange Money', 'Wave', 'Virement bancaire', 'Visa / Mastercard'];
   try {
     const pmRows = db
       .prepare('SELECT label FROM advertiser_payment_methods WHERE active = 1 ORDER BY sort_order ASC LIMIT 8')
@@ -725,14 +725,25 @@ export function evaluateAdvisorMessage(input: {
       '60%',
       '65 %',
       '60 %',
+      'creneau rate',
+      'rate un creneau',
+      'oublie capture',
+      'oublie d envoyer',
+      'pourquoi 12h',
+      'fenetre solidaire',
+      'fenetre adaptative',
+      'budget fini avant',
+      'budget finis avant',
     ]) ||
     /\b(un\s+seul|gros)\s+(editeur|createur)\b/i.test(normalizedMsg) ||
+    (/\b(7\s*jours|1\s*semaine|10\s*000|10000)\b/i.test(normalizedMsg) &&
+      hasAny(normalizedMsg, ['budget', 'cloture', 'ferm', 'fini', 'duree', 'cpd', 'forfait'])) ||
     (/\b(5000|5\s*000)\b/.test(normalizedMsg) &&
       hasAny(normalizedMsg, ['editeur', 'plusieurs', 'cloture', 'ferm', 'partage', 'limite', 'bloque', 'atteint']));
 
   const candidates: Array<{ topic: string; score: number; build: () => AdvisorEvaluationResult }> = [];
 
-  // Intent A1: Politique Anti-Monopole, Objectif Collectif, Solidarité 12h, Vague 2 & Clôture Automatique (8 canaux)
+  // Intent A1: Politique Anti-Monopole, Objectif Collectif, Fenêtre Adaptative, Durée 7j & Créneau Raté (8 canaux)
   if (isAskingAntiMonopoly) {
     const score =
       26 +
@@ -747,6 +758,10 @@ export function evaluateAdvisorMessage(input: {
         'editeur',
         'surplus',
         '8 canaux',
+        'creneau',
+        'capture',
+        '7 jours',
+        '12h',
       ]) *
         2;
 
@@ -756,28 +771,27 @@ export function evaluateAdvisorMessage(input: {
       build: () => {
         const roleAdvice = isPublisher
           ? "**Ce que cela change pour vous (Éditeur) :**\n" +
-            "• Vous n'êtes jamais bloqué sur un petit quota rigide, mais si au moins 2 éditeurs participent, le plus rapide respecte temporairement 65 % (à 2) ou 60 % (à 3+) pendant 12h pour laisser la place aux confrères.\n" +
-            "• Aucune promesse de « bonus » flou : dès que le total collectif atteint 100 %, l'annonce se clôture automatiquement et vous touchez **100 % des gains exacts** de vos vues ou actions validées jusqu'à la clôture."
+            "• Vous n'êtes jamais bloqué sur un petit quota rigide, mais si au moins 2 éditeurs participent, le plus rapide respecte temporairement 65 % (à 2) ou 60 % (à 3+) pendant la fenêtre adaptative (6h–24h selon modèle et durée) pour laisser la place aux confrères.\n" +
+            "• **Créneau raté ou capture oubliée :** **0 capture validée = 0 FCFA**. Si vous ratez un pointage sur Statut WhatsApp mais envoyez une capture nette au créneau suivant *avant la clôture collective*, vos vues cumulées restent rattrapées par différentiel net dans la limite du solde restant."
           : isAgency
           ? "**Ce que cela garantit pour votre Agence & vos Clients :**\n" +
-            "• Vos campagnes profitent d'une vraie diversité de créateurs sur les 8 canaux au lieu d'être aspirées par un seul compte.\n" +
-            "• En cas de refus, un créateur de remplacement est sollicité automatiquement (**Vague 2**) et la clôture à 100 % empêche tout dépassement de budget client."
+            "• Vos campagnes profitent d'une vraie diversité de créateurs sur les 8 canaux au lieu d'être aspirées par un seul compte (et en Forfait/CPD l'allocation est déjà individuelle donc 0h d'attente).\n" +
+            "• En cas de refus, un créateur de remplacement est sollicité automatiquement (**Vague 2**) et la clôture à 100 % empêche tout dépassement de budget client (même si une campagne de 7 jours atteint 100 % au Jour 3)."
           : isAdmin
           ? "**Référentiel Opérationnel (8 canaux) :**\n" +
-            "• Moteur centralisé (`collectiveGoal.service.ts`) branché sur `evidenceEngine`, `tiktok.proof`, `tracking.service` et `renewal.service` (paramètre `anti_monopoly_grace_hours` = 12h par défaut).\n" +
-            "• Remplacement Vague 2 déclenché sur refus, levée auto après 12h ou participation des confrères, puis clôture atomique à 100 % avec notifications temps réel."
+            "• Moteur centralisé (`collectiveGoal.service.ts`) branché sur `evidenceEngine`, `tiktok.proof`, `tracking.service` et `renewal.service` (`anti_monopoly_grace_hours` = 12h réf. avec matrice adaptative : 0h Forfait/CPD, 6h–12h CPC/CPL/CPA/Hybride, 12h–18h CPV/CPM API/Web, 18h–24h Statut WhatsApp).\n" +
+            "• Rappel d'inactivité mi-fenêtre (`renewal.service.ts`), remplacement Vague 2 sur refus, et clôture atomique à 100 % avec notifications temps réel."
           : "**Ce que cela garantit pour votre campagne (Annonceur) :**\n" +
-            "• Votre budget finance plusieurs éditeurs complémentaires (audience variée) au lieu d'être consommé par un seul gros compte.\n" +
-            "• Si les autres éditeurs tardent au bout de 12h, le plafond temporaire se lève automatiquement pour ne jamais bloquer la livraison, et la facturation s'arrête pile à 100 %.";
+            "• Votre budget finance plusieurs éditeurs complémentaires au lieu d'être consommé par un seul gros compte, puis le plafond temporaire se lève automatiquement à l'expiration de la fenêtre adaptative pour ne jamais bloquer la livraison.\n" +
+            "• **Durée (ex. 7 jours) vs Budget (ex. 10 000 F) :** En CPV/CPM/CPC/CPL/CPA/Hybride, 7 jours est une **date limite max** (clôture anticipée dès 100 % atteints, zéro dépassement, reliquat protégé). Pour une présence répartie sur chacun des 7 jours, utilisez **CPD** ou **Forfait**.";
 
         return {
           reply:
-            "**Politique Anti-Monopole, Objectif Collectif & Clôture Automatique (Active sur les 8 canaux) :**\n\n" +
-            "1. **Objectif collectif sans quota figé** : Les vues ou le budget (ex. **5 000 vues**) sont partagés collectivement entre les éditeurs éligibles. Aucun quota personnel rigide ne bloque la campagne si un participant reçoit moins d'audience.\n" +
-            "2. **Solidarité temporaire de 12h (65 % / 60 %)** : Dès que **2 éditeurs ou plus** participent et que d'autres n'ont pas encore soumis, un éditeur très rapide est temporairement plafonné à **65 %** (à 2) ou **60 %** (à 3+) pendant **12 heures**. Passé 12h ou dès la participation des autres, ce seuil se lève automatiquement.\n" +
-            "3. **Remplacement Vague 2 sur refus** : Si un éditeur refuse une mission, WhatsAds invite automatiquement le prochain éditeur compatible avant toute redistribution.\n" +
-            "4. **Clôture automatique à 100 % sur les 8 canaux** : Que ce soit sur Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram ou Web (en CPV, CPM, CPC, CPL, CPA, Hybride, Forfait ou CPD), dès que le cumul validé atteint **100 %**, la campagne est automatiquement clôturée : zéro surplus non payé, zéro dépassement budgétaire.\n\n" +
-            "💡 *Exemple concret (5 000 vues sur 3 éditeurs) :* L'Éditeur A ne peut pas manger les 5 000 vues d'un coup tant que B et C sont dans leur fenêtre de 12h (A plafonne à 60 % = 3 000 vues). Dès que A + B + C totalisent 5 000 vues validées, l'annonce ferme immédiatement et chacun est payé exactement pour ses vues validées jusqu'à la clôture.\n\n" +
+            "**Politique Anti-Monopole Adaptative, Durée & Clôture Automatique (Active sur les 8 canaux) :**\n\n" +
+            "1. **Objectif collectif sans quota figé** : Les vues ou le budget (ex. **5 000 vues**) sont partagés collectivement entre les éditeurs éligibles. Si un participant génère peu, les autres complètent sans bloquer l'annonceur.\n" +
+            "2. **Solidarité adaptative (65 % / 60 % selon modèle & durée)** : Dès **2 éditeurs ou plus**, un éditeur très rapide plafonne temporairement à **65 %** (à 2) ou **60 %** (à 3+) pendant : **6h–12h** (CPC/CPL/CPA/Hybride), **12h–18h** (CPV/CPM API/Web), **18h–24h** (Statut WhatsApp T+6h/T+18h/T+24h) et **0h** en Forfait/CPD (allocation déjà dédiée). Passé ce délai ou dès la participation des autres, le verrou se lève automatiquement.\n" +
+            "3. **Créneau raté & Remplacement Vague 2** : Sur refus, un remplaçant est invité (**Vague 2**). Sur Statut WhatsApp, **0 capture = 0 FCFA** : un créneau raté peut être rattrapé par différentiel au créneau suivant tant que l'annonce n'est pas encore clôturée à 100 %.\n" +
+            "4. **Clôture automatique à 100 % sur les 8 canaux** : Sur Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram ou Web, dès que le cumul validé atteint **100 %** (même avant la fin des 7 jours), la campagne se clôture automatiquement : zéro surplus, zéro dépassement.\n\n" +
             roleAdvice,
           escalatedToHuman: false,
           confidenceScore: 0.98,

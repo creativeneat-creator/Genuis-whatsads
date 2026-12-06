@@ -171,8 +171,15 @@ assert.strictEqual(isAllowedDocumentMime('application/pdf'), true);
 assert.strictEqual(isAllowedDocumentMime('text/markdown'), true);
 
 async function runHeavyDocumentTests() {
-  const adminRow = db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string } | undefined;
-  const testUserId = adminRow?.id || 'test-heavy-doc-user';
+  let adminRow = db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string } | undefined;
+  if (!adminRow) {
+    db.prepare(`
+      INSERT OR IGNORE INTO users (id, email, password_hash, full_name, role, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+    `).run('test-heavy-doc-user', 'test-heavy@whatsads.test', 'hash', 'Test User', 'admin');
+    adminRow = { id: 'test-heavy-doc-user' };
+  }
+  const testUserId = adminRow.id;
 
   // Light doc (< 1 Mo) stays inline
   const lightPayload = Buffer.alloc(1024 * 256, 65).toString('base64');

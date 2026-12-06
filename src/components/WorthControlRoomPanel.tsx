@@ -718,9 +718,64 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
       {/* 2. CASES & ALERTS */}
       {subTab === 'cases' && (
         <div className="bg-white border border-slate-200 rounded-3xl p-5 space-y-4">
-          <h4 className="text-sm font-extrabold text-slate-900">
-            Alertes, Litiges Ciblés &amp; Recours Éditeurs WhatsAds
-          </h4>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-extrabold text-slate-900">
+              Alertes, Litiges Ciblés &amp; Recours Éditeurs WhatsAds
+            </h4>
+            <span className="font-mono text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-lg">
+              Arbitrage &amp; Sentinelle WhatsApp
+            </span>
+          </div>
+
+          {/* Guide Opérationnel Admin pour Arbitrage & Sentinelle */}
+          <details open className="rounded-2xl bg-gradient-to-br from-indigo-50/70 via-slate-50 to-white border border-indigo-200/80 p-4 space-y-3 text-xs">
+            <summary className="font-extrabold text-indigo-950 cursor-pointer select-none flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>Guide Opérationnel Admin · Arbitrage des Dossiers, Sentinelle WhatsApp &amp; Décisions A–E</span>
+              </span>
+              <span className="text-[10px] font-bold text-indigo-700 underline">Masquer / Afficher le guide</span>
+            </summary>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1 text-[11px] text-slate-700 leading-relaxed">
+              <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-1">
+                <div className="font-bold text-emerald-800">1. Décisions A &amp; B (Validation Immédiate)</div>
+                <p>
+                  Preuve conforme : capture prise en &lt; 20 min, métriques plausibles, filigrane LSB / SHA-256 certifié, maintien du statut cohérent. Gains crédités directement dans le portefeuille éditeur.
+                </p>
+              </div>
+              <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-1">
+                <div className="font-bold text-amber-800">2. Décision C (Revue Intermédiaire)</div>
+                <p>
+                  Cas d’ambiguïté minime (ex: compteur partiellement masqué par le thème sombre ou compression WhatsApp). L’admin inspecte ou le moteur hybride évalue sans pénaliser arbitrairement l’éditeur.
+                </p>
+              </div>
+              <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-1">
+                <div className="font-bold text-indigo-800">3. Décision D (Gel Ciblé Temporaire)</div>
+                <p>
+                  Seul le montant de ce pointage précis est isolé (le reste du solde éditeur demeure 100% débloqué). Déclenché par une capture trop ancienne (&gt; 20 min), heure barre d’état discordante, ou rafale anormale de clics suivie de silence.
+                </p>
+              </div>
+              <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-1">
+                <div className="font-bold text-rose-800">4. Décision E (Rejet Motivé)</div>
+                <p>
+                  Manipulation d’image avérée (patch de compteur ELA, montage Photoshop), suppression précoce prouvée, ou capture d’un autre smartphone. Aucun gain versé pour ce pointage et dégradation du score de confiance.
+                </p>
+              </div>
+              <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-1">
+                <div className="font-bold text-slate-900">5. Bouton « Audit Surprise Sentinelle »</div>
+                <p>
+                  Génère un lien direct WhatsApp (<code className="font-mono text-indigo-700">wa.me</code>) vers le contact de l’éditeur. L’admin peut visualiser son statut en direct en un clic <strong>sans aucun scraper automatique</strong> (zéro risque de ban WhatsApp/Meta).
+                </p>
+              </div>
+              <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-1">
+                <div className="font-bold text-slate-900">6. Recours en 1 Clic &amp; Déblocage</div>
+                <p>
+                  L’éditeur peut expliquer son contexte ou renvoyer une nouvelle capture. L’admin dispose de boutons d’arbitrage instantanés : <em>Valider &amp; Libérer</em>, <em>Demander nouvelle capture</em>, ou <em>Rejeter &amp; Rembourser</em>.
+                </p>
+              </div>
+            </div>
+          </details>
+
           {cases.length === 0 ? (
             <p className="text-xs text-slate-500 py-6 text-center">Aucun dossier contentieux ou recours WhatsAds.</p>
           ) : (
@@ -1314,16 +1369,32 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
           </div>
 
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-5 space-y-4 text-xs">
-            <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-1.5 text-[11px] text-slate-700">
-              <div className="font-extrabold text-emerald-900">Guide Admin · Contrôle Persistance 24h &amp; Sentinelle</div>
+            <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-4 space-y-2 text-[11px] text-slate-700">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-extrabold text-emerald-950 text-xs">
+                  Guide Admin &amp; Paramétrage · Persistance 24h, OCR Horloge &amp; Télémétrie
+                </span>
+                <span className="font-mono text-[10px] text-emerald-800 font-bold bg-white px-2 py-0.5 rounded border border-emerald-300">
+                  Référentiel Règles
+                </span>
+              </div>
               <p>
-                <strong>1. Verrou horaire :</strong> T+0h valide la mise en ligne, tandis que T+18h reste verrouillé jusqu’à son heure réelle.
+                <strong>1. Verrou Horaire &amp; Créneaux :</strong> Le créneau T+0h valide la mise en ligne initiale. Le créneau final (T+{minimumFinalWindowHours}h) reste strictement verrouillé dans l’interface éditeur jusqu’à l’heure réelle pour empêcher toute soumission prématurée après seulement 5 minutes.
               </p>
               <p>
-                <strong>2. Fraîcheur &amp; Horloge :</strong> chaque capture est comparée au code session éphémère (PNG/EXIF + heure barre d’état sans jamais pénaliser si illisible).
+                <strong>2. Fraîcheur Capture &lt; {maxCaptureAgeMinutes} min :</strong> L’algorithme lit les métadonnées binaires (PNG <code className="font-mono text-emerald-800">tIME</code> ou JPEG EXIF) pour certifier que la capture a été prise après la génération du code session éphémère.
               </p>
               <p>
-                <strong>3. Sentinelle &amp; Sonde GPS :</strong> en cas de rafale de clics suivie de silence ou de litige, lancez <em>Audit Surprise Sentinelle</em> dans l’onglet Dossiers pour contacter l’éditeur sur WhatsApp sans aucun robot automatique (0 risque de ban Meta).
+                <strong>3. Horloge Barre d’État OCR (Non pénalisante) :</strong> L’OCR extrait l’heure du téléphone en haut de l’écran. <em>Règle de sécurité :</em> Si l’heure est floue ou illisible, l’éditeur n’est <strong>JAMAIS pénalisé</strong>. Seule une incohérence flagrante (&gt; 45 min) déclenche une Décision D pour vérification.
+              </p>
+              <p>
+                <strong>4. Sonde GPS Temporelle Anti-Suppression :</strong> Analyse la distribution temporelle des clics sur le lien court. Une rafale initiale (&lt; 30 min) suivie d’un silence plat (&ge; 10h) signale un statut supprimé et oriente en Décision D pour audit Sentinelle.
+              </p>
+              <p>
+                <strong>5. Tarification Multi-Pays Pondérée :</strong> Si des spectateurs étrangers (ex: diaspora en Europe/USA/Côte d’Ivoire) regardent le statut, la rémunération est calculée selon le barème du pays de chaque visiteur réel avec plafonnement équitable (Loi de Réalité).
+              </p>
+              <p>
+                <strong>6. Sécurité WhatsApp &amp; Zéro Ban Meta :</strong> WhatsAds n’utilise aucun scraper ou bot non officiel WhatsApp. Les audits se font via contact officiel enregistré ou lien direct d’arbitrage humain <code className="font-mono text-emerald-800">wa.me</code>, garantissant 0 risque de blocage.
               </p>
             </div>
 

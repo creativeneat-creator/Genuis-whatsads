@@ -57,16 +57,16 @@ interface WorthProofItem {
 }
 
 const TEN_CLAUSES_SUMMARY = [
-  '01 · Acceptation explicite version 2026.2 pour toute campagne CPV/CPM Statut WhatsApp.',
-  '02 · Publication obligatoire du visuel officiel attribué par WhatsAds sans recadrage ni remplacement.',
-  '03 · Capture originale immédiate sans retouche ni modification via logiciel d’édition.',
-  '04 · Respect des jalons (T+6h, T+18h, T+24h) avec code session éphémère à usage unique.',
-  '05 · Objectif collectif partagé (65 % / 60 % solidaire adaptatif 6h–24h si ≥ 2 éditeurs) ; clôture auto à 100 % avec paiement exact jusqu’à la clôture.',
-  '06 · Transparence honnête P1–P4 : les compteurs Statut sont des « Vues documentées P3 ».',
-  '07 · Intégrité appareil tolérante : Web/Android/iOS standards restent admissibles.',
-  '08 · Aucune rémunération en cas d’anomalie avérée, d’altération ou de collusion.',
-  '09 · Gel ciblé uniquement sur le dossier concerné (Décision D) et droit de recours en 1 clic.',
-  '10 · Confidentialité stricte : aucun contact privé ni chat WhatsApp lu ; contrôles internes protégés.',
+  '01 · Acceptation contractuelle version 2026.2 pour toute campagne CPV/CPM Statut WhatsApp.',
+  '02 · Publication obligatoire du visuel officiel WhatsAds sans recadrage ni altération du visuel tatoué.',
+  '03 · Maintien en ligne 24h obligatoire : le statut doit rester public et actif pendant 24h entières sans suppression précoce.',
+  '04 · Jalons de pointage cadencés (T+0h mise en ligne, pointage intermédiaire, T+18h/T+24h clôture) avec code session éphémère.',
+  '05 · Fraîcheur immédiate (< 20 min) : la capture d’écran doit être prise et envoyée dans les 20 minutes suivant la génération du code session (horodatage PNG/EXIF certifié).',
+  '06 · Barre d’état et heure visibles : l’heure de votre smartphone en haut de l’écran doit rester visible (capture complète non rognée au ras du texte).',
+  '07 · Contact officiel Sentinelle : enregistrez le numéro officiel WhatsAds pour activer les liens cliquables et permettre les audits aléatoires de présence.',
+  '08 · Rémunération incrémentale & Objectif collectif : seules les vues nettes réelles sont rémunérées dans la limite de l’objectif (rattrapage au pointage suivant si créneau raté).',
+  '09 · Décisions transparentes & Recours en 1 clic : A/B = paiement immédiat, C = revue assistée, D = gel ciblé sur ce seul pointage avec contestation en 1 clic, E = rejet motivé pour falsification ou suppression.',
+  '10 · Confidentialité absolue : aucun message privé, aucun contact ni carnet d’adresses WhatsApp n’est lu ; seuls l’heure et le compteur de vues sont analysés.',
 ];
 
 interface WorthPublisherPanelProps {
@@ -697,15 +697,51 @@ export function WorthPublisherPanel({
         </div>
       )}
 
-      {/* Capture Rules & Prohibitions Notice */}
-      <div className="rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2.5 text-[11px] text-slate-300 leading-relaxed space-y-1.5">
-        <div className="font-bold text-amber-300">Règles, Créneau raté &amp; Interdits sur les captures :</div>
-        <p>
-          Déposez uniquement une capture brute, originale et complète prise directement sur votre téléphone après génération du code session, avec le compteur de vues et l’heure clairement visibles. Tout recadrage, retouche, filtre, collage, masquage d’écran ou suppression précoce du statut est strictement interdit.
-        </p>
-        <p className="text-emerald-300/95">
-          <strong>Créneau raté ?</strong> 0 capture envoyée = 0 FCFA. Si vous ratez un pointage mais envoyez une capture nette au créneau suivant <strong>avant la clôture collective</strong>, vos vues cumulées restent rattrapées par différentiel net dans la limite du budget/objectif restant.
-        </p>
+      {/* 4-Point Visual Checklist for 100% Guaranteed Approval */}
+      <div className="rounded-2xl bg-gradient-to-br from-slate-900 to-slate-950 border border-emerald-500/35 p-3.5 space-y-2.5 text-xs text-slate-200 shadow-md">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-emerald-400">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>Checklist pour que votre capture soit validée à 100% :</span>
+          </div>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-bold">
+            Garantie Paiement
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+          <div className="flex items-start gap-2 bg-slate-800/70 rounded-xl p-2.5 border border-slate-700/60">
+            <span className="font-extrabold text-emerald-400 shrink-0">1.</span>
+            <div>
+              <strong className="text-white">Statut 24h en ligne :</strong> Maintenez le statut public sans suppression précoce (vérification de persistance 24h et audits Sentinelle).
+            </div>
+          </div>
+          <div className="flex items-start gap-2 bg-slate-800/70 rounded-xl p-2.5 border border-slate-700/60">
+            <span className="font-extrabold text-emerald-400 shrink-0">2.</span>
+            <div>
+              <strong className="text-white">Capture récente (&lt; 20 min) :</strong> Prenez la capture d’écran juste après avoir généré le code session (fraîcheur certifiée).
+            </div>
+          </div>
+          <div className="flex items-start gap-2 bg-slate-800/70 rounded-xl p-2.5 border border-slate-700/60">
+            <span className="font-extrabold text-emerald-400 shrink-0">3.</span>
+            <div>
+              <strong className="text-white">Heure en haut visible :</strong> Ne rognez pas la barre d’état de votre smartphone ; l’heure du téléphone doit rester visible en haut.
+            </div>
+          </div>
+          <div className="flex items-start gap-2 bg-slate-800/70 rounded-xl p-2.5 border border-slate-700/60">
+            <span className="font-extrabold text-emerald-400 shrink-0">4.</span>
+            <div>
+              <strong className="text-white">Capture brute originale :</strong> Envoyez le fichier sans filtre, sans montage ni retouche pour être payé immédiatement.
+            </div>
+          </div>
+        </div>
+        <div className="text-[10px] text-slate-400 leading-relaxed pt-1 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-1">
+          <span>
+            💡 <strong>Créneau raté ?</strong> 0 capture envoyée = 0 FCFA. Mais si vous envoyez une capture nette au créneau suivant avant clôture, vos vues cumulées sont rattrapées sur le budget restant.
+          </span>
+          <span className="text-emerald-400 font-semibold">
+            Tolérance horaire : aucune pénalité si l’heure est illisible, seules les incohérences flagrantes sont examinées.
+          </span>
+        </div>
       </div>
 
       {/* Proof Submission Form */}
@@ -840,6 +876,50 @@ export function WorthPublisherPanel({
                     </li>
                   ))}
                 </ul>
+
+                {/* Acceptance Conditions & Consequences Matrix */}
+                <div className="space-y-2 pt-2 border-t border-slate-200">
+                  <div className="text-xs font-bold text-slate-900">
+                    Conditions d’approbation des captures &amp; Conséquences pour l’Éditeur :
+                  </div>
+                  <div className="space-y-2 text-[11px]">
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950">
+                      <strong className="text-emerald-800">Décision A &amp; B (Approbation Immédiate) :</strong>
+                      <p className="mt-0.5 text-slate-700">
+                        <strong>Condition :</strong> Capture nette originale, prise dans les 20 min suivant le code session, barre d’état visible et vues authentiques.
+                        <br />
+                        <strong>Conséquence :</strong> Vos gains sont crédités immédiatement dans votre portefeuille WhatsAds.
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950">
+                      <strong className="text-amber-800">Décision C (Revue Intermédiaire Assistée) :</strong>
+                      <p className="mt-0.5 text-slate-700">
+                        <strong>Condition :</strong> Divergence mineure de lecture ou léger flou sur le compteur.
+                        <br />
+                        <strong>Conséquence :</strong> Analyse automatique complémentaire sans blocage arbitraire de votre compte.
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-950">
+                      <strong className="text-sky-900">Décision D (Gel Ciblé Temporaire pour Vérification) :</strong>
+                      <p className="mt-0.5 text-slate-700">
+                        <strong>Condition :</strong> Décalage d’horodatage (&gt; 20 min), anomalie de persistance (statut suspecté supprimé tôt) ou rafale atypique de clics.
+                        <br />
+                        <strong>Conséquence :</strong> Seul le montant de ce pointage est mis temporairement sous vérification. <em>Vos autres gains restent 100% libres</em> et vous disposez d’un bouton de recours en 1 clic pour expliquer votre contexte.
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-950">
+                      <strong className="text-rose-800">Décision E (Rejet Motivé) :</strong>
+                      <p className="mt-0.5 text-slate-700">
+                        <strong>Condition :</strong> Falsification graphique avérée (Photoshop, retouche compteur), suppression prouvée du statut après quelques minutes ou réutilisation d’une ancienne capture.
+                        <br />
+                        <strong>Conséquence :</strong> 0 FCFA pour ce pointage, note explicative transmise et baisse du score de confiance.
+                      </p>
+                    </div>
+                  </div>
+                </div>
               </div>
               <div className="px-6 py-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0 bg-slate-50/70">
                 {consentAccepted ? (

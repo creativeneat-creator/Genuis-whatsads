@@ -263,13 +263,13 @@ const WHATSADS_POLICY_TEN_CLAUSES = [
   },
   {
     num: '03',
-    title: 'Relevé direct par API officielle, Proof-of-Watch YouTube & captures de contrôle',
-    body: 'Pour les canaux disposant d’un connecteur officiel (TikTok OAuth, Telegram Bot, Meta Graph API), la relève des métriques s’effectue automatiquement. Sur Statut WhatsApp et YouTube Power-Boost (Proof-of-Watch ≥ 30s + captures P3), chaque justificatif bénéficie de l’analyse SHA-256, dHash et anti-retouche.',
+    title: 'Maintien 24h en ligne, Proof-of-Watch YouTube & captures de contrôle fraîches (< 20 min)',
+    body: 'Sur Statut WhatsApp, le statut doit être maintenu actif pendant 24 heures entières sans suppression précoce. Les captures de contrôle doivent être prises et soumises dans un délai de fraîcheur maximal de 20 minutes suivant le code session éphémère, avec la barre d’état du smartphone non rognée (heure visible, tolérance zéro pénalité si l’heure est floue). Chaque justificatif bénéficie de l’analyse SHA-256, dHash, détection ELA et anti-retouche. Sur YouTube Power-Boost, le Proof-of-Watch (≥ 30s) et les métriques sont audités indépendamment.',
   },
   {
     num: '04',
-    title: 'Jalons adaptatifs, horodatage & verrou de rétention 30 jours',
-    body: 'Les vérifications respectent les fenêtres adaptatives (T+6h, T+18h, T+24h) avec session éphémère cryptographique ou relevés périodiques, ainsi qu’un verrou anti-désabonnement de 30 jours sur les actions d’abonnement YouTube.',
+    title: 'Jalons horaires cadencés (T+0h, T+18h, T+24h), verrou de créneau & verrou 30 jours',
+    body: 'Les vérifications respectent des fenêtres cadencées (T+0h mise en ligne initiale, pointage intermédiaire, T+18h/T+24h clôture finale). Les créneaux de clôture restent verrouillés jusqu’à l’heure prévue pour empêcher toute tentative de clôture anticipée à T+5 minutes. Sur YouTube, un verrou anti-désabonnement de 30 jours protège les annonceurs.',
   },
   {
     num: '05',
@@ -288,8 +288,8 @@ const WHATSADS_POLICY_TEN_CLAUSES = [
   },
   {
     num: '08',
-    title: 'Zéro Frais sur Fraude, lutte anti-VPN/proxy, pénalité 30j & récupération des gains',
-    body: 'Toute tentative de manipulation (trafic via VPN ou proxy, clics robots, retouches d’images, achats de faux abonnés, désabonnement YouTube dans les 30 jours suivant une action rémunérée) entraîne le rejet du trafic non authentique, la rétrogradation du Score de Confiance (-15 pts), le classement en Décision D/E et la récupération comptable des gains, sans débit du budget annonceur. Les mécanismes internes de détection demeurent confidentiels.',
+    title: 'Zéro Frais sur Fraude, Sentinelle anti-suppression, Sonde GPS & récupération des gains',
+    body: 'Toute tentative de manipulation (suppression précoce du statut après 5 minutes, rafale suspecte de clics suivie d’un silence prolongé ≥ 10h, trafic sous VPN/proxy, retouche graphique de compteur, désabonnement YouTube < 30j) entraîne le rejet du pointage frauduleux, la rétrogradation du score de confiance (-15 pts) et le classement en Décision D ou E. Le contact officiel Sentinelle WhatsAds permet de vérifier la présence en ligne sans aucun bot automatisé (0 risque de ban WhatsApp/Meta) et protège les annonceurs sans débiter leur budget.',
   },
   {
     num: '09',

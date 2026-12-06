@@ -334,6 +334,150 @@ export function renderCampaignVisualCardAsPngBase64(opts: {
   }
 }
 
+export const STATUS_TEST_POSTER_BG_URL =
+  '/src/assets/images/whatsads_status_test_poster_1796594724778.jpg';
+
+/**
+ * Generates a personalized 9:16 (1080x1920) "Statut Test WhatsAds" PNG poster
+ * combining the generated editorial artwork with a crisp call-to-action and the
+ * publisher's unique /c/:token verification link.
+ */
+export async function renderStatusTestPosterAsPngBase64(opts: {
+  publicName: string;
+  calibrationUrl: string;
+  baseImageUrl?: string;
+}): Promise<string | null> {
+  try {
+    const w = 1080;
+    const h = 1920;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    // 1. Base editorial background (image if reachable, crisp gradient fallback)
+    const fallbackGrad = ctx.createLinearGradient(0, 0, w, h);
+    fallbackGrad.addColorStop(0, '#022c22');
+    fallbackGrad.addColorStop(0.55, '#064e3b');
+    fallbackGrad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = fallbackGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    try {
+      const bgImg = await loadImageElement(opts.baseImageUrl || STATUS_TEST_POSTER_BG_URL);
+      const scale = Math.max(w / (bgImg.naturalWidth || w), h / (bgImg.naturalHeight || h));
+      const drawW = (bgImg.naturalWidth || w) * scale;
+      const drawH = (bgImg.naturalHeight || h) * scale;
+      ctx.drawImage(bgImg, (w - drawW) / 2, (h - drawH) / 2, drawW, drawH);
+    } catch {
+      // Fallback radial accents when image is unavailable offline
+      const glow = ctx.createRadialGradient(w * 0.72, h * 0.25, 30, w * 0.72, h * 0.25, 520);
+      glow.addColorStop(0, 'rgba(52, 211, 153, 0.35)');
+      glow.addColorStop(1, 'rgba(52, 211, 153, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // Subtle dark readability scrim in lower 65%
+    const scrim = ctx.createLinearGradient(0, 480, 0, h);
+    scrim.addColorStop(0, 'rgba(2, 6, 23, 0.12)');
+    scrim.addColorStop(0.45, 'rgba(2, 6, 23, 0.72)');
+    scrim.addColorStop(1, 'rgba(2, 6, 23, 0.94)');
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, 0, w, h);
+
+    // Top WhatsAds brand mark
+    const padX = 88;
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
+    ctx.strokeStyle = 'rgba(110, 231, 183, 0.65)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(padX, 118, 560, 74, 20);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#a7f3d0';
+    ctx.font = '800 30px system-ui, -apple-system, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText('WHATSADS  ·  SONDAGE STATUT', padX + 34, 155);
+
+    // Center hero question
+    const creatorLabel = (opts.publicName || 'Créateur WhatsAds').trim().slice(0, 32);
+    let cursorY = 660;
+    ctx.fillStyle = '#6ee7b7';
+    ctx.font = '700 36px system-ui, -apple-system, sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`Audience de ${creatorLabel}`, padX, cursorY);
+    cursorY += 72;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 84px system-ui, -apple-system, sans-serif';
+    const headlineLines = wrapCanvasText(
+      ctx,
+      'Depuis quel pays voyez-vous mon statut ?',
+      w - padX * 2
+    ).slice(0, 4);
+    for (const line of headlineLines) {
+      ctx.fillText(line, padX, cursorY);
+      cursorY += 104;
+    }
+
+    cursorY += 28;
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '500 40px system-ui, -apple-system, sans-serif';
+    const subLines = wrapCanvasText(
+      ctx,
+      '1 petit clic sur le lien en bas prend 2 secondes et m’aide à recevoir de meilleures pubs.',
+      w - padX * 2
+    ).slice(0, 3);
+    for (const line of subLines) {
+      ctx.fillText(line, padX, cursorY);
+      cursorY += 58;
+    }
+
+    // Bottom Action Box + Arrow pointing to WhatsApp Status link area
+    const ctaY = 1360;
+    ctx.fillStyle = '#10b981';
+    ctx.beginPath();
+    ctx.roundRect(padX, ctaY, w - padX * 2, 132, 32);
+    ctx.fill();
+
+    ctx.fillStyle = '#022c22';
+    ctx.font = '800 42px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('CLIQUEZ SUR MON LIEN EN BAS  ↓', w / 2, ctaY + 66);
+
+    // Link box preview
+    const linkCardY = ctaY + 168;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.strokeStyle = 'rgba(110, 231, 183, 0.55)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(padX, linkCardY, w - padX * 2, 126, 26);
+    ctx.fill();
+    ctx.stroke();
+
+    const cleanUrl = opts.calibrationUrl.replace(/^https?:\/\//i, '').slice(0, 46);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 32px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText(cleanUrl, w / 2, linkCardY + 46);
+    ctx.fillStyle = '#6ee7b7';
+    ctx.font = '600 26px system-ui, -apple-system, sans-serif';
+    ctx.fillText('100% anonyme · Aucun numéro collecté', w / 2, linkCardY + 94);
+
+    // Safe bottom margin for WhatsApp Status reply/link overlay
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+    ctx.font = '600 24px system-ui, -apple-system, sans-serif';
+    ctx.fillText('Certifié WhatsAds · Aucun contact enregistré', w / 2, h - 110);
+
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}
+
 export function getLightweightDeviceFingerprint(): string {
   const nav = typeof navigator !== 'undefined' ? navigator : null;
   const scr = typeof screen !== 'undefined' ? screen : null;

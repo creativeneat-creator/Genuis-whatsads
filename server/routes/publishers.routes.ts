@@ -24,6 +24,7 @@ import {
 } from '../modules/targeting/audienceLearning.service.ts';
 import { evaluateAdvancedAntiVpnSignals } from '../modules/security/geoRisk.service.ts';
 import { recordForensicIncident } from '../modules/security/forensicDossier.service.ts';
+import { resolvePublisherRealityProfile } from '../modules/finance/multiCountryPricing.service.ts';
 import { getDefaultPrefixForCountry } from '../../src/lib/targetingCatalog.ts';
 import { getPublisherContactsAnalytics } from '../modules/tracking/telemetry.service.ts';
 import {
@@ -72,7 +73,7 @@ publishersRouter.get('/tiers', (_req, res) => {
 // Public 1-tap country confirmation from WhatsApp Calibration Status landing page
 publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
   try {
-    const { countryCode, browserTimezone, browserLocale, latencyMs, webrtcLeak } = req.body ?? {};
+    const { countryCode, browserTimezone, browserLocale, latencyMs, webrtcLeak, autoTelemetryOnly } = req.body ?? {};
     if (!countryCode || typeof countryCode !== 'string') {
       res.status(400).json({ error: 'Code pays requis.' });
       return;
@@ -128,6 +129,8 @@ publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
       countryCode,
       ip: req.ip || '0.0.0.0',
       userAgent: req.headers['user-agent'] || '',
+      headers: req.headers,
+      autoTelemetryOnly: Boolean(autoTelemetryOnly),
     });
     if (!result) {
       res.status(404).json({ error: 'Lien de calibrage introuvable.' });
@@ -430,11 +433,15 @@ publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'supe
     .reduce((sum, c) => sum + c.availableCount, 0);
   const totalAvailableAdsCount = channelOpportunitiesList.reduce((sum, c) => sum + c.availableCount, 0);
 
+  const realityProfile = resolvePublisherRealityProfile(String(profile.id));
+
   res.json({
     profile: {
       ...profile,
       contactCountryPrefixes: JSON.parse(String(profile.contact_country_prefixes_json || '[]')),
       audienceCountryWeights: parseCountryWeights(String(profile.audience_country_weights_json || '{}')),
+      effectiveCountryWeights: realityProfile.effectiveWeights,
+      realityMode: realityProfile.realityMode,
       measuredGeo: parseMeasuredGeo(String(profile.measured_geo_json || '{}')),
       measuredHours: JSON.parse(String(profile.measured_hours_json || '{}')),
       calibrationToken,

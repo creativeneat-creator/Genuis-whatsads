@@ -4,7 +4,7 @@ import { getActiveWorthPolicy } from './policy.service.ts';
 import { analyzeImageBufferZeroCost, dhashSimilarity } from './pngForensics.ts';
 import { extractWorthWatermarkFromPng } from './watermark.service.ts';
 import { runDeepForensicsAnalysis, type DeepForensicsReport, type TamperVerdict } from './forensicsEngine.ts';
-import { extractViewCountZeroAi } from './ocrEngine.service.ts';
+import { extractTopBarClockZeroAi, extractViewCountZeroAi, type TopBarClockOcrResult } from './ocrEngine.service.ts';
 
 export interface WorthVisionAnalysisResult {
   engineMode: 'local_zero_cost' | 'hybrid_gemini_optional';
@@ -36,6 +36,95 @@ export interface WorthVisionAnalysisResult {
   rawSummary: Record<string, unknown>;
 }
 
+export function evaluateTemporalFreshnessAndClock(params: {
+  embeddedTimestampIso?: string | null;
+  embeddedWallClock?: string | null;
+  clientFileLastModifiedMs?: number | null;
+  clientTimezoneOffsetMinutes?: number | null;
+  challengeIssuedAt?: string | null;
+  maxCaptureAgeMinutes: number;
+  enableTopClockOcrCheck: boolean;
+  topClock?: Pick<TopBarClockOcrResult, 'clockMinutesOfDay' | 'clockText' | 'statusAgeLabel'> | null;
+  referenceNowMs?: number;
+}): {
+  flags: string[];
+  captureTimestampMs: number | null;
+  captureTimestampIso: string | null;
+  circularClockDeltaMinutes: number | null;
+} {
+  const nowMs = params.referenceNowMs ?? Date.now();
+  const tzOffsetMin =
+    typeof params.clientTimezoneOffsetMinutes === 'number' && Number.isFinite(params.clientTimezoneOffsetMinutes)
+      ? params.clientTimezoneOffsetMinutes
+      : null;
+
+  let captureTimestampMs: number | null = null;
+  if (params.embeddedTimestampIso) {
+    const t = Date.parse(params.embeddedTimestampIso);
+    if (Number.isFinite(t)) captureTimestampMs = t;
+  } else if (params.embeddedWallClock) {
+    const m = params.embeddedWallClock.match(
+      /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/
+    );
+    if (m) {
+      const wallUtcMs = Date.UTC(
+        Number(m[1]),
+        Number(m[2]) - 1,
+        Number(m[3]),
+        Number(m[4]),
+        Number(m[5]),
+        Number(m[6])
+      );
+      captureTimestampMs = wallUtcMs + (tzOffsetMin !== null ? tzOffsetMin * 60_000 : 0);
+    }
+  } else if (
+    typeof params.clientFileLastModifiedMs === 'number' &&
+    Number.isFinite(params.clientFileLastModifiedMs) &&
+    params.clientFileLastModifiedMs > 1_600_000_000_000
+  ) {
+    captureTimestampMs = params.clientFileLastModifiedMs;
+  }
+
+  const flags: string[] = [];
+  const maxAgeMin = Math.max(5, Math.min(60, Number(params.maxCaptureAgeMinutes || 20)));
+
+  if (captureTimestampMs !== null && params.challengeIssuedAt) {
+    const issuedMs = Date.parse(params.challengeIssuedAt);
+    if (Number.isFinite(issuedMs) && captureTimestampMs < issuedMs - 2 * 60_000) {
+      flags.push('CAPTURE_OLDER_THAN_CHALLENGE');
+    }
+  }
+
+  if (captureTimestampMs !== null && nowMs - captureTimestampMs > maxAgeMin * 60_000) {
+    flags.push('CAPTURE_STALE_AGE_EXCEEDED');
+  }
+
+  let circularClockDeltaMinutes: number | null = null;
+  if (
+    params.enableTopClockOcrCheck &&
+    params.topClock &&
+    params.topClock.clockMinutesOfDay !== null &&
+    tzOffsetMin !== null
+  ) {
+    const localMs = nowMs - tzOffsetMin * 60_000;
+    const localDate = new Date(localMs);
+    const expectedLocalMin = localDate.getUTCHours() * 60 + localDate.getUTCMinutes();
+    const rawDiff = Math.abs(expectedLocalMin - params.topClock.clockMinutesOfDay);
+    circularClockDeltaMinutes = Math.min(rawDiff, 1440 - rawDiff);
+    const allowedSkewMin = Math.max(45, maxAgeMin + 25);
+    if (circularClockDeltaMinutes > allowedSkewMin) {
+      flags.push('CAPTURE_CLOCK_MISMATCH');
+    }
+  }
+
+  return {
+    flags,
+    captureTimestampMs,
+    captureTimestampIso: captureTimestampMs !== null ? new Date(captureTimestampMs).toISOString() : null,
+    circularClockDeltaMinutes,
+  };
+}
+
 export async function analyzeProofMedia(params: {
   buffer: Buffer;
   declaredFileName?: string;
@@ -45,6 +134,9 @@ export async function analyzeProofMedia(params: {
   expectedWatermarkCode?: string | null;
   variantDhashHex?: string | null;
   challengeCode?: string | null;
+  challengeIssuedAt?: string | null;
+  clientFileLastModifiedMs?: number | null;
+  clientTimezoneOffsetMinutes?: number | null;
   clientEdgeHints?: {
     sharpness?: number;
     creativeHistogramMatch?: number;
@@ -116,7 +208,37 @@ export async function analyzeProofMedia(params: {
     channels: metrics.channels,
   });
 
-  const forensicsFlags: string[] = [...deepForensics.flags];
+  // Optional non-penalizing Zero-AI Top-Bar Phone Clock OCR (only flags when readable AND strongly mismatched)
+  const topClockResult: TopBarClockOcrResult =
+    policy.rules.enableTopClockOcrCheck !== false
+      ? await extractTopBarClockZeroAi({
+          width: metrics.width,
+          height: metrics.height,
+          pixels: metrics.pixelsRgb,
+          channels: metrics.channels,
+        })
+      : {
+          clockText: null,
+          clockMinutesOfDay: null,
+          statusAgeLabel: null,
+          statusElapsedHoursEstimate: null,
+          rawText: '',
+          confidence: 0,
+          roiAnalyzed: false,
+        };
+
+  const temporalCheck = evaluateTemporalFreshnessAndClock({
+    embeddedTimestampIso: metrics.embeddedTimestampIso,
+    embeddedWallClock: metrics.embeddedWallClock,
+    clientFileLastModifiedMs: params.clientFileLastModifiedMs,
+    clientTimezoneOffsetMinutes: params.clientTimezoneOffsetMinutes,
+    challengeIssuedAt: params.challengeIssuedAt,
+    maxCaptureAgeMinutes: policy.rules.maxCaptureAgeMinutes,
+    enableTopClockOcrCheck: policy.rules.enableTopClockOcrCheck !== false,
+    topClock: topClockResult,
+  });
+
+  const forensicsFlags: string[] = [...deepForensics.flags, ...temporalCheck.flags];
   if (sharpnessScore < policy.rules.minSharpnessScore) forensicsFlags.push('LOW_SHARPNESS_OR_BLUR');
   if (metrics.width && metrics.height && metrics.height < metrics.width && params.declaredFileName?.toLowerCase().includes('status')) {
     forensicsFlags.push('NON_PORTRAIT_STATUS_ASPECT');
@@ -124,6 +246,19 @@ export async function analyzeProofMedia(params: {
 
   let manipulationScore = deepForensics.manipulationScore;
   let tamperVerdict: TamperVerdict = deepForensics.tamperVerdict;
+
+  if (temporalCheck.flags.includes('CAPTURE_OLDER_THAN_CHALLENGE')) {
+    manipulationScore = Math.min(100, manipulationScore + 24);
+    if (tamperVerdict === 'CLEAN') tamperVerdict = 'SUSPECT_EDIT';
+  }
+  if (temporalCheck.flags.includes('CAPTURE_STALE_AGE_EXCEEDED')) {
+    manipulationScore = Math.min(100, manipulationScore + 18);
+    if (tamperVerdict === 'CLEAN') tamperVerdict = 'SUSPECT_EDIT';
+  }
+  if (temporalCheck.flags.includes('CAPTURE_CLOCK_MISMATCH')) {
+    manipulationScore = Math.min(100, manipulationScore + 22);
+    if (tamperVerdict === 'CLEAN') tamperVerdict = 'SUSPECT_EDIT';
+  }
 
   let ocrViewsExtracted: number | null = null;
   let ocrConfidence = 0;
@@ -290,6 +425,20 @@ export async function analyzeProofMedia(params: {
       ocrViewsExtracted,
       deepForensics,
       localPreliminaryHealth,
+      embeddedTimestampIso: metrics.embeddedTimestampIso,
+      embeddedWallClock: metrics.embeddedWallClock,
+      captureTimestampIso: temporalCheck.captureTimestampIso,
+      fileLastModifiedIso:
+        typeof params.clientFileLastModifiedMs === 'number' && params.clientFileLastModifiedMs > 1_600_000_000_000
+          ? new Date(params.clientFileLastModifiedMs).toISOString()
+          : null,
+      topClock: {
+        clockText: topClockResult.clockText,
+        statusAgeLabel: topClockResult.statusAgeLabel,
+        statusElapsedHoursEstimate: topClockResult.statusElapsedHoursEstimate,
+        circularClockDeltaMinutes: temporalCheck.circularClockDeltaMinutes,
+        roiAnalyzed: topClockResult.roiAnalyzed,
+      },
     },
   };
 }

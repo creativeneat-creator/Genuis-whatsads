@@ -12,6 +12,8 @@ export interface DecodedImageMetrics {
   tamperSoftwareDetected: string | null;
   aiMarkerDetected: string | null;
   osCaptureProfile: string;
+  embeddedTimestampIso: string | null;
+  embeddedWallClock: string | null;
   textChunks: Array<{ keyword: string; text: string }>;
   pixelsRgb: Uint8Array | null;
   channels: number;
@@ -397,6 +399,75 @@ export function scanBufferForAiMarkers(
   return null;
 }
 
+export function extractEmbeddedTimestamps(
+  buf: Buffer,
+  pngChunks: Array<{ type: string; data: Buffer }> = [],
+  textChunks: Array<{ keyword: string; text: string }> = []
+): { embeddedTimestampIso: string | null; embeddedWallClock: string | null } {
+  let embeddedTimestampIso: string | null = null;
+  let embeddedWallClock: string | null = null;
+
+  // 1. Check PNG tIME chunk (UTC)
+  for (const ch of pngChunks) {
+    if (ch.type === 'tIME' && ch.data.length === 7) {
+      const year = ch.data.readUInt16BE(0);
+      const month = ch.data[2];
+      const day = ch.data[3];
+      const hour = ch.data[4];
+      const minute = ch.data[5];
+      const second = ch.data[6];
+      if (
+        year >= 2020 &&
+        year <= 2100 &&
+        month >= 1 &&
+        month <= 12 &&
+        day >= 1 &&
+        day <= 31 &&
+        hour <= 23 &&
+        minute <= 59 &&
+        second <= 59
+      ) {
+        embeddedTimestampIso = new Date(Date.UTC(year, month - 1, day, hour, minute, second)).toISOString();
+        break;
+      }
+    }
+  }
+
+  // 2. Check PNG text chunks with date/creation keywords
+  if (!embeddedTimestampIso) {
+    for (const tc of textChunks) {
+      const kw = tc.keyword.trim().toLowerCase();
+      if (['creation time', 'date:create', 'date:modify', 'timestamp'].includes(kw)) {
+        const raw = tc.text.trim();
+        if (/(?:z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+          const parsed = Date.parse(raw);
+          if (Number.isFinite(parsed)) {
+            embeddedTimestampIso = new Date(parsed).toISOString();
+            break;
+          }
+        }
+        const exifLike = raw.match(/^(20\d{2})[:-](0[1-9]|1[0-2])[:-](0[1-9]|[12]\d|3[01])[T ](\d{2}):(\d{2}):(\d{2})/);
+        if (exifLike) {
+          embeddedWallClock = `${exifLike[1]}-${exifLike[2]}-${exifLike[3]}T${exifLike[4]}:${exifLike[5]}:${exifLike[6]}`;
+        }
+      }
+    }
+  }
+
+  // 3. Scan JPEG/container EXIF ASCII timestamps (YYYY:MM:DD HH:MM:SS)
+  if (!embeddedTimestampIso && !embeddedWallClock) {
+    const headerSlice = buf.subarray(0, Math.min(buf.length, 131072)).toString('latin1');
+    const exifMatch = headerSlice.match(
+      /(20\d{2}):(0[1-9]|1[0-2]):(0[1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):([0-5]\d):([0-5]\d)/
+    );
+    if (exifMatch) {
+      embeddedWallClock = `${exifMatch[1]}-${exifMatch[2]}-${exifMatch[3]}T${exifMatch[4]}:${exifMatch[5]}:${exifMatch[6]}`;
+    }
+  }
+
+  return { embeddedTimestampIso, embeddedWallClock };
+}
+
 export function analyzeImageBufferZeroCost(
   buf: Buffer,
   blacklist: string[],
@@ -407,6 +478,7 @@ export function analyzeImageBufferZeroCost(
     const decoded = decodePngRaw(buf);
     const tamper = scanBufferForTamperTags(buf, blacklist, decoded?.textChunks || []);
     const aiMarker = scanBufferForAiMarkers(buf, decoded?.textChunks || []);
+    const timestamps = extractEmbeddedTimestamps(buf, decoded?.chunks || [], decoded?.textChunks || []);
     const isLikelyMobileRes =
       decoded && decoded.width >= 320 && decoded.height >= 500 && decoded.height > decoded.width;
     const osProfile = tamper || aiMarker
@@ -426,6 +498,8 @@ export function analyzeImageBufferZeroCost(
         tamperSoftwareDetected: tamper,
         aiMarkerDetected: aiMarker,
         osCaptureProfile: osProfile,
+        embeddedTimestampIso: timestamps.embeddedTimestampIso,
+        embeddedWallClock: timestamps.embeddedWallClock,
         textChunks: decoded.textChunks,
         pixelsRgb: decoded.pixels,
         channels: decoded.channels,
@@ -442,6 +516,8 @@ export function analyzeImageBufferZeroCost(
       tamperSoftwareDetected: tamper,
       aiMarkerDetected: aiMarker,
       osCaptureProfile: osProfile,
+      embeddedTimestampIso: timestamps.embeddedTimestampIso,
+      embeddedWallClock: timestamps.embeddedWallClock,
       textChunks: [],
       pixelsRgb: null,
       channels: 3,
@@ -452,6 +528,7 @@ export function analyzeImageBufferZeroCost(
     const dims = parseJpegDimensions(buf);
     const tamper = scanBufferForTamperTags(buf, blacklist);
     const aiMarker = scanBufferForAiMarkers(buf);
+    const timestamps = extractEmbeddedTimestamps(buf);
 
     try {
       const decodedJpeg = jpeg.decode(buf, { useTArray: true });
@@ -459,13 +536,7 @@ export function analyzeImageBufferZeroCost(
         const rgba = decodedJpeg.data;
         const w = decodedJpeg.width;
         const h = decodedJpeg.height;
-        const isLikelyMobileRes = w >= 320 && h >= 500 && h > w;
-        const osProfile =
-          tamper || aiMarker
-            ? 'edited_software_detected'
-            : isLikelyMobileRes
-            ? 'native_mobile_screenshot'
-            : 'native_mobile_screenshot';
+        const osProfile = tamper || aiMarker ? 'edited_software_detected' : 'native_mobile_screenshot';
         return {
           format: 'jpeg',
           magicBytesValid: true,
@@ -476,6 +547,8 @@ export function analyzeImageBufferZeroCost(
           tamperSoftwareDetected: tamper,
           aiMarkerDetected: aiMarker,
           osCaptureProfile: osProfile,
+          embeddedTimestampIso: timestamps.embeddedTimestampIso,
+          embeddedWallClock: timestamps.embeddedWallClock,
           textChunks: [],
           pixelsRgb: rgba,
           channels: 4,
@@ -495,6 +568,8 @@ export function analyzeImageBufferZeroCost(
       tamperSoftwareDetected: tamper,
       aiMarkerDetected: aiMarker,
       osCaptureProfile: tamper || aiMarker ? 'edited_software_detected' : 'native_mobile_screenshot',
+      embeddedTimestampIso: timestamps.embeddedTimestampIso,
+      embeddedWallClock: timestamps.embeddedWallClock,
       textChunks: [],
       pixelsRgb: null,
       channels: 3,
@@ -504,6 +579,7 @@ export function analyzeImageBufferZeroCost(
   if (format === 'webp' || format === 'mp4') {
     const tamper = scanBufferForTamperTags(buf, blacklist);
     const aiMarker = scanBufferForAiMarkers(buf);
+    const timestamps = extractEmbeddedTimestamps(buf);
     return {
       format,
       magicBytesValid: true,
@@ -514,6 +590,8 @@ export function analyzeImageBufferZeroCost(
       tamperSoftwareDetected: tamper,
       aiMarkerDetected: aiMarker,
       osCaptureProfile: tamper || aiMarker ? 'edited_software_detected' : format === 'mp4' ? 'android_mediaprojection_png' : 'native_mobile_screenshot',
+      embeddedTimestampIso: timestamps.embeddedTimestampIso,
+      embeddedWallClock: timestamps.embeddedWallClock,
       textChunks: [],
       pixelsRgb: null,
       channels: 3,
@@ -530,6 +608,8 @@ export function analyzeImageBufferZeroCost(
     tamperSoftwareDetected: null,
     aiMarkerDetected: null,
     osCaptureProfile: 'unverified_binary',
+    embeddedTimestampIso: null,
+    embeddedWallClock: null,
     textChunks: [],
     pixelsRgb: null,
     channels: 3,

@@ -14,8 +14,8 @@ import {
 import {
   computeWeightedViewsSettlement,
   extractTargetCountriesFromCampaign,
-  getPublisherEffectiveCountryWeights,
   resolveMultiCountryRateSchedule,
+  resolvePublisherRealityProfile,
 } from '../finance/multiCountryPricing.service.ts';
 import { recordForensicIncident } from '../security/forensicDossier.service.ts';
 import type { WorthDecisionCode, WorthProofLevel } from '../../../src/types/whatsads.ts';
@@ -54,6 +54,8 @@ export async function submitAndEvaluateWorthProof(params: {
   proofMediaUrl?: string | null;
   mediaAssetId?: string | null;
   clientSha256?: string | null;
+  clientFileLastModifiedMs?: number | null;
+  clientTimezoneOffsetMinutes?: number | null;
   ipAddress?: string;
   deviceFingerprint?: string;
   clientEdgeHints?: {
@@ -70,7 +72,7 @@ export async function submitAndEvaluateWorthProof(params: {
   // 1. Validate campaign & reservation ownership
   const resRow = db
     .prepare(`
-      SELECT r.id, r.campaign_id, r.publisher_id, r.allocated_budget_minor, r.reported_views, r.verified_views, r.status,
+      SELECT r.id, r.campaign_id, r.publisher_id, r.allocated_budget_minor, r.reported_views, r.verified_views, r.status, r.created_at as reservation_created_at,
              c.advertiser_user_id, c.title as campaign_title, c.billing_model, c.channel_type, c.currency,
              c.country_code, c.creative_json, c.targeting_json, c.country_rates_json,
              c.unit_price_minor, c.commission_bps, c.budget_total_minor, c.budget_spent_minor, c.is_admin_sponsored
@@ -87,6 +89,7 @@ export async function submitAndEvaluateWorthProof(params: {
         reported_views: number;
         verified_views: number;
         status: string;
+        reservation_created_at: string;
         advertiser_user_id: string;
         campaign_title: string;
         billing_model: string;
@@ -119,16 +122,16 @@ export async function submitAndEvaluateWorthProof(params: {
       }
     | undefined;
 
-  // 2. Single-use anti-replay Challenge check
+  // 2. Single-use anti-replay Challenge check + Scheduled Window Persistence Lock
   let challengeRow:
-    | { id: string; session_id: string; challenge_code: string; expires_at: string; status: string }
+    | { id: string; session_id: string; challenge_code: string; expires_at: string; status: string; created_at: string }
     | undefined;
   let challengeValid = false;
   if (params.challengeCode) {
     challengeRow = db
-      .prepare('SELECT id, session_id, challenge_code, expires_at, status FROM worth_challenges WHERE challenge_code = ? AND publisher_id = ?')
+      .prepare('SELECT id, session_id, challenge_code, expires_at, status, created_at FROM worth_challenges WHERE challenge_code = ? AND publisher_id = ?')
       .get(params.challengeCode.trim(), params.publisherId) as
-      | { id: string; session_id: string; challenge_code: string; expires_at: string; status: string }
+      | { id: string; session_id: string; challenge_code: string; expires_at: string; status: string; created_at: string }
       | undefined;
 
     if (challengeRow) {
@@ -136,6 +139,31 @@ export async function submitAndEvaluateWorthProof(params: {
       if (challengeRow.status === 'issued' && notExpired) {
         challengeValid = true;
       }
+    }
+  }
+
+  const targetSessionId = params.sessionId || challengeRow?.session_id || null;
+  if (targetSessionId && policy.rules.enforceSessionScheduleWindow !== false) {
+    const sessRow = db
+      .prepare('SELECT sequence_index, window_label, scheduled_after FROM worth_proof_sessions WHERE id = ? AND publisher_id = ?')
+      .get(targetSessionId, params.publisherId) as
+      | { sequence_index: number; window_label: string; scheduled_after: string }
+      | undefined;
+    if (
+      sessRow &&
+      Number(sessRow.sequence_index || 1) > 1 &&
+      sessRow.scheduled_after &&
+      new Date(sessRow.scheduled_after).getTime() > Date.now()
+    ) {
+      const unlockFormatted = new Date(sessRow.scheduled_after).toLocaleString('fr-FR', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      throw new Error(
+        `Créneau « ${sessRow.window_label} » encore verrouillé : le dépôt ouvrira le ${unlockFormatted} pour vérifier le maintien du statut en ligne.`
+      );
     }
   }
 
@@ -154,6 +182,9 @@ export async function submitAndEvaluateWorthProof(params: {
     expectedWatermarkCode: variant?.watermark_id ?? null,
     variantDhashHex: variant?.dhash_hex ?? null,
     challengeCode: challengeValid ? params.challengeCode : null,
+    challengeIssuedAt: challengeRow?.created_at ?? null,
+    clientFileLastModifiedMs: params.clientFileLastModifiedMs ?? null,
+    clientTimezoneOffsetMinutes: params.clientTimezoneOffsetMinutes ?? null,
     clientEdgeHints: params.clientEdgeHints,
   });
 
@@ -288,14 +319,20 @@ export async function submitAndEvaluateWorthProof(params: {
     });
   }
 
-  // Signal F: Real verified interactions coherence (P4 clicks/leads/conversions)
+  // Signal F: Real verified interactions coherence + Sonde GPS temporal persistence
   const interactionsRow = db
     .prepare(`
-      SELECT COUNT(*) as cnt
+      SELECT COUNT(*) as cnt,
+             MIN(created_at) as first_click_at,
+             MAX(created_at) as last_click_at
       FROM tracking_events
       WHERE campaign_id = ? AND publisher_id = ? AND status = 'validated' AND event_type IN ('click', 'lead', 'conversion')
     `)
-    .get(params.campaignId, params.publisherId) as { cnt: number };
+    .get(params.campaignId, params.publisherId) as {
+    cnt: number;
+    first_click_at: string | null;
+    last_click_at: string | null;
+  };
   const verifiedInteractionsCount = Number(interactionsRow?.cnt || 0);
   const ratioViewsPerClick = verifiedInteractionsCount > 0 ? observedCount / verifiedInteractionsCount : observedCount;
   if (observedCount > 2500 && verifiedInteractionsCount === 0 && ratioViewsPerClick > policy.rules.maxViewsToClicksRatioAnomaly) {
@@ -317,6 +354,62 @@ export async function submitAndEvaluateWorthProof(params: {
       severity: 'medium',
       weight: 18,
       description: 'Appareil partagé entre au moins 4 comptes éditeurs distincts.',
+    });
+  }
+
+  // Signal H: Sonde GPS Temporal Persistence — burst clicks concentrated at launch followed by long silence
+  if (
+    policy.rules.enableTemporalPersistenceProbe !== false &&
+    verifiedInteractionsCount >= 3 &&
+    observedCount >= 300 &&
+    interactionsRow.first_click_at &&
+    interactionsRow.last_click_at
+  ) {
+    const firstClickMs = Date.parse(interactionsRow.first_click_at);
+    const lastClickMs = Date.parse(interactionsRow.last_click_at);
+    if (Number.isFinite(firstClickMs) && Number.isFinite(lastClickMs)) {
+      const clickSpanMs = Math.max(0, lastClickMs - firstClickMs);
+      const silenceSinceLastClickMs = Date.now() - lastClickMs;
+      const reservationAgeMs = resRow.reservation_created_at
+        ? Date.now() - Date.parse(resRow.reservation_created_at)
+        : silenceSinceLastClickMs;
+      if (
+        clickSpanMs <= 20 * 60_000 &&
+        silenceSinceLastClickMs >= 10 * 3600_000 &&
+        reservationAgeMs >= 10 * 3600_000
+      ) {
+        riskSignals.push({
+          code: 'SHORT_LIVED_CLICK_BURST',
+          severity: 'high',
+          weight: 30,
+          description:
+            '100 % des clics Sonde GPS concentrés en moins de 20 min suivis de plus de 10 h de silence complet (suspicion de suppression anticipée du statut).',
+        });
+      }
+    }
+  }
+
+  // Signal I: Capture freshness & phone clock coherence
+  if (analysis.forensicsFlags.includes('CAPTURE_OLDER_THAN_CHALLENGE')) {
+    riskSignals.push({
+      code: 'CAPTURE_OLDER_THAN_CHALLENGE',
+      severity: 'high',
+      weight: 32,
+      description: 'Capture horodatée avant la génération du code session éphémère (suspicion de capture prise tôt avant suppression).',
+    });
+  } else if (analysis.forensicsFlags.includes('CAPTURE_CLOCK_MISMATCH')) {
+    riskSignals.push({
+      code: 'CAPTURE_CLOCK_MISMATCH',
+      severity: 'high',
+      weight: 28,
+      description: 'L’heure affichée en barre d’état de la capture ne concorde pas avec l’heure locale du dépôt.',
+    });
+  } else if (analysis.forensicsFlags.includes('CAPTURE_STALE_AGE_EXCEEDED')) {
+    riskSignals.push({
+      code: 'CAPTURE_STALE_AGE_EXCEEDED',
+      severity: 'high',
+      weight: 26,
+      description: `Capture plus ancienne que le délai maximal autorisé (${policy.rules.maxCaptureAgeMinutes || 20} min).`,
     });
   }
 
@@ -352,6 +445,9 @@ export async function submitAndEvaluateWorthProof(params: {
   // 7. Determine Decision A / B / C / D / E & Proof Level P1 / P2 / P3 / P4
   const criticalCount = riskSignals.filter((s) => s.severity === 'critical').length;
   const highCount = riskSignals.filter((s) => s.severity === 'high').length;
+  const hasTemporalHoldSignal = riskSignals.some((s) =>
+    ['SHORT_LIVED_CLICK_BURST', 'CAPTURE_OLDER_THAN_CHALLENGE', 'CAPTURE_CLOCK_MISMATCH', 'CAPTURE_STALE_AGE_EXCEEDED'].includes(s.code)
+  );
   const minAuth = worthProfile?.min_authenticity_score || policy.rules.minAuthenticityDecisionA;
 
   let decisionCode: WorthDecisionCode = 'C';
@@ -372,11 +468,15 @@ export async function submitAndEvaluateWorthProof(params: {
     proofLevel = 'P1';
     publicReason = 'Preuve non retenue : capture altérée, non originale ou écart de compteur détecté.';
     internalReason = `Decision E: critical=${criticalCount}, tamper=${analysis.tamperVerdict}(${analysis.manipulationScore}), auth=${authenticityScore}`;
-  } else if (highCount >= 2 || (highCount === 1 && authenticityScore < policy.rules.minAuthenticityDecisionC)) {
+  } else if (
+    highCount >= 2 ||
+    hasTemporalHoldSignal ||
+    (highCount === 1 && authenticityScore < policy.rules.minAuthenticityDecisionC)
+  ) {
     decisionCode = 'D';
     proofLevel = 'P1';
     publicReason = 'Preuve placée en vérification complémentaire (droit de recours ouvert).';
-    internalReason = `Decision D hold: high=${highCount}, auth=${authenticityScore}, signals=${riskSignals.map((s) => s.code).join(',')}`;
+    internalReason = `Decision D hold: high=${highCount}, temporal=${hasTemporalHoldSignal}, auth=${authenticityScore}, signals=${riskSignals.map((s) => s.code).join(',')}`;
   } else {
     const alreadyVerifiedViews = Number(resRow.verified_views || 0);
     const candidateViewsA = monotonyValid ? Math.max(0, observedCount - alreadyVerifiedViews) : rawDelta;
@@ -450,6 +550,7 @@ export async function submitAndEvaluateWorthProof(params: {
 
   let outOfTargetOrganicViews = 0;
   let weightedBreakdownPayload: ReturnType<typeof computeWeightedViewsSettlement> | null = null;
+  let realityProfileUsed: ReturnType<typeof resolvePublisherRealityProfile> | null = null;
 
   if ((decisionCode === 'A' || decisionCode === 'B') && supportsViewBilling && billableViews > 0) {
     const unitPrice = Math.max(1, Number(resRow.unit_price_minor || (billingUpper === 'CPV' ? 1 : 1000)));
@@ -466,13 +567,15 @@ export async function submitAndEvaluateWorthProof(params: {
       campaignUnitPriceMinor: unitPrice,
       countryRatesJson: resRow.country_rates_json,
     });
-    const pubWeights = getPublisherEffectiveCountryWeights(params.publisherId);
+    realityProfileUsed = resolvePublisherRealityProfile(params.publisherId, {
+      campaignId: params.campaignId,
+    });
     weightedBreakdownPayload = computeWeightedViewsSettlement({
       totalVerifiedViews: billableViews,
       billingModel: billingUpper,
       targetCountries,
       unitRateByCountry,
-      publisherCountryWeights: pubWeights,
+      publisherCountryWeights: realityProfileUsed.effectiveWeights,
       fallbackUnitPriceMinor: unitPrice,
     });
 
@@ -917,6 +1020,8 @@ export async function submitAndEvaluateWorthProof(params: {
     validatedBillableViews: billableViews,
     outOfTargetOrganicViews,
     weightedCountryBreakdown: weightedBreakdownPayload?.countryBreakdown || null,
+    audienceRealityMode: realityProfileUsed?.realityMode || null,
+    gpsProbeCountries: realityProfileUsed?.campaignSondeCounts || null,
     verifiedInteractionsCount,
     grossSettlementMinor,
     publisherNetMinor,

@@ -106,24 +106,35 @@ export function ensureSessionsForReservation(params: {
     return existing;
   }
 
+  const policy = getActiveWorthPolicy();
+  const minFinalHours = Math.max(12, Math.min(24, Math.round(Number(policy.rules.minimumFinalWindowHours || 18))));
+  const midHours = Math.max(4, Math.round(minFinalHours * 0.55));
   const preset = params.schedulePreset || 'standard_6h_18h_24h';
   const offsetsHours =
     preset === 'express_2h_12h_24h'
-      ? [2, 12, 23]
+      ? [0, Math.max(3, Math.round(minFinalHours * 0.5)), minFinalHours]
       : preset === 'high_assurance'
-      ? [1, 6, 14, 23]
-      : [0, 12, 23];
+      ? [0, 4, midHours, minFinalHours]
+      : [0, midHours, minFinalHours];
 
   const now = new Date();
   const sessions: Array<Record<string, unknown>> = [];
 
   offsetsHours.forEach((h, idx) => {
     const id = randomUUID();
-    const after = new Date(now.getTime() + h * 3600 * 1000).toISOString();
+    const after =
+      h === 0
+        ? new Date(now.getTime() - 1000).toISOString()
+        : new Date(now.getTime() + h * 3600 * 1000).toISOString();
     const before = new Date(now.getTime() + Math.max(h + 8, 24) * 3600 * 1000).toISOString();
-    const label = h === 0 ? 'Capture Initiale (T+0h–6h)' : `Pointage T+${h}h`;
+    const label =
+      idx === 0
+        ? 'Capture Initiale (T+0h)'
+        : idx === offsetsHours.length - 1
+        ? `Pointage Final (T+${h}h)`
+        : `Pointage intermédiaire (T+${h}h)`;
     const sessionCode = `SES-${params.reservationId.slice(0, 4).toUpperCase()}-${idx + 1}`;
-    const captureType = idx === offsetsHours.length - 1 ? 'SCREENSHOT_PRIMARY' : 'SCREENSHOT_PRIMARY';
+    const captureType = 'SCREENSHOT_PRIMARY';
 
     db.prepare(`
       INSERT INTO worth_proof_sessions (
@@ -166,9 +177,20 @@ export function ensureSessionsForReservation(params: {
 export function issueWorthChallenge(params: { sessionId: string; publisherId: string }) {
   const db = getDb();
   const session = db
-    .prepare('SELECT id, campaign_id, reservation_id, publisher_id, status FROM worth_proof_sessions WHERE id = ? AND publisher_id = ?')
+    .prepare(
+      'SELECT id, campaign_id, reservation_id, publisher_id, sequence_index, window_label, scheduled_after, status FROM worth_proof_sessions WHERE id = ? AND publisher_id = ?'
+    )
     .get(params.sessionId, params.publisherId) as
-    | { id: string; campaign_id: string; reservation_id: string; publisher_id: string; status: string }
+    | {
+        id: string;
+        campaign_id: string;
+        reservation_id: string;
+        publisher_id: string;
+        sequence_index: number;
+        window_label: string;
+        scheduled_after: string;
+        status: string;
+      }
     | undefined;
 
   if (!session) {
@@ -176,7 +198,26 @@ export function issueWorthChallenge(params: { sessionId: string; publisherId: st
   }
 
   const policy = getActiveWorthPolicy();
+  const enforceWindow = policy.rules.enforceSessionScheduleWindow !== false;
+  if (
+    enforceWindow &&
+    Number(session.sequence_index || 1) > 1 &&
+    session.scheduled_after &&
+    new Date(session.scheduled_after).getTime() > Date.now()
+  ) {
+    const unlockFormatted = new Date(session.scheduled_after).toLocaleString('fr-FR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    throw new Error(
+      `Créneau « ${session.window_label} » encore verrouillé : le code session ouvrira le ${unlockFormatted} pour garantir le maintien du statut en ligne.`
+    );
+  }
+
   const ttlMin = Math.max(5, policy.rules.challengeTtlMinutes || 15);
+  const maxCaptureAgeMinutes = Math.max(5, Math.min(60, Math.round(Number(policy.rules.maxCaptureAgeMinutes || 20))));
   const now = new Date();
   const expiresAt = new Date(now.getTime() + ttlMin * 60 * 1000).toISOString();
   const codeSuffix = randomBytes(3).toString('hex').toUpperCase();
@@ -187,7 +228,7 @@ export function issueWorthChallenge(params: { sessionId: string; publisherId: st
   // Expire older unconsumed challenges on this session
   db.prepare("UPDATE worth_challenges SET status = 'superseded' WHERE session_id = ? AND status = 'issued'").run(session.id);
 
-  const instruction = `Effectuez la capture brute de votre Statut WhatsApp (zone compteur de vues visible sans recadrage ni retouche) dans les ${ttlMin} minutes avec le code session ${challengeCode}.`;
+  const instruction = `Prenez maintenant une capture brute de votre Statut WhatsApp (compteur et heure du téléphone visibles sans recadrage) et déposez-la sous ${Math.min(ttlMin, maxCaptureAgeMinutes)} minutes avec le code session ${challengeCode}.`;
 
   db.prepare(`
     INSERT INTO worth_challenges (
@@ -210,6 +251,9 @@ export function issueWorthChallenge(params: { sessionId: string; publisherId: st
     challengeCode,
     promptInstruction: instruction,
     ttlMinutes: ttlMin,
+    maxCaptureAgeMinutes,
+    challengeIssuedAt: now.toISOString(),
+    sessionScheduledAfter: session.scheduled_after,
     expiresAt,
   };
 }

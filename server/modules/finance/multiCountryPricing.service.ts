@@ -178,43 +178,188 @@ export function resolveMultiCountryRateSchedule(params: {
   return schedule;
 }
 
-export function getPublisherEffectiveCountryWeights(publisherId: string): Record<string, number> {
+export interface PublisherRealityProfile {
+  effectiveWeights: Record<string, number>;
+  declaredWeights: Record<string, number>;
+  measuredWeights: Record<string, number>;
+  campaignSondeCounts: Record<string, number>;
+  totalRealSamples: number;
+  realityMode: 'unverified_vcf_capped' | 'reality_blending' | 'telemetry_authoritative' | 'home_fallback';
+}
+
+export function resolvePublisherRealityProfile(
+  publisherId: string,
+  opts?: { campaignId?: string }
+): PublisherRealityProfile {
   const db = getDb();
   const row = db
     .prepare(
-      'SELECT country_code, measured_geo_json, audience_country_weights_json FROM publisher_profiles WHERE id = ?'
+      'SELECT country_code, measured_geo_json, audience_country_weights_json, calibration_clicks FROM publisher_profiles WHERE id = ?'
     )
     .get(publisherId) as
     | {
         country_code: string | null;
         measured_geo_json: string | null;
         audience_country_weights_json: string | null;
+        calibration_clicks: number | null;
       }
     | undefined;
 
-  if (!row) return { BJ: 100 };
+  if (!row) {
+    return {
+      effectiveWeights: { BJ: 100 },
+      declaredWeights: {},
+      measuredWeights: {},
+      campaignSondeCounts: {},
+      totalRealSamples: 0,
+      realityMode: 'home_fallback',
+    };
+  }
 
+  const homeCc = normalizeIsoCountry(row.country_code) || 'BJ';
   const measured = parseMeasuredGeo(row.measured_geo_json);
-  const measuredEntries = Object.entries(measured);
-  if (measuredEntries.length > 0) {
-    const raw: Record<string, number> = {};
-    for (const [cc, entry] of measuredEntries) {
-      if (entry.pct > 0 || entry.count > 0) {
-        raw[cc] = entry.pct > 0 ? entry.pct : entry.count;
+  const declared = normalizeCountryWeights(parseCountryWeights(row.audience_country_weights_json));
+
+  // In-Campaign "Sonde GPS": live validated human clicks/leads/conversions on the campaign
+  const campaignSondeCounts: Record<string, number> = {};
+  if (opts?.campaignId) {
+    const sondeRows = db
+      .prepare(`
+        SELECT UPPER(country_code) as cc, COUNT(*) as cnt
+        FROM tracking_events
+        WHERE campaign_id = ?
+          AND publisher_id = ?
+          AND status = 'validated'
+          AND is_bot_flagged = 0
+          AND event_type IN ('click', 'lead', 'conversion')
+          AND country_code IS NOT NULL
+        GROUP BY UPPER(country_code)
+      `)
+      .all(opts.campaignId, publisherId) as Array<{ cc: string; cnt: number }>;
+    for (const r of sondeRows) {
+      const cc = normalizeIsoCountry(r.cc);
+      const cnt = Math.max(0, Math.round(Number(r.cnt || 0)));
+      if (cc && cnt > 0) {
+        campaignSondeCounts[cc] = (campaignSondeCounts[cc] || 0) + cnt;
       }
     }
-    const normalized = normalizeCountryWeights(raw);
-    if (Object.keys(normalized).length > 0) return normalized;
   }
 
-  const declared = parseCountryWeights(row.audience_country_weights_json);
-  if (Object.keys(declared).length > 0) {
-    const normalized = normalizeCountryWeights(declared);
-    if (Object.keys(normalized).length > 0) return normalized;
+  // Combine measured_geo_json counts + 2x weight for live campaign Sonde GPS hits
+  const realCounts: Record<string, number> = {};
+  for (const [cc, entry] of Object.entries(measured)) {
+    const val = entry.count > 0 ? entry.count : entry.pct;
+    if (val > 0) realCounts[cc] = (realCounts[cc] || 0) + val;
+  }
+  for (const [cc, cnt] of Object.entries(campaignSondeCounts)) {
+    realCounts[cc] = (realCounts[cc] || 0) + cnt * 2;
   }
 
-  const fallbackCc = normalizeIsoCountry(row.country_code) || 'BJ';
-  return { [fallbackCc]: 100 };
+  const totalRealSamples = Object.values(realCounts).reduce((s, n) => s + n, 0);
+  const measuredWeights = normalizeCountryWeights(realCounts);
+
+  // Case 1: Zero real telemetry -> apply Prudent Unverified Diaspora Cap on .vcf / declared weights
+  if (totalRealSamples === 0) {
+    if (Object.keys(declared).length === 0) {
+      return {
+        effectiveWeights: { [homeCc]: 100 },
+        declaredWeights: {},
+        measuredWeights: {},
+        campaignSondeCounts,
+        totalRealSamples: 0,
+        realityMode: 'home_fallback',
+      };
+    }
+
+    const capped: Record<string, number> = {};
+    let unverifiedForeignTotal = 0;
+    for (const [cc, pct] of Object.entries(declared)) {
+      if (cc === homeCc) {
+        capped[cc] = pct;
+      } else {
+        const discounted = Math.max(1, Math.round(pct * 0.35));
+        capped[cc] = discounted;
+        unverifiedForeignTotal += discounted;
+      }
+    }
+    if (unverifiedForeignTotal > 25) {
+      const scale = 25 / unverifiedForeignTotal;
+      unverifiedForeignTotal = 0;
+      for (const cc of Object.keys(capped)) {
+        if (cc !== homeCc) {
+          capped[cc] = Math.max(1, Math.round(capped[cc] * scale));
+          unverifiedForeignTotal += capped[cc];
+        }
+      }
+    }
+    capped[homeCc] = Math.max(1, 100 - unverifiedForeignTotal);
+    return {
+      effectiveWeights: normalizeCountryWeights(capped),
+      declaredWeights: declared,
+      measuredWeights: {},
+      campaignSondeCounts,
+      totalRealSamples: 0,
+      realityMode: 'unverified_vcf_capped',
+    };
+  }
+
+  // Case 2: Mature real telemetry (>= 25 samples or >= 8 live campaign Sonde GPS clicks) -> Telemetry Authoritative
+  const totalSondeClicks = Object.values(campaignSondeCounts).reduce((s, n) => s + n, 0);
+  if (totalRealSamples >= 25 || totalSondeClicks >= 8) {
+    return {
+      effectiveWeights: measuredWeights,
+      declaredWeights: declared,
+      measuredWeights,
+      campaignSondeCounts,
+      totalRealSamples,
+      realityMode: 'telemetry_authoritative',
+    };
+  }
+
+  // Case 3: Early / Growing Real Telemetry (1..24 samples) -> Progressive Loi de Réalité Blend
+  const basePriorRaw: Record<string, number> =
+    Object.keys(declared).length > 0 ? { ...declared } : { [homeCc]: 100 };
+
+  // Any foreign country in .vcf still lacking real telemetry keeps a prudent 0.35x cap until proven
+  const adjustedPriorRaw: Record<string, number> = {};
+  let recoveredToHome = 0;
+  for (const [cc, w] of Object.entries(basePriorRaw)) {
+    if (cc !== homeCc && !(realCounts[cc] > 0)) {
+      const kept = Math.max(1, Math.round(w * 0.35));
+      adjustedPriorRaw[cc] = kept;
+      recoveredToHome += Math.max(0, w - kept);
+    } else {
+      adjustedPriorRaw[cc] = w;
+    }
+  }
+  adjustedPriorRaw[homeCc] = (adjustedPriorRaw[homeCc] || 0) + recoveredToHome;
+  const priorWeights = normalizeCountryWeights(adjustedPriorRaw);
+
+  const realityTrust = Math.min(0.8, 0.22 + (totalRealSamples / 25) * 0.58);
+  const allCodes = new Set([...Object.keys(priorWeights), ...Object.keys(measuredWeights)]);
+  const blendedRaw: Record<string, number> = {};
+  for (const cc of allCodes) {
+    const p = priorWeights[cc] || 0;
+    const m = measuredWeights[cc] || 0;
+    const val = (1 - realityTrust) * p + realityTrust * m;
+    if (val > 0) blendedRaw[cc] = val;
+  }
+
+  return {
+    effectiveWeights: normalizeCountryWeights(blendedRaw),
+    declaredWeights: declared,
+    measuredWeights,
+    campaignSondeCounts,
+    totalRealSamples,
+    realityMode: 'reality_blending',
+  };
+}
+
+export function getPublisherEffectiveCountryWeights(
+  publisherId: string,
+  opts?: { campaignId?: string }
+): Record<string, number> {
+  return resolvePublisherRealityProfile(publisherId, opts).effectiveWeights;
 }
 
 export interface WeightedViewsSettlementBreakdown {

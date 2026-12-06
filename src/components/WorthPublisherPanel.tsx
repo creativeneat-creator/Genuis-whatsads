@@ -32,6 +32,7 @@ interface WorthSession {
   reservation_id: string;
   campaign_id: string;
   session_code: string;
+  sequence_index?: number;
   window_label: string;
   scheduled_after: string;
   scheduled_before: string;
@@ -138,16 +139,36 @@ export function WorthPublisherPanel({
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [statusErr, setStatusErr] = useState<string | null>(null);
+  const [officialWhatsappNumber, setOfficialWhatsappNumber] = useState<string>('');
+  const [policyPersistence, setPolicyPersistence] = useState<{
+    enforceSessionScheduleWindow: boolean;
+    minimumFinalWindowHours: number;
+    maxCaptureAgeMinutes: number;
+  } | null>(null);
 
   const loadWorthSchedule = useCallback(async () => {
     try {
       const [sched, consent] = await Promise.all([
-        apiRequest<{ consentAccepted: boolean; sessions: WorthSession[]; proofs: WorthProofItem[] }>(
-          '/api/v1/worth/publisher/schedule'
-        ),
+        apiRequest<{
+          consentAccepted: boolean;
+          officialWhatsappNumber?: string;
+          policyPersistence?: {
+            enforceSessionScheduleWindow: boolean;
+            minimumFinalWindowHours: number;
+            maxCaptureAgeMinutes: number;
+          };
+          sessions: WorthSession[];
+          proofs: WorthProofItem[];
+        }>('/api/v1/worth/publisher/schedule'),
         apiRequest<{ accepted: boolean }>('/api/v1/worth/consent/status'),
       ]);
       setConsentAccepted(Boolean(consent.accepted && sched.consentAccepted));
+      if (sched.officialWhatsappNumber !== undefined) {
+        setOfficialWhatsappNumber(sched.officialWhatsappNumber || '');
+      }
+      if (sched.policyPersistence) {
+        setPolicyPersistence(sched.policyPersistence);
+      }
       let resSessions = (sched.sessions || []).filter((s) => s.reservation_id === reservationId);
       if (resSessions.length === 0) {
         const created = await apiRequest<{ sessions: WorthSession[] }>('/api/v1/worth/sessions', {
@@ -418,6 +439,8 @@ export function WorthPublisherPanel({
           mimeType: selectedFile.type || 'image/png',
           dataBase64,
           clientSha256,
+          clientFileLastModifiedMs: Number.isFinite(selectedFile.lastModified) ? selectedFile.lastModified : undefined,
+          clientTimezoneOffsetMinutes: new Date().getTimezoneOffset(),
           deviceFingerprint: getLightweightDeviceFingerprint(),
           clientEdgeHints: edgeHints,
         },
@@ -597,16 +620,59 @@ export function WorthPublisherPanel({
         </div>
       )}
 
+      {/* Official WhatsAds Sentinelle & Alerts Contact */}
+      {officialWhatsappNumber && (
+        <div className="rounded-xl bg-emerald-950/50 border border-emerald-500/35 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-bold text-emerald-300">
+              Numéro Officiel WhatsAds Alertes &amp; Sentinelle :{' '}
+              <span className="font-mono text-white">{officialWhatsappNumber}</span>
+            </div>
+            <p className="text-slate-300">
+              Enregistrez ce numéro dans vos contacts pour activer les liens cliquables de vos statuts, recevoir les alertes campagnes et valider les contrôles de présence 24h.
+            </p>
+          </div>
+          {officialWhatsappNumber.replace(/[^\d]/g, '') && (
+            <a
+              href={`https://wa.me/${officialWhatsappNumber.replace(/[^\d]/g, '')}?text=${encodeURIComponent('Bonjour WhatsAds, je souhaite enregistrer le canal officiel Alertes & Sentinelle.')}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0"
+            >
+              Ouvrir sur WhatsApp
+            </a>
+          )}
+        </div>
+      )}
+
       {/* Sessions Selector */}
       {sessions.length > 0 && (
         <div className="space-y-1.5">
-          <div className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Jalons adaptatifs de capture :</span>
+          <div className="text-[11px] font-semibold text-slate-300 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Jalons adaptatifs de capture :</span>
+            </span>
+            {policyPersistence && (
+              <span className="text-[10px] font-mono text-slate-400">
+                Pointage final ≥ T+{policyPersistence.minimumFinalWindowHours}h · Capture &lt; {policyPersistence.maxCaptureAgeMinutes} min
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap gap-1.5">
             {sessions.map((s) => {
               const selected = s.id === selectedSessionId;
+              const isLocked =
+                (policyPersistence?.enforceSessionScheduleWindow ?? true) &&
+                Number(s.sequence_index || 1) > 1 &&
+                Boolean(s.scheduled_after) &&
+                new Date(s.scheduled_after).getTime() > Date.now();
+              const statusTag =
+                s.status === 'submitted' || s.status === 'validated'
+                  ? 'validée ✓'
+                  : isLocked
+                  ? `ouvre ${formatDateTime(s.scheduled_after)}`
+                  : 'débloqué ✓';
               return (
                 <button
                   key={s.id}
@@ -614,11 +680,16 @@ export function WorthPublisherPanel({
                   onClick={() => setSelectedSessionId(s.id)}
                   className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono transition-colors ${
                     selected
-                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-bold'
-                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                      ? isLocked
+                        ? 'bg-amber-500/15 border-amber-400 text-amber-200 font-bold'
+                        : 'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-bold'
+                      : isLocked
+                      ? 'bg-slate-900/70 border-slate-800 text-slate-400 hover:border-slate-700'
+                      : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-700'
                   }`}
                 >
-                  {s.window_label} ({s.status === 'submitted' ? 'soumise ✓' : 'en attente'})
+                  {isLocked ? '🔒 ' : ''}
+                  {s.window_label} ({statusTag})
                 </button>
               );
             })}
@@ -630,10 +701,7 @@ export function WorthPublisherPanel({
       <div className="rounded-xl bg-slate-900/80 border border-slate-800 px-3 py-2.5 text-[11px] text-slate-300 leading-relaxed space-y-1.5">
         <div className="font-bold text-amber-300">Règles, Créneau raté &amp; Interdits sur les captures :</div>
         <p>
-          Déposez uniquement une capture brute, originale et complète prise directement sur votre téléphone avec le
-          compteur de vues clairement lisible. Tout recadrage, retouche, filtre, collage, masquage d’écran ou
-          modification du compteur est strictement interdit et entraîne le rejet de la preuve ainsi que des sanctions sur
-          le compte.
+          Déposez uniquement une capture brute, originale et complète prise directement sur votre téléphone après génération du code session, avec le compteur de vues et l’heure clairement visibles. Tout recadrage, retouche, filtre, collage, masquage d’écran ou suppression précoce du statut est strictement interdit.
         </p>
         <p className="text-emerald-300/95">
           <strong>Créneau raté ?</strong> 0 capture envoyée = 0 FCFA. Si vous ratez un pointage mais envoyez une capture nette au créneau suivant <strong>avant la clôture collective</strong>, vos vues cumulées restent rattrapées par différentiel net dans la limite du budget/objectif restant.

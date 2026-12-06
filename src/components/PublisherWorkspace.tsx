@@ -142,6 +142,8 @@ interface PublisherMeResponse {
     district: string | null;
     contactCountryPrefixes: string[];
     audienceCountryWeights?: Record<string, number>;
+    effectiveCountryWeights?: Record<string, number>;
+    realityMode?: string;
     measuredGeo?: Record<string, { count: number; pct: number }>;
     measuredHours?: Record<string, number>;
     calibrationUrl?: string;
@@ -2236,6 +2238,7 @@ export function PublisherWorkspace({
 
                   {/* WhatsApp Calibration Link & Real Measured Audience Card */}
                   <WhatsAppCalibrationCard
+                    publicName={data.profile.public_name}
                     calibrationUrl={data.profile.calibrationUrl}
                     calibrationQrDataUrl={data.profile.calibrationQrDataUrl}
                     calibrationClicks={data.profile.calibrationClicks ?? 0}
@@ -2243,6 +2246,8 @@ export function PublisherWorkspace({
                     measuredGeo={data.profile.measuredGeo || {}}
                     measuredHours={data.profile.measuredHours || {}}
                     audienceCountryWeights={data.profile.audienceCountryWeights || audienceCountryWeights}
+                    effectiveCountryWeights={data.profile.effectiveCountryWeights}
+                    realityMode={data.profile.realityMode}
                     onOpenQr={(title, qrDataUrl, shortUrl) => setQrSheetData({ title, qrDataUrl, shortUrl })}
                     onCopied={showSuccess}
                   />
@@ -4638,6 +4643,7 @@ export function PublisherWorkspace({
 
                   {data && (
                     <WhatsAppCalibrationCard
+                      publicName={data.profile.public_name}
                       calibrationUrl={data.profile.calibrationUrl}
                       calibrationQrDataUrl={data.profile.calibrationQrDataUrl}
                       calibrationClicks={data.profile.calibrationClicks ?? 0}
@@ -4645,6 +4651,8 @@ export function PublisherWorkspace({
                       measuredGeo={data.profile.measuredGeo || {}}
                       measuredHours={data.profile.measuredHours || {}}
                       audienceCountryWeights={data.profile.audienceCountryWeights || audienceCountryWeights}
+                      effectiveCountryWeights={data.profile.effectiveCountryWeights}
+                      realityMode={data.profile.realityMode}
                       onOpenQr={(title, qrDataUrl, shortUrl) => setQrSheetData({ title, qrDataUrl, shortUrl })}
                       onCopied={showSuccess}
                     />

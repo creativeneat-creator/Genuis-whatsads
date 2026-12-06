@@ -140,7 +140,8 @@ interface AdminCaseRow {
 interface PolicyVersionRow {
   versionCode: string;
   title: string;
-  active: boolean;
+  active?: boolean;
+  isActive?: boolean;
   createdAt: string;
   rules: {
     engineMode: 'local_zero_cost' | 'hybrid_budget_capped';
@@ -149,6 +150,11 @@ interface PolicyVersionRow {
     minReliabilityDecisionA: number;
     minAuthenticityDecisionC: number;
     maxDeltaViewsPerHour: number;
+    enforceSessionScheduleWindow?: boolean;
+    minimumFinalWindowHours?: number;
+    maxCaptureAgeMinutes?: number;
+    enableTemporalPersistenceProbe?: boolean;
+    enableTopClockOcrCheck?: boolean;
     enableFraudGraph: boolean;
   };
 }
@@ -217,7 +223,19 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
   const [minRelA, setMinRelA] = useState(72);
   const [minAuthC, setMinAuthC] = useState(50);
   const [maxDeltaPerHour, setMaxDeltaPerHour] = useState(2500);
+  const [enforceSessionScheduleWindow, setEnforceSessionScheduleWindow] = useState(true);
+  const [minimumFinalWindowHours, setMinimumFinalWindowHours] = useState(18);
+  const [maxCaptureAgeMinutes, setMaxCaptureAgeMinutes] = useState(20);
+  const [enableTemporalPersistenceProbe, setEnableTemporalPersistenceProbe] = useState(true);
+  const [enableTopClockOcrCheck, setEnableTopClockOcrCheck] = useState(true);
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [sentinelAuditBanner, setSentinelAuditBanner] = useState<{
+    caseId: string;
+    name: string;
+    phone: string | null;
+    email: string | null;
+    waUrl: string | null;
+  } | null>(null);
 
   const [labReport, setLabReport] = useState<{
     testedAt: string;
@@ -267,6 +285,11 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
         setMinRelA(Number(pol.activePolicy.rules.minReliabilityDecisionA ?? 72));
         setMinAuthC(Number(pol.activePolicy.rules.minAuthenticityDecisionC ?? 50));
         setMaxDeltaPerHour(Number(pol.activePolicy.rules.maxDeltaViewsPerHour ?? 2500));
+        setEnforceSessionScheduleWindow(pol.activePolicy.rules.enforceSessionScheduleWindow !== false);
+        setMinimumFinalWindowHours(Number(pol.activePolicy.rules.minimumFinalWindowHours ?? 18));
+        setMaxCaptureAgeMinutes(Number(pol.activePolicy.rules.maxCaptureAgeMinutes ?? 20));
+        setEnableTemporalPersistenceProbe(pol.activePolicy.rules.enableTemporalPersistenceProbe !== false);
+        setEnableTopClockOcrCheck(pol.activePolicy.rules.enableTopClockOcrCheck !== false);
       }
       setAuditLogs(aud.logs || []);
     } catch (e: unknown) {
@@ -289,14 +312,36 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
 
   const handleCaseAction = async (
     caseId: string,
-    action: 'assign' | 'request_new_proof' | 'validate_release_publisher' | 'reject_refund_advertiser' | 'mark_false_positive'
+    action:
+      | 'assign'
+      | 'sentinel_surprise_audit'
+      | 'request_new_proof'
+      | 'validate_release_publisher'
+      | 'reject_refund_advertiser'
+      | 'mark_false_positive'
   ) => {
     try {
-      await apiRequest(`/api/v1/worth/admin/cases/${caseId}/actions`, {
+      const res = await apiRequest<{
+        updated: boolean;
+        publisherContact?: {
+          name: string;
+          phone: string | null;
+          email: string | null;
+          waUrl: string | null;
+        };
+      }>(`/api/v1/worth/admin/cases/${caseId}/actions`, {
         method: 'POST',
         body: { action },
       });
-      onMessage?.(`Action WhatsAds exécutée : ${action}`);
+      if (action === 'sentinel_surprise_audit' && res.publisherContact) {
+        setSentinelAuditBanner({
+          caseId,
+          ...res.publisherContact,
+        });
+        onMessage?.(`Audit Surprise Sentinelle ouvert pour ${res.publisherContact.name}.`);
+      } else {
+        onMessage?.(`Action WhatsAds exécutée : ${action}`);
+      }
       await loadOverviewAndLists();
     } catch (e: unknown) {
       onError?.(e instanceof Error ? e.message : 'Erreur action dossier WhatsAds.');
@@ -344,6 +389,11 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
             minReliabilityDecisionA: Number(minRelA),
             minAuthenticityDecisionC: Number(minAuthC),
             maxDeltaViewsPerHour: Number(maxDeltaPerHour),
+            enforceSessionScheduleWindow,
+            minimumFinalWindowHours: Number(minimumFinalWindowHours),
+            maxCaptureAgeMinutes: Number(maxCaptureAgeMinutes),
+            enableTemporalPersistenceProbe,
+            enableTopClockOcrCheck,
             enableFraudGraph: true,
           },
         },
@@ -706,6 +756,13 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
                     </button>
                     <button
                       type="button"
+                      onClick={() => void handleCaseAction(wc.id, 'sentinel_surprise_audit')}
+                      className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 font-bold"
+                    >
+                      Audit Surprise Sentinelle
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleCaseAction(wc.id, 'request_new_proof')}
                       className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-semibold"
                     >
@@ -733,6 +790,25 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
                       Faux positif
                     </button>
                   </div>
+                  {sentinelAuditBanner && sentinelAuditBanner.caseId === wc.id && (
+                    <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-indigo-950">
+                      <div>
+                        <span className="font-bold">Contact Audit Sentinelle :</span> {sentinelAuditBanner.name}{' '}
+                        {sentinelAuditBanner.phone ? `· ${sentinelAuditBanner.phone}` : ''}{' '}
+                        {sentinelAuditBanner.email ? `· ${sentinelAuditBanner.email}` : ''}
+                      </div>
+                      {sentinelAuditBanner.waUrl && (
+                        <a
+                          href={sentinelAuditBanner.waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                        >
+                          Vérifier sur WhatsApp
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1172,6 +1248,58 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
                   className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
                 />
               </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Fenêtre Pointage Final min (heures)</label>
+                <input
+                  type="number"
+                  min={12}
+                  max={24}
+                  value={minimumFinalWindowHours}
+                  onChange={(e) => setMinimumFinalWindowHours(Number(e.target.value))}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Âge max d’une capture (minutes)</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={60}
+                  value={maxCaptureAgeMinutes}
+                  onChange={(e) => setMaxCaptureAgeMinutes(Number(e.target.value))}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 font-mono"
+                />
+              </div>
+              <div className="sm:col-span-2 rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2">
+                <div className="font-bold text-slate-900">Bouclier Persistance 24h &amp; Anti-Suppression Précoce</div>
+                <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={enforceSessionScheduleWindow}
+                    onChange={(e) => setEnforceSessionScheduleWindow(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>Verrouiller les créneaux futurs jusqu’à l’heure prévue (empêche de soumettre T+18h dès T+5 min)</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={enableTemporalPersistenceProbe}
+                    onChange={(e) => setEnableTemporalPersistenceProbe(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>Sonde GPS temporelle : détecter rafale initiale de clics suivie d’un silence ≥ 10h</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={enableTopClockOcrCheck}
+                    onChange={(e) => setEnableTopClockOcrCheck(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>Vérification non pénalisante de l’heure barre d’état sur capture (Décision D si décalage fort)</span>
+                </label>
+              </div>
             </div>
 
             <button
@@ -1185,30 +1313,46 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
             </button>
           </div>
 
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-5 space-y-3 text-xs">
+          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-5 space-y-4 text-xs">
+            <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-1.5 text-[11px] text-slate-700">
+              <div className="font-extrabold text-emerald-900">Guide Admin · Contrôle Persistance 24h &amp; Sentinelle</div>
+              <p>
+                <strong>1. Verrou horaire :</strong> T+0h valide la mise en ligne, tandis que T+18h reste verrouillé jusqu’à son heure réelle.
+              </p>
+              <p>
+                <strong>2. Fraîcheur &amp; Horloge :</strong> chaque capture est comparée au code session éphémère (PNG/EXIF + heure barre d’état sans jamais pénaliser si illisible).
+              </p>
+              <p>
+                <strong>3. Sentinelle &amp; Sonde GPS :</strong> en cas de rafale de clics suivie de silence ou de litige, lancez <em>Audit Surprise Sentinelle</em> dans l’onglet Dossiers pour contacter l’éditeur sur WhatsApp sans aucun robot automatique (0 risque de ban Meta).
+              </p>
+            </div>
+
             <h4 className="text-sm font-extrabold text-slate-900">Historique &amp; Rollback Versions</h4>
             <div className="space-y-2 max-h-80 overflow-y-auto">
-              {policyVersions.map((pv) => (
-                <div key={pv.versionCode} className="rounded-2xl border border-slate-200 p-3 flex items-center justify-between gap-2">
-                  <div>
-                    <div className="font-mono font-bold text-slate-900">
-                      {pv.versionCode} {pv.active ? '· ACTIVE' : ''}
+              {policyVersions.map((pv) => {
+                const isVerActive = Boolean(pv.isActive ?? pv.active);
+                return (
+                  <div key={pv.versionCode} className="rounded-2xl border border-slate-200 p-3 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-mono font-bold text-slate-900">
+                        {pv.versionCode} {isVerActive ? '· ACTIVE' : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {pv.title} · Cap ${pv.rules?.dailyExternalApiCapUsd ?? 0}/j · T+{pv.rules?.minimumFinalWindowHours ?? 18}h
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500">
-                      {pv.title} · Cap ${pv.rules?.dailyExternalApiCapUsd ?? 0}/j
-                    </div>
+                    {!isVerActive && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRollbackPolicy(pv.versionCode)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> Restaurer
+                      </button>
+                    )}
                   </div>
-                  {!pv.active && (
-                    <button
-                      type="button"
-                      onClick={() => void handleRollbackPolicy(pv.versionCode)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" /> Restaurer
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

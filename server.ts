@@ -313,6 +313,7 @@ app.get('/c/:token', rateLimit(40, 60_000), (req, res) => {
     ip: req.ip || '0.0.0.0',
     userAgent: req.headers['user-agent'] || '',
     detectedCountry,
+    headers: req.headers,
   });
 
   if (!pub) {

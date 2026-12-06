@@ -4,7 +4,9 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   FileUp,
+  Image as ImageIcon,
   Lock,
   MessageCircle,
   QrCode,
@@ -19,6 +21,10 @@ import {
   isNativeContactPickerSupported,
   normalizeWeightsMap,
 } from '../lib/contactAnalyzer.ts';
+import {
+  STATUS_TEST_POSTER_BG_URL,
+  renderStatusTestPosterAsPngBase64,
+} from '../lib/worthEdge.ts';
 
 interface LocalContactPrefixAnalyzerProps {
   primaryCountryCode: string;
@@ -335,6 +341,7 @@ export function LocalContactPrefixAnalyzer({
 }
 
 interface WhatsAppCalibrationCardProps {
+  publicName?: string;
   calibrationUrl?: string;
   calibrationQrDataUrl?: string;
   calibrationClicks: number;
@@ -342,11 +349,14 @@ interface WhatsAppCalibrationCardProps {
   measuredGeo: Record<string, { count: number; pct: number }>;
   measuredHours: Record<string, number>;
   audienceCountryWeights: Record<string, number>;
+  effectiveCountryWeights?: Record<string, number>;
+  realityMode?: string;
   onOpenQr: (title: string, qrDataUrl: string, shortUrl: string) => void;
   onCopied: (text: string) => void;
 }
 
 export function WhatsAppCalibrationCard({
+  publicName = 'Mon Audience',
   calibrationUrl,
   calibrationQrDataUrl,
   calibrationClicks,
@@ -354,140 +364,258 @@ export function WhatsAppCalibrationCard({
   measuredGeo,
   measuredHours,
   audienceCountryWeights,
+  effectiveCountryWeights,
+  realityMode,
   onOpenQr,
   onCopied,
 }: WhatsAppCalibrationCardProps) {
   const [copied, setCopied] = useState(false);
+  const [downloadingPoster, setDownloadingPoster] = useState(false);
   const measuredEntries = Object.entries(measuredGeo).sort((a, b) => b[1].pct - a[1].pct);
   const weightEntries = Object.entries(audienceCountryWeights).sort((a, b) => b[1] - a[1]);
+  const effectiveEntries = Object.entries(effectiveCountryWeights || {}).sort((a, b) => b[1] - a[1]);
   const topHours = Object.entries(measuredHours)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 3)
     .map(([h]) => `${h}h UTC`);
 
   const shareText = calibrationUrl
-    ? `Salut la famille ! Cliquez 1 seconde sur ce sondage pour confirmer votre pays et m’aider à recevoir de meilleures offres adaptées :\n${calibrationUrl}`
+    ? `Salut la famille ! Dites-moi d’où vous suivez mes statuts en 1 clic (anonyme) pour m’aider à recevoir de meilleures pubs adaptées :\n${calibrationUrl}`
     : '';
   const whatsappUrl = shareText ? `https://wa.me/?text=${encodeURIComponent(shareText)}` : '#';
+  const displayShortUrl = calibrationUrl ? calibrationUrl.replace(/^https?:\/\//i, '') : '';
 
   const handleCopy = async () => {
     if (!calibrationUrl) return;
     try {
       await navigator.clipboard.writeText(calibrationUrl);
       setCopied(true);
-      onCopied('Lien de vérification copié. Postez-le sur votre Statut WhatsApp !');
+      onCopied('Lien de vérification copié. Postez-le avec l’affiche sur votre Statut WhatsApp !');
       setTimeout(() => setCopied(false), 2500);
     } catch {
       onCopied(`Lien de vérification : ${calibrationUrl}`);
     }
   };
 
+  const handleDownloadPoster = async () => {
+    if (!calibrationUrl || downloadingPoster) return;
+    setDownloadingPoster(true);
+    try {
+      const dataUrl = await renderStatusTestPosterAsPngBase64({
+        publicName,
+        calibrationUrl,
+      });
+      if (!dataUrl) {
+        onCopied('Impossible de générer l’affiche sur ce navigateur. Utilisez le bouton « Publier sur Statut ».');
+        return;
+      }
+      const slug = publicName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 24) || 'creatif';
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `whatsads-statut-test-${slug}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      onCopied('Affiche Statut Test prête ! Publiez cette image en Statut WhatsApp avec votre lien.');
+    } finally {
+      setDownloadingPoster(false);
+    }
+  };
+
+  const realityLabel =
+    realityMode === 'telemetry_authoritative'
+      ? 'Audience 100% certifiée par trafic réel'
+      : realityMode === 'reality_blending'
+      ? 'Calibration progressive en cours (Loi de Réalité)'
+      : 'Estimation .vcf en attente de Statut Test';
+
   return (
-    <div className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5 space-y-4">
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex items-start gap-3">
           <div
             className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
-              calibratedAt ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+              calibratedAt
+                ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400'
+                : 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-400'
             }`}
           >
             {calibratedAt ? <Award className="w-5 h-5" /> : <Sparkles className="w-5 h-5" />}
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-extrabold text-slate-900">Vérifier les pays de votre public</h3>
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Statut Test WhatsAds · Vérifier votre public réel
+              </h3>
               {calibratedAt ? (
-                <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
-                  Public vérifié ({calibrationClicks} clic{calibrationClicks > 1 ? 's' : ''})
+                <span className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px] font-bold">
+                  {calibrationClicks} clic{calibrationClicks > 1 ? 's' : ''} vérifié{calibrationClicks > 1 ? 's' : ''}
                 </span>
               ) : (
-                <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300 text-[10px] font-bold">
-                  +8 pts Confiance disponibles
+                <span className="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-300 text-[10px] font-bold">
+                  Débloque les tarifs Diaspora réels
                 </span>
               )}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Postez ce lien une seule fois sur votre Statut WhatsApp : WhatsAds identifie automatiquement les pays réels de vos contacts.
+              Téléchargez l’affiche prête à poster ou partagez votre lien en Statut : chaque clic réel confirme automatiquement les pays de vos spectateurs (aucune vidéo requise).
             </p>
           </div>
         </div>
       </div>
 
-      {/* Measured Geo Bars */}
-      {measuredEntries.length > 0 ? (
-        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              Pays réels de vos spectateurs (mesurés par WhatsAds)
-            </span>
-            {topHours.length > 0 && (
-              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Pics : {topHours.join(' · ')}</span>
-            )}
-          </div>
-          <div className="space-y-2">
-            {measuredEntries.map(([code, stat]) => {
-              const cat = COUNTRY_PREFIX_CATALOG.find((c) => c.countryCode === code);
-              return (
-                <div key={code} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-800 dark:text-slate-100">
-                      {cat ? `${cat.countryName} (${cat.prefix})` : code}
-                    </span>
-                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                      {stat.pct}% ({stat.count} clic{stat.count > 1 ? 's' : ''})
-                    </span>
+      {/* Two-column layout on desktop: Visual 9:16 Poster Card + Reality Telemetry Breakdown */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        {/* Left: Interactive 9:16 Status Test Visual Preview */}
+        {calibrationUrl && (
+          <div className="lg:col-span-5 flex flex-col justify-between p-3.5 rounded-2xl bg-slate-950 text-white border border-slate-800 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                Affiche Statut Test prête (9:16)
+              </span>
+              <span className="text-[10px] font-mono text-slate-400">PNG HD</span>
+            </div>
+
+            <div className="relative mx-auto w-full max-w-[205px] aspect-[9/16] rounded-2xl overflow-hidden border border-emerald-500/35 shadow-lg bg-emerald-950">
+              <img
+                src={STATUS_TEST_POSTER_BG_URL}
+                alt="Aperçu affiche Statut Test WhatsAds"
+                className="absolute inset-0 w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-b from-slate-950/20 via-slate-950/60 to-slate-950/95 p-3 flex flex-col justify-between">
+                <div className="inline-flex self-start px-2 py-1 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-extrabold tracking-wide text-emerald-200">
+                  WHATSADS · SONDAGE
+                </div>
+                <div className="space-y-2">
+                  <div className="text-[10px] font-bold text-emerald-300 truncate">
+                    {publicName}
                   </div>
-                  <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                    <div className="h-full bg-emerald-600 rounded-full" style={{ width: `${stat.pct}%` }} />
+                  <div className="text-sm font-extrabold leading-tight text-white">
+                    Depuis quel pays voyez-vous mon statut ?
+                  </div>
+                  <div className="rounded-xl bg-emerald-500 text-slate-950 text-[10px] font-extrabold py-1.5 px-2 text-center">
+                    Cliquez sur mon lien ↓
+                  </div>
+                  <div className="rounded-lg bg-slate-900/90 border border-emerald-400/30 px-2 py-1 text-[9px] font-mono text-emerald-100 truncate text-center">
+                    {displayShortUrl}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : weightEntries.length > 0 ? (
-        <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300">
-          Répartition déclarée active :{' '}
-          <span className="font-bold text-slate-900 dark:text-white">
-            {weightEntries.map(([code, pct]) => `${code} ${pct}%`).join(' · ')}
-          </span>
-          . Postez le lien ci-dessous pour remplacer par la mesure réelle certifiée.
-        </div>
-      ) : null}
+              </div>
+            </div>
 
-      {/* Share Buttons */}
-      {calibrationUrl && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="h-11 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 px-3"
-          >
-            <MessageCircle className="w-4 h-4 shrink-0" />
-            <span>Publier sur Statut</span>
-          </a>
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="h-11 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 px-3"
-          >
-            {copied ? <Check className="w-4 h-4 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
-            <span>{copied ? 'Lien copié' : 'Copier le lien'}</span>
-          </button>
-          {calibrationQrDataUrl && (
             <button
               type="button"
-              onClick={() => onOpenQr('QR Code · Vérification du public', calibrationQrDataUrl, calibrationUrl)}
-              className="h-11 rounded-2xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 px-3"
+              onClick={handleDownloadPoster}
+              disabled={downloadingPoster}
+              className="w-full min-h-[44px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-2 px-3 transition-colors disabled:opacity-60"
             >
-              <QrCode className="w-4 h-4 shrink-0" />
-              <span>QR Code</span>
+              <Download className="w-4 h-4 shrink-0" />
+              <span>{downloadingPoster ? 'Préparation de l’affiche...' : 'Télécharger l’Affiche Statut'}</span>
             </button>
+          </div>
+        )}
+
+        {/* Right: Measured Reality Bars & Loi de Réalité comparison */}
+        <div className={`${calibrationUrl ? 'lg:col-span-7' : 'lg:col-span-12'} flex flex-col justify-between space-y-3`}>
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3 flex-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                {realityLabel}
+              </span>
+              {topHours.length > 0 && (
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  Pics : {topHours.join(' · ')}
+                </span>
+              )}
+            </div>
+
+            {measuredEntries.length > 0 ? (
+              <div className="space-y-2">
+                {measuredEntries.map(([code, stat]) => {
+                  const cat = COUNTRY_PREFIX_CATALOG.find((c) => c.countryCode === code);
+                  return (
+                    <div key={code} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-800 dark:text-slate-100">
+                          {cat ? `${cat.countryName} (${cat.prefix})` : code}
+                        </span>
+                        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                          {stat.pct}% ({stat.count} clic{stat.count > 1 ? 's' : ''})
+                        </span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                        <div className="h-full bg-emerald-600 rounded-full" style={{ width: `${stat.pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : weightEntries.length > 0 ? (
+              <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                Estimation de départ (.vcf) :{' '}
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {weightEntries.map(([code, pct]) => `${code} ${pct}%`).join(' · ')}
+                </span>
+                . Tant qu’aucun clic réel n’est mesuré hors pays local, la part diaspora reste prudemment plafonnée. Postez l’affiche ou le lien pour la débloquer.
+              </div>
+            ) : (
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                Aucun pays mesuré pour l’instant. Postez votre Statut Test WhatsAds pour certifier la géographie réelle de vos vues.
+              </div>
+            )}
+
+            {effectiveEntries.length > 0 && (
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">
+                  Pondération active de vos paiements CPV :
+                </span>
+                <span className="font-mono font-bold text-slate-900 dark:text-white">
+                  {effectiveEntries.map(([code, pct]) => `${code} ${pct}%`).join(' · ')}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Share & Action Buttons */}
+          {calibrationUrl && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="min-h-[44px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 px-3"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>Publier sur Statut</span>
+              </a>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="min-h-[44px] rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 px-3"
+              >
+                {copied ? <Check className="w-4 h-4 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
+                <span>{copied ? 'Lien copié' : 'Copier le lien'}</span>
+              </button>
+              {calibrationQrDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => onOpenQr('QR Code · Vérification du public', calibrationQrDataUrl, calibrationUrl)}
+                  className="min-h-[44px] rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 px-3"
+                >
+                  <QrCode className="w-4 h-4 shrink-0" />
+                  <span>QR Code</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

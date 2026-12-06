@@ -24,6 +24,7 @@ import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
 } from '../modules/campaigns/collectiveGoal.service.ts';
+import { getPublicSiteConfig } from '../modules/site/siteConfig.service.ts';
 
 export const worthRouter = Router();
 
@@ -397,6 +398,18 @@ worthRouter.post('/proofs', authenticateSession, requireRoles('publisher'), asyn
       proofMediaUrl: secureUrl,
       mediaAssetId: assetId,
       clientSha256: b.clientSha256 ? String(b.clientSha256) : null,
+      clientFileLastModifiedMs:
+        b.clientFileLastModifiedMs !== undefined &&
+        b.clientFileLastModifiedMs !== null &&
+        Number.isFinite(Number(b.clientFileLastModifiedMs))
+          ? Number(b.clientFileLastModifiedMs)
+          : null,
+      clientTimezoneOffsetMinutes:
+        b.clientTimezoneOffsetMinutes !== undefined &&
+        b.clientTimezoneOffsetMinutes !== null &&
+        Number.isFinite(Number(b.clientTimezoneOffsetMinutes))
+          ? Number(b.clientTimezoneOffsetMinutes)
+          : null,
       ipAddress: req.ip,
       deviceFingerprint: b.deviceFingerprint ? String(b.deviceFingerprint) : String(req.headers['user-agent'] || 'browser'),
       clientEdgeHints: b.clientEdgeHints && typeof b.clientEdgeHints === 'object' ? b.clientEdgeHints : null,
@@ -587,9 +600,18 @@ worthRouter.get('/publisher/schedule', authenticateSession, requireRoles('publis
     `)
     .all(pub.id);
 
+  const publicSite = getPublicSiteConfig();
+  const activePolicy = getActiveWorthPolicy();
+
   res.json({
     consentAccepted: Boolean(consent),
     consentVersion: consent?.policy_version || WORTH_CONSENT_VERSION,
+    officialWhatsappNumber: publicSite.contactWhatsapp || '',
+    policyPersistence: {
+      enforceSessionScheduleWindow: activePolicy.rules.enforceSessionScheduleWindow !== false,
+      minimumFinalWindowHours: activePolicy.rules.minimumFinalWindowHours || 18,
+      maxCaptureAgeMinutes: activePolicy.rules.maxCaptureAgeMinutes || 20,
+    },
     sessions,
     proofs,
   });
@@ -974,11 +996,14 @@ worthRouter.post('/admin/cases/:id/actions', authenticateSession, requireRoles(.
   const db = getDb();
   const wc = db
     .prepare(`
-      SELECT wc.*, c.advertiser_user_id, c.billing_model, c.unit_price_minor, c.commission_bps, c.is_admin_sponsored,
-             pp.user_id as publisher_user_id, p.declared_views_count
+      SELECT wc.*, c.advertiser_user_id, c.title as campaign_title, c.billing_model, c.unit_price_minor, c.commission_bps, c.is_admin_sponsored,
+             pp.user_id as publisher_user_id, pp.public_name as publisher_name,
+             u.phone as publisher_phone, u.email as publisher_email,
+             p.declared_views_count
       FROM worth_cases wc
       JOIN campaigns c ON c.id = wc.campaign_id
       JOIN publisher_profiles pp ON pp.id = wc.publisher_id
+      JOIN users u ON u.id = pp.user_id
       LEFT JOIN worth_proofs p ON p.id = wc.proof_id
       WHERE wc.id = ?
     `)
@@ -994,6 +1019,7 @@ worthRouter.post('/admin/cases/:id/actions', authenticateSession, requireRoles(.
 
   const caseId = String(wc.id);
   const caseProofId = wc.proof_id ? String(wc.proof_id) : null;
+  let sentinelPayload: { name: string; phone: string | null; email: string | null; waUrl: string | null } | undefined;
 
   if (action === 'assign') {
     db.prepare("UPDATE worth_cases SET assigned_admin_id = ?, status = 'investigating', updated_at = ? WHERE id = ?").run(
@@ -1001,6 +1027,25 @@ worthRouter.post('/admin/cases/:id/actions', authenticateSession, requireRoles(.
       now,
       caseId
     );
+  } else if (action === 'sentinel_surprise_audit') {
+    const rawPhone = wc.publisher_phone ? String(wc.publisher_phone) : '';
+    const digits = rawPhone.replace(/[^\d]/g, '');
+    const auditText = `Bonjour ${String(wc.publisher_name || '')}, contrôle surprise Sentinelle WhatsAds sur la campagne « ${String(wc.campaign_title || '')} » : veuillez partager une capture immédiate de votre statut en ligne.`;
+    const waUrl = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(auditText)}` : null;
+
+    db.prepare("UPDATE worth_cases SET assigned_admin_id = COALESCE(assigned_admin_id, ?), status = 'investigating', resolution_note = ?, updated_at = ? WHERE id = ?").run(
+      req.user!.id,
+      safeNote || 'Audit Surprise Sentinelle déclenché par l’administration (vérification présence statut en ligne).',
+      now,
+      caseId
+    );
+
+    sentinelPayload = {
+      name: String(wc.publisher_name || 'Éditeur'),
+      phone: rawPhone || null,
+      email: wc.publisher_email ? String(wc.publisher_email) : null,
+      waUrl,
+    };
   } else if (action === 'request_new_proof') {
     db.prepare("UPDATE worth_cases SET status = 'investigating', resolution_note = ?, updated_at = ? WHERE id = ?").run(
       safeNote || 'Nouvelle capture brute demandée à l’éditeur.',
@@ -1125,7 +1170,7 @@ worthRouter.post('/admin/cases/:id/actions', authenticateSession, requireRoles(.
     details: { note: safeNote },
   });
 
-  res.json({ updated: true, caseId: wc.id, action });
+  res.json({ updated: true, caseId: wc.id, action, ...(sentinelPayload ? { publisherContact: sentinelPayload } : {}) });
 });
 
 worthRouter.get('/admin/policies', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {

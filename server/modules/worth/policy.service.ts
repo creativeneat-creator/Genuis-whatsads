@@ -16,6 +16,11 @@ export interface WorthPolicyRules {
   minSharpnessScore: number;
   maxViewsToClicksRatioAnomaly: number;
   escrowHoldHoursDefault: number;
+  enforceSessionScheduleWindow: boolean;
+  minimumFinalWindowHours: number;
+  maxCaptureAgeMinutes: number;
+  enableTemporalPersistenceProbe: boolean;
+  enableTopClockOcrCheck: boolean;
   tamperSoftwareBlacklist: string[];
   allowedOsCaptureProfiles: string[];
 }
@@ -35,6 +40,11 @@ export const DEFAULT_WORTH_POLICY_RULES: WorthPolicyRules = {
   minSharpnessScore: 22,
   maxViewsToClicksRatioAnomaly: 250,
   escrowHoldHoursDefault: 24,
+  enforceSessionScheduleWindow: true,
+  minimumFinalWindowHours: 18,
+  maxCaptureAgeMinutes: 20,
+  enableTemporalPersistenceProbe: true,
+  enableTopClockOcrCheck: true,
   tamperSoftwareBlacklist: [
     'photoshop',
     'adobe',
@@ -132,6 +142,26 @@ export function createWorthPolicyVersion(params: {
   const mergedRules: WorthPolicyRules = {
     ...active.rules,
     ...params.rules,
+    enforceSessionScheduleWindow:
+      params.rules.enforceSessionScheduleWindow !== undefined
+        ? Boolean(params.rules.enforceSessionScheduleWindow)
+        : active.rules.enforceSessionScheduleWindow,
+    minimumFinalWindowHours: Math.max(
+      12,
+      Math.min(24, Math.round(Number(params.rules.minimumFinalWindowHours ?? active.rules.minimumFinalWindowHours ?? 18)))
+    ),
+    maxCaptureAgeMinutes: Math.max(
+      5,
+      Math.min(60, Math.round(Number(params.rules.maxCaptureAgeMinutes ?? active.rules.maxCaptureAgeMinutes ?? 20)))
+    ),
+    enableTemporalPersistenceProbe:
+      params.rules.enableTemporalPersistenceProbe !== undefined
+        ? Boolean(params.rules.enableTemporalPersistenceProbe)
+        : active.rules.enableTemporalPersistenceProbe,
+    enableTopClockOcrCheck:
+      params.rules.enableTopClockOcrCheck !== undefined
+        ? Boolean(params.rules.enableTopClockOcrCheck)
+        : active.rules.enableTopClockOcrCheck,
   };
 
   const count = (db.prepare('SELECT COUNT(*) as cnt FROM worth_policy_versions').get() as { cnt: number }).cnt;

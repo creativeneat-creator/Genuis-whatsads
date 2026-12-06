@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { runMigrations } from '../server/db/migrations.ts';
 import { getDb } from '../server/db/client.ts';
-import { computeWeightedViewsSettlement } from '../server/modules/finance/multiCountryPricing.service.ts';
+import {
+  computeWeightedViewsSettlement,
+  resolvePublisherRealityProfile,
+} from '../server/modules/finance/multiCountryPricing.service.ts';
+import { registerCalibrationVisit } from '../server/modules/targeting/audienceLearning.service.ts';
 import { createTrackingLink, recordTrackingEvent } from '../server/modules/tracking/tracking.service.ts';
 import {
   getUserLegalDossierDetail,
@@ -12,7 +16,13 @@ import {
   recordForensicIncident,
 } from '../server/modules/security/forensicDossier.service.ts';
 import { workspaceRouter } from '../server/routes/workspace.routes.ts';
+import { worthRouter } from '../server/routes/worth.routes.ts';
 import { hashToken } from '../server/modules/identity/auth.service.ts';
+import { ensureSessionsForReservation, issueWorthChallenge } from '../server/modules/worth/crypto.service.ts';
+import { parseClockAndStatusAgeFromOcrText, terminateOcrWorker } from '../server/modules/worth/ocrEngine.service.ts';
+import { analyzeProofMedia, evaluateTemporalFreshnessAndClock } from '../server/modules/worth/vision.service.ts';
+import { buildPngChunk, encodePngRgb } from '../server/modules/worth/pngForensics.ts';
+import { submitAndEvaluateWorthProof } from '../server/modules/worth/evidenceEngine.service.ts';
 import { ALL_TABLES_ORDER } from '../server/db/sync.service.ts';
 
 console.log('🧪 Starting Multi-Country Weighted Pricing, Anti-VPN & Legal Forensics Tests...');
@@ -281,4 +291,376 @@ try {
 }
 
 console.log('✅ Test 4 Passed: Legal Forensics Overview, Judgment + Account Suspension & HTTP 403/200 RBAC verified.');
+
+// 5. Test "Loi de Réalité" + In-Campaign "Sonde GPS"
+const pubRealUserId = randomUUID();
+const pubRealId = randomUUID();
+const realToken = `cal_real_${suffix}`;
+db.prepare(`
+  INSERT INTO users (id, email, password_hash, role, full_name, country_code, email_verified, phone_verified, status, created_at, updated_at)
+  VALUES (?, ?, 'hash', 'publisher', 'Éditeur Réalité Test', 'TG', 1, 1, 'active', ?, ?)
+`).run(pubRealUserId, `pub-real-${suffix}@whatsads.test`, now, now);
+
+db.prepare(`
+  INSERT INTO publisher_profiles (
+    id, user_id, public_name, country_code, declared_audience_size, trust_score, verification_status,
+    audience_country_weights_json, measured_geo_json, calibration_token, calibration_clicks, created_at, updated_at
+  ) VALUES (?, ?, 'Réalité TG-FR', 'TG', 500, 75, 'verified', ?, '{}', ?, 0, ?, ?)
+`).run(pubRealId, pubRealUserId, JSON.stringify({ TG: 40, FR: 60 }), realToken, now, now);
+
+const unverifiedProfile = resolvePublisherRealityProfile(pubRealId);
+assert.strictEqual(unverifiedProfile.realityMode, 'unverified_vcf_capped', 'Unverified .vcf profile must enter unverified_vcf_capped');
+assert.ok(
+  (unverifiedProfile.effectiveWeights.FR || 0) <= 25,
+  `Unverified diaspora FR must be capped <= 25%, got ${unverifiedProfile.effectiveWeights.FR}`
+);
+
+// Inject 8 live Sonde GPS clicks (4 FR, 4 TG) on a CPV campaign
+const cpvCampId = randomUUID();
+const cpvResId = randomUUID();
+db.prepare(`
+  INSERT INTO campaigns (
+    id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency,
+    budget_total_minor, budget_spent_minor, unit_price_minor, commission_bps,
+    country_code, targeting_json, targeting_summary, creative_json, country_rates_json,
+    status, moderation_status, created_at, updated_at
+  ) VALUES (?, ?, 'Campagne CPV Sonde GPS', 'express', 'awareness', 'CPV', 'whatsapp_status', 'XOF', 100000, 0, 15, 1500, 'TG', ?, 'TG + FR', ?, ?, 'active', 'approved', ?, ?)
+`).run(
+  cpvCampId,
+  advId,
+  JSON.stringify({ conditions: [{ field: 'country', operator: 'IN', value: ['TG', 'FR'] }] }),
+  JSON.stringify({ targetCountries: ['TG', 'FR'] }),
+  JSON.stringify({ TG: 15, FR: 100 }),
+  pastHour,
+  now
+);
+db.prepare(`
+  INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, created_at, updated_at)
+  VALUES (?, ?, ?, 'whatsapp_status', 100000, 'accepted', ?, ?)
+`).run(cpvResId, cpvCampId, pubRealId, pastHour, pastHour);
+const cpvLink = await createTrackingLink({
+  campaignId: cpvCampId,
+  reservationId: cpvResId,
+  publisherId: pubRealId,
+  destinationUrl: 'https://example.org',
+  appBaseUrl: 'http://localhost:3000',
+});
+const cpvLinkId = cpvLink.id;
+
+for (let i = 0; i < 4; i += 1) {
+  db.prepare(`
+    INSERT INTO tracking_events (id, idempotency_key, tracking_link_id, campaign_id, publisher_id, event_type, status, is_bot_flagged, country_code, created_at)
+    VALUES (?, ?, ?, ?, ?, 'click', 'validated', 0, 'FR', ?)
+  `).run(randomUUID(), `sonde_fr_${suffix}_${i}`, cpvLinkId, cpvCampId, pubRealId, now);
+  db.prepare(`
+    INSERT INTO tracking_events (id, idempotency_key, tracking_link_id, campaign_id, publisher_id, event_type, status, is_bot_flagged, country_code, created_at)
+    VALUES (?, ?, ?, ?, ?, 'click', 'validated', 0, 'TG', ?)
+  `).run(randomUUID(), `sonde_tg_${suffix}_${i}`, cpvLinkId, cpvCampId, pubRealId, now);
+}
+
+const verifiedReality = resolvePublisherRealityProfile(pubRealId, { campaignId: cpvCampId });
+assert.strictEqual(verifiedReality.realityMode, 'telemetry_authoritative', 'Live Sonde GPS clicks unlock authoritative reality');
+assert.strictEqual(verifiedReality.effectiveWeights.FR, 50, '4 FR + 4 TG Sonde clicks -> 50% FR');
+assert.strictEqual(verifiedReality.effectiveWeights.TG, 50, '4 FR + 4 TG Sonde clicks -> 50% TG');
+console.log('✅ Test 5 Passed: Loi de Réalité caps unverified .vcf diaspora and unlocks via live Sonde GPS clicks.');
+
+// 6. Test Calibration Silent Anti-VPN & Cross-Publisher Visitor IP Anti-Collusion
+registerCalibrationVisit({
+  token: realToken,
+  ip: '185.220.101.99',
+  userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/124.0',
+  detectedCountry: 'FR',
+  headers: {
+    'cf-ipcountry': 'FR',
+    'x-wa-tz': 'Africa/Lome',
+    'x-wa-rtt': '320',
+  },
+});
+const afterVpnCal = db
+  .prepare('SELECT calibration_clicks FROM publisher_profiles WHERE id = ?')
+  .get(pubRealId) as { calibration_clicks: number };
+assert.strictEqual(afterVpnCal.calibration_clicks, 0, 'VPN hit on /c/:token must NOT increment calibration_clicks');
+
+const sharedVisitorIp = `193.252.12.${Math.floor((suffix % 200) + 10)}`;
+const ringPubIds: string[] = [];
+for (let idx = 0; idx < 3; idx += 1) {
+  const uId = randomUUID();
+  const pId = randomUUID();
+  const tok = `cal_ring_${idx}_${suffix}`;
+  db.prepare(`
+    INSERT INTO users (id, email, password_hash, role, full_name, country_code, email_verified, phone_verified, status, created_at, updated_at)
+    VALUES (?, ?, 'hash', 'publisher', ?, 'TG', 1, 1, 'active', ?, ?)
+  `).run(uId, `ring-${idx}-${suffix}@whatsads.test`, `Ring Pub ${idx}`, now, now);
+  db.prepare(`
+    INSERT INTO publisher_profiles (
+      id, user_id, public_name, country_code, declared_audience_size, trust_score, verification_status,
+      calibration_token, calibration_clicks, created_at, updated_at
+    ) VALUES (?, ?, ?, 'TG', 400, 70, 'verified', ?, 0, ?, ?)
+  `).run(pId, uId, `Ring Pub ${idx}`, tok, now, now);
+
+  registerCalibrationVisit({
+    token: tok,
+    ip: sharedVisitorIp,
+    userAgent: `Mozilla/5.0 Mobile Device-${idx}`,
+    detectedCountry: 'FR',
+    headers: {
+      'cf-ipcountry': 'FR',
+      'x-wa-tz': 'Europe/Paris',
+      'x-wa-rtt': '38',
+    },
+  });
+  ringPubIds.push(pId);
+}
+
+const thirdRingPub = db
+  .prepare('SELECT calibration_clicks FROM publisher_profiles WHERE id = ?')
+  .get(ringPubIds[2]) as { calibration_clicks: number };
+assert.strictEqual(
+  thirdRingPub.calibration_clicks,
+  0,
+  'Cross-publisher foreign IP calibrating >= 3 publishers must be silently blocked'
+);
+const collusionInc = db
+  .prepare("SELECT method_code FROM legal_forensic_incidents WHERE method_code = 'CALIBRATION_CROSS_PUBLISHER_IP_COLLUSION' LIMIT 1")
+  .get() as { method_code: string } | undefined;
+assert.ok(collusionInc, 'CALIBRATION_CROSS_PUBLISHER_IP_COLLUSION must be recorded in legal_forensic_incidents');
+console.log('✅ Test 6 Passed: Calibration Silent Anti-VPN & Cross-Publisher IP Anti-Collusion verified.');
+
+// 7. Test Temporal Session Window Lock (T+0h allowed immediately, T+18h blocked until scheduled_after)
+const pubPersUserId = randomUUID();
+const pubPersId = randomUUID();
+const persCampId = randomUUID();
+const persResId = randomUUID();
+const twelveHoursAgoIso = new Date(Date.now() - 12 * 3600 * 1000).toISOString();
+
+const persPhoneDigits = `22890${String(suffix).slice(-6)}`;
+db.prepare(`
+  INSERT INTO users (id, email, password_hash, role, full_name, phone, country_code, email_verified, phone_verified, status, created_at, updated_at)
+  VALUES (?, ?, 'hash', 'publisher', 'Éditeur Persistance 24h', ?, 'TG', 1, 1, 'active', ?, ?)
+`).run(pubPersUserId, `pub-pers-${suffix}@whatsads.test`, `+${persPhoneDigits}`, now, now);
+
+db.prepare(`
+  INSERT INTO wallets (id, owner_type, owner_id, currency, available_minor, pending_minor, reserved_minor, updated_at)
+  VALUES (?, 'publisher', ?, 'XOF', 0, 0, 0, ?)
+`).run(randomUUID(), pubPersUserId, now);
+
+db.prepare(`
+  INSERT INTO publisher_profiles (
+    id, user_id, public_name, country_code, declared_audience_size, trust_score, verification_status, created_at, updated_at
+  ) VALUES (?, ?, 'Éditeur Persistance 24h', 'TG', 800, 82, 'verified', ?, ?)
+`).run(pubPersId, pubPersUserId, now, now);
+
+db.prepare(`
+  INSERT INTO campaigns (
+    id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency,
+    budget_total_minor, budget_spent_minor, unit_price_minor, commission_bps,
+    country_code, targeting_json, targeting_summary, creative_json,
+    status, moderation_status, created_at, updated_at
+  ) VALUES (?, ?, 'Campagne Persistance CPV', 'express', 'awareness', 'CPV', 'whatsapp_status', 'XOF', 100000, 0, 15, 1500, 'TG', '{}', 'TG', '{}', 'active', 'approved', ?, ?)
+`).run(persCampId, advId, twelveHoursAgoIso, now);
+
+db.prepare(`
+  INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, created_at, updated_at)
+  VALUES (?, ?, ?, 'whatsapp_status', 100000, 'accepted', ?, ?)
+`).run(persResId, persCampId, pubPersId, twelveHoursAgoIso, twelveHoursAgoIso);
+
+const createdSessions = ensureSessionsForReservation({
+  reservationId: persResId,
+  campaignId: persCampId,
+  publisherId: pubPersId,
+  schedulePreset: 'standard_6h_18h_24h',
+});
+assert.strictEqual(createdSessions.length, 3, 'Must create 3 adaptive temporal sessions');
+const initialSess = createdSessions[0] as { id: string; sequence_index: number };
+const finalSess = createdSessions[2] as { id: string; sequence_index: number };
+
+const initialChallenge = issueWorthChallenge({ sessionId: initialSess.id, publisherId: pubPersId });
+assert.ok(initialChallenge.challengeCode.startsWith('WADS-'), 'Initial T+0h session must unlock immediately');
+
+assert.throws(
+  () => issueWorthChallenge({ sessionId: finalSess.id, publisherId: pubPersId }),
+  /verrouillé/i,
+  'Premature challenge request on future Pointage Final session must be rejected'
+);
+
+// Helper to create a clean photographic-gradient PNG (100x120 RGB, continuous tone so zero splice artifact)
+const imgW = 100;
+const imgH = 120;
+const imgPix = new Uint8Array(imgW * imgH * 3);
+for (let y = 0; y < imgH; y++) {
+  for (let x = 0; x < imgW; x++) {
+    const i = (y * imgW + x) * 3;
+    imgPix[i] = Math.round(145 + 35 * Math.sin(x / 8) * Math.cos(y / 9));
+    imgPix[i + 1] = Math.round(150 + 30 * Math.cos(x / 10));
+    imgPix[i + 2] = Math.round(155 + 25 * Math.sin(y / 7));
+  }
+}
+const cleanPngBuf = encodePngRgb(imgW, imgH, imgPix, 3);
+
+await assert.rejects(
+  () =>
+    submitAndEvaluateWorthProof({
+      publisherUserId: pubPersUserId,
+      publisherId: pubPersId,
+      campaignId: persCampId,
+      reservationId: persResId,
+      sessionId: finalSess.id,
+      captureType: 'SCREENSHOT_PRIMARY',
+      declaredViewsCount: 450,
+      mediaBuffer: cleanPngBuf,
+      fileName: 'premature_final.png',
+      mimeType: 'image/png',
+    }),
+  /verrouillé/i,
+  'Direct proof submission on locked future session must also be rejected'
+);
+console.log('✅ Test 7 Passed: T+0h session unlocked immediately while premature T+18h pointage is locked.');
+
+// 8. Test Phone Top-Bar Clock OCR Parser & PNG tIME / File Freshness (non-penalizing if unreadable)
+const parsedClock1 = parseClockAndStatusAgeFromOcrText('4G 85% 18:42 Mon statut Aujourd’hui');
+assert.strictEqual(parsedClock1.clockText, '18:42');
+assert.strictEqual(parsedClock1.clockMinutesOfDay, 18 * 60 + 42);
+assert.strictEqual(parsedClock1.statusAgeLabel, "aujourd'hui");
+
+const parsedClock2 = parseClockAndStatusAgeFromOcrText('Mon statut · Il y a 19 h · 09h15');
+assert.strictEqual(parsedClock2.clockText, '09:15');
+assert.strictEqual(parsedClock2.statusElapsedHoursEstimate, 19);
+
+// Zero penalty when top-bar clock is unreadable
+const unreadableCheck = evaluateTemporalFreshnessAndClock({
+  clientFileLastModifiedMs: Date.now(),
+  clientTimezoneOffsetMinutes: 0,
+  challengeIssuedAt: new Date(Date.now() - 60_000).toISOString(),
+  maxCaptureAgeMinutes: 20,
+  enableTopClockOcrCheck: true,
+  topClock: { clockText: null, clockMinutesOfDay: null, statusAgeLabel: null },
+});
+assert.strictEqual(unreadableCheck.flags.length, 0, 'Unreadable clock must incur 0 penalty');
+
+// Mismatch flagged when readable clock differs by > 45 min from current local hour
+const nowUtc = new Date();
+const wrongClockMin = ((nowUtc.getUTCHours() + 6) % 24) * 60 + nowUtc.getUTCMinutes();
+const mismatchCheck = evaluateTemporalFreshnessAndClock({
+  clientFileLastModifiedMs: Date.now(),
+  clientTimezoneOffsetMinutes: 0,
+  challengeIssuedAt: new Date(Date.now() - 60_000).toISOString(),
+  maxCaptureAgeMinutes: 20,
+  enableTopClockOcrCheck: true,
+  topClock: { clockText: '00:00', clockMinutesOfDay: wrongClockMin, statusAgeLabel: "aujourd'hui" },
+});
+assert.ok(mismatchCheck.flags.includes('CAPTURE_CLOCK_MISMATCH'), 'Strong clock skew must flag CAPTURE_CLOCK_MISMATCH');
+
+// Build PNG with stale tIME chunk (2 hours before challenge) and verify analyzeProofMedia flags CAPTURE_OLDER_THAN_CHALLENGE
+const staleTimeDate = new Date(Date.now() - 2 * 3600 * 1000);
+const tImeData = Buffer.alloc(7);
+tImeData.writeUInt16BE(staleTimeDate.getUTCFullYear(), 0);
+tImeData[2] = staleTimeDate.getUTCMonth() + 1;
+tImeData[3] = staleTimeDate.getUTCDate();
+tImeData[4] = staleTimeDate.getUTCHours();
+tImeData[5] = staleTimeDate.getUTCMinutes();
+tImeData[6] = staleTimeDate.getUTCSeconds();
+const tImeChunk = buildPngChunk('tIME', tImeData);
+// Splice tIME right before IEND (last 12 bytes)
+const stalePngWithTime = Buffer.concat([
+  cleanPngBuf.subarray(0, cleanPngBuf.length - 12),
+  tImeChunk,
+  cleanPngBuf.subarray(cleanPngBuf.length - 12),
+]);
+const staleAnalysis = await analyzeProofMedia({
+  buffer: stalePngWithTime,
+  declaredFileName: 'stale_capture.png',
+  declaredMimeType: 'image/png',
+  declaredViewsCount: 250,
+  challengeCode: initialChallenge.challengeCode,
+  challengeIssuedAt: initialChallenge.challengeIssuedAt,
+});
+assert.ok(
+  staleAnalysis.forensicsFlags.includes('CAPTURE_OLDER_THAN_CHALLENGE'),
+  `Expected CAPTURE_OLDER_THAN_CHALLENGE in ${staleAnalysis.forensicsFlags.join(',')}`
+);
+console.log('✅ Test 8 Passed: Top-bar clock OCR parser, non-penalizing unreadable fallback, and PNG tIME freshness verified.');
+
+// 9. Test Sonde GPS Temporal Persistence (SHORT_LIVED_CLICK_BURST -> Decision D) & Admin Sentinel Audit Action
+const persLink = await createTrackingLink({
+  campaignId: persCampId,
+  reservationId: persResId,
+  publisherId: pubPersId,
+  destinationUrl: 'https://example.org/pers',
+  appBaseUrl: 'http://localhost:3000',
+});
+// Insert 4 clicks clustered within 4 minutes 11 hours ago, followed by 11h silence
+const elevenHoursAgoMs = Date.now() - 11 * 3600 * 1000;
+for (let k = 0; k < 4; k++) {
+  db.prepare(`
+    INSERT INTO tracking_events (id, idempotency_key, tracking_link_id, campaign_id, publisher_id, event_type, status, is_bot_flagged, country_code, created_at)
+    VALUES (?, ?, ?, ?, ?, 'click', 'validated', 0, 'TG', ?)
+  `).run(
+    randomUUID(),
+    `burst_tg_${suffix}_${k}`,
+    persLink.id,
+    persCampId,
+    pubPersId,
+    new Date(elevenHoursAgoMs + k * 60_000).toISOString()
+  );
+}
+
+const burstEval = await submitAndEvaluateWorthProof({
+  publisherUserId: pubPersUserId,
+  publisherId: pubPersId,
+  campaignId: persCampId,
+  reservationId: persResId,
+  sessionId: initialSess.id,
+  challengeCode: initialChallenge.challengeCode,
+  captureType: 'SCREENSHOT_PRIMARY',
+  declaredViewsCount: 450,
+  mediaBuffer: cleanPngBuf,
+  fileName: 'burst_proof.png',
+  mimeType: 'image/png',
+  clientFileLastModifiedMs: Date.now(),
+  clientTimezoneOffsetMinutes: 0,
+});
+assert.strictEqual(burstEval.decisionCode, 'D', 'Short-lived Sonde click burst + 11h silence must route proof to Decision D');
+assert.strictEqual(burstEval.caseOpened, true, 'Decision D must open a review case');
+
+const burstSigRow = db
+  .prepare("SELECT signal_code FROM worth_risk_signals WHERE proof_id = ? AND signal_code = 'SHORT_LIVED_CLICK_BURST'")
+  .get(burstEval.proofId) as { signal_code: string } | undefined;
+assert.ok(burstSigRow, 'SHORT_LIVED_CLICK_BURST risk signal must be recorded');
+
+const openedCase = db
+  .prepare('SELECT id FROM worth_cases WHERE proof_id = ? LIMIT 1')
+  .get(burstEval.proofId) as { id: string } | undefined;
+assert.ok(openedCase, 'Worth case must exist for sentinel audit');
+
+// Test Sentinel Surprise Audit route on Express
+const worthApp = express();
+worthApp.use(express.json());
+worthApp.use('/api/v1/worth', worthRouter);
+const worthSrv = await new Promise<import('node:http').Server>((resolve) => {
+  const s = worthApp.listen(0, '127.0.0.1', () => resolve(s));
+});
+try {
+  const wAddr = worthSrv.address() as { port: number };
+  const auditResp = await fetch(`http://127.0.0.1:${wAddr.port}/api/v1/worth/admin/cases/${openedCase.id}/actions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${adminToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ action: 'sentinel_surprise_audit' }),
+  });
+  assert.strictEqual(auditResp.status, 200, 'Admin Sentinel audit action must return 200');
+  const auditJson = (await auditResp.json()) as {
+    updated: boolean;
+    publisherContact?: { phone: string; waUrl: string };
+  };
+  assert.strictEqual(auditJson.updated, true);
+  assert.ok(auditJson.publisherContact?.waUrl?.startsWith(`https://wa.me/${persPhoneDigits}`), 'Sentinel action must provide wa.me URL');
+} finally {
+  worthSrv.close();
+}
+
+console.log('✅ Test 9 Passed: Sonde GPS click burst triggers Decision D and Admin Sentinel Audit exposes WhatsApp verification link.');
 console.log('🎉 ALL FORENSICS & WEIGHTED PRICING TESTS PASSED!');
+await terminateOcrWorker();
+process.exit(0);

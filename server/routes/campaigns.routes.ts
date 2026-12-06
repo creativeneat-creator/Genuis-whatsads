@@ -973,6 +973,8 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
 
     const splitCfg = computeEffectiveCommissionBps(billingModel);
     const escrowCertificateCode = `ESC-${campaignId.slice(0, 8).toUpperCase()}`;
+    const countryRatesJson =
+      body.countryRates && typeof body.countryRates === 'object' ? JSON.stringify(body.countryRates) : null;
 
     withTransaction((database) => {
       if (launchNow && !skipPayment) {
@@ -989,13 +991,13 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
           INSERT INTO campaigns (
             id, advertiser_user_id, organization_id, client_id, client_name, title, mode, objective, billing_model,
             channel_type, currency, budget_total_minor, unit_price_minor, commission_bps, escrow_certificate_code, country_code,
-            targeting_json, targeting_summary, creative_json, variants_json,
+            country_rates_json, targeting_json, targeting_summary, creative_json, variants_json,
             ab_test_enabled, ab_auto_allocate, retarget_source_campaign_id, ecommerce_config_json,
             is_local_business, is_live_campaign, is_admin_sponsored, is_flash_brief, live_quota_limit,
             payment_method_id, payment_method_name,
             youtube_pack, youtube_target_views, youtube_target_subscribers, youtube_target_likes, youtube_target_comments, youtube_pricing_breakdown_json,
             moderation_status, status, duration_days, start_date, end_date, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
         .run(
           campaignId,
@@ -1014,6 +1016,7 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
           splitCfg.commissionBps,
           escrowCertificateCode,
           countryCode,
+          countryRatesJson,
           JSON.stringify(targeting || { id: 'root', logic: 'AND', conditions: [] }),
           targetCheck.naturalLanguageSummary,
           JSON.stringify(creative || {}),

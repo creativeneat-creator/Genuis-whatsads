@@ -14,7 +14,15 @@ import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
 } from '../campaigns/collectiveGoal.service.ts';
-import { evaluateSyncProxySignals, getAntiVpnSettings } from '../security/geoRisk.service.ts';
+import {
+  evaluateAdvancedAntiVpnSignals,
+  getAntiVpnSettings,
+} from '../security/geoRisk.service.ts';
+import { recordForensicIncident } from '../security/forensicDossier.service.ts';
+import {
+  extractTargetCountriesFromCampaign,
+  resolveMultiCountryRateSchedule,
+} from '../finance/multiCountryPricing.service.ts';
 
 const BOT_UA_REGEX = /(bot|crawler|spider|headless|phantom|selenium|puppeteer|playwright|curl|wget|python-requests|httpclient)/i;
 
@@ -224,6 +232,8 @@ export function recordTrackingEvent(params: {
         commission_bps: number;
         status: string;
         creative_json?: string;
+        targeting_json?: string;
+        country_rates_json?: string | null;
         is_admin_sponsored?: number;
         ab_test_enabled?: number;
         ab_auto_allocate?: number;
@@ -310,20 +320,40 @@ export function recordTrackingEvent(params: {
 
   const isBot = BOT_UA_REGEX.test(params.userAgent || '');
   const antiVpnSettings = getAntiVpnSettings();
-  const proxySignal = evaluateSyncProxySignals(params.ip || '', params.headers);
-  const isVpnFlagged = !isBot && antiVpnSettings.enabled && antiVpnSettings.blockTrackingPayouts && proxySignal.isSuspicious;
+  const metaTz = typeof params.metadata?.browserTimezone === 'string' ? params.metadata.browserTimezone : null;
+  const metaLocale = typeof params.metadata?.browserLocale === 'string' ? params.metadata.browserLocale : null;
+  const metaLatency = typeof params.metadata?.latencyMs === 'number' ? params.metadata.latencyMs : null;
+  const metaWebrtc = Boolean(params.metadata?.webrtcLeak);
+  const vpnCheck = evaluateAdvancedAntiVpnSignals({
+    ipAddress: params.ip || '',
+    headers: params.headers,
+    browserTimezone: metaTz,
+    browserLocale: metaLocale,
+    latencyMs: metaLatency,
+    webrtcLeak: metaWebrtc,
+    claimedCountryCode: params.countryCode || null,
+  });
+  const isVpnFlagged = !isBot && antiVpnSettings.enabled && antiVpnSettings.blockTrackingPayouts && vpnCheck.isVpnOrProxy;
   let status: 'validated' | 'rejected' | 'pending' = 'validated';
   let rejectionReason: string | null = null;
+  let forensicMethodCode = 'CLEAN';
+  let forensicCause = '';
 
   if (isBot) {
     status = 'rejected';
     rejectionReason = 'Trafic automatisé / bot détecté par Tracking WhatsAds.';
+    forensicMethodCode = 'BOT_AUTOMATION';
+    forensicCause = 'User-Agent ou script automatisé détecté sur lien de tracking';
   } else if (isVpnFlagged) {
     status = 'rejected';
-    rejectionReason = 'Trafic non authentique (VPN ou proxy) neutralisé par la protection WhatsAds.';
+    rejectionReason = 'Trafic non authentique (VPN, proxy, latence ou conflit fuseau) neutralisé par la protection WhatsAds.';
+    forensicMethodCode = vpnCheck.primaryMethodCode || 'VPN_OR_PROXY_BLOCKED';
+    forensicCause = vpnCheck.reasons[0] || 'Signal VPN / proxy réseau détecté';
   } else if (campaign.status !== 'active') {
     status = 'rejected';
     rejectionReason = 'Campagne inactive au moment de la réception.';
+    forensicMethodCode = 'CAMPAIGN_INACTIVE_HIT';
+    forensicCause = 'Tentative de capture sur campagne non active';
   } else {
     // Burst check: cap excessive automated bursts per IP on same campaign in 10 minutes
     const burstThreshold = params.eventType === 'impression' ? 25 : 8;
@@ -337,6 +367,8 @@ export function recordTrackingEvent(params: {
         params.eventType === 'impression'
           ? 'Fréquence anormale d’impressions détectée (protection anti-fraude).'
           : 'Fréquence anormale détectée (protection anti-fraude clics répétés).';
+      forensicMethodCode = 'BURST_CLUSTER_FLOOD';
+      forensicCause = `Rafale excessive (${recentCount.cnt} événements en 10 min)`;
     }
   }
 
@@ -352,11 +384,32 @@ export function recordTrackingEvent(params: {
       (billingModelUpper === 'CPM' && params.eventType === 'impression') ||
       (billingModelUpper === 'HYBRIDE' && (params.eventType === 'click' || params.eventType === 'conversion')));
 
+  const targetCountries = extractTargetCountriesFromCampaign({
+    countryCode: campaign.country_code,
+    creativeJson: campaign.creative_json,
+    targetingJson: campaign.targeting_json,
+  });
+  const countryRateSchedule = resolveMultiCountryRateSchedule({
+    targetCountries,
+    channelType: campaign.channel_type,
+    billingModel: billingModelUpper,
+    campaignCurrency: campaign.currency,
+    campaignUnitPriceMinor: Number(campaign.unit_price_minor || 0),
+    countryRatesJson: campaign.country_rates_json,
+  });
+
+  const visitorCountry = String(telemetry.countryCode || campaign.country_code || 'BJ').toUpperCase();
+  const isCountryTargeted = targetCountries.includes('ALL') || targetCountries.includes(visitorCountry);
+  const resolvedCountryUnitRate = isCountryTargeted
+    ? Number(countryRateSchedule[visitorCountry] ?? campaign.unit_price_minor ?? 0)
+    : 0;
+  const outOfTargetFreeBonus = status === 'validated' && !isCountryTargeted;
+
   let grossSpendMinor = 0;
   let commissionMinor = 0;
   let publisherNetMinor = 0;
 
-  if (isBillable && link.publisher_id) {
+  if (isBillable && link.publisher_id && !outOfTargetFreeBonus && resolvedCountryUnitRate > 0) {
     const collectiveState = getCampaignCollectiveGoalState(campaign.id, link.publisher_id);
     const remainingBudget = Math.max(0, campaign.budget_total_minor - campaign.budget_spent_minor);
     const publisherAvailableBudget = collectiveState
@@ -381,7 +434,7 @@ export function recordTrackingEvent(params: {
         .get(link.id) as { valid_impressions: number; already_settled_gross: number };
 
       const cumulativeImpressions = Number(impStats.valid_impressions || 0) + 1;
-      const targetCumulativeGross = Math.floor((cumulativeImpressions * campaign.unit_price_minor) / 1000);
+      const targetCumulativeGross = Math.floor((cumulativeImpressions * resolvedCountryUnitRate) / 1000);
       const dueDelta = Math.max(0, targetCumulativeGross - Number(impStats.already_settled_gross || 0));
       if (dueDelta > 0) {
         if (publisherAvailableBudget >= dueDelta) {
@@ -410,8 +463,8 @@ export function recordTrackingEvent(params: {
       }
       const targetUnitGross =
         billingModelUpper === 'HYBRIDE' && params.eventType === 'conversion'
-          ? Math.min(publisherAvailableBudget, campaign.unit_price_minor * hybridMultiplier)
-          : campaign.unit_price_minor;
+          ? Math.min(publisherAvailableBudget, resolvedCountryUnitRate * hybridMultiplier)
+          : resolvedCountryUnitRate;
 
       if (targetUnitGross > 0 && publisherAvailableBudget >= targetUnitGross) {
         grossSpendMinor = targetUnitGross;
@@ -509,7 +562,7 @@ export function recordTrackingEvent(params: {
             eventId,
             reason: rejectionReason,
             ipHash,
-            ...(isVpnFlagged ? { internalSignals: proxySignal.reasons } : {}),
+            ...(isVpnFlagged ? { internalSignals: vpnCheck.reasons } : {}),
           }),
           now
         );
@@ -541,6 +594,52 @@ export function recordTrackingEvent(params: {
         .run(grossSpendMinor, now, campaign.id);
     }
   });
+
+  if (isBot || isVpnFlagged || status === 'rejected') {
+    recordForensicIncident({
+      occurredAt: now,
+      userId: publisherRow?.user_id || null,
+      userRole: publisherRow ? 'publisher' : 'visitor',
+      actorType: 'subscriber',
+      subscriberRef: `SUB-${ipHash.slice(0, 10)}`,
+      campaignId: campaign.id,
+      campaignTitle: campaign.title,
+      reservationId: link.reservation_id,
+      channelType: campaign.channel_type,
+      sourceModule: 'tracking_shield',
+      incidentCategory: isVpnFlagged ? 'anti_vpn_shield' : isBot ? 'bot_shield' : 'traffic_block',
+      methodCode: forensicMethodCode,
+      severity: isVpnFlagged ? 'high' : isBot ? 'medium' : 'high',
+      actionTaken: 'silently_blocked_zero_charge',
+      cause: forensicCause || rejectionReason || 'Blocage anti-fraude tracking',
+      reason: rejectionReason || 'Événement rejeté automatiquement par le bouclier Tracking WhatsAds.',
+      financialImpactMinor: Math.max(0, Math.round(resolvedCountryUnitRate || campaign.unit_price_minor || 0)),
+      currency: campaign.currency,
+      ipAddress: params.ip,
+      ipHash,
+      countryClaimed: params.countryCode || null,
+      countryDetected: vpnCheck.detectedCountry || telemetry.countryCode,
+      ispOrAsn: vpnCheck.ispOrOrg,
+      browserTimezone: metaTz || (params.headers?.['x-wa-tz'] ? String(params.headers['x-wa-tz']) : null),
+      browserLocale: metaLocale || (params.headers?.['x-wa-lang'] ? String(params.headers['x-wa-lang']) : null),
+      latencyMs: vpnCheck.latencyMs,
+      webrtcLeak: vpnCheck.webrtcLeak,
+      userAgent: params.userAgent,
+      deviceFingerprint: uaHash,
+      referrerHost: telemetry.referrerHost,
+      requestPath: `/t/${params.trackingCode}`,
+      httpStatus: 200,
+      headers: params.headers,
+      rawEvidence: {
+        eventId,
+        eventType: params.eventType,
+        vpnSignals: vpnCheck.reasons,
+        vpnRiskScore: vpnCheck.riskScore,
+        tzCountryCode: vpnCheck.tzCountryCode,
+        localeCountryCode: vpnCheck.localeCountryCode,
+      },
+    });
+  }
 
   if (link.publisher_id && status === 'validated') {
     if (params.eventType === 'click') {
@@ -693,6 +792,8 @@ export function recordTrackingEvent(params: {
     status,
     rejectionReason,
     deduplicated: false,
+    outOfTargetFreeBonus,
+    billedCountryCode: isCountryTargeted ? visitorCountry : null,
     grossSpendMinor,
     publisherNetMinor,
     destinationUrl: resolvedDestinationUrl,

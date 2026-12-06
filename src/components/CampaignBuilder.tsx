@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
-import { Sparkles, Rocket, Save, AlertCircle, CheckCircle2, Users, Upload, Clock, X, CreditCard, Zap, Layers, ShoppingBag, Repeat, Calculator, ChevronDown, Landmark, Smartphone, Wallet, Video, Plus } from 'lucide-react';
+import { Sparkles, Rocket, Save, AlertCircle, CheckCircle2, ShieldCheck, Users, Upload, Clock, X, CreditCard, Zap, Layers, ShoppingBag, Repeat, Calculator, ChevronDown, Landmark, Smartphone, Wallet, Video, Plus } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatMoney, formatSmartMoney, getDefaultCurrencyForCountry } from '../lib/formatters.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
@@ -2532,6 +2532,13 @@ export function CampaignBuilder({
               billingCountryCode={defaultCountry}
               variant="card"
             />
+
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-950 flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <strong>Mix d’Audience Certifié &amp; Bouclier Anti-VPN :</strong> chaque pays ciblé n’est facturé qu’à hauteur des contacts et clics réellement vérifiés dans ce pays. Tout trafic hors cible reste un <strong>bonus organique à 0 F</strong>, et les tentatives VPN/Proxy/WebRTC sont neutralisées silencieusement sans débit sur votre budget.
+              </div>
+            </div>
 
             {(() => {
               const bmUpper = billingModel.toUpperCase();

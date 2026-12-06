@@ -345,3 +345,42 @@ export function getLightweightDeviceFingerprint(): string {
   ];
   return parts.join('|');
 }
+
+export function detectClientGeoHints(): {
+  browserTimezone: string;
+  browserLocale: string;
+  deviceFingerprint: string;
+} {
+  let browserTimezone = 'UTC';
+  try {
+    browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    browserTimezone = 'UTC';
+  }
+  const browserLocale =
+    typeof navigator !== 'undefined' ? String(navigator.language || 'fr-FR').slice(0, 24) : 'fr-FR';
+  return {
+    browserTimezone,
+    browserLocale,
+    deviceFingerprint: getLightweightDeviceFingerprint(),
+  };
+}
+
+export async function measureEdgeLatencyMs(): Promise<number | null> {
+  if (typeof fetch !== 'function' || typeof performance === 'undefined') return null;
+  const start = performance.now();
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+    await fetch(`/api/v1/tracking/ping?_=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+    if (timer) clearTimeout(timer);
+    return Math.max(1, Math.round(performance.now() - start));
+  } catch {
+    return null;
+  }
+}
+

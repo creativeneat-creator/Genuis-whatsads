@@ -34,9 +34,20 @@ export async function apiRequest<T = unknown>(
   } = {}
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
+  let clientTz = '';
+  let clientLang = '';
+  try {
+    clientTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    clientLang = typeof navigator !== 'undefined' ? navigator.language || '' : '';
+  } catch {
+    // ignore environment without Intl/navigator
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-Requested-With': 'WhatsAds-SPA',
+    ...(clientTz ? { 'X-Wa-Tz': clientTz } : {}),
+    ...(clientLang ? { 'X-Wa-Lang': clientLang } : {}),
     ...(options.headers || {}),
   };
   if (memoryToken) {

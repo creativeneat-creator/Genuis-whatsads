@@ -54,6 +54,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { AdminSanctionsPanel } from './AdminSanctionsPanel.tsx';
+import { AdminLegalForensicsPanel } from './AdminLegalForensicsPanel.tsx';
 import { AdminFinancialManagementPanel } from './AdminFinancialManagementPanel.tsx';
 import { AdminPayoutRequestsPanel } from './AdminPayoutRequestsPanel.tsx';
 import { formatDateTime, formatMoney, formatCurrencyAmount, formatSmartMoney } from '../lib/formatters.ts';
@@ -154,6 +155,7 @@ export type AdminSection =
   | 'worth_control_room'
   | 'community'
   | 'compliance'
+  | 'legal_forensics'
   | 'database'
   | 'roles'
   | 'advisor_supervision';
@@ -2102,6 +2104,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
             {tab === 'worth_control_room' && <ShieldCheck className="w-4 h-4 text-emerald-400" />}
             {tab === 'community' && <Trophy className="w-4 h-4 text-amber-400" />}
             {tab === 'compliance' && <ShieldAlert className="w-4 h-4 text-rose-400" />}
+            {tab === 'legal_forensics' && <Scale className="w-4 h-4 text-rose-400" />}
             {tab === 'database' && <Database className="w-4 h-4" />}
             {tab === 'roles' && <UserCheck className="w-4 h-4" />}
             {tab === 'advisor_supervision' && <Bot className="w-4 h-4 text-emerald-500" />}
@@ -2129,7 +2132,8 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               {tab === 'worth_control_room' && 'WhatsAds Control Room · Preuves WA, TikTok & YouTube Protection ($0.00)'}
               {tab === 'community' && 'WhatsAds Community · Défis, XP, Certifs & Parrainage'}
               {tab === 'compliance' && 'Conformité & Barème des Sanctions Éditeurs (Statuts WhatsApp, YouTube & Preuves)'}
-              {tab === 'database' && `Base de Données & Supabase (${dbInventory?.totalTables || 76} tables)`}
+              {tab === 'legal_forensics' && 'Service Juridique · Dossiers Forensiques, Incidents & Preuves Scellées'}
+              {tab === 'database' && `Base de Données & Supabase (${dbInventory?.totalTables || 89} tables)`}
               {tab === 'roles' && 'Gestion des Rôles & Capacités Définissables (Financier, Superviseur...)'}
               {tab === 'advisor_supervision' && 'Conseiller Intégré, Supervision & Relais Humain'}
               {tab === 'guide_admin' && 'Guide Complet Admin — Architecture pour Équipes & Partenaires'}
@@ -6697,6 +6701,9 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
 
       {/* TAB: COMPLIANCE & SANCTIONS */}
       {tab === 'compliance' && <AdminSanctionsPanel onMessage={setMsg} onError={setErr} />}
+
+      {/* TAB: LEGAL FORENSICS & INCIDENT DOSSIERS */}
+      {tab === 'legal_forensics' && <AdminLegalForensicsPanel onMessage={setMsg} onError={setErr} />}
 
       {/* TAB 7: DATABASE & SYNC */}
       {tab === 'database' && dbInventory && (

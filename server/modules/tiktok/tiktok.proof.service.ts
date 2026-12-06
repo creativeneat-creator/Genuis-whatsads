@@ -9,6 +9,7 @@ import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
 } from '../campaigns/collectiveGoal.service.ts';
+import { recordForensicIncident } from '../security/forensicDossier.service.ts';
 import { decryptTikTokToken, encryptTikTokToken, isSafeHttpUrl } from './tiktok.crypto.ts';
 import {
   fetchTikTokUserInfo,
@@ -956,6 +957,30 @@ export async function recordTikTokSnapshotAndEvaluate(params: {
         });
       } catch {}
     }
+  }
+
+  if (signals.length > 0 || decisionCode === 'D' || decisionCode === 'E') {
+    const primary = signals[0];
+    recordForensicIncident({
+      occurredAt: now,
+      userId: String(assoc.publisher_user_id),
+      userRole: 'publisher',
+      actorType: 'publisher',
+      subscriberRef: assoc.tiktok_video_id ? `TT-${String(assoc.tiktok_video_id)}` : null,
+      campaignId: String(assoc.campaign_id),
+      reservationId: String(assoc.reservation_id),
+      channelType: 'tiktok',
+      sourceModule: 'tiktok_proof_engine',
+      incidentCategory: 'tiktok_fraud',
+      methodCode: primary?.code || `TIKTOK_DECISION_${decisionCode}`,
+      severity: decisionCode === 'E' ? 'critical' : primary?.severity || 'high',
+      actionTaken: decisionCode === 'E' ? 'rejected_tiktok_snapshot' : decisionCode === 'D' ? 'gains_held_under_review' : 'signal_recorded',
+      cause: primary?.description || `Signal TikTok ${decisionCode}`,
+      reason: publicReason,
+      financialImpactMinor: isViewBased && deltaViews > 0 ? Math.round(deltaViews * unitPrice) : 0,
+      currency: String(assoc.currency || 'XOF'),
+      rawEvidence: { snapshotId, proofId, decisionCode, signals, viewCount, deltaViews, likeCount, commentCount, shareCount },
+    });
   }
 
   logWorthAudit({

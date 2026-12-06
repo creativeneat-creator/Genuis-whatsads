@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticateSession, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { getWorldTrafficAnalytics } from '../modules/tracking/telemetry.service.ts';
 import { recordTrackingEvent, verifyPostbackSignature, verifyTrackingSharedSecret } from '../modules/tracking/tracking.service.ts';
+import { recordForensicIncident } from '../modules/security/forensicDossier.service.ts';
 
 export const trackingAndDocsRouter = Router();
 
@@ -36,6 +37,12 @@ trackingAndDocsRouter.get('/openapi.json', (_req, res) => {
       '/admin/overview': { get: { summary: 'Console Back-Office Web Admin exhaustive & réconciliation ledger' } },
     },
   });
+});
+
+// Lightweight zero-cache RTT ping endpoint for edge latency verification
+trackingAndDocsRouter.get('/ping', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.json({ ok: true, serverTs: Date.now() });
 });
 
 // Real-Time World Traffic Map & Multi-Dimensional Telemetry (Scoped by user role)
@@ -101,6 +108,23 @@ trackingAndDocsRouter.post('/postback', (req, res) => {
   const sig = req.headers['x-whatsads-signature'] as string | undefined;
   const raw = (req as unknown as { rawBody?: string }).rawBody || JSON.stringify(req.body ?? {});
   if (!verifyPostbackSignature(raw, sig)) {
+    recordForensicIncident({
+      actorType: 'visitor',
+      channelType: 's2s_postback',
+      sourceModule: 'tracking_postback',
+      incidentCategory: 'signature_tamper',
+      methodCode: 'POSTBACK_HMAC_INVALID',
+      severity: 'high',
+      actionTaken: 'postback_rejected_401',
+      cause: 'Signature HMAC postback invalide ou manquante',
+      reason: 'Tentative de postback conversion sans signature HMAC-SHA256 valide.',
+      ipAddress: req.ip || null,
+      userAgent: req.headers['user-agent'] || null,
+      requestPath: '/api/v1/tracking/postback',
+      httpStatus: 401,
+      headers: req.headers,
+      rawEvidence: { trackingCode: req.body?.trackingCode || null },
+    });
     res.status(401).json({ error: 'Signature HMAC postback invalide ou secret non configuré.' });
     return;
   }
@@ -134,6 +158,22 @@ trackingAndDocsRouter.post('/conversions/webhook', (req, res) => {
   const hmacOk = Boolean(sig && verifyPostbackSignature(raw, sig));
   const sharedOk = Boolean(capiSecret && verifyTrackingSharedSecret(capiSecret));
   if (!hmacOk && !sharedOk) {
+    recordForensicIncident({
+      actorType: 'visitor',
+      channelType: 'ecommerce_capi',
+      sourceModule: 'conversions_webhook',
+      incidentCategory: 'signature_tamper',
+      methodCode: 'CAPI_WEBHOOK_AUTH_FAILED',
+      severity: 'high',
+      actionTaken: 'webhook_rejected_401',
+      cause: 'Clé ou signature HMAC webhook e-commerce invalide',
+      reason: 'Tentative non authentifiée sur le endpoint de conversion CAPI.',
+      ipAddress: req.ip || null,
+      userAgent: req.headers['user-agent'] || null,
+      requestPath: '/api/v1/tracking/conversions/webhook',
+      httpStatus: 401,
+      headers: req.headers,
+    });
     res.status(401).json({ error: 'Authentification webhook CAPI requise (x-whatsads-signature ou x-capi-secret invalide).' });
     return;
   }

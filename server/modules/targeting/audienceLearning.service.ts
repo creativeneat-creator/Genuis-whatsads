@@ -423,14 +423,26 @@ export function renderCalibrationPageHtml(params: {
     <div class="privacy">100% anonyme : aucun numéro, nom ou contact n'est collecté.</div>
   </div>
   <script>
+    async function measurePingMs() {
+      try {
+        var t0 = performance.now();
+        await fetch('/api/v1/tracking/ping', { cache: 'no-store' });
+        return Math.round(performance.now() - t0);
+      } catch (e) {
+        return null;
+      }
+    }
     async function confirmZone(code, btn) {
       document.querySelectorAll('.country-btn').forEach(function(b) { b.classList.remove('selected'); });
       if (btn) btn.classList.add('selected');
       try {
+        var latencyMs = await measurePingMs();
+        var tz = (Intl && Intl.DateTimeFormat) ? Intl.DateTimeFormat().resolvedOptions().timeZone : null;
+        var loc = navigator ? (navigator.language || null) : null;
         await fetch('/api/v1/publishers/calibrate/${encodeURIComponent(params.token)}/confirm', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ countryCode: code })
+          body: JSON.stringify({ countryCode: code, browserTimezone: tz, browserLocale: loc, latencyMs: latencyMs })
         });
       } catch (e) {}
       var box = document.getElementById('statusBox');

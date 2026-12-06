@@ -22,6 +22,8 @@ import {
   parseCountryWeights,
   parseMeasuredGeo,
 } from '../modules/targeting/audienceLearning.service.ts';
+import { evaluateAdvancedAntiVpnSignals } from '../modules/security/geoRisk.service.ts';
+import { recordForensicIncident } from '../modules/security/forensicDossier.service.ts';
 import { getDefaultPrefixForCountry } from '../../src/lib/targetingCatalog.ts';
 import { getPublisherContactsAnalytics } from '../modules/tracking/telemetry.service.ts';
 import {
@@ -70,11 +72,57 @@ publishersRouter.get('/tiers', (_req, res) => {
 // Public 1-tap country confirmation from WhatsApp Calibration Status landing page
 publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
   try {
-    const { countryCode } = req.body ?? {};
+    const { countryCode, browserTimezone, browserLocale, latencyMs, webrtcLeak } = req.body ?? {};
     if (!countryCode || typeof countryCode !== 'string') {
       res.status(400).json({ error: 'Code pays requis.' });
       return;
     }
+
+    const vpnCheck = evaluateAdvancedAntiVpnSignals({
+      ipAddress: req.ip || '0.0.0.0',
+      headers: req.headers,
+      browserTimezone: typeof browserTimezone === 'string' ? browserTimezone : null,
+      browserLocale: typeof browserLocale === 'string' ? browserLocale : null,
+      latencyMs: typeof latencyMs === 'number' ? latencyMs : null,
+      webrtcLeak: Boolean(webrtcLeak),
+      claimedCountryCode: countryCode,
+    });
+
+    if (vpnCheck.isVpnOrProxy) {
+      const db = getDb();
+      const pubRow = db
+        .prepare('SELECT id, user_id FROM publisher_profiles WHERE calibration_token = ?')
+        .get(req.params.token) as { id: string; user_id: string } | undefined;
+      recordForensicIncident({
+        userId: pubRow?.user_id || null,
+        userRole: 'publisher',
+        actorType: 'subscriber',
+        subscriberRef: `CAL-${req.params.token.slice(0, 8)}`,
+        channelType: 'whatsapp_status',
+        sourceModule: 'calibration_geo_shield',
+        incidentCategory: 'anti_vpn_shield',
+        methodCode: vpnCheck.primaryMethodCode || 'CALIBRATION_VPN_SPOOF',
+        severity: 'high',
+        actionTaken: 'silently_ignored_calibration_spoof',
+        cause: vpnCheck.reasons[0] || 'Signal VPN ou conflit fuseau/latence lors du calibrage',
+        reason: vpnCheck.reasons.join(' | ') || 'Tentative de calibrage géo sous VPN/proxy neutralisée.',
+        ipAddress: req.ip || null,
+        countryClaimed: countryCode,
+        countryDetected: vpnCheck.detectedCountry,
+        ispOrAsn: vpnCheck.ispOrOrg,
+        browserTimezone: typeof browserTimezone === 'string' ? browserTimezone : null,
+        browserLocale: typeof browserLocale === 'string' ? browserLocale : null,
+        latencyMs: vpnCheck.latencyMs,
+        webrtcLeak: vpnCheck.webrtcLeak,
+        userAgent: req.headers['user-agent'] || null,
+        requestPath: `/api/v1/publishers/calibrate/${req.params.token}/confirm`,
+        httpStatus: 200,
+        headers: req.headers,
+      });
+      res.json({ ok: true, calibrated: false });
+      return;
+    }
+
     const result = confirmCalibrationCountry({
       token: req.params.token,
       countryCode,

@@ -1680,5 +1680,77 @@ export function runMigrations(): void {
   try { db.exec('ALTER TABLE reservations ADD COLUMN ugc_draft_auto_approve_at TEXT'); } catch {}
   try { db.exec('ALTER TABLE reservations ADD COLUMN tiktok_comment_code TEXT'); } catch {}
   try { db.exec('ALTER TABLE reservations ADD COLUMN tiktok_comment_leads INTEGER NOT NULL DEFAULT 0'); } catch {}
+
+  // Multi-country weighted rate schedule metadata + Enterprise Legal Forensic Incidents & Dossiers
+  try { db.exec('ALTER TABLE campaigns ADD COLUMN country_rates_json TEXT'); } catch {}
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS legal_forensic_incidents (
+      id TEXT PRIMARY KEY,
+      occurred_at TEXT NOT NULL,
+      user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      user_email TEXT,
+      user_name TEXT,
+      user_role TEXT,
+      actor_type TEXT NOT NULL DEFAULT 'visitor',
+      subscriber_ref TEXT,
+      campaign_id TEXT REFERENCES campaigns(id) ON DELETE SET NULL,
+      campaign_title TEXT,
+      reservation_id TEXT,
+      channel_type TEXT NOT NULL DEFAULT 'platform',
+      source_module TEXT NOT NULL DEFAULT 'system',
+      incident_category TEXT NOT NULL DEFAULT 'fraud_shield',
+      method_code TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'medium',
+      action_taken TEXT NOT NULL DEFAULT 'blocked',
+      cause TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      financial_impact_minor INTEGER NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT 'XOF',
+      ip_masked TEXT,
+      ip_hash TEXT,
+      country_claimed TEXT,
+      country_detected TEXT,
+      isp_or_asn TEXT,
+      browser_timezone TEXT,
+      browser_locale TEXT,
+      latency_ms INTEGER,
+      webrtc_leak INTEGER NOT NULL DEFAULT 0,
+      user_agent TEXT,
+      device_fingerprint TEXT,
+      referrer_host TEXT,
+      request_path TEXT,
+      http_status INTEGER,
+      headers_snapshot_json TEXT NOT NULL DEFAULT '{}',
+      raw_evidence_json TEXT NOT NULL DEFAULT '{}',
+      evidence_sha256 TEXT NOT NULL,
+      legal_status TEXT NOT NULL DEFAULT 'recorded',
+      legal_note TEXT,
+      judged_by TEXT,
+      judged_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS legal_user_dossiers (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      legal_status TEXT NOT NULL DEFAULT 'under_review',
+      legal_risk_level TEXT NOT NULL DEFAULT 'medium',
+      legal_summary TEXT,
+      legal_note TEXT,
+      total_incidents_snapshot INTEGER NOT NULL DEFAULT 0,
+      total_blocked_minor INTEGER NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT 'XOF',
+      judged_by TEXT,
+      judged_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_legal_forensics_occurred ON legal_forensic_incidents(occurred_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_legal_forensics_user ON legal_forensic_incidents(user_id, occurred_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_legal_forensics_campaign ON legal_forensic_incidents(campaign_id, occurred_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_legal_forensics_method ON legal_forensic_incidents(method_code, severity);
+    CREATE INDEX IF NOT EXISTS idx_legal_forensics_channel ON legal_forensic_incidents(channel_type, actor_type);
+    CREATE INDEX IF NOT EXISTS idx_legal_forensics_status ON legal_forensic_incidents(legal_status, severity);
+  `);
 }
 

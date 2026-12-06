@@ -6,8 +6,36 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  let hmrOrWsDisabled = process.env.DISABLE_HMR === 'true';
   return {
     plugins: [
+      {
+        name: 'safe-vite-client-when-hmr-disabled',
+        apply: 'serve',
+        enforce: 'post',
+        configResolved(resolved) {
+          if (resolved.server.hmr === false || resolved.server.ws === false) {
+            hmrOrWsDisabled = true;
+          }
+        },
+        transform(code: string, id: string) {
+          if (!hmrOrWsDisabled) return null;
+          if (!id.includes('vite/dist/client/client.mjs') && !id.includes('@vite/client')) {
+            return null;
+          }
+          let patched = code.replace(
+            'ws.send(JSON.stringify(data));',
+            'if (!ws || ws.readyState !== 1) return;\n\t\t\tws.send(JSON.stringify(data));'
+          );
+          if (patched.includes('await wsTransport.connect(handlers);')) {
+            patched = patched.replace(
+              'async connect(handlers) {',
+              'async connect(_handlers) {\n\t\t\treturn;'
+            );
+          }
+          return patched !== code ? { code: patched, map: null } : null;
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({

@@ -22,6 +22,7 @@ import { processCampaignAutoRenewals } from './server/modules/campaigns/renewal.
 import { processScheduledAutoPayouts } from './server/modules/finance/payments.service.ts';
 import { inspectTreasuryAnomalies } from './server/modules/finance/anomaly.service.ts';
 import { recordTrackingEvent } from './server/modules/tracking/tracking.service.ts';
+import { recordForensicIncident } from './server/modules/security/forensicDossier.service.ts';
 import {
   detectCountryFromHeaders,
   registerCalibrationVisit,
@@ -165,6 +166,22 @@ function rateLimit(maxRequests: number, windowMs: number) {
       return;
     }
     if (bucket.count >= maxRequests) {
+      recordForensicIncident({
+        actorType: 'visitor',
+        channelType: 'platform_api',
+        sourceModule: 'express_rate_limiter',
+        incidentCategory: 'rate_limit_abuse',
+        methodCode: 'RATE_LIMIT_429_BLOCKED',
+        severity: 'medium',
+        actionTaken: 'http_429_throttled',
+        cause: `Limite de débit dépassée (${maxRequests} req/${Math.round(windowMs / 1000)}s)`,
+        reason: 'Rafale de requêtes bloquée par la protection anti-abus.',
+        ipAddress: req.ip || null,
+        userAgent: req.headers['user-agent'] || null,
+        requestPath: req.originalUrl,
+        httpStatus: 429,
+        headers: req.headers,
+      });
       res.status(429).json({ error: 'Trop de requêtes. Veuillez patienter quelques instants.' });
       return;
     }
@@ -431,7 +448,7 @@ app.get('/', (req, res, next) => {
 });
 
 // Global sanitized API error handler with automated SQLite index self-repair
-app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+app.use('/api', (err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const errMsg = err instanceof Error ? err.message : String(err);
   const errCode = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
   if (
@@ -443,6 +460,22 @@ app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _ne
     console.warn('[WhatsAds DB] Malformed database error detected in request, executing self-healing database repair...');
     repairDatabaseIfMalformed();
   }
+  recordForensicIncident({
+    actorType: 'system',
+    channelType: 'platform_api',
+    sourceModule: 'express_error_handler',
+    incidentCategory: 'api_exception',
+    methodCode: errCode || 'API_INTERNAL_ERROR_500',
+    severity: 'high',
+    actionTaken: 'sanitized_500_returned',
+    cause: errMsg.slice(0, 350) || 'Erreur API non gérée',
+    reason: `Exception interceptée sur ${req.method} ${req.originalUrl}`,
+    ipAddress: req.ip || null,
+    userAgent: req.headers['user-agent'] || null,
+    requestPath: req.originalUrl,
+    httpStatus: 500,
+    headers: req.headers,
+  });
   console.error('Unhandled API error:', err);
   res.status(500).json({ error: 'Erreur interne du serveur WhatsAds.' });
 });
@@ -558,7 +591,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        ws: { server, path: '/__vite_ws' },
+        ws: false,
         hmr: false,
         watch: null,
         allowedHosts: true,

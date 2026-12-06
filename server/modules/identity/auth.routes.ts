@@ -29,6 +29,7 @@ import { getOtpConfig, getSmtpRuntimeConfig, resolvePublicBaseUrl, sendSmtpEmail
 import { resolveReferrerUserByCode } from '../community/community.service.ts';
 import { canonicalizeEmail, validateEmailRealness } from '../security/disposableEmail.service.ts';
 import { getTwilioRuntimeConfig, validatePhoneRealness, normalizePhoneNumber } from '../security/disposablePhone.service.ts';
+import { recordForensicIncident } from '../security/forensicDossier.service.ts';
 import {
   createGeoChallenge,
   evaluateGeoCoherence,
@@ -276,6 +277,24 @@ authRouter.post('/register', async (req, res) => {
 
     const phoneCheck = await validatePhoneRealness(phone, country);
     if (!phoneCheck.valid) {
+      recordForensicIncident({
+        userRole: selectedRole || 'visitor',
+        actorType: selectedRole === 'advertiser' ? 'advertiser' : selectedRole === 'agency' ? 'agency' : 'publisher',
+        channelType: 'auth_identity',
+        sourceModule: 'auth_phone_validation',
+        incidentCategory: 'disposable_identity',
+        methodCode: 'VOIP_OR_DISPOSABLE_PHONE',
+        severity: 'high',
+        actionTaken: 'signup_blocked',
+        cause: phoneCheck.reason || 'Numéro VoIP ou jetable refusé',
+        reason: `Tentative d'inscription avec numéro refusé (${country}).`,
+        ipAddress: extractClientIp(req),
+        countryClaimed: country,
+        userAgent: req.headers['user-agent'] || null,
+        requestPath: '/api/v1/auth/register',
+        httpStatus: 400,
+        headers: req.headers,
+      });
       res.status(400).json({ error: phoneCheck.reason || 'Numéro de téléphone invalide ou refusé.' });
       return;
     }
@@ -321,6 +340,26 @@ authRouter.post('/register', async (req, res) => {
           reasons: geoCheck.reasons,
           targetIdentifier: cleanPhone,
         });
+        recordForensicIncident({
+          userRole: selectedRole || 'visitor',
+          actorType: selectedRole === 'advertiser' ? 'advertiser' : selectedRole === 'agency' ? 'agency' : 'publisher',
+          channelType: 'auth_identity',
+          sourceModule: 'auth_geo_coherence',
+          incidentCategory: 'anti_vpn_shield',
+          methodCode: geoCheck.isVpnOrDatacenter ? 'VPN_DATACENTER_SIGNUP' : 'GEO_MISMATCH_SIGNUP',
+          severity: geoCheck.isVpnOrDatacenter ? 'high' : 'medium',
+          actionTaken: 'geo_challenge_triggered',
+          cause: geoCheck.reasons[0] || 'Incohérence géographique ou VPN à l’inscription',
+          reason: geoCheck.reasons.join(' | ') || 'Défi anti-robot/géographique déclenché.',
+          ipAddress: geoCheck.ipAddress,
+          countryClaimed: geoCheck.expectedCountry,
+          countryDetected: geoCheck.detectedCountry,
+          ispOrAsn: geoCheck.ispOrOrg,
+          userAgent: req.headers['user-agent'] || null,
+          requestPath: '/api/v1/auth/register',
+          httpStatus: 403,
+          headers: req.headers,
+        });
         res.status(403).json({
           error:
             geoCheck.reasons[0] ||
@@ -361,6 +400,25 @@ authRouter.post('/register', async (req, res) => {
 
     const emailCheck = await validateEmailRealness(email);
     if (!emailCheck.valid) {
+      recordForensicIncident({
+        userEmail: String(email).slice(0, 120),
+        userRole: selectedRole || 'visitor',
+        actorType: selectedRole === 'advertiser' ? 'advertiser' : selectedRole === 'agency' ? 'agency' : 'publisher',
+        channelType: 'auth_identity',
+        sourceModule: 'auth_email_validation',
+        incidentCategory: 'disposable_identity',
+        methodCode: 'DISPOSABLE_OR_INVALID_EMAIL',
+        severity: 'medium',
+        actionTaken: 'signup_blocked',
+        cause: emailCheck.reason || 'Adresse e-mail jetable ou sans MX',
+        reason: `Inscription bloquée pour e-mail non conforme (${emailCheck.reason || 'MX/jetable'}).`,
+        ipAddress: extractClientIp(req),
+        countryClaimed: country,
+        userAgent: req.headers['user-agent'] || null,
+        requestPath: '/api/v1/auth/register',
+        httpStatus: 400,
+        headers: req.headers,
+      });
       res.status(400).json({ error: emailCheck.reason || 'Adresse e-mail refusée (domaine jetable ou MX manquant).' });
       return;
     }
@@ -1042,6 +1100,24 @@ authRouter.post('/phone/request-verification', authenticateSession, async (req: 
 
   const phoneCheck = await validatePhoneRealness(phone, country);
   if (!phoneCheck.valid) {
+    recordForensicIncident({
+      userId: req.user!.id,
+      userRole: req.user!.role,
+      channelType: 'auth_identity',
+      sourceModule: 'phone_certification',
+      incidentCategory: 'disposable_identity',
+      methodCode: 'VOIP_OR_DISPOSABLE_PHONE',
+      severity: 'high',
+      actionTaken: 'phone_certification_blocked',
+      cause: phoneCheck.reason || 'Numéro virtuel ou VoIP détecté lors de la certification mobile',
+      reason: phoneCheck.reason || 'Numéro mobile invalide ou virtuel (VoIP interdit).',
+      ipAddress: extractClientIp(req),
+      countryClaimed: country,
+      userAgent: req.headers['user-agent'] || null,
+      requestPath: '/api/v1/auth/phone/request-verification',
+      httpStatus: 400,
+      headers: req.headers,
+    });
     res.status(400).json({ error: phoneCheck.reason || 'Numéro mobile invalide ou virtuel (VoIP interdit).' });
     return;
   }

@@ -762,3 +762,126 @@ export function getAdminGeoTruthTelemetry(): {
     }),
   };
 }
+
+export interface AdvancedAntiVpnSignalResult {
+  isVpnOrProxy: boolean;
+  isHighRisk: boolean;
+  primaryMethodCode: string;
+  riskScore: number;
+  reasons: string[];
+  detectedCountry: string | null;
+  tzCountryCode: string | null;
+  localeCountryCode: string | null;
+  ispOrOrg: string | null;
+  latencyMs: number | null;
+  webrtcLeak: boolean;
+}
+
+const LOW_LATENCY_HUB_COUNTRIES = new Set([
+  'FR', 'DE', 'BE', 'NL', 'CH', 'LU', 'GB', 'IE', 'ES', 'IT', 'PT', 'AT', 'US', 'CA',
+]);
+
+export function evaluateAdvancedAntiVpnSignals(params: {
+  ipAddress: string;
+  headers?: IncomingHttpHeaders;
+  browserTimezone?: string | null;
+  browserLocale?: string | null;
+  latencyMs?: number | null;
+  webrtcLeak?: boolean;
+  claimedCountryCode?: string | null;
+}): AdvancedAntiVpnSignalResult {
+  const h = params.headers || {};
+  const cleanIp = String(params.ipAddress || '').trim().replace(/^::ffff:/i, '');
+  const syncSignals = evaluateSyncProxySignals(cleanIp, h);
+
+  const reasons: string[] = [...syncSignals.reasons];
+  let riskScore = syncSignals.isSuspicious ? 65 : 0;
+  let primaryMethodCode = 'CLEAN';
+  if (syncSignals.isSuspicious) {
+    primaryMethodCode = syncSignals.reasons.some((r) => /tor/i.test(r))
+      ? 'TOR_EXIT_NODE'
+      : syncSignals.reasons.some((r) => /datacenter|vpn|asn/i.test(r))
+      ? 'VPN_DATACENTER_IP'
+      : 'PROXY_RELAY_CHAIN';
+  }
+
+  const rawTzHeader = String(h['x-wa-tz'] || '').trim();
+  const rawLangHeader = String(h['x-wa-lang'] || h['accept-language'] || '').trim();
+  const tzInput = params.browserTimezone || rawTzHeader || null;
+  const localeInput = params.browserLocale || rawLangHeader || null;
+
+  const tzCountryCode = resolveCountryFromTimezone(tzInput);
+  const localeCountryCode = resolveCountryFromLocale(localeInput);
+
+  const rawRttHeader = Number(h['x-wa-rtt'] ?? params.latencyMs ?? NaN);
+  const latencyMs = Number.isFinite(rawRttHeader) && rawRttHeader > 0 ? Math.round(rawRttHeader) : null;
+
+  const webrtcFlag =
+    Boolean(params.webrtcLeak) ||
+    String(h['x-wa-webrtc-leak'] || '').trim() === '1' ||
+    String(h['x-wa-webrtc-leak'] || '').toLowerCase() === 'true';
+
+  const detectedCountry =
+    syncSignals.cachedCountryCode ||
+    (params.claimedCountryCode ? String(params.claimedCountryCode).toUpperCase().slice(0, 2) : null);
+
+  let ispOrOrg: string | null = String(h['x-asn-org'] || h['x-isp-org'] || '').trim() || null;
+  if (!ispOrOrg && cleanIp && !isPrivateOrLoopbackIp(cleanIp)) {
+    const cached = ipIntelCache.get(cleanIp);
+    if (cached?.ispOrOrg) ispOrOrg = cached.ispOrOrg;
+  }
+
+  // 1. Browser timezone vs IP country mismatch (classic VPN masking EU/US while local clock stays Africa)
+  if (detectedCountry && tzCountryCode && detectedCountry !== tzCountryCode) {
+    riskScore += 45;
+    reasons.push(`Conflit IP (${detectedCountry}) vs fuseau horaire réel (${tzCountryCode})`);
+    if (primaryMethodCode === 'CLEAN') primaryMethodCode = 'TIMEZONE_IP_MISMATCH';
+  }
+
+  // 2. Network RTT latency anomaly: IP claims EU/US hub, but measured RTT > 220ms typical of cross-continent VPN tunnel
+  if (latencyMs !== null && detectedCountry && LOW_LATENCY_HUB_COUNTRIES.has(detectedCountry) && latencyMs >= 220) {
+    riskScore += 35;
+    reasons.push(`Latence réseau anormale (${latencyMs} ms) incompatible avec une IP locale ${detectedCountry}`);
+    if (primaryMethodCode === 'CLEAN') primaryMethodCode = 'LATENCY_GEO_SPOOF';
+  } else if (latencyMs !== null && latencyMs >= 650) {
+    riskScore += 25;
+    reasons.push(`Latence proxy élevée (${latencyMs} ms)`);
+    if (primaryMethodCode === 'CLEAN') primaryMethodCode = 'PROXY_LATENCY_ANOMALY';
+  }
+
+  // 3. WebRTC leak or mismatch flag
+  if (webrtcFlag) {
+    riskScore += 40;
+    reasons.push('Fuite WebRTC / IP locale en conflit avec la passerelle déclarée');
+    if (primaryMethodCode === 'CLEAN') primaryMethodCode = 'WEBRTC_IP_LEAK';
+  }
+
+  // 4. Secondary locale vs IP mismatch when corroborated by high latency or missing header agreement
+  if (
+    detectedCountry &&
+    localeCountryCode &&
+    detectedCountry !== localeCountryCode &&
+    riskScore >= 25
+  ) {
+    riskScore += 15;
+    reasons.push(`Locale navigateur (${localeCountryCode}) incohérente avec l’IP (${detectedCountry})`);
+  }
+
+  const isVpnOrProxy = riskScore >= 40;
+  const isHighRisk = riskScore >= 60;
+
+  return {
+    isVpnOrProxy,
+    isHighRisk,
+    primaryMethodCode,
+    riskScore: Math.min(100, riskScore),
+    reasons,
+    detectedCountry,
+    tzCountryCode,
+    localeCountryCode,
+    ispOrOrg,
+    latencyMs,
+    webrtcLeak: webrtcFlag,
+  };
+}
+

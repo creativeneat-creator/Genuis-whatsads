@@ -6,6 +6,7 @@ import { clawbackPublisherRewardMinor } from '../modules/finance/ledger.service.
 import { logWorthAudit } from '../modules/worth/policy.service.ts';
 import { sendNotification } from '../modules/notifications/notifications.service.ts';
 import { schedulePostgresAutoSync } from '../db/sync.service.ts';
+import { recordForensicIncident } from '../modules/security/forensicDossier.service.ts';
 import {
   buildYouTubeAuthorizeUrl,
   DEFAULT_YOUTUBE_PACKS,
@@ -420,6 +421,32 @@ youtubeRouter.post(
           recoveredMinor: clawbackResult.recoveredMinor,
           currency: row.currency,
         },
+      });
+
+      recordForensicIncident({
+        occurredAt: now,
+        userId: row.user_id,
+        userRole: 'publisher',
+        actorType: 'publisher',
+        campaignId: row.campaign_id,
+        campaignTitle: row.campaign_title,
+        reservationId: row.reservation_id,
+        channelType: 'youtube',
+        sourceModule: 'youtube_protection_30d',
+        incidentCategory: 'unsubscribe_clawback',
+        methodCode: 'YOUTUBE_UNSUBSCRIBE_30D',
+        severity: 'critical',
+        actionTaken: 'clawback_and_trust_penalty',
+        cause: `Désabonnement YouTube avant l'échéance de rétention (${protectionRules.retentionDays}j)`,
+        reason,
+        financialImpactMinor: clawbackResult.recoveredMinor,
+        currency: row.currency || 'XOF',
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'] || null,
+        requestPath: req.originalUrl,
+        httpStatus: 200,
+        headers: req.headers,
+        rawEvidence: { protectionId: row.id, trustScoreBefore: row.trust_score, trustScoreAfter: nextTrustScore },
       });
 
       const notifRetentionDays = getYouTubeProtectionRules().retentionDays;

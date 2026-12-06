@@ -16,6 +16,13 @@ import { authenticateSession, requireCapability, requireRoles, ADMIN_ROLES, type
 import { DEFAULT_ROLE_CAPABILITIES } from '../modules/identity/roleCapabilities.ts';
 import { settleWorthDocumentedViews, verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
 import { decryptSensitivePii, encryptSensitivePii } from '../modules/security/piiCrypto.ts';
+import {
+  getUserLegalDossierDetail,
+  judgeLegalIncidentOrDossier,
+  listLegalForensicOverview,
+  type ForensicSeverity,
+  type LegalVerdictStatus,
+} from '../modules/security/forensicDossier.service.ts';
 import { logAudit } from '../modules/audit/audit.service.ts';
 import { sendNotification } from '../modules/notifications/notifications.service.ts';
 import {
@@ -4513,3 +4520,75 @@ workspaceRouter.post(
     }
   }
 );
+
+// Legal & Compliance Department: Exhaustive Forensic Incidents & Compiled User Offense Dossiers
+workspaceRouter.get(
+  '/admin/legal-forensics',
+  authenticateSession,
+  requireRoles(...ADMIN_ROLES),
+  (req: AuthRequest, res) => {
+    const overview = listLegalForensicOverview({
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      channelType: typeof req.query.channelType === 'string' ? req.query.channelType : undefined,
+      actorType: typeof req.query.actorType === 'string' ? req.query.actorType : undefined,
+      methodCode: typeof req.query.methodCode === 'string' ? req.query.methodCode : undefined,
+      severity: typeof req.query.severity === 'string' ? req.query.severity : undefined,
+      legalStatus: typeof req.query.legalStatus === 'string' ? req.query.legalStatus : undefined,
+    });
+    res.json(overview);
+  }
+);
+
+workspaceRouter.get(
+  '/admin/legal-forensics/users/:userId',
+  authenticateSession,
+  requireRoles(...ADMIN_ROLES),
+  (req: AuthRequest, res) => {
+    try {
+      const detail = getUserLegalDossierDetail(req.params.userId);
+      res.json(detail);
+    } catch (err: unknown) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Dossier juridique introuvable.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/legal-forensics/judge',
+  authenticateSession,
+  requireRoles(...ADMIN_ROLES),
+  (req: AuthRequest, res) => {
+    try {
+      const b = req.body ?? {};
+      const validStatuses = new Set(['recorded', 'under_legal_review', 'confirmed_offense', 'escalated_legal', 'dismissed']);
+      const legalStatus = String(b.legalStatus || 'under_legal_review') as LegalVerdictStatus;
+      if (!validStatuses.has(legalStatus)) {
+        res.status(400).json({ error: 'Statut juridique invalide.' });
+        return;
+      }
+      const validRisks = new Set(['low', 'medium', 'high', 'critical']);
+      const legalRiskLevel = validRisks.has(String(b.legalRiskLevel || ''))
+        ? (String(b.legalRiskLevel) as ForensicSeverity)
+        : undefined;
+      const validActions = new Set(['none', 'suspend', 'ban', 'reactivate']);
+      const accountAction = validActions.has(String(b.accountAction || 'none'))
+        ? (String(b.accountAction) as 'none' | 'suspend' | 'ban' | 'reactivate')
+        : 'none';
+
+      const result = judgeLegalIncidentOrDossier({
+        actorUserId: req.user!.id,
+        actorEmail: req.user!.email,
+        incidentId: typeof b.incidentId === 'string' ? b.incidentId : null,
+        userId: typeof b.userId === 'string' ? b.userId : null,
+        legalStatus,
+        legalRiskLevel,
+        legalNote: typeof b.legalNote === 'string' ? b.legalNote : null,
+        accountAction,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur décision juridique.' });
+    }
+  }
+);
+

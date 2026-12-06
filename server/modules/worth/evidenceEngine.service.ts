@@ -11,6 +11,13 @@ import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
 } from '../campaigns/collectiveGoal.service.ts';
+import {
+  computeWeightedViewsSettlement,
+  extractTargetCountriesFromCampaign,
+  getPublisherEffectiveCountryWeights,
+  resolveMultiCountryRateSchedule,
+} from '../finance/multiCountryPricing.service.ts';
+import { recordForensicIncident } from '../security/forensicDossier.service.ts';
 import type { WorthDecisionCode, WorthProofLevel } from '../../../src/types/whatsads.ts';
 
 function upsertFraudRelation(
@@ -65,6 +72,7 @@ export async function submitAndEvaluateWorthProof(params: {
     .prepare(`
       SELECT r.id, r.campaign_id, r.publisher_id, r.allocated_budget_minor, r.reported_views, r.verified_views, r.status,
              c.advertiser_user_id, c.title as campaign_title, c.billing_model, c.channel_type, c.currency,
+             c.country_code, c.creative_json, c.targeting_json, c.country_rates_json,
              c.unit_price_minor, c.commission_bps, c.budget_total_minor, c.budget_spent_minor, c.is_admin_sponsored
       FROM reservations r
       JOIN campaigns c ON c.id = r.campaign_id
@@ -84,6 +92,10 @@ export async function submitAndEvaluateWorthProof(params: {
         billing_model: string;
         channel_type: string;
         currency: string;
+        country_code: string;
+        creative_json: string | null;
+        targeting_json: string | null;
+        country_rates_json: string | null;
         unit_price_minor: number;
         commission_bps: number;
         budget_total_minor: number;
@@ -436,12 +448,38 @@ export async function submitAndEvaluateWorthProof(params: {
   const proofId = randomUUID();
   const purgeAfter = new Date(Date.now() + policy.rules.rawProofRetentionDays * 24 * 3600 * 1000).toISOString();
 
+  let outOfTargetOrganicViews = 0;
+  let weightedBreakdownPayload: ReturnType<typeof computeWeightedViewsSettlement> | null = null;
+
   if ((decisionCode === 'A' || decisionCode === 'B') && supportsViewBilling && billableViews > 0) {
     const unitPrice = Math.max(1, Number(resRow.unit_price_minor || (billingUpper === 'CPV' ? 1 : 1000)));
-    const rawGross =
-      billingUpper === 'CPV'
-        ? billableViews * unitPrice
-        : Math.round((billableViews * unitPrice) / 1000);
+    const targetCountries = extractTargetCountriesFromCampaign({
+      countryCode: resRow.country_code,
+      creativeJson: resRow.creative_json,
+      targetingJson: resRow.targeting_json,
+    });
+    const unitRateByCountry = resolveMultiCountryRateSchedule({
+      targetCountries,
+      channelType: resRow.channel_type || 'whatsapp_status',
+      billingModel: billingUpper,
+      campaignCurrency: resRow.currency || 'XOF',
+      campaignUnitPriceMinor: unitPrice,
+      countryRatesJson: resRow.country_rates_json,
+    });
+    const pubWeights = getPublisherEffectiveCountryWeights(params.publisherId);
+    weightedBreakdownPayload = computeWeightedViewsSettlement({
+      totalVerifiedViews: billableViews,
+      billingModel: billingUpper,
+      targetCountries,
+      unitRateByCountry,
+      publisherCountryWeights: pubWeights,
+      fallbackUnitPriceMinor: unitPrice,
+    });
+
+    outOfTargetOrganicViews = weightedBreakdownPayload.outOfTargetOrganicViews;
+    const rawGross = weightedBreakdownPayload.grossSettlementMinor;
+    billableViews = weightedBreakdownPayload.billableTargetedViews;
+
     const campRemaining = Math.max(0, Number(resRow.budget_total_minor || 0) - Number(resRow.budget_spent_minor || 0));
     const collectiveBudgetCap = collectiveState
       ? collectiveState.maxBillableBudgetNowForPublisherMinor
@@ -451,11 +489,12 @@ export async function submitAndEvaluateWorthProof(params: {
         ? rawGross
         : Math.min(rawGross, campRemaining, collectiveBudgetCap);
 
-    if (grossSettlementMinor < rawGross && Number(resRow.is_admin_sponsored || 0) !== 1) {
+    const effectiveRate = Math.max(0.5, weightedBreakdownPayload.effectiveBlendedRateMinor || unitPrice);
+    if (grossSettlementMinor < rawGross && Number(resRow.is_admin_sponsored || 0) !== 1 && billableViews > 0) {
       billableViews =
         billingUpper === 'CPV'
-          ? Math.max(0, Math.floor(grossSettlementMinor / unitPrice))
-          : Math.max(0, Math.floor((grossSettlementMinor * 1000) / unitPrice));
+          ? Math.max(0, Math.floor(grossSettlementMinor / effectiveRate))
+          : Math.max(0, Math.floor((grossSettlementMinor * 1000) / effectiveRate));
     }
 
     if (grossSettlementMinor > 0) {
@@ -815,6 +854,55 @@ export async function submitAndEvaluateWorthProof(params: {
     }
   } catch {}
 
+  if (decisionCode === 'D' || decisionCode === 'E' || riskSignals.length > 0) {
+    const primarySig = riskSignals[0];
+    recordForensicIncident({
+      occurredAt: now,
+      userId: params.publisherUserId,
+      userRole: 'publisher',
+      actorType: 'publisher',
+      campaignId: params.campaignId,
+      campaignTitle: resRow.campaign_title,
+      reservationId: params.reservationId,
+      channelType: resRow.channel_type || 'whatsapp_status',
+      sourceModule: 'worth_evidence_engine',
+      incidentCategory: 'proof_verification',
+      methodCode: primarySig?.code || (decisionCode === 'E' ? 'WORTH_PROOF_REJECTED' : 'WORTH_ANOMALY_SIGNAL'),
+      severity: decisionCode === 'E' ? 'critical' : decisionCode === 'D' ? 'high' : primarySig?.severity || 'medium',
+      actionTaken:
+        decisionCode === 'E'
+          ? 'proof_rejected_and_sanction'
+          : decisionCode === 'D'
+          ? 'gains_held_under_review'
+          : 'risk_signal_recorded',
+      cause: primarySig?.description || internalReason,
+      reason: publicReason,
+      financialImpactMinor:
+        decisionCode === 'E' || decisionCode === 'D'
+          ? Math.max(0, Math.round(rawDelta * Number(resRow.unit_price_minor || 1)))
+          : 0,
+      currency: resRow.currency || 'XOF',
+      ipAddress: params.ipAddress || null,
+      ipHash,
+      deviceFingerprint: deviceHash,
+      requestPath: '/api/v1/worth/proofs',
+      httpStatus: 201,
+      rawEvidence: {
+        proofId,
+        caseId: createdCaseId,
+        decisionCode,
+        authenticityScore,
+        viewsDocScore,
+        manipulationScore: analysis.manipulationScore,
+        tamperVerdict: analysis.tamperVerdict,
+        flags: analysis.forensicsFlags,
+        riskSignals,
+        ocrViewsExtracted: analysis.ocrViewsExtracted,
+        declaredViewsCount: params.declaredViewsCount,
+      },
+    });
+  }
+
   const autoClose = checkAndAutoCloseCampaignIfGoalReached(params.campaignId);
 
   // Return strictly sanitized summary (NO internal weights/thresholds/risk rules exposed to publisher)
@@ -827,6 +915,8 @@ export async function submitAndEvaluateWorthProof(params: {
     publicReason,
     observedViewsCount: observedCount,
     validatedBillableViews: billableViews,
+    outOfTargetOrganicViews,
+    weightedCountryBreakdown: weightedBreakdownPayload?.countryBreakdown || null,
     verifiedInteractionsCount,
     grossSettlementMinor,
     publisherNetMinor,

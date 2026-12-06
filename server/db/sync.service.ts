@@ -85,6 +85,8 @@ export const ALL_TABLES_ORDER: readonly string[] = [
   'seo_bot_crawl_logs',
   'ga4_comparison_snapshots',
   'referrals',
+  'legal_forensic_incidents',
+  'legal_user_dossiers',
   'community_profiles',
   'community_challenges',
   'community_challenge_claims',
@@ -136,6 +138,7 @@ const BOOLEAN_COLUMNS: Record<string, Set<string>> = {
   community_rewards: new Set(['active']),
   community_certifications: new Set(['active']),
   community_user_certifications: new Set(['passed']),
+  legal_forensic_incidents: new Set(['webrtc_leak']),
 };
 
 export interface AggregateSyncSummary {

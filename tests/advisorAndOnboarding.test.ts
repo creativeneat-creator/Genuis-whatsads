@@ -36,13 +36,13 @@ function buildMinimalZipBuffer(files: Array<{ name: string; content: string }>):
 
 console.log('🧪 Starting Advisor AI, Onboarding & Knowledge Engine Tests...');
 
-// 1. Assert exactly 87 enterprise tables preserved
+// 1. Assert exactly 89 enterprise tables preserved
 assert.strictEqual(
   ALL_TABLES_ORDER.length,
-  87,
-  `Enterprise table count must remain strictly 87 (got ${ALL_TABLES_ORDER.length})`
+  89,
+  `Enterprise table count must remain strictly 89 (got ${ALL_TABLES_ORDER.length})`
 );
-console.log('✅ Test 1 Passed: ALL_TABLES_ORDER strictly preserves 87 tables.');
+console.log('✅ Test 1 Passed: ALL_TABLES_ORDER strictly preserves 89 tables.');
 
 // 2. Run migrations and verify new columns exist on existing tables
 runMigrations();

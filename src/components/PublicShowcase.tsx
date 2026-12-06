@@ -3538,22 +3538,22 @@ export function PublicShowcase({
                         </li>
                         <li className="flex items-center gap-2">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          Preuves modifiées, captures recyclées, clics bots et retouches IA écartés avant facturation (WhatsApp, TikTok &amp; YouTube)
+                          Preuves modifiées, captures recyclées, clics VPN/Proxy/WebRTC, bots et retouches IA écartés silencieusement à 0 {pricing.currencySymbol} (WhatsApp, TikTok &amp; YouTube)
                         </li>
                         <li className="flex items-center gap-2">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          Bouclier YouTube 30j : tout désabonnement sous 30 jours rétrograde le Trust Score et récupère les gains
+                          Tarification multi-pays certifiée : vous payez le tarif d’un pays uniquement sur son audience réelle ; les vues hors cible sont un bonus gratuit (0 {pricing.currencySymbol})
                         </li>
                         <li className="flex items-center gap-2">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                          Gel strictement isolé par dossier litigieux et droit de recours en 1 clic
+                          Bouclier YouTube 30j &amp; dossiers forensiques SHA-256 pour le suivi juridique de chaque incident
                         </li>
                       </ul>
                     </div>
                     <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
                       <div className="font-bold text-white">Transparence P1–P4 · YouTube Proof-of-Watch</div>
                       <p className="text-slate-400 leading-relaxed">
-                        Un trafic non valide coûte <strong className="text-emerald-300">0 {pricing.currencySymbol}</strong> à l’annonceur. Les vues WhatsApp Statut (dès {pricing.formatted.minCpv}/vue) et les vues YouTube (≥ 30s sur la vidéo YouTube, distinctes du Statut) sont contrôlées en <strong className="text-emerald-300">Preuves P3/P4</strong> avec dHash/OCR.
+                        Un trafic non valide (VPN, datacenter, bot ou hors-cible) coûte <strong className="text-emerald-300">0 {pricing.currencySymbol}</strong> à l’annonceur. Les vues WhatsApp Statut (dès {pricing.formatted.minCpv}/vue) et les vues YouTube (≥ 30s sur la vidéo YouTube, distinctes du Statut) sont contrôlées en <strong className="text-emerald-300">Preuves P3/P4</strong> avec télémétrie réseau et dHash/OCR.
                       </p>
                       <div className="font-mono text-[11px] text-emerald-400 pt-1">
                         Canaux éditeurs actifs surveillés : {trustMetrics.activeChannelsCount}

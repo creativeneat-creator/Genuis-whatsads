@@ -37,6 +37,7 @@ import {
   Youtube,
   Sparkles,
   Bot,
+  Scale,
 } from 'lucide-react';
 import { startRegistration } from '@simplewebauthn/browser';
 import { apiRequest, getAuthToken, setAuthToken } from './lib/api.ts';
@@ -118,6 +119,7 @@ export type AdminSection =
   | 'worth_control_room'
   | 'community'
   | 'compliance'
+  | 'legal_forensics'
   | 'database'
   | 'roles'
   | 'advisor_supervision';
@@ -147,6 +149,7 @@ const ADMIN_SUB_OPTIONS: Array<{
   { id: 'worth_control_room', label: 'WhatsAds Control Room', icon: Shield },
   { id: 'community', label: 'Community & Certifs', icon: Trophy },
   { id: 'compliance', label: 'Conformité & Sanctions', icon: ShieldAlert },
+  { id: 'legal_forensics', label: 'Dossiers Juridiques & Preuves', icon: Scale },
   { id: 'database', label: 'Base & Supabase', icon: Database },
   { id: 'roles', label: 'Rôles & Capacités', icon: UserCheck },
 ];
@@ -1270,6 +1273,13 @@ export default function App() {
           return Boolean(caps.manage_user_roles || user.role === 'ops_admin');
         case 'compliance':
           return Boolean(caps.inspect_users || caps.verify_influencers || caps.resolve_disputes);
+        case 'legal_forensics':
+          return Boolean(
+            caps.inspect_users ||
+              caps.resolve_disputes ||
+              caps.moderate_campaigns ||
+              ['super_admin', 'ops_admin', 'superviseur', 'moderator', 'support'].includes(user.role)
+          );
         case 'advisor_supervision':
           return Boolean(
             caps.moderate_campaigns ||
@@ -1284,7 +1294,7 @@ export default function App() {
       return ['guide_admin', 'finance', 'payout_requests', 'payment_methods', 'pricing'].includes(sub.id);
     }
     if (isSuperviseur) {
-      return ['guide_admin', 'moderation', 'worth_control_room', 'advisor_supervision', 'monitoring', 'users', 'publisher_tiers', 'bi'].includes(sub.id);
+      return ['guide_admin', 'moderation', 'worth_control_room', 'advisor_supervision', 'monitoring', 'users', 'publisher_tiers', 'legal_forensics', 'bi'].includes(sub.id);
     }
     return true;
   });
@@ -1296,6 +1306,8 @@ export default function App() {
       setActiveTab('admin');
       if (textHint.includes('conseiller') || textHint.includes('relais humain')) {
         setAdminSection('advisor_supervision');
+      } else if (textHint.includes('juridique') || textHint.includes('contentieux') || textHint.includes('forensic')) {
+        setAdminSection('legal_forensics');
       } else if (textHint.includes('retrait') || textHint.includes('payout') || textHint.includes('demande de paiement')) {
         setAdminSection('payout_requests');
       } else if (textHint.includes('litige') || textHint.includes('trésorerie')) {

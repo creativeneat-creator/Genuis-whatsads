@@ -1592,3 +1592,71 @@ CREATE INDEX IF NOT EXISTS idx_seo_audits_date ON seo_daily_audits(audit_date DE
 CREATE INDEX IF NOT EXISTS idx_seo_bot_logs_created ON seo_bot_crawl_logs(created_at DESC, bot_name);
 CREATE INDEX IF NOT EXISTS idx_ga4_snapshots_created ON ga4_comparison_snapshots(created_at DESC);
 
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS country_rates_json TEXT;
+
+CREATE TABLE IF NOT EXISTS legal_forensic_incidents (
+  id TEXT PRIMARY KEY,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  user_email TEXT,
+  user_name TEXT,
+  user_role TEXT,
+  actor_type TEXT NOT NULL DEFAULT 'visitor',
+  subscriber_ref TEXT,
+  campaign_id TEXT REFERENCES campaigns(id) ON DELETE SET NULL,
+  campaign_title TEXT,
+  reservation_id TEXT,
+  channel_type TEXT NOT NULL DEFAULT 'platform',
+  source_module TEXT NOT NULL DEFAULT 'system',
+  incident_category TEXT NOT NULL DEFAULT 'fraud_shield',
+  method_code TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'medium',
+  action_taken TEXT NOT NULL DEFAULT 'blocked',
+  cause TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  financial_impact_minor BIGINT NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  ip_masked TEXT,
+  ip_hash TEXT,
+  country_claimed TEXT,
+  country_detected TEXT,
+  isp_or_asn TEXT,
+  browser_timezone TEXT,
+  browser_locale TEXT,
+  latency_ms INTEGER,
+  webrtc_leak BOOLEAN NOT NULL DEFAULT FALSE,
+  user_agent TEXT,
+  device_fingerprint TEXT,
+  referrer_host TEXT,
+  request_path TEXT,
+  http_status INTEGER,
+  headers_snapshot_json TEXT NOT NULL DEFAULT '{}',
+  raw_evidence_json TEXT NOT NULL DEFAULT '{}',
+  evidence_sha256 TEXT NOT NULL,
+  legal_status TEXT NOT NULL DEFAULT 'recorded',
+  legal_note TEXT,
+  judged_by TEXT,
+  judged_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS legal_user_dossiers (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  legal_status TEXT NOT NULL DEFAULT 'under_review',
+  legal_risk_level TEXT NOT NULL DEFAULT 'medium',
+  legal_summary TEXT,
+  legal_note TEXT,
+  total_incidents_snapshot INTEGER NOT NULL DEFAULT 0,
+  total_blocked_minor BIGINT NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  judged_by TEXT,
+  judged_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_legal_forensics_occurred ON legal_forensic_incidents(occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_legal_forensics_user ON legal_forensic_incidents(user_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_legal_forensics_campaign ON legal_forensic_incidents(campaign_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_legal_forensics_method ON legal_forensic_incidents(method_code, severity);
+CREATE INDEX IF NOT EXISTS idx_legal_forensics_channel ON legal_forensic_incidents(channel_type, actor_type);
+CREATE INDEX IF NOT EXISTS idx_legal_forensics_status ON legal_forensic_incidents(legal_status, severity);

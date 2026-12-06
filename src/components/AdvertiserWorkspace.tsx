@@ -1178,10 +1178,10 @@ export function AdvertiserWorkspace({
                         </div>
                         <div className="rounded-2xl bg-white/90 dark:bg-slate-900/85 border border-emerald-100 dark:border-slate-800 p-3 space-y-1">
                           <div className="font-bold text-slate-900 dark:text-white">
-                            3. Zéro Vue Fantôme (0 Capture = 0 F)
+                            3. Anti-VPN &amp; Zéro Vue Fantôme (0 F)
                           </div>
                           <p className="text-slate-600 dark:text-slate-300 leading-snug">
-                            Les captures manquées ou soumises après clôture sont facturées 0 F ; seul le gain net documenté (P3/API) validé avant clôture est réglé.
+                            Clics VPN/Proxy/WebRTC, captures manquées et vues hors pays ciblés sont facturés 0 F ; seul l’engagement certifié multi-pays (P3/Télémétrie) validé avant clôture est débité et scellé en preuve SHA-256.
                           </p>
                         </div>
                       </div>

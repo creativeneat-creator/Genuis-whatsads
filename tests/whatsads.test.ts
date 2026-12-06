@@ -274,6 +274,24 @@ assert.equal(advSim.estimatedClicks, 1000);
 assert.equal(advSim.estimatedConversions, 40);
 assert.equal(advSim.roas, 8);
 
+const realisticDefaultSim = simulateAdvertiserProfitability({
+  budgetMinor: 25000,
+  unitPriceMinor: 3,
+  productSalePriceMinor: 15000,
+  marginPercent: 35,
+  conversionRatePercent: 2,
+  leadRatePercent: 8,
+  billingModel: 'CPV',
+  channelType: 'whatsapp_status',
+  countryCode: 'BJ',
+  creativeFormat: 'story_status',
+});
+assert.ok(
+  realisticDefaultSim.roas >= 2.5 && realisticDefaultSim.roas <= 5.0,
+  `Default CPV ROAS must be conservatively realistic (2.5x–5.0x), got ${realisticDefaultSim.roas}x`
+);
+assert.ok(realisticDefaultSim.disclaimer.includes('Estimation indicative selon vos paramètres'));
+
 const pubSim = simulatePublisherRevenue({
   declaredAudience: 2000,
   campaignsPerMonth: 10,

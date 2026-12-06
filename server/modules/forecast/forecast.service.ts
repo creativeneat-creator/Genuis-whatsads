@@ -143,8 +143,10 @@ export function generateCampaignForecast(params: {
   const safeBudget = Math.max(0, params.budgetMinor);
 
   let avgLeadRate = 0.08;
-  let avgConvRate = 0.025;
-  let avgCtrRate = 0.075; // realistic conservative CTR (~7.5% on targeted channels)
+  let avgConvRate = 0.02;
+  let avgCtrRate = ['whatsapp_status', 'whatsapp_channel', 'telegram'].includes(String(params.channelType).toLowerCase())
+    ? 0.032
+    : 0.024; // realistic conservative CTR when comparable history is absent
 
   if (comparableCount >= MIN_COMPARABLES_FOR_HIGH_CONFIDENCE) {
     const totalClicks = comparableCampaigns.reduce((s, c) => s + c.clicks, 0);
@@ -998,8 +1000,15 @@ export function simulateAdvertiserProfitability(input: {
   let estimatedLikes = 0;
   let estimatedComments = 0;
 
-  const baseCtr = criteriaCount > 0 ? Math.min(0.095, 0.065 + criteriaCount * 0.006) : 0.065;
-  const avgCtr = Math.min(0.22, baseCtr * launchFactors.ctrLiftMultiplier);
+  const channelBaseCtr =
+    ch === 'whatsapp_status' || ch === 'whatsapp_channel' || ch === 'telegram'
+      ? 0.032
+      : ch === 'tiktok' || ch === 'instagram' || ch === 'facebook' || ch === 'youtube'
+      ? 0.024
+      : 0.02;
+  const baseCtr =
+    criteriaCount > 0 ? Math.min(channelBaseCtr + 0.022, channelBaseCtr + criteriaCount * 0.004) : channelBaseCtr;
+  const avgCtr = Math.min(0.14, baseCtr * launchFactors.ctrLiftMultiplier);
   const effConvRate = Math.min(0.65, (input.conversionRatePercent / 100) * launchFactors.conversionLiftMultiplier);
 
   if (hasExplicitGoals && goalsBreakdown && goalsBreakdown.totalGoalsBudgetMinor > 0) {
@@ -1123,10 +1132,11 @@ export function simulateAdvertiserProfitability(input: {
     netProfitMinor,
     roas,
     roiPercent,
+    assumedCtrPercent: Number((avgCtr * 100).toFixed(2)),
     breakEvenConversions,
     appliedCriteriaSummary: targetingGroup ? summarizeTargetingGroup(targetingGroup) : `${cc} · Audience large`,
     matchedPricingRule: realRule || null,
     realPublisherStats: pubStats,
-    disclaimer: 'Simulation calculée sur les barèmes réels de la plateforme, vos objectifs (vues, abonnés/followers, likes, commentaires), vos options de campagne et l’audience correspondante des créateurs. Ne génère aucune réservation ni écriture comptable.',
+    disclaimer: 'Estimation indicative selon vos paramètres (barèmes actifs, CTR moyen du canal et taux de conversion saisi). Les performances réelles varient selon l’offre et le créatif ; aucune réservation ni écriture comptable générée.',
   };
 }

@@ -612,7 +612,7 @@ export function PublicShowcase({
   const [advUnitPrice, setAdvUnitPrice] = useState(2.5);
   const [advSalePrice, setAdvSalePrice] = useState(15000);
   const [advMargin, setAdvMargin] = useState(35);
-  const [advConvRate, setAdvConvRate] = useState(3);
+  const [advConvRate, setAdvConvRate] = useState(2);
   const [advSimResult, setAdvSimResult] = useState<{
     billingModel: string;
     channelType: string;
@@ -657,7 +657,9 @@ export function PublicShowcase({
     netProfitMinor: number;
     roas: number;
     roiPercent: number;
+    assumedCtrPercent?: number;
     breakEvenConversions: number | null;
+    disclaimer?: string;
     appliedCriteriaSummary?: string;
     matchedPricingRule?: { min_rate_minor: number; recommended_rate_minor: number; max_rate_minor: number; currency: string } | null;
     realPublisherStats?: {
@@ -2922,8 +2924,12 @@ export function PublicShowcase({
                     <div className="text-xl font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
                       {advSimResult ? `${advSimResult.roas}x` : '—'}
                     </div>
-                    <div className="text-[10px] text-emerald-600 font-medium mt-0.5">
-                      ROI : +{advSimResult?.roiPercent ?? 0}%
+                    <div className={`text-[10px] font-medium mt-0.5 ${(advSimResult?.roiPercent ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      ROI : {advSimResult && advSimResult.roiPercent > 0 ? '+' : ''}
+                      {advSimResult?.roiPercent ?? 0}%
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1 leading-tight">
+                      Estimation indicative selon vos paramètres
                     </div>
                   </div>
 
@@ -2996,11 +3002,17 @@ export function PublicShowcase({
                   </div>
                 </div>
 
-                <div className="flex justify-end">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <p className="text-[11px] text-slate-500 leading-relaxed max-w-xl">
+                    ℹ️{' '}
+                    {advSimResult?.disclaimer ||
+                      'Estimation indicative selon vos paramètres (barèmes actifs, CTR moyen du canal et taux de conversion saisi). Les résultats réels dépendent de votre offre et de votre créatif.'}
+                    {advSimResult?.assumedCtrPercent ? ` (CTR moyen modélisé : ${advSimResult.assumedCtrPercent} %)` : ''}
+                  </p>
                   <button
                     type="button"
                     onClick={() => (onLaunchCampaign ? onLaunchCampaign() : onOpenAuth('register', 'advertiser'))}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 self-end sm:self-auto"
                   >
                     Lancer cette campagne ({simChannel})
                     <ArrowRight className="w-3.5 h-3.5" />

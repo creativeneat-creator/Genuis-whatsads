@@ -161,12 +161,180 @@ export const DEFAULT_CURRENCY_POLICIES: Record<SupportedCurrencyCode, Omit<Curre
   },
 };
 
+export const DEFAULT_FX_XOF_PER_MAJOR: Record<SupportedCurrencyCode, number> = {
+  XOF: 1,
+  XAF: 1,
+  EUR: 655.957,
+  USD: 615,
+  CAD: 450,
+  GNF: 0.07, // ~14.3 GNF = 1 XOF
+  NGN: 0.4, // ~2.5 NGN = 1 XOF
+};
+
 export function normalizeCurrencyCode(raw?: string | null): SupportedCurrencyCode {
   const upper = String(raw || '').toUpperCase().trim();
   if ((SUPPORTED_CURRENCY_CODES as readonly string[]).includes(upper)) {
     return upper as SupportedCurrencyCode;
   }
   return 'XOF';
+}
+
+export function getMinorFactor(currency?: string | null): 1 | 100 {
+  const cur = normalizeCurrencyCode(currency);
+  return CURRENCY_META[cur].minorFactor;
+}
+
+export function getCurrencyMeta(currency?: string | null): {
+  code: SupportedCurrencyCode;
+  label: string;
+  symbol: string;
+  minorFactor: 1 | 100;
+} {
+  const code = normalizeCurrencyCode(currency);
+  return { code, ...CURRENCY_META[code] };
+}
+
+export function getAdminFxRates(): {
+  ratesXofPerMajor: Record<SupportedCurrencyCode, number>;
+  updatedAt: string;
+} {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT value, updated_at FROM system_settings WHERE key = 'fx_rates_json'")
+    .get() as { value: string; updated_at?: string } | undefined;
+
+  let parsed: Partial<Record<SupportedCurrencyCode, number>> = {};
+  if (row?.value) {
+    try {
+      parsed = JSON.parse(row.value) as Partial<Record<SupportedCurrencyCode, number>>;
+    } catch {
+      parsed = {};
+    }
+  }
+
+  const rates = { ...DEFAULT_FX_XOF_PER_MAJOR };
+  for (const code of SUPPORTED_CURRENCY_CODES) {
+    if (code === 'XOF') {
+      rates.XOF = 1;
+      continue;
+    }
+    const candidate = Number(parsed[code]);
+    if (Number.isFinite(candidate) && candidate > 0) {
+      rates[code] = candidate;
+    }
+  }
+
+  return {
+    ratesXofPerMajor: rates,
+    updatedAt: row?.updated_at || new Date().toISOString(),
+  };
+}
+
+export function updateAdminFxRates(
+  updates: Partial<Record<SupportedCurrencyCode | string, number>>
+): { ratesXofPerMajor: Record<SupportedCurrencyCode, number>; updatedAt: string } {
+  const db = getDb();
+  const { ratesXofPerMajor } = getAdminFxRates();
+  const next = { ...ratesXofPerMajor, XOF: 1 };
+
+  for (const code of SUPPORTED_CURRENCY_CODES) {
+    if (code === 'XOF') continue;
+    const raw = updates[code];
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) {
+      next[code] = Math.round(num * 100000) / 100000;
+    }
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES ('fx_rates_json', ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(JSON.stringify(next), now);
+
+  schedulePostgresAutoSync();
+  return { ratesXofPerMajor: next, updatedAt: now };
+}
+
+export function getExchangeRateInfo(
+  fromCurrency: string,
+  toCurrency: string
+): {
+  fromCurrency: SupportedCurrencyCode;
+  toCurrency: SupportedCurrencyCode;
+  majorRate: number;
+  minorRate: number;
+  summaryText: string;
+} {
+  const from = normalizeCurrencyCode(fromCurrency);
+  const to = normalizeCurrencyCode(toCurrency);
+  if (from === to) {
+    return {
+      fromCurrency: from,
+      toCurrency: to,
+      majorRate: 1,
+      minorRate: 1,
+      summaryText: `1 ${CURRENCY_META[from].symbol} = 1 ${CURRENCY_META[to].symbol}`,
+    };
+  }
+
+  const { ratesXofPerMajor } = getAdminFxRates();
+  const fromXofPerMajor = ratesXofPerMajor[from];
+  const toXofPerMajor = ratesXofPerMajor[to];
+  const majorRate = fromXofPerMajor / toXofPerMajor;
+  const fromFactor = CURRENCY_META[from].minorFactor;
+  const toFactor = CURRENCY_META[to].minorFactor;
+  const minorRate = (fromXofPerMajor / fromFactor) / (toXofPerMajor / toFactor);
+
+  // Format user-friendly readable exchange hint: show whichever direction is >= 1
+  let summaryText = '';
+  if (majorRate >= 1) {
+    const clean = majorRate >= 10 ? Math.round(majorRate) : Math.round(majorRate * 100) / 100;
+    summaryText = `1 ${from} ≈ ${clean.toLocaleString('fr-FR')} ${CURRENCY_META[to].symbol}`;
+  } else {
+    const inverse = 1 / majorRate;
+    const clean = inverse >= 10 ? Math.round(inverse) : Math.round(inverse * 100) / 100;
+    summaryText = `1 ${to} ≈ ${clean.toLocaleString('fr-FR')} ${CURRENCY_META[from].symbol}`;
+  }
+
+  return {
+    fromCurrency: from,
+    toCurrency: to,
+    majorRate,
+    minorRate,
+    summaryText,
+  };
+}
+
+export function convertCurrencyMinor(
+  amountMinor: number,
+  fromCurrency: string,
+  toCurrency: string,
+  options?: { minOneIfPositive?: boolean; allowDecimals?: boolean }
+): number {
+  const numeric = Number(amountMinor || 0);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+
+  const from = normalizeCurrencyCode(fromCurrency);
+  const to = normalizeCurrencyCode(toCurrency);
+  if (from === to) {
+    return options?.allowDecimals ? numeric : Math.round(numeric);
+  }
+
+  const { minorRate } = getExchangeRateInfo(from, to);
+  const raw = numeric * minorRate;
+
+  if (options?.allowDecimals) {
+    const toFactor = CURRENCY_META[to].minorFactor;
+    if (toFactor === 1) {
+      return raw < 10 ? Math.max(0.5, Math.round(raw * 10) / 10) : Math.round(raw);
+    }
+    return Math.max(1, Math.round(raw));
+  }
+
+  const rounded = Math.round(raw);
+  return options?.minOneIfPositive === false ? Math.max(0, rounded) : Math.max(1, rounded);
 }
 
 export function getDefaultCurrencyForCountryCode(countryCode?: string | null): SupportedCurrencyCode {

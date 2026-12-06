@@ -26,7 +26,14 @@ import {
   getFinancialSecurityStatus,
   verifyFinancialWithdrawalAuth,
 } from '../server/modules/identity/auth.service.ts';
-import { COUNTRY_PREFIX_CATALOG } from '../src/lib/targetingCatalog.ts';
+import {
+  CONTINENT_CATALOG,
+  COUNTRY_PREFIX_CATALOG,
+  LANGUAGE_CATALOG,
+  LANGUAGE_GROUPS,
+  REGIONAL_COUNTRY_PACKS,
+  getLanguagesForCountries,
+} from '../src/lib/targetingCatalog.ts';
 import { getDefaultCurrencyForCountry } from '../src/lib/formatters.ts';
 import {
   extractSessionTokenFromRequest,
@@ -39,9 +46,20 @@ import {
   postDoubleEntryTransaction,
   computeEffectiveCommissionBps,
   clawbackPublisherRewardMinor,
+  depositToAdvertiserWallet,
+  reserveCampaignBudget,
+  settleWorthDocumentedViews,
+  holdWorthReservationGains,
+  releaseWorthReservationGains,
+  getLedgerReconciliationSnapshot,
 } from '../server/modules/finance/ledger.service.ts';
 import { ensureUserWallet } from '../server/modules/identity/auth.service.ts';
-import { MIN_VIEWS_FOR_CPV_CPM } from '../server/modules/finance/currencyPricing.service.ts';
+import {
+  MIN_VIEWS_FOR_CPV_CPM,
+  convertCurrencyMinor,
+  getAdminFxRates,
+  updateAdminFxRates,
+} from '../server/modules/finance/currencyPricing.service.ts';
 import { ALL_TABLES_ORDER, getDatabaseInventory, syncReferenceAggregates } from '../server/db/sync.service.ts';
 import { evaluateAdvisorMessage } from '../server/modules/advisor/advisorEngine.service.ts';
 import {
@@ -72,6 +90,7 @@ import {
   createGeoChallenge,
   evaluateGeoCoherence,
   isPrivateOrLoopbackIp,
+  resolveGeoTruthBillingCountry,
   verifyGeoChallenge,
 } from '../server/modules/security/geoRisk.service.ts';
 import {
@@ -3179,7 +3198,362 @@ try {
   }
 }
 
+// =========================================================================
+// SECTION 22: PAYS X vs PAYS Y CURRENCY LOCK, FX CONVERSION, GEO-TRUTH ANTI-VPN & CROSS-CURRENCY LEDGER CLEARING
+// =========================================================================
+{
+  const db = getDb();
+  const fxSettingBackup = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'fx_rates_json'")
+    .get() as { value: string } | undefined;
+
+  const xadvId = `test-fx-adv-${Date.now()}`;
+  const xpubUserId = `test-fx-pubu-${Date.now()}`;
+  const xpubId = `test-fx-pub-${Date.now()}`;
+  const xcampId = `test-fx-camp-${Date.now()}`;
+  const xresId = `test-fx-res-${Date.now()}`;
+  const xlinkId = `test-fx-lnk-${Date.now()}`;
+  const xlinkCode = `fxvpn${Date.now().toString(36)}`;
+  const nowIso = new Date().toISOString();
+
+  const platXofBefore = db.prepare("SELECT available_minor, reserved_minor, spent_minor FROM wallets WHERE id = 'plat_wallet_XOF'").get() as
+    | { available_minor: number; reserved_minor: number; spent_minor: number }
+    | undefined;
+  const platEurBefore = db.prepare("SELECT available_minor, reserved_minor, spent_minor FROM wallets WHERE id = 'plat_wallet_EUR'").get() as
+    | { available_minor: number; reserved_minor: number; spent_minor: number }
+    | undefined;
+  const createdTxIds: string[] = [];
+
+  try {
+    // 22a. FX admin rates update & currency conversion
+    const baseConverted = convertCurrencyMinor(1000, 'EUR', 'XOF'); // 10 EUR in cents -> XOF
+    assert.ok(baseConverted >= 6500 && baseConverted <= 6600, `Expected ~6560 XOF for 10 EUR, got ${baseConverted}`);
+
+    updateAdminFxRates({ EUR: 700 });
+    assert.equal(getAdminFxRates().ratesXofPerMajor.EUR, 700);
+    assert.equal(convertCurrencyMinor(1000, 'EUR', 'XOF'), 7000, 'Updated EUR=700 FX rate must apply immediately');
+
+    // Restore original rate before simulation checks
+    if (fxSettingBackup) {
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('fx_rates_json', ?, ?)").run(
+        fxSettingBackup.value,
+        nowIso
+      );
+    } else {
+      db.prepare("DELETE FROM system_settings WHERE key = 'fx_rates_json'").run();
+    }
+
+    // 22b. Simulator Pays X (XOF/BJ) vs Pays Y (FR + CI) currency lock & FX metadata
+    const crossSim = simulateAdvertiserProfitability({
+      budgetMinor: 25000,
+      productSalePriceMinor: 15000,
+      marginPercent: 35,
+      conversionRatePercent: 3,
+      leadRatePercent: 8,
+      billingModel: 'CPV',
+      channelType: 'whatsapp_status',
+      countryCode: 'FR',
+      targetCountries: ['FR', 'CI'],
+      billingCurrency: 'XOF',
+      billingCountryCode: 'BJ',
+    });
+    assert.equal(crossSim.currency, 'XOF', 'Billing currency must remain strictly locked to Pays X (XOF)');
+    assert.equal(crossSim.billingCurrency, 'XOF');
+    assert.equal(crossSim.billingCountryCode, 'BJ');
+    assert.equal(crossSim.targetMarketCurrency, 'EUR', 'Target market currency reflects Pays Y primary market (FR -> EUR)');
+    assert.equal(crossSim.fxConversion.converted, true, 'FX conversion flag must be true when Pays X != Pays Y');
+    assert.deepEqual(crossSim.targetCountries, ['FR', 'CI']);
+
+    // 22c. Geo-Truth Anti-VPN triangulation & verified-account strict lock
+    const torVpnRes = await resolveGeoTruthBillingCountry({
+      ipAddress: '185.220.101.1',
+      headers: { 'cf-ipcountry': 'T1', 'x-asn-org': 'NordVPN Datacenter' },
+      browserTimezone: 'Africa/Porto-Novo',
+      browserLocale: 'fr-BJ',
+      skipExternalLookup: true,
+    });
+    assert.equal(torVpnRes.vpnOrProxySuspected, true);
+    assert.equal(torVpnRes.billingCountryCode, 'BJ', 'Tor/VPN IP must downgrade (weight=0) to browser timezone country BJ');
+    assert.equal(torVpnRes.source, 'browser_timezone');
+
+    const mismatchRes = await resolveGeoTruthBillingCountry({
+      ipAddress: '91.160.10.5',
+      headers: { 'cf-ipcountry': 'FR' },
+      browserTimezone: 'Africa/Abidjan',
+      skipExternalLookup: true,
+    });
+    assert.equal(mismatchRes.vpnOrProxySuspected, true);
+    assert.equal(mismatchRes.billingCountryCode, 'CI', 'IP/Timezone conflict must downgrade spoofed IP to Abidjan (CI)');
+
+    const authLockRes = await resolveGeoTruthBillingCountry({
+      ipAddress: '91.160.10.5',
+      headers: { 'cf-ipcountry': 'FR', 'x-asn-org': 'DigitalOcean' },
+      browserTimezone: 'Europe/Paris',
+      authenticatedUserCountryCode: 'CI',
+      skipExternalLookup: true,
+    });
+    assert.equal(authLockRes.billingCountryCode, 'CI', 'Authenticated user must remain strictly locked to verified account country');
+    assert.equal(authLockRes.source, 'verified_account');
+
+    // 22d. Cross-border 2-leg FX ledger clearing (EUR advertiser -> XOF publisher) + refund FX reversal
+    db.prepare(
+      "INSERT INTO users (id, email, password_hash, full_name, role, country_code, created_at, updated_at) VALUES (?, ?, 'x', 'FX Adv FR', 'advertiser', 'FR', ?, ?)"
+    ).run(xadvId, `${xadvId}@test.local`, nowIso, nowIso);
+    db.prepare(
+      "INSERT INTO users (id, email, password_hash, full_name, role, country_code, created_at, updated_at) VALUES (?, ?, 'x', 'FX Pub BJ', 'publisher', 'BJ', ?, ?)"
+    ).run(xpubUserId, `${xpubUserId}@test.local`, nowIso, nowIso);
+
+    const preFxSnap = getLedgerReconciliationSnapshot();
+
+    const depRes = depositToAdvertiserWallet({
+      userId: xadvId,
+      currency: 'EUR',
+      amountMinor: 5000,
+      idempotencyKey: `fx_dep_${xadvId}`,
+      paymentId: `pay_${xadvId}`,
+      description: 'Test cross-currency deposit 50 EUR',
+    });
+    createdTxIds.push(depRes.transactionId);
+
+    db.prepare(`
+      INSERT INTO publisher_profiles (
+        id, user_id, public_name, country_code, city, languages_json, categories_json, accepted_formats_json,
+        availability_slots_per_day, declared_audience_size, base_rate_cpc_minor, base_rate_forfait_minor, currency,
+        trust_score, created_at, updated_at
+      ) VALUES (?, ?, 'FX Pub BJ', 'BJ', 'Cotonou', '["fr"]', '["tech"]', '["image"]', 3, 5000, 100, 5000, 'XOF', 90, ?, ?)
+    `).run(xpubId, xpubUserId, nowIso, nowIso);
+    db.prepare(`
+      INSERT INTO campaigns (
+        id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency,
+        budget_total_minor, budget_spent_minor, unit_price_minor, country_code, targeting_json, targeting_summary, creative_json, status, created_at, updated_at
+      ) VALUES (?, ?, 'FX Cross Camp', 'self_serve', 'traffic', 'CPV', 'whatsapp_status', 'EUR', 5000, 0, 2, 'BJ', '{}', 'Bénin', '{}', 'active', ?, ?)
+    `).run(xcampId, xadvId, nowIso, nowIso);
+    db.prepare(`
+      INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, created_at, updated_at)
+      VALUES (?, ?, ?, 'whatsapp_status', 5000, 'accepted', ?, ?)
+    `).run(xresId, xcampId, xpubId, nowIso, nowIso);
+    db.prepare(`
+      INSERT INTO tracking_links (id, code, campaign_id, reservation_id, publisher_id, destination_url, utm_params, created_at)
+      VALUES (?, ?, ?, ?, ?, 'https://whatsads.app', 'utm_source=whatsads', ?)
+    `).run(xlinkId, xlinkCode, xcampId, xresId, xpubId, nowIso);
+
+    const resTx = reserveCampaignBudget({
+      advertiserUserId: xadvId,
+      campaignId: xcampId,
+      currency: 'EUR',
+      amountMinor: 5000,
+    });
+    createdTxIds.push(resTx.transactionId);
+
+    const settleFx = settleWorthDocumentedViews({
+      proofId: `proof_fx_${Date.now()}`,
+      campaignId: xcampId,
+      reservationId: xresId,
+      advertiserUserId: xadvId,
+      publisherUserId: xpubUserId,
+      currency: 'EUR',
+      grossSpendMinor: 1000, // 10 EUR
+      commissionBps: 5000, // 5 EUR pub net
+    });
+    assert.equal(settleFx.deduplicated, false);
+    if (settleFx.transactionId) createdTxIds.push(settleFx.transactionId);
+
+    // Check publisher XOF wallet received converted XOF amount
+    const pubXofWallet = db
+      .prepare("SELECT available_minor FROM wallets WHERE owner_id = ? AND owner_type = 'publisher' AND currency = 'XOF'")
+      .get(xpubUserId) as { available_minor: number } | undefined;
+    assert.ok(pubXofWallet && pubXofWallet.available_minor >= 3200, `Publisher in BJ must receive XOF credit (~3280 XOF for 5 EUR), got ${pubXofWallet?.available_minor}`);
+
+    // Cross-currency hold & refund reversal
+    const holdRes = holdWorthReservationGains({
+      caseId: `case_fx_${xresId}`,
+      publisherUserId: xpubUserId,
+      currency: 'EUR',
+      amountMinor: 200, // 2 EUR
+      actorUserId: xadvId,
+    });
+    assert.equal(holdRes.deduplicated, false);
+    if (holdRes.transactionId) createdTxIds.push(holdRes.transactionId);
+
+    const refundRes = releaseWorthReservationGains({
+      caseId: `case_fx_${xresId}`,
+      outcome: 'refund_advertiser',
+      advertiserUserId: xadvId,
+      publisherUserId: xpubUserId,
+      currency: 'EUR',
+      amountMinor: 200,
+      actorUserId: xadvId,
+    });
+    assert.equal(refundRes.deduplicated, false);
+    if (refundRes.transactionId) createdTxIds.push(refundRes.transactionId);
+
+    const fxLedgerCheck = verifyLedgerIntegrity();
+    assert.equal(fxLedgerCheck.balanced, true, 'Cross-currency 2-leg FX ledger must remain strictly balanced');
+    const postFxSnap = getLedgerReconciliationSnapshot();
+    assert.equal(
+      postFxSnap.driftedWalletsCount,
+      preFxSnap.driftedWalletsCount,
+      'Cross-currency FX settlement and refund must introduce zero wallet/ledger drift'
+    );
+    const advEurAfter = db
+      .prepare("SELECT available_minor, reserved_minor FROM wallets WHERE owner_id = ? AND owner_type = 'advertiser' AND currency = 'EUR'")
+      .get(xadvId) as { available_minor: number; reserved_minor: number };
+    assert.equal(advEurAfter.available_minor, 200, 'Advertiser EUR wallet must receive the 200 EUR-cent cross-currency refund');
+    assert.equal(advEurAfter.reserved_minor, 4000, 'Advertiser EUR reserved escrow must remain 4000 after 1000 spend');
+
+    // 22e. Synchronous VPN/Proxy tracking rejection with zero payout
+    const vpnTrackRes = recordTrackingEvent({
+      trackingCode: xlinkCode,
+      eventType: 'click',
+      ip: '185.220.101.99',
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0',
+      headers: { via: '1.1 proxy-tor', 'x-asn-org': 'NordVPN Datacenter' },
+    });
+    assert.equal(vpnTrackRes.status, 'rejected', 'VPN/proxy tracking event must be synchronously rejected');
+    assert.equal(vpnTrackRes.grossSpendMinor, 0, 'VPN/proxy event must incur zero advertiser spend');
+    assert.equal(vpnTrackRes.publisherNetMinor, 0, 'VPN/proxy event must grant zero publisher payout');
+    const vpnAlert = db
+      .prepare("SELECT id FROM fraud_alerts WHERE campaign_id = ? AND alert_type = 'VPN_OR_PROXY_TRACKING_BLOCKED' LIMIT 1")
+      .get(xcampId) as { id: string } | undefined;
+    assert.ok(vpnAlert, 'Rejected VPN/proxy tracking event must log VPN_OR_PROXY_TRACKING_BLOCKED alert');
+  } finally {
+    if (fxSettingBackup) {
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('fx_rates_json', ?, ?)").run(
+        fxSettingBackup.value,
+        nowIso
+      );
+    } else {
+      db.prepare("DELETE FROM system_settings WHERE key = 'fx_rates_json'").run();
+    }
+    db.prepare('DELETE FROM fraud_alerts WHERE campaign_id = ?').run(xcampId);
+    db.prepare('DELETE FROM tracking_events WHERE campaign_id = ?').run(xcampId);
+    db.prepare('DELETE FROM tracking_links WHERE campaign_id = ?').run(xcampId);
+    db.prepare('DELETE FROM reservations WHERE campaign_id = ?').run(xcampId);
+    db.prepare('DELETE FROM campaigns WHERE id = ?').run(xcampId);
+    db.prepare('DELETE FROM publisher_profiles WHERE id = ?').run(xpubId);
+
+    const fxWalletRows = db
+      .prepare('SELECT id FROM wallets WHERE owner_id IN (?, ?)')
+      .all(xadvId, xpubUserId) as Array<{ id: string }>;
+    const fxWalletIds = fxWalletRows.map((w) => w.id);
+    const fxTxIdSet = new Set<string>(createdTxIds);
+    for (const wid of fxWalletIds) {
+      const rows = db.prepare('SELECT DISTINCT transaction_id FROM ledger_entries WHERE wallet_id = ?').all(wid) as Array<{
+        transaction_id: string;
+      }>;
+      for (const r of rows) fxTxIdSet.add(r.transaction_id);
+    }
+    const extraTxRows = db
+      .prepare('SELECT id FROM ledger_transactions WHERE reference_id IN (?, ?)')
+      .all(`case_fx_${xresId}`, xcampId) as Array<{ id: string }>;
+    for (const r of extraTxRows) fxTxIdSet.add(r.id);
+
+    for (const tid of fxTxIdSet) {
+      if (!tid) continue;
+      db.prepare('DELETE FROM ledger_entries WHERE transaction_id = ?').run(tid);
+      db.prepare('DELETE FROM ledger_transactions WHERE id = ?').run(tid);
+    }
+
+    if (platXofBefore) {
+      db.prepare("UPDATE wallets SET available_minor = ?, reserved_minor = ?, spent_minor = ? WHERE id = 'plat_wallet_XOF'").run(
+        platXofBefore.available_minor,
+        platXofBefore.reserved_minor,
+        platXofBefore.spent_minor
+      );
+    }
+    if (platEurBefore) {
+      db.prepare("UPDATE wallets SET available_minor = ?, reserved_minor = ?, spent_minor = ? WHERE id = 'plat_wallet_EUR'").run(
+        platEurBefore.available_minor,
+        platEurBefore.reserved_minor,
+        platEurBefore.spent_minor
+      );
+    } else {
+      db.prepare("DELETE FROM wallets WHERE id = 'plat_wallet_EUR'").run();
+    }
+    db.prepare('DELETE FROM wallets WHERE owner_id IN (?, ?)').run(xadvId, xpubUserId);
+    db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(xadvId, xpubUserId);
+  }
+}
+
+// 23. Global 200+ Country Continent Classification & Multi-Continent Simulation
+{
+  const validContinents = new Set(CONTINENT_CATALOG.map((c) => c.id));
+  assert.equal(CONTINENT_CATALOG.length, 5, 'CONTINENT_CATALOG must cover all 5 world continent groups');
+  for (const c of COUNTRY_PREFIX_CATALOG) {
+    assert.ok(validContinents.has(c.continent), `Country ${c.countryCode} must have a valid continent (got ${c.continent})`);
+    assert.ok(c.subregion.trim().length > 0, `Country ${c.countryCode} must have a non-empty subregion`);
+    assert.ok(Array.isArray(c.recommendedLanguages) && c.recommendedLanguages.length > 0, `Country ${c.countryCode} must list recommendedLanguages`);
+  }
+  const catalogCodes = new Set(COUNTRY_PREFIX_CATALOG.map((c) => c.countryCode));
+  for (const pack of REGIONAL_COUNTRY_PACKS) {
+    assert.ok(pack.countryCodes.length >= 3, `Regional pack ${pack.id} must have >= 3 countries`);
+    for (const cc of pack.countryCodes) {
+      assert.ok(catalogCodes.has(cc), `Pack ${pack.id} references valid country ${cc}`);
+    }
+  }
+
+  // Multi-continent simulation: US/JP target markets (outside 7-row countries_compliance) billed in XOF (Pays X)
+  const usSim = simulateAdvertiserProfitability({
+    budgetMinor: 50000,
+    productSalePriceMinor: 20000,
+    marginPercent: 35,
+    conversionRatePercent: 2,
+    leadRatePercent: 8,
+    billingModel: 'CPV',
+    channelType: 'whatsapp_status',
+    countryCode: 'US',
+    targetCountries: ['US', 'FR', 'BJ'],
+    billingCurrency: 'XOF',
+    billingCountryCode: 'BJ',
+  });
+  assert.equal(usSim.billingCurrency, 'XOF', 'Billing currency must stay locked on Pays X (XOF)');
+  assert.equal(usSim.targetMarketCurrency, 'USD', 'US target market currency must resolve to USD (not fallback XOF)');
+  assert.deepEqual(usSim.targetCountries, ['US', 'FR', 'BJ'], 'Multi-continent targetCountries must be preserved');
+}
+
+// 24. Global World Language Catalog & Multi-Language Engine
+{
+  assert.ok(LANGUAGE_CATALOG.length >= 30, `Global linguistic catalog must include >= 30 languages (got ${LANGUAGE_CATALOG.length})`);
+  assert.ok(LANGUAGE_GROUPS.length >= 5, `LANGUAGE_GROUPS must define >= 5 groups (got ${LANGUAGE_GROUPS.length})`);
+  const uniqueLangs = new Set(LANGUAGE_CATALOG.map((l) => l.value));
+  assert.equal(uniqueLangs.size, LANGUAGE_CATALOG.length, 'Every language value must be unique');
+  const validGroupIds = new Set(LANGUAGE_GROUPS.map((g) => g.id));
+  for (const lang of LANGUAGE_CATALOG) {
+    assert.ok(validGroupIds.has(lang.groupId), `Language ${lang.value} has valid groupId`);
+    assert.ok(lang.label.trim().length > 0, `Language ${lang.value} has non-empty label`);
+    assert.ok(lang.nativeName.trim().length > 0, `Language ${lang.value} has non-empty nativeName`);
+    assert.ok(lang.strategicAdvice.trim().length > 0, `Language ${lang.value} has non-empty strategicAdvice`);
+  }
+
+  // Geo-language bridging
+  const snLangs = getLanguagesForCountries(['SN']);
+  assert.ok(snLangs.some((l) => l.value === 'wolof'), 'SN must recommend Wolof');
+  assert.ok(snLangs.some((l) => l.value === 'fr'), 'SN must recommend Français');
+
+  const bjLangs = getLanguagesForCountries(['BJ']);
+  assert.ok(bjLangs.some((l) => l.value === 'fon'), 'BJ must recommend Fon');
+  assert.ok(bjLangs.some((l) => l.value === 'yoruba'), 'BJ must recommend Yoruba');
+
+  // Multi-language simulation
+  const multiLangSim = simulateAdvertiserProfitability({
+    budgetMinor: 30000,
+    productSalePriceMinor: 15000,
+    marginPercent: 35,
+    conversionRatePercent: 2,
+    leadRatePercent: 8,
+    billingModel: 'CPV',
+    channelType: 'whatsapp_status',
+    countryCode: 'SN',
+    targetCountries: ['SN'],
+    languages: ['fr', 'wolof'],
+    billingCurrency: 'XOF',
+    billingCountryCode: 'SN',
+  });
+  assert.ok(multiLangSim.estimatedViews > 0, 'Multi-language simulation must return positive estimated views');
+  assert.ok(multiLangSim.appliedCriteriaSummary?.includes('wolof') || multiLangSim.appliedCriteriaSummary?.includes('Critères'), 'Criteria summary reflects language targeting');
+}
+
 const afterLedger = verifyLedgerIntegrity();
 assert.equal(afterLedger.balanced, true, 'Ledger must remain balanced');
 assert.equal(afterLedger.transactionCount, beforeLedger.transactionCount, 'Tests must restore ledger cleanly');
-console.log('ALL WHATSADS CORE TESTS PASSED (87 TABLES + MEDIA COMPRESSION PHOTO/AUDIO/VIDEO + WAR ROOM AUTO/MANUAL COMPRESSOR + SOVEREIGN GENUIS SEO ENGINE & GA4 COMPARATOR + FORENSICS V2 + AUTO-VERIFIED BADGE + SECURITY & ANALYTICS + FEEXPAY/PIONEER100/CPD + YOUTUBE POWER-BOOST + PRORATA + SIMULATOR GOALS/OPTIONS + NETWORK CONFIGS/OAUTH/KILL-SWITCHES + SECURITY HARDENING + 5-MIN OTP LIFECYCLE + BI-CANAL ANTI-FRAUD SHIELD + GLOBAL 195+ COUNTRIES & ZERO-SMS FINANCIAL SECURITY + TIKTOK UGC STUDIO + COLLECTIVE GOAL AUTO-CLOSE)');
+console.log('ALL WHATSADS CORE TESTS PASSED (87 TABLES + MEDIA COMPRESSION PHOTO/AUDIO/VIDEO + WAR ROOM AUTO/MANUAL COMPRESSOR + SOVEREIGN GENUIS SEO ENGINE & GA4 COMPARATOR + FORENSICS V2 + AUTO-VERIFIED BADGE + SECURITY & ANALYTICS + FEEXPAY/PIONEER100/CPD + YOUTUBE POWER-BOOST + PRORATA + SIMULATOR GOALS/OPTIONS + NETWORK CONFIGS/OAUTH/KILL-SWITCHES + SECURITY HARDENING + 5-MIN OTP LIFECYCLE + BI-CANAL ANTI-FRAUD SHIELD + GLOBAL 195+ COUNTRIES & ZERO-SMS FINANCIAL SECURITY + TIKTOK UGC STUDIO + COLLECTIVE GOAL AUTO-CLOSE + PAYS X/Y CURRENCY LOCK & GEO-TRUTH ANTI-VPN + CONTINENT GEO MULTI-SELECTOR + WORLD LINGUISTIC HUB)');

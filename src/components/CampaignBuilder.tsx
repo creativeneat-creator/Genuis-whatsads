@@ -2,9 +2,10 @@ import { useEffect, useState, type ChangeEvent } from 'react';
 import { Sparkles, Rocket, Save, AlertCircle, CheckCircle2, Users, Upload, Clock, X, CreditCard, Zap, Layers, ShoppingBag, Repeat, Calculator, ChevronDown, Landmark, Smartphone, Wallet, Video, Plus } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatMoney, formatSmartMoney, getDefaultCurrencyForCountry } from '../lib/formatters.ts';
-import { OTHER_COUNTRIES, PRIORITY_COUNTRIES } from '../lib/targetingCatalog.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
+import { GeoCountryMultiSelector, GeoMultiCountryBar } from './GeoCountryMultiSelector.tsx';
+import { LanguageMultiSelector, LanguageChipsBar } from './LanguageMultiSelector.tsx';
 import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
 import { LiveAdPreview } from './LiveAdPreview.tsx';
 import { TargetingBuilder } from './TargetingBuilder.tsx';
@@ -93,12 +94,18 @@ export function CampaignBuilder({
     effectiveRecommendedMinor: number;
     taxRatePercent: number;
     currency: string;
+    targetMarketCurrency?: string;
+    fxConverted?: boolean;
+    fxSummaryText?: string;
   } | null>(null);
   const [objective, setObjective] = useState<CampaignObjective>('traffic');
   const [channelType, setChannelType] = useState<ChannelType>('whatsapp_status');
   const [billingModel, setBillingModel] = useState<BillingModel>('CPC');
   const [countryCode, setCountryCode] = useState(defaultCountry);
-  const [currency, setCurrency] = useState(defaultCountry === 'FR' ? 'EUR' : defaultCountry === 'CM' ? 'XAF' : 'XOF');
+  const [targetCountries, setTargetCountries] = useState<string[]>([defaultCountry]);
+  const [countryExplorerOpen, setCountryExplorerOpen] = useState(false);
+  const [creativeLanguageExplorerOpen, setCreativeLanguageExplorerOpen] = useState(false);
+  const [currency, setCurrency] = useState(() => getDefaultCurrencyForCountry(defaultCountry));
   const [budgetTotalMinor, setBudgetTotalMinor] = useState(25000);
   const [unitPriceMinor, setUnitPriceMinor] = useState(50);
   const [durationDays, setDurationDays] = useState(3);
@@ -329,7 +336,7 @@ export function CampaignBuilder({
 
   useEffect(() => {
     apiRequest<{ paymentMethods?: AdvertiserPaymentMethod[]; methods?: AdvertiserPaymentMethod[] }>(
-      `/api/v1/finance/payment-methods?countryCode=${encodeURIComponent(countryCode)}&currency=${encodeURIComponent(currency)}`
+      `/api/v1/finance/payment-methods?countryCode=${encodeURIComponent(defaultCountry)}&currency=${encodeURIComponent(currency)}`
     )
       .then((res) => {
         const list = res.paymentMethods || res.methods || [];
@@ -341,7 +348,7 @@ export function CampaignBuilder({
         }
       })
       .catch(() => {});
-  }, [countryCode, currency]);
+  }, [defaultCountry, currency]);
 
   useEffect(() => {
     apiRequest<ChannelStatusSummary>('/api/v1/reference/channel-status')
@@ -467,6 +474,8 @@ export function CampaignBuilder({
         method: 'POST',
         body: {
           countryCode,
+          targetCountries,
+          billingCurrency: currency,
           city: getFirstValue('city'),
           ageBracket: getFirstValue('age_bracket'),
           gender: getFirstValue('gender'),
@@ -480,7 +489,7 @@ export function CampaignBuilder({
         .catch(() => {});
     }, 250);
     return () => clearTimeout(timer);
-  }, [countryCode, channelType, billingModel, targeting, userRole]);
+  }, [countryCode, targetCountries, currency, channelType, billingModel, targeting, userRole]);
 
   // Restore unfinished draft on mount so page refresh keeps form progress
   useEffect(() => {
@@ -575,8 +584,19 @@ export function CampaignBuilder({
   }, [draftLoaded, draftId, mode, step, title, objective, channelType, billingModel, countryCode, budgetTotalMinor, durationDays, creative, targeting]);
 
   const handleCountryChange = (code: string) => {
-    setCountryCode(code);
-    setCurrency(getDefaultCurrencyForCountry(code));
+    const upper = code.toUpperCase();
+    setCountryCode(upper);
+    setTargetCountries((prev) => {
+      const rest = prev.filter((c) => c !== upper);
+      return [upper, ...rest];
+    });
+  };
+
+  const handleMultiCountriesChange = (nextCountries: string[], nextPrimary: string) => {
+    const cleaned = nextCountries.length > 0 ? nextCountries : [defaultCountry];
+    const primary = cleaned.includes(nextPrimary) ? nextPrimary : cleaned[0];
+    setTargetCountries(cleaned);
+    setCountryCode(primary);
   };
 
   const handleRunStudioAi = async (taskType: 'variants' | 'reformulate' | 'cta' | 'compliance_check') => {
@@ -732,6 +752,7 @@ export function CampaignBuilder({
             billingModel,
             channelType,
             countryCode,
+            targetCountries,
             currency,
             budgetTotalMinor,
             unitPriceMinor,
@@ -2018,16 +2039,39 @@ export function CampaignBuilder({
                   </p>
                 </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Langue de l’annonce</label>
-                <select
-                  value={creative.language}
-                  onChange={(e) => setCreative({ ...creative, language: e.target.value })}
-                  className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 bg-white"
-                >
-                  <option value="fr">Français (FR)</option>
-                  <option value="en">Anglais (EN)</option>
-                </select>
+              <div className="space-y-1.5">
+                <LanguageMultiSelector
+                  label="Langue(s) de l’annonce & créateurs"
+                  selectedLanguages={creative.languages && creative.languages.length > 0 ? creative.languages : [creative.language || 'fr']}
+                  primaryLanguage={creative.language || 'fr'}
+                  onChangeLanguages={(nextLangs, nextPrimary) => {
+                    const clean = nextLangs.filter((l) => l !== 'ALL');
+                    const primary = nextPrimary !== 'ALL' ? nextPrimary : (clean[0] || 'fr');
+                    setCreative((prev) => ({
+                      ...prev,
+                      language: primary,
+                      languages: clean.length > 0 ? clean : [primary],
+                    }));
+                  }}
+                  targetCountries={targetCountries}
+                  open={creativeLanguageExplorerOpen}
+                  onOpenChange={setCreativeLanguageExplorerOpen}
+                />
+                {creative.languages && creative.languages.length > 1 && (
+                  <LanguageChipsBar
+                    selectedLanguages={creative.languages}
+                    onChangeLanguages={(nextLangs, nextPrimary) => {
+                      const clean = nextLangs.filter((l) => l !== 'ALL');
+                      const primary = nextPrimary !== 'ALL' ? nextPrimary : (clean[0] || 'fr');
+                      setCreative((prev) => ({
+                        ...prev,
+                        language: primary,
+                        languages: clean.length > 0 ? clean : [primary],
+                      }));
+                    }}
+                    onOpenSelector={() => setCreativeLanguageExplorerOpen(true)}
+                  />
+                )}
               </div>
             </div>
 
@@ -2423,34 +2467,21 @@ export function CampaignBuilder({
             )}
 
             <div className="grid grid-cols-3 gap-2 sm:gap-3 items-end">
+              <GeoCountryMultiSelector
+                label="Pays cible(s) (Diffusion)"
+                selectedCountries={targetCountries}
+                primaryCountry={countryCode}
+                onChangeCountries={handleMultiCountriesChange}
+                billingCurrency={currency}
+                billingCountryCode={defaultCountry}
+                channelType={channelType}
+                fxSummaryText={resolvedPricing?.fxSummaryText}
+                open={countryExplorerOpen}
+                onOpenChange={setCountryExplorerOpen}
+              />
               <div className="min-w-0">
                 <label className="block text-[11px] sm:text-xs font-medium text-slate-700 mb-1 leading-tight truncate">
-                  Pays cible
-                </label>
-                <select
-                  value={countryCode}
-                  onChange={(e) => handleCountryChange(e.target.value)}
-                  className="w-full min-w-0 text-xs sm:text-sm border border-slate-300 rounded-lg px-2 sm:px-3 py-2 bg-white"
-                >
-                  <optgroup label="Marchés principaux">
-                    {PRIORITY_COUNTRIES.map((c) => (
-                      <option key={c.countryCode} value={c.countryCode}>
-                        {c.countryName} ({getDefaultCurrencyForCountry(c.countryCode)})
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="Tous les pays (A–Z)">
-                    {OTHER_COUNTRIES.map((c) => (
-                      <option key={c.countryCode} value={c.countryCode}>
-                        {c.countryName} ({getDefaultCurrencyForCountry(c.countryCode)})
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
-              </div>
-              <div className="min-w-0">
-                <label className="block text-[11px] sm:text-xs font-medium text-slate-700 mb-1 leading-tight truncate">
-                  Budget ({currency})
+                  Budget ({currency} · Votre devise)
                 </label>
                 <input
                   type="number"
@@ -2471,14 +2502,14 @@ export function CampaignBuilder({
               <div className="min-w-0">
                 <label className="block text-[11px] sm:text-xs font-medium text-slate-700 mb-1 leading-tight truncate">
                   {billingModel === 'CPV'
-                    ? 'Prix / vue (P3)'
+                    ? `Prix / vue (${currency})`
                     : billingModel === 'CPM'
-                    ? 'Prix / 1 000 vues'
+                    ? `Prix / 1 000 vues (${currency})`
                     : billingModel === 'CPD'
-                    ? 'Tarif / jour (CPD)'
+                    ? `Tarif / jour (${currency})`
                     : billingModel === 'FORFAIT'
-                    ? 'Montant forfait'
-                    : 'Prix / clic'}
+                    ? `Montant forfait (${currency})`
+                    : `Prix / clic (${currency})`}
                 </label>
                 <input
                   type="number"
@@ -2490,6 +2521,18 @@ export function CampaignBuilder({
                 />
               </div>
             </div>
+
+            {/* Multi-Country Target Chips + Payez chez vous banner */}
+            <GeoMultiCountryBar
+              selectedCountries={targetCountries}
+              primaryCountry={countryCode}
+              onChangeCountries={handleMultiCountriesChange}
+              onOpenExplorer={() => setCountryExplorerOpen(true)}
+              billingCurrency={currency}
+              billingCountryCode={defaultCountry}
+              variant="card"
+            />
+
             {(() => {
               const bmUpper = billingModel.toUpperCase();
               const isViewModel = bmUpper === 'CPV' || bmUpper === 'CPM';
@@ -2557,6 +2600,11 @@ export function CampaignBuilder({
                     {resolvedPricing.isAgencyRate && userRole === 'agency' && (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
                         Tarif Spécial Agence appliqué
+                      </span>
+                    )}
+                    {resolvedPricing.fxConverted && resolvedPricing.targetMarketCurrency && (
+                      <span className="px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-amber-100 text-amber-900 border border-amber-200">
+                        Marché {resolvedPricing.targetMarketCurrency} converti en {currency} ({resolvedPricing.fxSummaryText})
                       </span>
                     )}
                   </div>

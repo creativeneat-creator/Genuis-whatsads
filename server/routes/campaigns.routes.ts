@@ -16,14 +16,19 @@ import { runSmartCreativeStudio } from '../modules/creative-studio/studio.servic
 import { generateCampaignForecast, simulateAdvertiserProfitability, simulatePublisherRevenue } from '../modules/forecast/forecast.service.ts';
 import {
   computeEffectiveCommissionBps,
+  getUserPrimaryCurrency,
   reserveCampaignBudget,
   settleForfaitReservation,
 } from '../modules/finance/ledger.service.ts';
 import {
   MIN_VIEWS_FOR_CPV_CPM,
+  convertCurrencyMinor,
   getCurrencyPricingPolicy,
   getDefaultCurrencyForCountryCode,
+  getExchangeRateInfo,
+  normalizeCurrencyCode,
 } from '../modules/finance/currencyPricing.service.ts';
+import { getAntiVpnSettings } from '../modules/security/geoRisk.service.ts';
 import { createTrackingLink, evaluateCampaignAbVariants, recordTrackingEvent } from '../modules/tracking/tracking.service.ts';
 import { matchPublishersForCampaign } from '../modules/reputation/reputation.service.ts';
 import { broadcastToUsers, sendNotification } from '../modules/notifications/notifications.service.ts';
@@ -277,6 +282,8 @@ campaignsRouter.post('/pricing/resolve', authenticateSession, async (req: AuthRe
   );
   const {
     countryCode,
+    targetCountries,
+    billingCurrency,
     region,
     city,
     ageBracket,
@@ -288,7 +295,9 @@ campaignsRouter.post('/pricing/resolve', authenticateSession, async (req: AuthRe
     publisherTier,
   } = req.body ?? {};
 
-  const cc = String(countryCode || 'BJ').toUpperCase();
+  const primaryFromArray = Array.isArray(targetCountries) && targetCountries.length > 0 ? String(targetCountries[0]) : '';
+  const cc = String(primaryFromArray || countryCode || 'BJ').toUpperCase().slice(0, 2);
+  const requestedBillingCurrency = billingCurrency ? normalizeCurrencyCode(String(billingCurrency)) : null;
   const reg = String(region || 'ALL').trim().toLowerCase();
   const cty = String(city || 'ALL').trim().toLowerCase();
   const age = String(ageBracket || 'ALL').trim().toLowerCase();
@@ -412,15 +421,26 @@ campaignsRouter.post('/pricing/resolve', authenticateSession, async (req: AuthRe
     const baseFallback = wantsAgency
       ? Math.max(policyRates.min, Math.round(policyRates.rec * 0.85 * 100) / 100)
       : policyRates.rec;
+    const sourceCurrency = normalizeCurrencyCode(fallbackCurrency);
+    const outputCurrency = requestedBillingCurrency || sourceCurrency;
+    const convertVal = (v: number) =>
+      sourceCurrency !== outputCurrency
+        ? convertCurrencyMinor(v, sourceCurrency, outputCurrency, { allowDecimals: true })
+        : v;
+    const fxInfo = getExchangeRateInfo(sourceCurrency, outputCurrency);
+
     res.json({
       matched: false,
       rule: null,
-      baseRecommendedMinor: baseFallback,
-      effectiveRecommendedMinor: applyTierPriceMultiplier(baseFallback, tierCfg.pricePercent),
-      minRateMinor: applyTierPriceMultiplier(policyRates.min, tierCfg.pricePercent),
-      maxRateMinor: applyTierPriceMultiplier(policyRates.max, tierCfg.pricePercent),
-      taxRatePercent: fallbackCurrency === 'EUR' ? 20 : fallbackCurrency === 'XAF' ? 19.25 : 18,
-      currency: fallbackCurrency,
+      baseRecommendedMinor: convertVal(baseFallback),
+      effectiveRecommendedMinor: convertVal(applyTierPriceMultiplier(baseFallback, tierCfg.pricePercent)),
+      minRateMinor: convertVal(applyTierPriceMultiplier(policyRates.min, tierCfg.pricePercent)),
+      maxRateMinor: convertVal(applyTierPriceMultiplier(policyRates.max, tierCfg.pricePercent)),
+      taxRatePercent: outputCurrency === 'EUR' ? 20 : outputCurrency === 'XAF' ? 19.25 : 18,
+      currency: outputCurrency,
+      targetMarketCurrency: sourceCurrency,
+      fxConverted: sourceCurrency !== outputCurrency,
+      fxSummaryText: fxInfo.summaryText,
       isAgencyRate: false,
       agencyPriceMinor: null,
       publisherTier: tierCfg.tierKey,
@@ -435,19 +455,29 @@ campaignsRouter.post('/pricing/resolve', authenticateSession, async (req: AuthRe
   const baseEffective = hasAgencyPrice
     ? Number(bestRule.agency_price_minor)
     : bestRule.recommended_rate_minor;
+  const sourceCurrency = normalizeCurrencyCode(bestRule.currency);
+  const outputCurrency = requestedBillingCurrency || sourceCurrency;
+  const convertVal = (v: number) =>
+    sourceCurrency !== outputCurrency
+      ? convertCurrencyMinor(v, sourceCurrency, outputCurrency, { allowDecimals: true })
+      : v;
+  const fxInfo = getExchangeRateInfo(sourceCurrency, outputCurrency);
 
   res.json({
     matched: true,
     rule: bestRule,
-    minRateMinor: applyTierPriceMultiplier(bestRule.min_rate_minor, tierCfg.pricePercent),
-    recommendedRateMinor: applyTierPriceMultiplier(bestRule.recommended_rate_minor, tierCfg.pricePercent),
-    maxRateMinor: applyTierPriceMultiplier(bestRule.max_rate_minor, tierCfg.pricePercent),
+    minRateMinor: convertVal(applyTierPriceMultiplier(bestRule.min_rate_minor, tierCfg.pricePercent)),
+    recommendedRateMinor: convertVal(applyTierPriceMultiplier(bestRule.recommended_rate_minor, tierCfg.pricePercent)),
+    maxRateMinor: convertVal(applyTierPriceMultiplier(bestRule.max_rate_minor, tierCfg.pricePercent)),
     isAgencyRate: Boolean(bestRule.is_agency_rate),
-    agencyPriceMinor: bestRule.agency_price_minor,
-    baseRecommendedMinor: baseEffective,
-    effectiveRecommendedMinor: applyTierPriceMultiplier(baseEffective, tierCfg.pricePercent),
+    agencyPriceMinor: bestRule.agency_price_minor !== null ? convertVal(Number(bestRule.agency_price_minor)) : null,
+    baseRecommendedMinor: convertVal(baseEffective),
+    effectiveRecommendedMinor: convertVal(applyTierPriceMultiplier(baseEffective, tierCfg.pricePercent)),
     taxRatePercent: bestRule.tax_rate_percent,
-    currency: bestRule.currency,
+    currency: outputCurrency,
+    targetMarketCurrency: sourceCurrency,
+    fxConverted: sourceCurrency !== outputCurrency,
+    fxSummaryText: fxInfo.summaryText,
     publisherTier: tierCfg.tierKey,
     publisherTierLabel: tierCfg.label,
     tierPricePercent: tierCfg.pricePercent,
@@ -485,9 +515,13 @@ campaignsRouter.post('/simulate/advertiser', (req, res) => {
     billingModel: body.billingModel ? String(body.billingModel) : 'CPV',
     channelType: body.channelType ? String(body.channelType) : 'whatsapp_status',
     countryCode: body.countryCode ? String(body.countryCode) : 'BJ',
+    targetCountries: Array.isArray(body.targetCountries) ? body.targetCountries.map(String) : undefined,
+    billingCurrency: body.billingCurrency ? String(body.billingCurrency) : undefined,
+    billingCountryCode: body.billingCountryCode ? String(body.billingCountryCode) : undefined,
     interests: Array.isArray(body.interests) ? body.interests.map(String) : undefined,
     category: body.category ? String(body.category) : undefined,
     language: body.language ? String(body.language) : undefined,
+    languages: Array.isArray(body.languages) ? body.languages.map(String) : undefined,
     ageBracket: body.ageBracket ? String(body.ageBracket) : undefined,
     city: body.city ? String(body.city) : undefined,
     objective: body.objective ? String(body.objective) : undefined,
@@ -643,11 +677,32 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
     const objective = String(body.objective || 'traffic');
     const billingModel = String(body.billingModel || 'CPC');
     const channelType = String(body.channelType || 'whatsapp_status');
-    const countryCode = String(body.countryCode || 'BJ').toUpperCase();
-    const currency = String(body.currency || 'XOF').toUpperCase();
+    const rawTargetList: unknown[] =
+      Array.isArray(body.targetCountries) && body.targetCountries.length > 0
+        ? body.targetCountries
+        : [body.countryCode || 'BJ'];
+    const cleanedTargetCountries: string[] = Array.from(
+      new Set<string>(
+        rawTargetList
+          .map((c: unknown) => String(c || '').trim().toUpperCase().slice(0, 2))
+          .filter((c: string) => /^[A-Z]{2}$/.test(c))
+      )
+    );
+    const targetCountries: string[] = cleanedTargetCountries.length > 0 ? cleanedTargetCountries : ['BJ'];
+    const countryCode: string = targetCountries[0];
+    const requestedCurrency = normalizeCurrencyCode(String(body.currency || 'XOF'));
     const isAdminActor = req.user!.role.includes('admin');
     const skipPayment = isAdminActor && Boolean(body.skipPayment);
+    const antiVpnCfg = getAntiVpnSettings();
+    const userPrimaryCurrency = getUserPrimaryCurrency(req.user!.id, requestedCurrency);
+    const currency =
+      !isAdminActor && antiVpnCfg.enabled && antiVpnCfg.strictBillingLock
+        ? userPrimaryCurrency
+        : requestedCurrency;
     const creative = (body.creative || {}) as CreativeData;
+    if (creative && targetCountries.length > 0) {
+      (creative as unknown as Record<string, unknown>).targetCountries = targetCountries;
+    }
     const isYouTubeChannel = channelType === 'youtube';
     const youtubePack = isYouTubeChannel
       ? normalizeYouTubePackId(body.youtubePack ?? creative.youtubePack)
@@ -743,30 +798,37 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
           SELECT min_rate_minor, currency
           FROM pricing_rules
           WHERE channel_type = ? AND UPPER(billing_model) = UPPER(?) AND active = 1
-          ORDER BY (UPPER(currency) = UPPER(?)) DESC, (UPPER(country_code) = UPPER(?)) DESC
+          ORDER BY (UPPER(country_code) = UPPER(?)) DESC, (UPPER(currency) = UPPER(?)) DESC
           LIMIT 1
         `)
-        .get(channelType, billingModel, currency, countryCode) as { min_rate_minor: number; currency: string } | undefined;
-      const currencyPolicy = getCurrencyPricingPolicy(currency);
-      const policyFloor =
+        .get(channelType, billingModel, countryCode, currency) as { min_rate_minor: number; currency: string } | undefined;
+      const ccRow = db
+        .prepare('SELECT currency FROM countries_compliance WHERE UPPER(country_code) = UPPER(?) LIMIT 1')
+        .get(countryCode) as { currency?: string } | undefined;
+      const targetCountryCurr = normalizeCurrencyCode(
+        ccRow?.currency || getDefaultCurrencyForCountryCode(countryCode)
+      );
+      const sourceCurr = rule ? normalizeCurrencyCode(rule.currency) : targetCountryCurr;
+      const targetPolicy = getCurrencyPricingPolicy(sourceCurr);
+      const policyFloorInSource =
         bmUpper === 'CPV'
-          ? currencyPolicy.minCpvMinor
+          ? targetPolicy.minCpvMinor
           : bmUpper === 'CPM'
-          ? currencyPolicy.minCpmMinor
+          ? targetPolicy.minCpmMinor
           : bmUpper === 'CPC'
-          ? currencyPolicy.minCpcMinor
+          ? targetPolicy.minCpcMinor
           : bmUpper === 'CPD'
-          ? currencyPolicy.minCpdMinor
+          ? targetPolicy.minCpdMinor
           : 0;
+      const rawFloorInSource =
+        rule && Number(rule.min_rate_minor) > 0 ? Number(rule.min_rate_minor) : policyFloorInSource;
       const effectiveMinRate =
-        rule && String(rule.currency || '').toUpperCase() === currency
-          ? Number(rule.min_rate_minor)
-          : policyFloor > 0
-          ? policyFloor
-          : Number(rule?.min_rate_minor || 0);
+        rawFloorInSource > 0
+          ? convertCurrencyMinor(rawFloorInSource, sourceCurr, currency, { allowDecimals: true })
+          : 0;
       if (effectiveMinRate > 0 && unitPriceMinor < effectiveMinRate) {
         res.status(400).json({
-          error: `Le tarif unitaire (${unitPriceMinor}) est inférieur au plancher autorisé (${effectiveMinRate} ${currency}) pour ${channelType} / ${bmUpper}.`,
+          error: `Le tarif unitaire (${unitPriceMinor}) est inférieur au plancher autorisé (${effectiveMinRate} ${currency}) pour ${channelType} / ${bmUpper} (marché ${countryCode}).`,
         });
         return;
       }
@@ -938,7 +1000,7 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
         .run(
           campaignId,
           req.user!.id,
-          body.organizationId ?? null,
+          body.organizationId ? String(body.organizationId) : null,
           resolvedClientId,
           resolvedClientName,
           title,

@@ -55,11 +55,22 @@ import {
 } from '../modules/site/siteConfig.service.ts';
 import { getYouTubeAdminConfig, getYouTubeProtectionRules } from '../modules/youtube/youtubePricing.service.ts';
 import {
+  convertCurrencyMinor,
+  getAdminFxRates,
   getCurrencyPricingPolicies,
+  getExchangeRateInfo,
+  normalizeCurrencyCode,
   resolvePublicPricingSnapshot,
   syncXofWithdrawalSettingsToCurrencyPolicy,
+  updateAdminFxRates,
   updateCurrencyPricingPolicy,
 } from '../modules/finance/currencyPricing.service.ts';
+import {
+  extractClientIp,
+  getAdminGeoTruthTelemetry,
+  resolveGeoTruthBillingCountry,
+  updateAntiVpnSettings,
+} from '../modules/security/geoRisk.service.ts';
 import {
   createFaqItem,
   deleteFaqItem,
@@ -114,6 +125,122 @@ workspaceRouter.get('/reference/countries', (_req, res) => {
   });
 });
 
+export interface CountryAvailabilityItem {
+  publishersCount: number;
+  totalReach: number;
+  feexpaySupported: boolean;
+  minLegalAge: number;
+  restrictedSectors: string[];
+}
+
+export interface LanguageAvailabilityItem {
+  publishersCount: number;
+  totalReach: number;
+}
+
+function getLanguageAvailabilityMap(): Record<string, LanguageAvailabilityItem> {
+  const db = getDb();
+  const rows = db
+    .prepare(`
+      SELECT pp.languages_json, pp.declared_audience_size
+      FROM publisher_profiles pp
+      JOIN users u ON u.id = pp.user_id
+      WHERE u.status = 'active'
+    `)
+    .all() as Array<{ languages_json: string; declared_audience_size: number }>;
+
+  const map: Record<string, LanguageAvailabilityItem> = {};
+  for (const r of rows) {
+    let langs: string[] = [];
+    try {
+      langs = JSON.parse(r.languages_json || '["fr"]');
+    } catch {
+      langs = ['fr'];
+    }
+    const audience = Number(r.declared_audience_size || 0);
+    for (const l of langs) {
+      const code = String(l || '').toLowerCase().trim();
+      if (!code) continue;
+      const prev = map[code] || { publishersCount: 0, totalReach: 0 };
+      map[code] = {
+        publishersCount: prev.publishersCount + 1,
+        totalReach: prev.totalReach + audience,
+      };
+    }
+  }
+  return map;
+}
+
+function getCountryAvailabilityMap(): Record<string, CountryAvailabilityItem> {
+  const db = getDb();
+  const pubRows = db
+    .prepare(`
+      SELECT UPPER(pp.country_code) as country_code,
+             COUNT(DISTINCT pp.id) as publisher_count,
+             COALESCE(SUM(pp.declared_audience_size), 0) as total_reach
+      FROM publisher_profiles pp
+      JOIN users u ON u.id = pp.user_id
+      WHERE u.status = 'active'
+      GROUP BY UPPER(pp.country_code)
+    `)
+    .all() as Array<{ country_code: string; publisher_count: number; total_reach: number }>;
+
+  const compRows = db
+    .prepare('SELECT country_code, feexpay_supported, min_legal_age, restricted_sectors_json FROM countries_compliance')
+    .all() as Array<{
+      country_code: string;
+      feexpay_supported: number;
+      min_legal_age: number;
+      restricted_sectors_json: string | null;
+    }>;
+
+  const map: Record<string, CountryAvailabilityItem> = {};
+  for (const r of compRows) {
+    const cc = String(r.country_code || '').toUpperCase();
+    if (!cc) continue;
+    let restrictedSectors: string[] = [];
+    try {
+      restrictedSectors = JSON.parse(String(r.restricted_sectors_json || '[]'));
+    } catch {
+      restrictedSectors = [];
+    }
+    map[cc] = {
+      publishersCount: 0,
+      totalReach: 0,
+      feexpaySupported: Number(r.feexpay_supported || 0) === 1,
+      minLegalAge: Number(r.min_legal_age || 18),
+      restrictedSectors: Array.isArray(restrictedSectors) ? restrictedSectors : [],
+    };
+  }
+  for (const p of pubRows) {
+    const cc = String(p.country_code || '').toUpperCase();
+    if (!cc) continue;
+    const prev = map[cc];
+    map[cc] = {
+      publishersCount: Number(p.publisher_count || 0),
+      totalReach: Number(p.total_reach || 0),
+      feexpaySupported: prev?.feexpaySupported ?? false,
+      minLegalAge: prev?.minLegalAge ?? 18,
+      restrictedSectors: prev?.restrictedSectors ?? [],
+    };
+  }
+  return map;
+}
+
+workspaceRouter.get('/reference/country-availability', (_req, res) => {
+  res.json({
+    countryAvailability: getCountryAvailabilityMap(),
+    dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
+  });
+});
+
+workspaceRouter.get('/reference/language-availability', (_req, res) => {
+  res.json({
+    languageAvailability: getLanguageAvailabilityMap(),
+    dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
+  });
+});
+
 workspaceRouter.get('/reference/geo', (req, res) => {
   const db = getDb();
   const { countryCode } = req.query;
@@ -141,14 +268,38 @@ workspaceRouter.get('/reference/platform-summary', (_req, res) => {
 
 workspaceRouter.get('/reference/simulator-benchmarks', async (req, res) => {
   const db = getDb();
-  const requestedCountry = req.query.country ? String(req.query.country).toUpperCase().trim() : '';
+  const targetCountryRaw = req.query.country ? String(req.query.country).toUpperCase().trim().slice(0, 2) : '';
+  const requestedBillingCountry = req.query.billingCountry
+    ? String(req.query.billingCountry).toUpperCase().trim().slice(0, 2)
+    : '';
   const requestedCurrency = req.query.currency ? String(req.query.currency).toUpperCase().trim() : '';
-  const detectedCountry = requestedCountry || detectCountryFromHeaders(req.headers) || 'BJ';
+  const browserTz = req.query.tz ? String(req.query.tz).trim() : '';
+  const browserLocale = req.query.locale ? String(req.query.locale).trim() : '';
+
+  const geoTruth = await resolveGeoTruthBillingCountry({
+    ipAddress: extractClientIp(req),
+    headers: req.headers,
+    browserTimezone: browserTz || null,
+    browserLocale: browserLocale || null,
+    skipExternalLookup: Boolean(req.query.skipExternal),
+  });
+
+  const billingCountry = requestedBillingCountry || geoTruth.billingCountryCode || detectCountryFromHeaders(req.headers) || 'BJ';
+  const targetCountry = targetCountryRaw || billingCountry;
+
   const resolvedPricing = resolvePublicPricingSnapshot({
-    countryCode: detectedCountry,
+    countryCode: billingCountry,
     currencyOverride: requestedCurrency || undefined,
   });
+  const targetMarketPricing = resolvePublicPricingSnapshot({
+    countryCode: targetCountry,
+  });
   const { list: currencyPoliciesList } = getCurrencyPricingPolicies();
+  const fxInfo = getExchangeRateInfo(targetMarketPricing.currency, resolvedPricing.currency);
+  const convertTargetRate = (v: number) =>
+    targetMarketPricing.currency !== resolvedPricing.currency
+      ? convertCurrencyMinor(v, targetMarketPricing.currency, resolvedPricing.currency, { allowDecimals: true })
+      : v;
 
   const rules = db
     .prepare('SELECT country_code, channel_type, billing_model, min_rate_minor, recommended_rate_minor, max_rate_minor, currency FROM pricing_rules WHERE active = 1 ORDER BY country_code, channel_type')
@@ -186,49 +337,49 @@ workspaceRouter.get('/reference/simulator-benchmarks', async (req, res) => {
       label: `CPV · Vue (dès ${resolvedPricing.formatted.minCpv})`,
       description: 'Vues documentées P3 & TikTok',
       unitLabel: 'vue documentée',
-      defaultRate: resolvedPricing.minCpvMinor,
+      defaultRate: convertTargetRate(targetMarketPricing.minCpvMinor),
     },
     {
       id: 'CPM',
       label: 'CPM · 1 000 Vues',
       description: `Plancher ${resolvedPricing.formatted.minCpm} / 1 000 vues`,
       unitLabel: '1 000 vues',
-      defaultRate: resolvedPricing.minCpmMinor,
+      defaultRate: convertTargetRate(targetMarketPricing.minCpmMinor),
     },
     {
       id: 'CPC',
       label: 'CPC · Clic qualifié',
       description: 'Clics filtrés anti-bot P4',
       unitLabel: 'clic qualifié',
-      defaultRate: resolvedPricing.minCpcMinor,
+      defaultRate: convertTargetRate(targetMarketPricing.minCpcMinor),
     },
     {
       id: 'CPL',
       label: 'CPL · Prospect',
       description: 'Formulaires & leads vérifiés',
       unitLabel: 'prospect vérifié',
-      defaultRate: Math.round(resolvedPricing.minCpcMinor * 8),
+      defaultRate: convertTargetRate(Math.round(targetMarketPricing.minCpcMinor * 8)),
     },
     {
       id: 'CPA',
       label: 'CPA · Vente',
       description: 'Paiement à l’achat confirmé',
       unitLabel: 'vente validée',
-      defaultRate: Math.round(resolvedPricing.minCpdMinor * 0.72),
+      defaultRate: convertTargetRate(Math.round(targetMarketPricing.minCpdMinor * 0.72)),
     },
     {
       id: 'FORFAIT',
       label: 'FORFAIT · Story',
       description: 'Diffusion 24h tarif fixe garanti',
       unitLabel: 'story / post',
-      defaultRate: Math.round(resolvedPricing.minCpdMinor * 4),
+      defaultRate: convertTargetRate(Math.round(targetMarketPricing.minCpdMinor * 4)),
     },
     {
       id: 'CPD',
       label: 'CPD · Par Jour',
       description: 'Journée complète vérifiée 24h',
       unitLabel: 'jour de diffusion',
-      defaultRate: resolvedPricing.minCpdMinor,
+      defaultRate: convertTargetRate(targetMarketPricing.minCpdMinor),
     },
   ];
 
@@ -282,9 +433,21 @@ workspaceRouter.get('/reference/simulator-benchmarks', async (req, res) => {
       formattedFastTrackMax: resolvedPricing.formatted.fastTrackMax,
     },
     resolvedPricing,
+    targetMarketPricing,
+    fxMeta: {
+      billingCountryCode: resolvedPricing.countryCode,
+      billingCurrency: resolvedPricing.currency,
+      targetCountryCode: targetCountry,
+      targetMarketCurrency: targetMarketPricing.currency,
+      converted: targetMarketPricing.currency !== resolvedPricing.currency,
+      majorRate: fxInfo.majorRate,
+      summaryText: fxInfo.summaryText,
+    },
     currencyPolicies: currencyPoliciesList,
     currency: resolvedPricing.currency,
     youtubeConfig: getYouTubeAdminConfig(resolvedPricing.currency),
+    countryAvailability: getCountryAvailabilityMap(),
+    languageAvailability: getLanguageAvailabilityMap(),
     dataPolicy: 'REAL_ADMIN_PRICING_AND_NETWORK_STATS',
   });
 });
@@ -1278,6 +1441,9 @@ workspaceRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMI
       totalPublishersCount: Number(pubTrustStats?.total_publishers || 0),
       adaptiveMatrix: getAdaptiveSolidarityPolicyMatrix(configuredBaseGraceHours),
     },
+    fxRates: getAdminFxRates(),
+    currencyPolicies: getCurrencyPricingPolicies().list,
+    geoTruthTelemetry: getAdminGeoTruthTelemetry(),
     bi: { byCountry: biByCountry, byChannel: biByChannel },
   });
 });
@@ -1451,12 +1617,19 @@ workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_
   `);
   for (const [key, val] of Object.entries(settings)) {
     if (blockedInternalKeys.has(key)) continue;
+    if (key === 'fxRates' || key === 'antiVpn') continue;
     if (val === undefined || val === null) continue;
-    const strVal = String(val);
+    const strVal = typeof val === 'object' ? JSON.stringify(val) : String(val);
     if (strVal === '••••••••' || /^[•*]+$/.test(strVal.trim())) continue;
     const valueToStore =
       isSecretKey(key) && strVal.trim().length > 0 ? encryptSensitivePii(strVal.trim()) : strVal;
     stmt.run(key, valueToStore, now);
+  }
+  if (settings.fxRates && typeof settings.fxRates === 'object') {
+    updateAdminFxRates(settings.fxRates as Record<string, number>);
+  }
+  if (settings.antiVpn && typeof settings.antiVpn === 'object') {
+    updateAntiVpnSettings(settings.antiVpn as Record<string, boolean>);
   }
   if (
     settings.promo_min_payout_minor !== undefined ||
@@ -1484,7 +1657,7 @@ workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_
     details: redactedDetails,
   });
   schedulePostgresAutoSync(200);
-  res.json({ updated: true });
+  res.json({ updated: true, fxRates: getAdminFxRates(), geoTruthTelemetry: getAdminGeoTruthTelemetry() });
 });
 
 // Admin Emergency Kill-Switches & Treasury Variance Circuit Breaker
@@ -3092,12 +3265,23 @@ workspaceRouter.post(
 // PUBLIC SITE CONFIG, TRUST RECEIPT, CONTACT & GENUIS ANALYTICS
 // ============================================================
 
-workspaceRouter.get('/public/site-config', (req, res) => {
+workspaceRouter.get('/public/site-config', async (req, res) => {
   const db = getDb();
   const config = getPublicSiteConfig();
-  const requestedCountry = req.query.country ? String(req.query.country).toUpperCase().trim() : '';
+  const requestedCountry = req.query.country ? String(req.query.country).toUpperCase().trim().slice(0, 2) : '';
   const requestedCurrency = req.query.currency ? String(req.query.currency).toUpperCase().trim() : '';
-  const detectedCountry = requestedCountry || detectCountryFromHeaders(req.headers) || 'BJ';
+  const browserTz = req.query.tz ? String(req.query.tz).trim() : '';
+  const browserLocale = req.query.locale ? String(req.query.locale).trim() : '';
+
+  const geoTruth = await resolveGeoTruthBillingCountry({
+    ipAddress: extractClientIp(req),
+    headers: req.headers,
+    browserTimezone: browserTz || null,
+    browserLocale: browserLocale || null,
+    skipExternalLookup: Boolean(req.query.skipExternal),
+  });
+
+  const detectedCountry = requestedCountry || geoTruth.billingCountryCode || detectCountryFromHeaders(req.headers) || 'BJ';
   const pricing = resolvePublicPricingSnapshot({
     countryCode: detectedCountry,
     currencyOverride: requestedCurrency || undefined,
@@ -3116,6 +3300,10 @@ workspaceRouter.get('/public/site-config', (req, res) => {
   res.json({
     config,
     pricing,
+    billingGeo: {
+      billingCountryCode: pricing.countryCode,
+      billingCurrency: normalizeCurrencyCode(pricing.currency),
+    },
     faqs: getPublicFaqItems(pricing),
     trust: {
       ledgerBalanced: ledger.balanced,

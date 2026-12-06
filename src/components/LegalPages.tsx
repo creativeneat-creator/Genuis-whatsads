@@ -117,8 +117,8 @@ const PRIVACY_ARTICLES = [
     title: 'Télémétrie publicitaire, liens de suivi & Carte Trafic Monde',
     summary: 'Mesure transparente des clics, leads et ventes sans suivi publicitaire cross-site abusif.',
     bullets: [
-      'Lorsqu’un internaute clique sur un lien WhatsAds ou scanne un QR Code de campagne, le serveur de télémétrie enregistre les métadonnées techniques strictement nécessaires : horodatage, pays/ville approximative par géolocalisation IP, type d’appareil, navigateur, source de diffusion et score de risque anti-fraude.',
-      'Les adresses IP utilisées pour l’anti-fraude et la déduplication sont hachées ou tronquées dans les journaux analytiques ; elles ne servent jamais à constituer des profils commerciaux nominatifs des visiteurs.',
+      'Lorsqu’un internaute clique sur un lien WhatsAds ou scanne un QR Code de campagne, le serveur de télémétrie enregistre les métadonnées techniques strictement nécessaires : horodatage, zone géographique approximative, type d’appareil, navigateur, source de diffusion et indice d’authenticité. WhatsAds lutte activement contre l’usage de VPN, de proxys et de trafic automatisé afin de préserver la fiabilité des campagnes et de la facturation locale.',
+      'Les données techniques utilisées pour l’anti-fraude et la déduplication sont hachées ou tronquées dans les journaux analytiques ; elles ne servent jamais à constituer des profils commerciaux nominatifs des visiteurs.',
       'Les rapports partagés avec les clients d’agences (liens de rapport en direct) n’exposent que des indicateurs agrégés et des événements techniques anonymisés.',
     ],
   },
@@ -186,8 +186,8 @@ const PUBLISHER_RULES = [
     body: 'Lorsque vous acceptez une proposition de campagne, vous vous engagez à publier exactement les visuels, textes et liens de suivi fournis par l’Annonceur sans les altérer ni masquer le lien WhatsAds, pendant la durée d’expiration indiquée (ex : 24h, 2j, 3j, 7j) et selon les créneaux convenus.',
   },
   {
-    title: '4. Intégrité du trafic & tolérance zéro anti-fraude',
-    body: 'Il est strictement interdit de générer ou d’acheter des clics artificiels, d’utiliser des bots, scripts automatisés, VPN rotatifs, fermes à clics, échanges forcés de clics ou d’inciter trompeusement vos contacts à cliquer (« cliquez pour gagner de l’argent »). Tout trafic jugé frauduleux par le moteur anti-fraude est automatiquement bloqué, non rémunéré et réduit votre Score de Confiance.',
+    title: '4. Intégrité du trafic & lutte active contre VPN, proxys et fraude',
+    body: 'Il est strictement interdit de générer ou d’acheter des clics artificiels, d’utiliser des bots, scripts automatisés, VPN, proxys, fermes à clics, échanges forcés de clics ou d’inciter trompeusement vos contacts à cliquer (« cliquez pour gagner de l’argent »). WhatsAds lutte activement contre les VPN, proxys et toute tentative de contournement géographique : tout trafic non authentique est automatiquement bloqué, non rémunéré et réduit votre Score de Confiance.',
   },
   {
     title: '5. Protocole WhatsAds Proof Intelligence & Validation Multi-Canaux',
@@ -225,8 +225,8 @@ const ADVERTISER_RULES = [
     body: 'Sont formellement interdits sur WhatsAds : les produits illicites ou contrefaits, les promesses financières mensongères ou schémas pyramidaux, les médicaments non autorisés, les contenus haineux, violents, sexuellement explicites ou usurpant l’identité d’une marque ou d’une administration. Toute campagne non conforme est bloquée par la modération.',
   },
   {
-    title: '3. Financement préalable, séquestre sécurisé & activation directe',
-    body: 'L’activation d’une campagne dans l’un des 195+ pays couverts requiert un solde disponible suffisant dans votre portefeuille (multi-devises). Le budget alloué est réservé en compartiment séquestre au sein du Grand Livre à double entrée, sans aucune confirmation SMS intrusive à chaque publication, et n’est consommé qu’au fur et à mesure des interactions réellement validées.',
+    title: '3. Financement préalable dans votre devise (Pays X), ciblage international (Pays Y) & séquestre',
+    body: 'Votre devise de facturation et vos moyens de paiement locaux (Mobile Money, virement ou carte) restent ancrés à votre pays d’établissement (Pays X), même lorsque votre campagne cible un ou plusieurs autres pays (Pays Y). Les planchers et tarifs conseillés des marchés ciblés sont convertis de manière transparente dans votre devise de paiement, tandis que chaque éditeur perçoit ses gains dans sa propre devise locale. Le budget alloué est réservé en compartiment séquestre au sein du Grand Livre à double entrée. WhatsAds lutte activement contre l’usage de VPN et de proxys afin de garantir l’équité de la facturation locale.',
   },
   {
     title: '4. Modèles de facturation (8 modèles) & simulation basée sur données réelles',
@@ -288,8 +288,8 @@ const WHATSADS_POLICY_TEN_CLAUSES = [
   },
   {
     num: '08',
-    title: 'Zéro Frais sur Fraude, pénalité de désabonnement 30j & récupération des gains',
-    body: 'Toute tentative de manipulation (clics robots, retouches d’images, achats de faux abonnés, désabonnement YouTube dans les 30 jours suivant une action rémunérée) entraîne la rétrogradation du Score de Confiance (-15 pts), le classement en Décision D/E et la récupération comptable des gains, sans débit du budget annonceur.',
+    title: 'Zéro Frais sur Fraude, lutte anti-VPN/proxy, pénalité 30j & récupération des gains',
+    body: 'Toute tentative de manipulation (trafic via VPN ou proxy, clics robots, retouches d’images, achats de faux abonnés, désabonnement YouTube dans les 30 jours suivant une action rémunérée) entraîne le rejet du trafic non authentique, la rétrogradation du Score de Confiance (-15 pts), le classement en Décision D/E et la récupération comptable des gains, sans débit du budget annonceur. Les mécanismes internes de détection demeurent confidentiels.',
   },
   {
     num: '09',
@@ -309,8 +309,8 @@ const AGENCY_RULES = [
     body: 'Toute Agence utilisant l’Agency Center déclare détenir un mandat valable de chacun des clients qu’elle enregistre (marque, contact, pays, devise) et s’engage à fournir des justificatifs d’autorisation sur demande du service conformité WhatsAds.',
   },
   {
-    title: '2. Gestion multi-clients, mandats TikTok & cloisonnement strict',
-    body: 'L’Agence peut créer et piloter des comptes clients dans différentes devises et connecter uniquement les comptes TikTok pour lesquels elle détient une autorisation OAuth explicite par client. Elle ne peut jamais consulter les statistiques privées de créateurs tiers ou mélanger les données entre clients.',
+    title: '2. Gestion multi-clients, ciblage international (Pays X / Pays Y) & mandats TikTok cloisonnés',
+    body: 'L’Agence peut créer et piloter des comptes clients dans sa devise de facturation tout en ciblant un ou plusieurs pays étrangers (conversion transparente des barèmes ciblés et règlement local des éditeurs), et connecter uniquement les comptes TikTok pour lesquels elle détient une autorisation OAuth explicite par client. Elle ne peut jamais consulter les statistiques privées de créateurs tiers ou mélanger les données entre clients.',
   },
   {
     title: '3. Modes de facturation & honoraires transparents',

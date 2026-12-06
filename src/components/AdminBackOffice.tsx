@@ -285,6 +285,25 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
       byCountry: Array<{ country_code: string; campaigns_count: number; total_budget_minor: number; total_spent_minor: number }>;
       byChannel: Array<{ channel_type: string; campaigns_count: number; total_spent_minor: number }>;
     };
+    fxRates?: Record<string, number>;
+    geoTruthTelemetry?: {
+      settings: {
+        enabled: boolean;
+        downgradePublicIp: boolean;
+        blockTrackingPayouts: boolean;
+        strictBillingLock: boolean;
+      };
+      blockedTrackingEventsCount: number;
+      geoChallengeAlertsCount: number;
+      recentVpnAlerts: Array<{
+        id: string;
+        alertType: string;
+        severity: string;
+        campaignId: string | null;
+        details: Record<string, unknown>;
+        createdAt: string;
+      }>;
+    };
   } | null>(null);
 
   const [tab, setTab] = useState<AdminSection>(activeSection);
@@ -540,6 +559,21 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
   const [splitCpcCplPlatformBps, setSplitCpcCplPlatformBps] = useState('3000');
   const [splitCpaForfaitCpdPlatformBps, setSplitCpaForfaitCpdPlatformBps] = useState('2500');
   const [antiMonopolyGraceHours, setAntiMonopolyGraceHours] = useState('12');
+  const [fxRatesDraft, setFxRatesDraft] = useState<Record<string, string>>({
+    XOF: '1',
+    XAF: '1',
+    EUR: '655.957',
+    USD: '615',
+    CAD: '450',
+    GNF: '0.07',
+    NGN: '0.4',
+  });
+  const [antiVpnDraft, setAntiVpnDraft] = useState({
+    enabled: true,
+    downgradePublicIp: true,
+    blockTrackingPayouts: true,
+    strictBillingLock: true,
+  });
 
   // Admin YouTube Power-Boost Pricing (per 1000 views + prorata) & Default Quantity Presets
   const [ytPricePer1000ViewsMinor, setYtPricePer1000ViewsMinor] = useState('5000');
@@ -833,6 +867,19 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               : ''
           );
         }
+        if (res.fxRates) {
+          setFxRatesDraft(
+            Object.fromEntries(Object.entries(res.fxRates).map(([k, v]) => [k, String(v)]))
+          );
+        }
+        if (res.geoTruthTelemetry?.settings) {
+          setAntiVpnDraft({
+            enabled: Boolean(res.geoTruthTelemetry.settings.enabled),
+            downgradePublicIp: Boolean(res.geoTruthTelemetry.settings.downgradePublicIp),
+            blockTrackingPayouts: Boolean(res.geoTruthTelemetry.settings.blockTrackingPayouts),
+            strictBillingLock: Boolean(res.geoTruthTelemetry.settings.strictBillingLock),
+          });
+        }
       })
       .catch(() => {});
     apiRequest<DatabaseInventoryPayload>('/api/v1/admin/database-inventory').then(setDbInventory).catch(() => {});
@@ -1074,6 +1121,12 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               youtube_api_key: youtubeApiKey.trim(),
               youtube_oauth_client_id: youtubeOAuthClientId.trim(),
               youtube_oauth_client_secret: youtubeOAuthClientSecret.trim(),
+              fxRates: Object.fromEntries(
+                Object.entries(fxRatesDraft)
+                  .map(([k, v]) => [k, Number(v)] as const)
+                  .filter(([, n]) => Number.isFinite(n) && n > 0)
+              ),
+              antiVpn: antiVpnDraft,
             },
           });
           setMsg('Paramètres globaux et identifiants Google, Meta, TikTok, Instagram, Telegram & YouTube enregistrés avec succès.');
@@ -2697,6 +2750,49 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               setAlertSeverityFilter('ALL');
             }}
           />
+
+          {/* Geo-Truth & Anti-VPN Live Telemetry Strip */}
+          {data.geoTruthTelemetry && (
+            <div className="bg-slate-900 text-white rounded-3xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-sm font-extrabold">
+                    Télémétrie Bouclier Anti-VPN &amp; Geo-Truth (Admin Interne)
+                  </h3>
+                </div>
+                <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${data.geoTruthTelemetry.settings.enabled ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'}`}>
+                  {data.geoTruthTelemetry.settings.enabled ? 'Protection Active' : 'En pause'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="bg-slate-800/80 border border-slate-700 rounded-2xl p-3">
+                  <div className="text-slate-400 text-[11px]">Clics / Événements VPN bloqués</div>
+                  <div className="text-lg font-extrabold font-mono text-rose-400 mt-0.5">
+                    {data.geoTruthTelemetry.blockedTrackingEventsCount}
+                  </div>
+                </div>
+                <div className="bg-slate-800/80 border border-slate-700 rounded-2xl p-3">
+                  <div className="text-slate-400 text-[11px]">Défis Géo-Cohérence déclenchés</div>
+                  <div className="text-lg font-extrabold font-mono text-amber-300 mt-0.5">
+                    {data.geoTruthTelemetry.geoChallengeAlertsCount}
+                  </div>
+                </div>
+                <div className="bg-slate-800/80 border border-slate-700 rounded-2xl p-3">
+                  <div className="text-slate-400 text-[11px]">Déclassement IP VPN/Proxy</div>
+                  <div className="text-sm font-bold text-emerald-300 mt-1">
+                    {data.geoTruthTelemetry.settings.downgradePublicIp ? 'weight = 0 actif' : 'Inactif'}
+                  </div>
+                </div>
+                <div className="bg-slate-800/80 border border-slate-700 rounded-2xl p-3">
+                  <div className="text-slate-400 text-[11px]">Verrou Facturation Pays X</div>
+                  <div className="text-sm font-bold text-emerald-300 mt-1">
+                    {data.geoTruthTelemetry.settings.strictBillingLock ? 'Verrouillé sur profil' : 'Souple'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-white border border-slate-200 rounded-3xl p-5 space-y-4">
@@ -4524,6 +4620,176 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
                   onChange={(e) => setAntiMonopolyGraceHours(e.target.value)}
                   className="w-full h-12 font-mono border border-slate-300 rounded-2xl px-3.5"
                 />
+              </div>
+            </div>
+
+            {/* Card 2a-bis: Architecture Multi-Devises (Pays X / Pays Y), Taux de Change & Bouclier Anti-VPN Geo-Truth */}
+            <div className="border-t border-slate-200 pt-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-emerald-600" />
+                    Architecture Multi-Devises (Pays X / Pays Y), Taux de Change &amp; Bouclier Anti-VPN Geo-Truth
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Documentation interne &amp; paramétrage souverain. Ne jamais exposer les signaux techniques de détection VPN hors back-office Admin.
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                  Grand Livre 2 Jambes Équilibré (DEBIT === CREDIT)
+                </span>
+              </div>
+
+              {/* Explication Architecture Détaillée pour Équipe Admin */}
+              <div className="bg-slate-900 text-slate-100 rounded-2xl p-4 space-y-3 text-xs">
+                <div className="font-bold text-emerald-300 uppercase tracking-wider text-[11px]">
+                  Fonctionnement interne détaillé (Réservé Admin &amp; Équipe Technique)
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3 space-y-1">
+                    <div className="font-bold text-white">1. Ancrage Pays X vs Ciblage Pays Y</div>
+                    <p className="text-slate-300 leading-relaxed text-[11px]">
+                      L’annonceur situé en <strong>Pays X</strong> (ex. Bénin / XOF) paie toujours dans sa devise locale (<em>Pays X</em>) avec ses moyens locaux (Mobile Money, carte locale). S’il cible le <strong>Pays Y</strong> (ex. France / EUR) ou plusieurs pays, WhatsAds convertit les planchers du marché Y vers X via les taux FX ci-dessous sans changer sa devise de paiement.
+                    </p>
+                  </div>
+                  <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3 space-y-1">
+                    <div className="font-bold text-white">2. Compensation FX 2 Jambes (Éditeurs)</div>
+                    <p className="text-slate-300 leading-relaxed text-[11px]">
+                      Lorsqu’un éditeur du Pays Y diffuse une campagne payée en devise X, le moteur comptable passe <strong>2 écritures équilibrées</strong> : Jambe 1 en devise X (débit escrow campagne → crédit trésorerie plateforme X), puis Jambe 2 en devise locale de l’éditeur (trésorerie Y → wallet éditeur Y). L’intégrité globale reste à 0 écart par devise.
+                    </p>
+                  </div>
+                  <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3 space-y-1">
+                    <div className="font-bold text-white">3. Bouclier Geo-Truth 5 Signaux (Anti-VPN)</div>
+                    <p className="text-slate-300 leading-relaxed text-[11px]">
+                      Triangulation silencieuse : <strong>(1)</strong> Headers CDN/Tor (T1), <strong>(2)</strong> Proxy/VPN ASN &amp; Datacenters, <strong>(3)</strong> IP Intel (<code>ipwho.is</code>), <strong>(4)</strong> Fuseau horaire navigateur (<code>Intl</code>) + Locale (<code>navigator.language</code>), <strong>(5)</strong> Verrou strict sur le pays vérifié du compte connecté. En cas de VPN/proxy, l’IP passe à <code>weight = 0</code> et les clics/vues frauduleux sont rejetés avant crédit.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Taux de Change Configurables */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-slate-900">
+                    Table de Conversion FX Plateforme (Équivalent en XOF pour 1 unité majeure)
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    Ex. EUR = 655.957 → 1 € ≈ 655,96 FCFA
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
+                  {(['XOF', 'XAF', 'EUR', 'USD', 'CAD', 'GNF', 'NGN'] as const).map((code) => (
+                    <div key={code} className="bg-white border border-slate-200 rounded-xl p-2.5">
+                      <label className="block font-bold text-slate-700 mb-1 font-mono">1 {code} → XOF</label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0.0001"
+                        value={fxRatesDraft[code] ?? ''}
+                        disabled={code === 'XOF'}
+                        onChange={(e) =>
+                          setFxRatesDraft((prev) => ({
+                            ...prev,
+                            [code]: e.target.value,
+                          }))
+                        }
+                        className="w-full h-9 font-mono border border-slate-300 rounded-lg px-2 text-xs disabled:bg-slate-100"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Contrôles Anti-VPN & Géo-Facturation */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-slate-900">
+                    Paramètres Actifs du Bouclier Anti-VPN &amp; Verrouillage Pays X
+                  </div>
+                  {data.geoTruthTelemetry && (
+                    <div className="flex items-center gap-3 text-[11px] font-mono">
+                      <span className="text-rose-700 font-bold">
+                        {data.geoTruthTelemetry.blockedTrackingEventsCount} tracking(s) VPN bloqués
+                      </span>
+                      <span className="text-amber-700 font-bold">
+                        {data.geoTruthTelemetry.geoChallengeAlertsCount} alerte(s) géo
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <label className="flex items-start gap-2.5 bg-white border border-slate-200 rounded-xl p-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={antiVpnDraft.enabled}
+                      onChange={(e) => setAntiVpnDraft((p) => ({ ...p, enabled: e.target.checked }))}
+                      className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-slate-900">Activer le moteur Geo-Truth Anti-VPN / Proxy</div>
+                      <div className="text-[11px] text-slate-500">
+                        Active l’analyse croisée IP, ASN/Datacenter, fuseau horaire et locale navigateur.
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 bg-white border border-slate-200 rounded-xl p-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={antiVpnDraft.downgradePublicIp}
+                      onChange={(e) => setAntiVpnDraft((p) => ({ ...p, downgradePublicIp: e.target.checked }))}
+                      className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-slate-900">Déclasser l’IP suspecte (weight = 0) en visite publique</div>
+                      <div className="text-[11px] text-slate-500">
+                        Ignore l’IP VPN/Tor/Datacenter pour la devise du simulateur et privilégie le fuseau/locale réel.
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 bg-white border border-slate-200 rounded-xl p-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={antiVpnDraft.blockTrackingPayouts}
+                      onChange={(e) => setAntiVpnDraft((p) => ({ ...p, blockTrackingPayouts: e.target.checked }))}
+                      className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-slate-900">Bloquer tout gain tracking sous VPN / Proxy</div>
+                      <div className="text-[11px] text-slate-500">
+                        Rejette en temps réel (payout = 0) les clics/vues provenant de proxys, nœuds Tor ou datacenters.
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex items-start gap-2.5 bg-white border border-slate-200 rounded-xl p-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={antiVpnDraft.strictBillingLock}
+                      onChange={(e) => setAntiVpnDraft((p) => ({ ...p, strictBillingLock: e.target.checked }))}
+                      className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                    />
+                    <div>
+                      <div className="font-bold text-slate-900">Verrou strict de facturation sur Pays X du compte</div>
+                      <div className="text-[11px] text-slate-500">
+                        Empêche tout compte connecté de contourner sa devise de facturation vérifiée via VPN.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+
+                {data.geoTruthTelemetry && data.geoTruthTelemetry.recentVpnAlerts.length > 0 && (
+                  <div className="pt-2 space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-700">Dernières détections Geo-Truth / Anti-VPN :</div>
+                    <div className="max-h-36 overflow-y-auto space-y-1.5">
+                      {data.geoTruthTelemetry.recentVpnAlerts.slice(0, 5).map((al) => (
+                        <div key={al.id} className="bg-white border border-rose-200 rounded-xl px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-rose-700">{al.alertType}</span>
+                          <span className="text-slate-600 truncate max-w-md">{JSON.stringify(al.details)}</span>
+                          <span className="font-mono text-[10px] text-slate-400">{formatDateTime(al.createdAt)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

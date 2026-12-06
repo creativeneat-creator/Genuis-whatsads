@@ -3,7 +3,14 @@ import { getDb } from '../../db/client.ts';
 import { getEffectiveCountryWeights, matchesPublisherTargeting, summarizeTargetingGroup, hasTargetingFilters } from '../targeting/targeting.service.ts';
 import { getDefaultPrefixForCountry } from '../../../src/lib/targetingCatalog.ts';
 import { computeEffectiveCommissionBps } from '../finance/ledger.service.ts';
-import { MIN_VIEWS_FOR_CPV_CPM, getCurrencyPricingPolicy } from '../finance/currencyPricing.service.ts';
+import {
+  MIN_VIEWS_FOR_CPV_CPM,
+  convertCurrencyMinor,
+  getCurrencyPricingPolicy,
+  getDefaultCurrencyForCountryCode,
+  getExchangeRateInfo,
+  normalizeCurrencyCode,
+} from '../finance/currencyPricing.service.ts';
 import {
   calculateYouTubeProrataBreakdown,
   convertXofMinorToCurrencyMinor,
@@ -292,6 +299,7 @@ function buildSimulatorTargetingGroup(input: {
   interests?: string[];
   category?: string;
   language?: string;
+  languages?: string[];
   ageBracket?: string;
   city?: string;
 }): TargetingGroup | undefined {
@@ -305,9 +313,19 @@ function buildSimulatorTargetingGroup(input: {
   if (mergedInterests.length > 0) {
     conditions.push({ id: 'sim_interest', field: 'interest', operator: 'in', values: mergedInterests });
   }
-  if (input.language && input.language !== 'ALL') {
-    conditions.push({ id: 'sim_language', field: 'language', operator: 'in', values: [input.language] });
+
+  const rawLangs = Array.isArray(input.languages) && input.languages.length > 0
+    ? input.languages
+    : input.language && input.language !== 'ALL'
+    ? input.language.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
+  const cleanLangs = Array.from(
+    new Set(rawLangs.map((l) => String(l).toLowerCase().trim()).filter((l) => l && l !== 'all'))
+  );
+  if (cleanLangs.length > 0) {
+    conditions.push({ id: 'sim_language', field: 'language', operator: 'in', values: cleanLangs });
   }
+
   if (input.ageBracket && input.ageBracket !== 'ALL') {
     conditions.push({ id: 'sim_age', field: 'age_bracket', operator: 'in', values: [input.ageBracket] });
   }
@@ -398,12 +416,12 @@ function queryMatchingPublisherStats(params: {
   };
 }
 
-function resolveCountryCurrency(countryCode: string, fallback = 'XOF'): string {
+function resolveCountryCurrency(countryCode: string, fallback?: string): string {
   const db = getDb();
   const row = db
     .prepare('SELECT currency FROM countries_compliance WHERE UPPER(country_code) = UPPER(?) LIMIT 1')
     .get(countryCode) as { currency?: string } | undefined;
-  return row?.currency || fallback;
+  return row?.currency || getDefaultCurrencyForCountryCode(countryCode) || fallback || 'USD';
 }
 
 function resolveChannelGoalRates(channelType: string, countryCode: string, currency: string) {
@@ -784,9 +802,13 @@ export function simulateAdvertiserProfitability(input: {
   billingModel?: string;
   channelType?: string;
   countryCode?: string;
+  targetCountries?: string[];
+  billingCurrency?: string;
+  billingCountryCode?: string;
   interests?: string[];
   category?: string;
   language?: string;
+  languages?: string[];
   ageBracket?: string;
   city?: string;
   // Campaign launch options & social objectives
@@ -816,18 +838,30 @@ export function simulateAdvertiserProfitability(input: {
   const db = getDb();
   const bm = String(input.billingModel || 'CPV').toUpperCase();
   const ch = String(input.channelType || 'whatsapp_status').toLowerCase();
-  const cc = String(input.countryCode || 'BJ').toUpperCase();
-  const currency = resolveCountryCurrency(cc, 'XOF');
+  const cleanedTargets = Array.from(
+    new Set(
+      (Array.isArray(input.targetCountries) && input.targetCountries.length > 0
+        ? input.targetCountries
+        : [input.countryCode || 'BJ']
+      )
+        .map((c) => String(c || '').trim().toUpperCase().slice(0, 2))
+        .filter((c) => /^[A-Z]{2}$/.test(c))
+    )
+  );
+  const targetCountries = cleanedTargets.length > 0 ? cleanedTargets : ['BJ'];
+  const cc = targetCountries[0];
+  const targetDefaultCurrency = resolveCountryCurrency(cc, 'XOF');
 
   const targetingGroup = buildSimulatorTargetingGroup({
     interests: input.interests,
     category: input.category,
     language: input.language,
+    languages: input.languages,
     ageBracket: input.ageBracket,
     city: input.city,
   });
 
-  // Recherche multi-critères de tarification si un intérêt ou une ville est renseigné
+  // Recherche multi-critères de tarification si un intérêt ou une ville est renseigné (Pays cible Y)
   const firstInterest = input.interests?.[0] || 'ALL';
   const cityParam = input.city?.trim() || 'ALL';
   const realRule = db
@@ -850,12 +884,31 @@ export function simulateAdvertiserProfitability(input: {
     | { min_rate_minor: number; recommended_rate_minor: number; max_rate_minor: number; currency: string }
     | undefined;
 
-  const effectiveCurrency = realRule?.currency || currency;
-  const pubStats = queryMatchingPublisherStats({
-    countryCode: cc,
-    channelType: ch,
-    targeting: targetingGroup,
-  });
+  const targetMarketCurrency = normalizeCurrencyCode(realRule?.currency || targetDefaultCurrency);
+  const billingCurrency = input.billingCurrency
+    ? normalizeCurrencyCode(input.billingCurrency)
+    : targetMarketCurrency;
+  const effectiveCurrency = billingCurrency;
+  const fxInfo = getExchangeRateInfo(targetMarketCurrency, billingCurrency);
+
+  const pubStatsList = targetCountries.map((tcc) =>
+    queryMatchingPublisherStats({
+      countryCode: tcc,
+      channelType: ch,
+      targeting: targetingGroup,
+    })
+  );
+  const pubStats =
+    pubStatsList.length <= 1
+      ? pubStatsList[0]
+      : {
+          activePublishersCount: pubStatsList.reduce((s, p) => s + p.activePublishersCount, 0),
+          matchedPublishersCount: pubStatsList.reduce((s, p) => s + p.matchedPublishersCount, 0),
+          avgPublisherReach: Math.round(
+            pubStatsList.reduce((s, p) => s + p.avgPublisherReach, 0) / Math.max(1, pubStatsList.length)
+          ),
+          totalNetworkReach: pubStatsList.reduce((s, p) => s + p.totalNetworkReach, 0),
+        };
 
   const launchFactors = computeLaunchOptionsFactors({
     channelType: ch,
@@ -875,7 +928,22 @@ export function simulateAdvertiserProfitability(input: {
     tiktokQrOverlay: input.tiktokQrOverlay,
   });
 
-  const goalRates = resolveChannelGoalRates(ch, cc, effectiveCurrency);
+  const rawGoalRates = resolveChannelGoalRates(
+    ch,
+    cc,
+    ch === 'youtube' ? effectiveCurrency : targetMarketCurrency
+  );
+  const goalRates =
+    ch !== 'youtube' && targetMarketCurrency !== effectiveCurrency
+      ? {
+          ...rawGoalRates,
+          currency: effectiveCurrency,
+          pricePer1000ViewsMinor: convertCurrencyMinor(rawGoalRates.pricePer1000ViewsMinor, targetMarketCurrency, effectiveCurrency),
+          followerOrSubPriceMinor: convertCurrencyMinor(rawGoalRates.followerOrSubPriceMinor, targetMarketCurrency, effectiveCurrency),
+          likePriceMinor: convertCurrencyMinor(rawGoalRates.likePriceMinor, targetMarketCurrency, effectiveCurrency),
+          commentPriceMinor: convertCurrencyMinor(rawGoalRates.commentPriceMinor, targetMarketCurrency, effectiveCurrency),
+        }
+      : rawGoalRates;
   const targetViews = Math.max(0, Math.round(Number(input.targetViews ?? 0)));
   const isViewModel = bm === 'CPV' || bm === 'CPM';
   const effectiveTargetViews =
@@ -958,18 +1026,24 @@ export function simulateAdvertiserProfitability(input: {
   const criteriaCount = targetingGroup?.conditions.length || 0;
   const precisionMultiplier = criteriaCount > 0 ? Math.min(1.3, 1 + criteriaCount * 0.06) : 1;
 
-  const currencyPolicy = getCurrencyPricingPolicy(effectiveCurrency);
-  const defaultUnitRate =
+  const targetCurrencyPolicy = getCurrencyPricingPolicy(targetMarketCurrency);
+  const rawDefaultTargetRate =
     realRule?.recommended_rate_minor ??
     (bm === 'CPV'
-      ? currencyPolicy.minCpvMinor
+      ? targetCurrencyPolicy.minCpvMinor
       : bm === 'CPM'
-      ? currencyPolicy.minCpmMinor
+      ? targetCurrencyPolicy.minCpmMinor
       : bm === 'FORFAIT'
-      ? Math.round(currencyPolicy.minCpdMinor * 2)
+      ? Math.round(targetCurrencyPolicy.minCpdMinor * 2)
       : bm === 'CPD'
-      ? currencyPolicy.minCpdMinor
-      : currencyPolicy.minCpcMinor);
+      ? targetCurrencyPolicy.minCpdMinor
+      : targetCurrencyPolicy.minCpcMinor);
+  const defaultUnitRate = convertCurrencyMinor(rawDefaultTargetRate, targetMarketCurrency, effectiveCurrency, {
+    allowDecimals: true,
+  });
+  const convertedMinRate = realRule?.min_rate_minor
+    ? convertCurrencyMinor(realRule.min_rate_minor, targetMarketCurrency, effectiveCurrency, { allowDecimals: true })
+    : defaultUnitRate;
   const safeUnitPrice =
     input.unitPriceMinor && Number(input.unitPriceMinor) > 0
       ? Number(input.unitPriceMinor)
@@ -1109,7 +1183,20 @@ export function simulateAdvertiserProfitability(input: {
     billingModel: bm,
     channelType: ch,
     countryCode: cc,
+    targetCountries,
     currency: effectiveCurrency,
+    billingCurrency: effectiveCurrency,
+    billingCountryCode: input.billingCountryCode || null,
+    targetMarketCurrency,
+    fxConversion: {
+      converted: targetMarketCurrency !== effectiveCurrency,
+      fromCurrency: targetMarketCurrency,
+      toCurrency: effectiveCurrency,
+      majorRate: fxInfo.majorRate,
+      summaryText: fxInfo.summaryText,
+      targetRecommendedRateInBillingMinor: defaultUnitRate,
+      targetMinRateInBillingMinor: convertedMinRate,
+    },
     effectiveBudgetMinor: safeBudget,
     unitPriceMinor: safeUnitPrice,
     minViewsRequired,
@@ -1134,9 +1221,12 @@ export function simulateAdvertiserProfitability(input: {
     roiPercent,
     assumedCtrPercent: Number((avgCtr * 100).toFixed(2)),
     breakEvenConversions,
-    appliedCriteriaSummary: targetingGroup ? summarizeTargetingGroup(targetingGroup) : `${cc} · Audience large`,
+    appliedCriteriaSummary: targetingGroup
+      ? summarizeTargetingGroup(targetingGroup)
+      : `${targetCountries.join(' + ')} · Audience large`,
     matchedPricingRule: realRule || null,
     realPublisherStats: pubStats,
-    disclaimer: 'Estimation indicative selon vos paramètres (barèmes actifs, CTR moyen du canal et taux de conversion saisi). Les performances réelles varient selon l’offre et le créatif ; aucune réservation ni écriture comptable générée.',
+    disclaimer:
+      'Estimation indicative selon vos paramètres (barèmes du marché ciblé convertis dans votre devise de paiement, CTR moyen du canal et taux de conversion saisi). Les performances réelles varient selon l’offre et le créatif ; aucune réservation ni écriture comptable générée.',
   };
 }

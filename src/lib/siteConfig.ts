@@ -392,6 +392,18 @@ export function applySiteConfigToDocument(cfg: PublicSiteConfig, faqs: PublicFaq
   }
 }
 
+export function getBrowserGeoHints(): { tz: string; locale: string } {
+  if (typeof window === 'undefined') return { tz: '', locale: '' };
+  let tz = '';
+  try {
+    tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    tz = '';
+  }
+  const locale = typeof navigator !== 'undefined' ? navigator.language || '' : '';
+  return { tz, locale };
+}
+
 export async function refreshSiteConfig(
   force = false,
   opts?: { country?: string; currency?: string }
@@ -401,6 +413,9 @@ export async function refreshSiteConfig(
   if (opts?.country) {
     params.set('country', opts.country.toUpperCase());
   }
+  const { tz, locale } = getBrowserGeoHints();
+  if (tz) params.set('tz', tz);
+  if (locale) params.set('locale', locale);
   const explicitCurrency =
     opts?.currency ||
     (typeof window !== 'undefined' ? window.localStorage.getItem('whatsads_user_preferred_currency') || '' : '');

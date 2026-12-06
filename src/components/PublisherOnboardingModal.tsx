@@ -346,7 +346,7 @@ export function PublisherOnboardingModal({
               {/* Languages */}
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-slate-800">Langues parlées &amp; comprises par votre audience *</label>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="max-h-44 overflow-y-auto flex flex-wrap gap-1.5 p-1.5 bg-slate-50 border border-slate-200 rounded-xl">
                   {LANGUAGE_CATALOG.map((opt) => {
                     const active = draft.languages.includes(opt.value);
                     return (
@@ -354,11 +354,11 @@ export function PublisherOnboardingModal({
                         key={opt.value}
                         type="button"
                         onClick={() => setDraft((prev) => ({ ...prev, languages: toggleItem(prev.languages, opt.value) }))}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
-                          active ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                          active ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300'
                         }`}
                       >
-                        {opt.label}
+                        {opt.label} <span className="opacity-70 text-[10px]">({opt.nativeName})</span>
                       </button>
                     );
                   })}

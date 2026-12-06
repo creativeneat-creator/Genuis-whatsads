@@ -522,6 +522,70 @@ async function runHeavyDocumentTests() {
   assert.ok(missedSlotPubEval.reply.includes('différentiel') && missedSlotPubEval.reply.includes('0 capture validée = 0 FCFA'));
 
   console.log('✅ Test 15 Passed: FAQ v14 (TikTok/YouTube, Virement bancaire, 7-day & missed slot rules) and Advisor verified.');
+
+  // 16. Test FAQ v15 & Advisor Pays X vs Pays Y + Opaque Anti-VPN Disclosure Boundary
+  const v15PublicFaqs = getPublicFaqItems();
+  const faqV15Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v15_crossborder_currency_and_vpn_policy'")
+    .get() as { value: string } | undefined;
+  assert.strictEqual(faqV15Flag?.value, 'true', 'faq_v15_crossborder_currency_and_vpn_policy must be seeded');
+
+  const v15Seen = new Set<string>();
+  const leakedTechnicalTokens = ['ipwho.is', 'weight = 0', 'x-asn-org', 'navigator.language', 'intl.datetimeformat'];
+  for (const item of v15PublicFaqs) {
+    assert.ok(!/\bworth\b/i.test(item.question) && !/\bworth\b/i.test(item.answer));
+    const key = normQ(item.question);
+    assert.ok(!v15Seen.has(key), `Duplicate FAQ after v15: ${item.question}`);
+    v15Seen.add(key);
+    const combinedLower = `${item.question} ${item.answer}`.toLowerCase();
+    for (const secretTok of leakedTechnicalTokens) {
+      assert.ok(!combinedLower.includes(secretTok), `Public FAQ must NOT leak internal signal "${secretTok}"`);
+    }
+  }
+
+  assert.ok(
+    v15PublicFaqs.some((f) => f.question.includes('Pays X vs Pays Y') && f.answer.includes('Pays X')),
+    'Pays X vs Pays Y FAQ must be present'
+  );
+  assert.ok(
+    v15PublicFaqs.some((f) => f.question.toLowerCase().includes('vpn') && f.answer.toLowerCase().includes('vpn')),
+    'Anti-VPN public policy FAQ must be present'
+  );
+
+  const nonAdminVpnEval = evaluateAdvisorMessage({
+    userMessage: 'Puis-je utiliser un VPN pour changer ma devise quand je cible un autre pays (Pays Y) ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(nonAdminVpnEval.matchedTopic, 'crossborder_currency_and_vpn');
+  assert.ok(
+    nonAdminVpnEval.reply.includes('Pays X') &&
+      nonAdminVpnEval.reply.includes('Pays Y') &&
+      nonAdminVpnEval.reply.toLowerCase().includes('vpn'),
+    'Non-admin reply must explain Pays X/Y and mention anti-VPN enforcement'
+  );
+  const nonAdminLower = nonAdminVpnEval.reply.toLowerCase();
+  for (const secretTok of [...leakedTechnicalTokens, 'timezone', 'fuseau horaire', 'datacenter']) {
+    assert.ok(
+      !nonAdminLower.includes(secretTok),
+      `Non-admin advisor reply must NEVER leak internal detection signal "${secretTok}"`
+    );
+  }
+
+  const adminVpnEval = evaluateAdvisorMessage({
+    userMessage: 'Explique le bouclier anti-VPN Geo-Truth et la conversion FX Pays X / Pays Y',
+    conversationHistory: [],
+    userRole: 'super_admin',
+  });
+  assert.strictEqual(adminVpnEval.matchedTopic, 'crossborder_currency_and_vpn');
+  assert.ok(
+    adminVpnEval.reply.includes('Geo-Truth') &&
+      adminVpnEval.reply.includes('weight = 0') &&
+      adminVpnEval.reply.includes('currencyPricing.service.ts'),
+    'Admin advisor reply must include full internal Geo-Truth & FX architecture'
+  );
+
+  console.log('✅ Test 16 Passed: FAQ v15, Pays X/Y advisor guidance, and strict Admin-only anti-VPN secrecy verified.');
   console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING & ONBOARDING TESTS PASSED!');
 }
 

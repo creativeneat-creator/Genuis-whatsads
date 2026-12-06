@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Plus, ShieldCheck, Trash2, AlertCircle } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Plus, Search, ShieldCheck, Trash2, AlertCircle } from 'lucide-react';
 import type { TargetingCondition, TargetingGroup, TargetingOperator } from '../types/whatsads.ts';
 import { apiRequest } from '../lib/api.ts';
 import {
@@ -7,12 +7,16 @@ import {
   AGE_BRACKET_CATALOG,
   CHANNEL_TYPE_CATALOG,
   CONTENT_CATEGORY_CATALOG,
+  CONTINENT_CATALOG,
   COUNTRY_PREFIX_CATALOG,
   EDUCATION_LEVEL_CATALOG,
   INTEREST_CATALOG,
   LANGUAGE_CATALOG,
+  LANGUAGE_GROUPS,
   PROFESSION_CATALOG,
   type CatalogOption,
+  type ContinentId,
+  type LanguageGroupId,
 } from '../lib/targetingCatalog.ts';
 
 interface TargetingBuilderProps {
@@ -67,6 +71,192 @@ function getPresetOptionsForField(field: TargetingCondition['field']): CatalogOp
     default:
       return [];
   }
+}
+
+function CountryOrPrefixPresetPicker({
+  mode,
+  selectedValues,
+  onToggleValue,
+}: {
+  mode: 'country' | 'contact_prefix';
+  selectedValues: string[];
+  onToggleValue: (val: string) => void;
+}) {
+  const [continent, setContinent] = useState<'all' | ContinentId>('africa');
+  const [query, setQuery] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = query
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+    return COUNTRY_PREFIX_CATALOG.filter((c) => {
+      if (continent !== 'all' && c.continent !== continent) return false;
+      if (!q) return true;
+      const nameNorm = c.countryName
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      return (
+        nameNorm.includes(q) ||
+        c.countryCode.toLowerCase().includes(q) ||
+        c.prefix.toLowerCase().includes(q)
+      );
+    });
+  }, [continent, query]);
+
+  return (
+    <div className="pt-1.5 space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="relative flex-1 min-w-[180px]">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={mode === 'country' ? 'Filtrer un pays (ex: Bénin, FR)...' : 'Filtrer indicatif ou pays (+229, France)...'}
+            className="w-full h-8 pl-8 pr-2.5 text-[11px] border border-slate-300 rounded-md bg-white text-slate-900"
+          />
+        </div>
+        <div className="flex items-center gap-1 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setContinent('all')}
+            className={`px-2 py-1 rounded text-[10.5px] font-semibold whitespace-nowrap ${
+              continent === 'all' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'
+            }`}
+          >
+            Monde ({COUNTRY_PREFIX_CATALOG.length})
+          </button>
+          {CONTINENT_CATALOG.map((cont) => (
+            <button
+              key={cont.id}
+              type="button"
+              onClick={() => setContinent(cont.id)}
+              className={`px-2 py-1 rounded text-[10.5px] font-semibold whitespace-nowrap ${
+                continent === cont.id ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              {cont.shortLabel}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="max-h-36 overflow-y-auto flex flex-wrap gap-1.5 pr-1">
+        {filtered.map((c) => {
+          const val = mode === 'country' ? c.countryCode : c.prefix;
+          const label = mode === 'country' ? `${c.countryCode} · ${c.countryName}` : c.label;
+          const selected = selectedValues.some((v) => v.toLowerCase() === val.toLowerCase());
+          return (
+            <button
+              key={`${mode}-${c.countryCode}`}
+              type="button"
+              onClick={() => onToggleValue(val)}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                selected
+                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                  : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+        {filtered.length === 0 && (
+          <span className="text-[11px] text-slate-500">Aucun résultat dans ce continent.</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function LanguagePresetPicker({
+  selectedValues,
+  onToggleValue,
+}: {
+  selectedValues: string[];
+  onToggleValue: (val: string) => void;
+}) {
+  const [group, setGroup] = useState<'all' | LanguageGroupId>('all');
+  const [query, setQuery] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = query.toLowerCase().trim();
+    return LANGUAGE_CATALOG.filter((l) => {
+      if (group !== 'all' && l.groupId !== group) return false;
+      if (!q) return true;
+      return (
+        l.label.toLowerCase().includes(q) ||
+        l.nativeName.toLowerCase().includes(q) ||
+        l.value.toLowerCase().includes(q)
+      );
+    });
+  }, [group, query]);
+
+  return (
+    <div className="pt-1.5 space-y-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="relative flex-1 min-w-[180px]">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filtrer une langue (Français, Fon, Wolof, Swahili, Arabe...)"
+            className="w-full h-8 pl-8 pr-2.5 text-[11px] border border-slate-300 rounded-md bg-white text-slate-900"
+          />
+        </div>
+        <div className="flex items-center gap-1 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setGroup('all')}
+            className={`px-2 py-1 rounded text-[10.5px] font-semibold whitespace-nowrap ${
+              group === 'all' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'
+            }`}
+          >
+            Toutes ({LANGUAGE_CATALOG.length})
+          </button>
+          {LANGUAGE_GROUPS.map((grp) => (
+            <button
+              key={grp.id}
+              type="button"
+              onClick={() => setGroup(grp.id)}
+              className={`px-2 py-1 rounded text-[10.5px] font-semibold whitespace-nowrap ${
+                group === grp.id ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              {grp.shortLabel}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="max-h-36 overflow-y-auto flex flex-wrap gap-1.5 pr-1">
+        {filtered.map((l) => {
+          const selected = selectedValues.some((v) => v.toLowerCase() === l.value.toLowerCase());
+          return (
+            <button
+              key={`lang-preset-${l.value}`}
+              type="button"
+              onClick={() => onToggleValue(l.value)}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                selected
+                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                  : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300'
+              }`}
+            >
+              {l.label} <span className="opacity-70 text-[10px]">({l.nativeName})</span>
+            </button>
+          );
+        })}
+        {filtered.length === 0 && (
+          <span className="text-[11px] text-slate-500">Aucune langue trouvée dans cette zone.</span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function TargetingBuilder({ countryCode, value, onChange }: TargetingBuilderProps) {
@@ -226,26 +416,39 @@ export function TargetingBuilder({ countryCode, value, onChange }: TargetingBuil
                   </button>
                 </div>
 
-                {presets.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {presets.map((opt) => {
-                      const selected = cond.values.some((v) => v.toLowerCase() === opt.value.toLowerCase());
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => togglePresetValue(cond, opt.value)}
-                          className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
-                            selected
-                              ? 'bg-emerald-600 border-emerald-600 text-white'
-                              : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                {(cond.field === 'country' || cond.field === 'contact_prefix') ? (
+                  <CountryOrPrefixPresetPicker
+                    mode={cond.field}
+                    selectedValues={cond.values}
+                    onToggleValue={(val) => togglePresetValue(cond, val)}
+                  />
+                ) : cond.field === 'language' ? (
+                  <LanguagePresetPicker
+                    selectedValues={cond.values}
+                    onToggleValue={(val) => togglePresetValue(cond, val)}
+                  />
+                ) : (
+                  presets.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {presets.map((opt) => {
+                        const selected = cond.values.some((v) => v.toLowerCase() === opt.value.toLowerCase());
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => togglePresetValue(cond, opt.value)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                              selected
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )
                 )}
               </div>
             );

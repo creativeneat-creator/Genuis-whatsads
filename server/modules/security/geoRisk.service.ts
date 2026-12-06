@@ -371,3 +371,394 @@ export function verifyGeoChallenge(params: {
 
   return { valid: true };
 }
+
+export interface AntiVpnSettings {
+  enabled: boolean;
+  downgradePublicIp: boolean;
+  blockTrackingPayouts: boolean;
+  strictBillingLock: boolean;
+}
+
+export interface GeoTruthResolution {
+  billingCountryCode: string;
+  source: 'verified_account' | 'ip_geo' | 'browser_timezone' | 'browser_locale' | 'default';
+  ipCountryCode: string | null;
+  tzCountryCode: string | null;
+  localeCountryCode: string | null;
+  vpnOrProxySuspected: boolean;
+  internalReasons: string[];
+}
+
+export const TIMEZONE_TO_COUNTRY: Record<string, string> = {
+  'Africa/Porto-Novo': 'BJ',
+  'Africa/Cotonou': 'BJ',
+  'Africa/Abidjan': 'CI',
+  'Africa/Dakar': 'SN',
+  'Africa/Lome': 'TG',
+  'Africa/Ouagadougou': 'BF',
+  'Africa/Bamako': 'ML',
+  'Africa/Niamey': 'NE',
+  'Africa/Bissau': 'GW',
+  'Africa/Douala': 'CM',
+  'Africa/Libreville': 'GA',
+  'Africa/Brazzaville': 'CG',
+  'Africa/Ndjamena': 'TD',
+  'Africa/Bangui': 'CF',
+  'Africa/Malabo': 'GQ',
+  'Africa/Conakry': 'GN',
+  'Africa/Lagos': 'NG',
+  'Europe/Paris': 'FR',
+  'Europe/Brussels': 'BE',
+  'Europe/Berlin': 'DE',
+  'Europe/Madrid': 'ES',
+  'Europe/Rome': 'IT',
+  'Europe/Lisbon': 'PT',
+  'Europe/Amsterdam': 'NL',
+  'Europe/Luxembourg': 'LU',
+  'Europe/Dublin': 'IE',
+  'Europe/Vienna': 'AT',
+  'Europe/Zurich': 'FR',
+  'America/Toronto': 'CA',
+  'America/Montreal': 'CA',
+  'America/Vancouver': 'CA',
+  'America/Edmonton': 'CA',
+  'America/Halifax': 'CA',
+  'America/New_York': 'US',
+  'America/Chicago': 'US',
+  'America/Denver': 'US',
+  'America/Los_Angeles': 'US',
+};
+
+function parseBoolSetting(val: string | undefined, fallback: boolean): boolean {
+  if (val === undefined || val === null || val === '') return fallback;
+  return String(val).toLowerCase() !== 'false' && String(val) !== '0';
+}
+
+export function getAntiVpnSettings(): AntiVpnSettings {
+  try {
+    const db = getDb();
+    const rows = db
+      .prepare(
+        "SELECT key, value FROM system_settings WHERE key IN ('anti_vpn_enabled', 'anti_vpn_downgrade_public_ip', 'anti_vpn_block_tracking_payouts', 'anti_vpn_strict_billing_lock')"
+      )
+      .all() as Array<{ key: string; value: string }>;
+    const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    return {
+      enabled: parseBoolSetting(map.anti_vpn_enabled, true),
+      downgradePublicIp: parseBoolSetting(map.anti_vpn_downgrade_public_ip, true),
+      blockTrackingPayouts: parseBoolSetting(map.anti_vpn_block_tracking_payouts, true),
+      strictBillingLock: parseBoolSetting(map.anti_vpn_strict_billing_lock, true),
+    };
+  } catch {
+    return {
+      enabled: true,
+      downgradePublicIp: true,
+      blockTrackingPayouts: true,
+      strictBillingLock: true,
+    };
+  }
+}
+
+export function updateAntiVpnSettings(updates: Partial<AntiVpnSettings>): AntiVpnSettings {
+  const db = getDb();
+  const current = getAntiVpnSettings();
+  const next: AntiVpnSettings = {
+    enabled: updates.enabled !== undefined ? Boolean(updates.enabled) : current.enabled,
+    downgradePublicIp:
+      updates.downgradePublicIp !== undefined ? Boolean(updates.downgradePublicIp) : current.downgradePublicIp,
+    blockTrackingPayouts:
+      updates.blockTrackingPayouts !== undefined ? Boolean(updates.blockTrackingPayouts) : current.blockTrackingPayouts,
+    strictBillingLock:
+      updates.strictBillingLock !== undefined ? Boolean(updates.strictBillingLock) : current.strictBillingLock,
+  };
+  const now = new Date().toISOString();
+  const upsert = db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `);
+  upsert.run('anti_vpn_enabled', String(next.enabled), now);
+  upsert.run('anti_vpn_downgrade_public_ip', String(next.downgradePublicIp), now);
+  upsert.run('anti_vpn_block_tracking_payouts', String(next.blockTrackingPayouts), now);
+  upsert.run('anti_vpn_strict_billing_lock', String(next.strictBillingLock), now);
+  return next;
+}
+
+export function resolveCountryFromTimezone(tz?: string | null): string | null {
+  const raw = String(tz || '').trim();
+  if (!raw) return null;
+  if (TIMEZONE_TO_COUNTRY[raw]) return TIMEZONE_TO_COUNTRY[raw];
+  const lower = raw.toLowerCase();
+  for (const [k, cc] of Object.entries(TIMEZONE_TO_COUNTRY)) {
+    if (k.toLowerCase() === lower) return cc;
+  }
+  return null;
+}
+
+export function resolveCountryFromLocale(localeHeader?: string | null): string | null {
+  const raw = String(localeHeader || '').trim();
+  if (!raw) return null;
+  const parts = raw.split(',').map((s) => s.split(';')[0]?.trim() || '');
+  for (const part of parts) {
+    const match = part.match(/^[a-z]{2}[-_]([A-Z]{2})$/i);
+    if (match?.[1]) {
+      return match[1].toUpperCase();
+    }
+  }
+  return null;
+}
+
+export function evaluateSyncProxySignals(
+  ipAddress: string,
+  headers?: IncomingHttpHeaders
+): { isSuspicious: boolean; reasons: string[]; cachedCountryCode: string | null } {
+  const h = headers || {};
+  const cleanIp = String(ipAddress || '').trim().replace(/^::ffff:/i, '');
+  const reasons: string[] = [];
+  let isSuspicious = false;
+
+  const headerCountry = getHeaderCountry(h);
+  if (headerCountry === 'T1') {
+    isSuspicious = true;
+    reasons.push('Nœud de sortie Tor détecté');
+  }
+
+  const viaHeader = String(h['via'] || '').trim();
+  if (viaHeader && /proxy|tor|vpn/i.test(viaHeader)) {
+    isSuspicious = true;
+    reasons.push('En-tête proxy réseau détecté');
+  }
+
+  const xff = String(h['x-forwarded-for'] || '').trim();
+  if (xff && xff.split(',').length >= 4) {
+    isSuspicious = true;
+    reasons.push('Chaîne de relais IP anormalement longue');
+  }
+
+  const orgHeader = String(h['x-asn-org'] || h['x-isp-org'] || '').trim();
+  if (orgHeader && DATACENTER_OR_VPN_PATTERN.test(orgHeader)) {
+    isSuspicious = true;
+    reasons.push(`ASN/Hébergeur VPN ou datacenter (${orgHeader})`);
+  }
+
+  let cachedCountryCode: string | null = headerCountry && headerCountry !== 'T1' ? headerCountry : null;
+  if (cleanIp && !isPrivateOrLoopbackIp(cleanIp)) {
+    const cached = ipIntelCache.get(cleanIp);
+    if (cached && Date.now() - cached.cachedAt < IP_CACHE_TTL_MS) {
+      if (cached.countryCode && !cachedCountryCode) {
+        cachedCountryCode = cached.countryCode;
+      }
+      if (cached.isVpnOrDatacenter) {
+        isSuspicious = true;
+        reasons.push(
+          cached.ispOrOrg ? `IP datacenter/VPN en cache (${cached.ispOrOrg})` : 'IP datacenter/VPN détectée'
+        );
+      }
+    }
+  }
+
+  return { isSuspicious, reasons, cachedCountryCode };
+}
+
+export async function resolveGeoTruthBillingCountry(params: {
+  ipAddress: string;
+  headers?: IncomingHttpHeaders;
+  browserTimezone?: string | null;
+  browserLocale?: string | null;
+  authenticatedUserCountryCode?: string | null;
+  skipExternalLookup?: boolean;
+}): Promise<GeoTruthResolution> {
+  const settings = getAntiVpnSettings();
+  const headers = params.headers || {};
+  const ip = String(params.ipAddress || '').trim().replace(/^::ffff:/i, '');
+  const internalReasons: string[] = [];
+
+  const tzCountryCode = resolveCountryFromTimezone(params.browserTimezone);
+  const localeCountryCode =
+    resolveCountryFromLocale(params.browserLocale) ||
+    resolveCountryFromLocale(String(headers['accept-language'] || ''));
+
+  const syncSignals = evaluateSyncProxySignals(ip, headers);
+  let ipCountryCode: string | null = syncSignals.cachedCountryCode;
+  let vpnOrProxySuspected = syncSignals.isSuspicious;
+  if (syncSignals.reasons.length > 0) {
+    internalReasons.push(...syncSignals.reasons);
+  }
+
+  if (!params.skipExternalLookup && ip && !isPrivateOrLoopbackIp(ip) && (!ipCountryCode || !vpnOrProxySuspected)) {
+    const intel = await lookupPublicIpIntelligence(ip);
+    if (!ipCountryCode && intel.countryCode) {
+      ipCountryCode = intel.countryCode;
+    }
+    if (intel.isVpnOrDatacenter) {
+      vpnOrProxySuspected = true;
+      internalReasons.push(
+        intel.ispOrOrg ? `IP publique classée VPN/hébergeur (${intel.ispOrOrg})` : 'IP publique classée VPN/hébergeur'
+      );
+    }
+  }
+
+  // Detect strong geographic mismatch between IP and browser timezone/locale
+  if (ipCountryCode && tzCountryCode && ipCountryCode !== tzCountryCode) {
+    vpnOrProxySuspected = true;
+    internalReasons.push(`Conflit IP (${ipCountryCode}) vs Fuseau navigateur (${tzCountryCode})`);
+  }
+
+  const authCountry = String(params.authenticatedUserCountryCode || '').toUpperCase().trim().slice(0, 2);
+  if (/^[A-Z]{2}$/.test(authCountry) && settings.strictBillingLock) {
+    return {
+      billingCountryCode: authCountry,
+      source: 'verified_account',
+      ipCountryCode,
+      tzCountryCode,
+      localeCountryCode,
+      vpnOrProxySuspected,
+      internalReasons,
+    };
+  }
+
+  // If VPN/proxy is suspected and anti-VPN IP downgrade is active, ignore IP (weight = 0)
+  if (vpnOrProxySuspected && settings.enabled && settings.downgradePublicIp) {
+    if (tzCountryCode) {
+      return {
+        billingCountryCode: tzCountryCode,
+        source: 'browser_timezone',
+        ipCountryCode,
+        tzCountryCode,
+        localeCountryCode,
+        vpnOrProxySuspected,
+        internalReasons,
+      };
+    }
+    if (localeCountryCode) {
+      return {
+        billingCountryCode: localeCountryCode,
+        source: 'browser_locale',
+        ipCountryCode,
+        tzCountryCode,
+        localeCountryCode,
+        vpnOrProxySuspected,
+        internalReasons,
+      };
+    }
+    return {
+      billingCountryCode: 'BJ',
+      source: 'default',
+      ipCountryCode,
+      tzCountryCode,
+      localeCountryCode,
+      vpnOrProxySuspected,
+      internalReasons,
+    };
+  }
+
+  if (ipCountryCode) {
+    return {
+      billingCountryCode: ipCountryCode,
+      source: 'ip_geo',
+      ipCountryCode,
+      tzCountryCode,
+      localeCountryCode,
+      vpnOrProxySuspected,
+      internalReasons,
+    };
+  }
+
+  if (tzCountryCode) {
+    return {
+      billingCountryCode: tzCountryCode,
+      source: 'browser_timezone',
+      ipCountryCode,
+      tzCountryCode,
+      localeCountryCode,
+      vpnOrProxySuspected,
+      internalReasons,
+    };
+  }
+
+  if (localeCountryCode) {
+    return {
+      billingCountryCode: localeCountryCode,
+      source: 'browser_locale',
+      ipCountryCode,
+      tzCountryCode,
+      localeCountryCode,
+      vpnOrProxySuspected,
+      internalReasons,
+    };
+  }
+
+  return {
+    billingCountryCode: 'BJ',
+    source: 'default',
+    ipCountryCode,
+    tzCountryCode,
+    localeCountryCode,
+    vpnOrProxySuspected,
+    internalReasons,
+  };
+}
+
+export function getAdminGeoTruthTelemetry(): {
+  settings: AntiVpnSettings;
+  blockedTrackingEventsCount: number;
+  geoChallengeAlertsCount: number;
+  recentVpnAlerts: Array<{
+    id: string;
+    alertType: string;
+    severity: string;
+    campaignId: string | null;
+    details: Record<string, unknown>;
+    createdAt: string;
+  }>;
+} {
+  const db = getDb();
+  const settings = getAntiVpnSettings();
+  const blockedRow = db
+    .prepare("SELECT COUNT(*) as cnt FROM fraud_alerts WHERE alert_type = 'VPN_OR_PROXY_TRACKING_BLOCKED'")
+    .get() as { cnt: number };
+  const geoRow = db
+    .prepare("SELECT COUNT(*) as cnt FROM fraud_alerts WHERE alert_type LIKE 'GEO_%' OR alert_type = 'VPN_GEO_CONFLICT_DETECTED'")
+    .get() as { cnt: number };
+
+  const recentRows = db
+    .prepare(
+      `SELECT id, alert_type, severity, campaign_id, details_json, created_at
+       FROM fraud_alerts
+       WHERE alert_type IN ('VPN_OR_PROXY_TRACKING_BLOCKED', 'VPN_GEO_CONFLICT_DETECTED', 'BOT_TRAFFIC_BLOCKED')
+       ORDER BY created_at DESC
+       LIMIT 15`
+    )
+    .all() as Array<{
+    id: string;
+    alert_type: string;
+    severity: string;
+    campaign_id: string | null;
+    details_json: string | null;
+    created_at: string;
+  }>;
+
+  return {
+    settings,
+    blockedTrackingEventsCount: Number(blockedRow?.cnt || 0),
+    geoChallengeAlertsCount: Number(geoRow?.cnt || 0),
+    recentVpnAlerts: recentRows.map((r) => {
+      let details: Record<string, unknown> = {};
+      if (r.details_json) {
+        try {
+          details = JSON.parse(r.details_json) as Record<string, unknown>;
+        } catch {
+          details = {};
+        }
+      }
+      return {
+        id: r.id,
+        alertType: r.alert_type,
+        severity: r.severity,
+        campaignId: r.campaign_id,
+        details,
+        createdAt: r.created_at,
+      };
+    }),
+  };
+}

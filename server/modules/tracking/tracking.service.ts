@@ -14,6 +14,7 @@ import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
 } from '../campaigns/collectiveGoal.service.ts';
+import { evaluateSyncProxySignals, getAntiVpnSettings } from '../security/geoRisk.service.ts';
 
 const BOT_UA_REGEX = /(bot|crawler|spider|headless|phantom|selenium|puppeteer|playwright|curl|wget|python-requests|httpclient)/i;
 
@@ -308,12 +309,18 @@ export function recordTrackingEvent(params: {
   }
 
   const isBot = BOT_UA_REGEX.test(params.userAgent || '');
+  const antiVpnSettings = getAntiVpnSettings();
+  const proxySignal = evaluateSyncProxySignals(params.ip || '', params.headers);
+  const isVpnFlagged = !isBot && antiVpnSettings.enabled && antiVpnSettings.blockTrackingPayouts && proxySignal.isSuspicious;
   let status: 'validated' | 'rejected' | 'pending' = 'validated';
   let rejectionReason: string | null = null;
 
   if (isBot) {
     status = 'rejected';
     rejectionReason = 'Trafic automatisé / bot détecté par Tracking WhatsAds.';
+  } else if (isVpnFlagged) {
+    status = 'rejected';
+    rejectionReason = 'Trafic non authentique (VPN ou proxy) neutralisé par la protection WhatsAds.';
   } else if (campaign.status !== 'active') {
     status = 'rejected';
     rejectionReason = 'Campagne inactive au moment de la réception.';
@@ -483,7 +490,7 @@ export function recordTrackingEvent(params: {
         .run(grossSpendMinor, now, resolvedVariantId);
     }
 
-    if (isBot || status === 'rejected') {
+    if (isBot || isVpnFlagged || status === 'rejected') {
       database
         .prepare(`
           INSERT INTO fraud_alerts (id, severity, alert_type, campaign_id, details_json, status, created_at)
@@ -492,9 +499,18 @@ export function recordTrackingEvent(params: {
         .run(
           randomUUID(),
           isBot ? 'medium' : 'high',
-          isBot ? 'BOT_TRAFFIC_BLOCKED' : 'DUPLICATE_OR_BURST_REJECTED',
+          isBot
+            ? 'BOT_TRAFFIC_BLOCKED'
+            : isVpnFlagged
+            ? 'VPN_OR_PROXY_TRACKING_BLOCKED'
+            : 'DUPLICATE_OR_BURST_REJECTED',
           campaign.id,
-          JSON.stringify({ eventId, reason: rejectionReason, ipHash }),
+          JSON.stringify({
+            eventId,
+            reason: rejectionReason,
+            ipHash,
+            ...(isVpnFlagged ? { internalSignals: proxySignal.reasons } : {}),
+          }),
           now
         );
     }

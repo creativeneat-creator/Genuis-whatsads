@@ -166,6 +166,7 @@ export interface CreativeData {
   mediaDurationSec?: number;
   format: AdFormat;
   language: string;
+  languages?: string[];
   youtubeVideoUrl?: string;
   youtubeActionType?: YouTubeActionType;
   youtubePack?: YouTubePackId;

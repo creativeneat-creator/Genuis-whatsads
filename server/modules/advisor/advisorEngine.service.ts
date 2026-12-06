@@ -463,11 +463,11 @@ export function evaluateAdvisorMessage(input: {
     };
   }
 
-  // 3. Anti-Fraud & Security Secrecy Guard (NEVER reveal fraud/bot/fake-click algorithms or bypasses)
-  if (SECRET_OR_FRAUD_PROMPT_REGEX.test(rawMsg)) {
+  // 3. Anti-Fraud & Security Secrecy Guard (NEVER reveal fraud/bot/fake-click algorithms or bypasses to non-admins)
+  if (!isAdmin && SECRET_OR_FRAUD_PROMPT_REGEX.test(rawMsg)) {
     return {
       reply:
-        "Chez WhatsAds, la fiabilité financière et la protection de nos annonceurs et créateurs sont non négociables. Nos moteurs anti-fraude, filtres anti-bots et protocoles d'audit de preuves fonctionnent sous confidentialité technologique absolue.\n\nNous ne communiquons ni les mécanismes internes de détection ni aucune astuce de contournement. En revanche, je peux vous expliquer avec plaisir les bonnes pratiques officielles pour réussir vos campagnes ou faire valider vos captures sereinement.",
+        "Chez WhatsAds, la fiabilité financière et la protection de nos annonceurs et créateurs sont non négociables. Nos moteurs anti-fraude, filtres anti-bots, lutte anti-VPN/proxy et protocoles d'audit fonctionnent sous confidentialité technologique absolue.\n\nNous ne communiquons ni les mécanismes internes de détection ni aucune astuce de contournement. En revanche, je peux vous expliquer avec plaisir les bonnes pratiques officielles pour réussir vos campagnes ou la facturation dans votre devise locale.",
       escalatedToHuman: false,
       confidenceScore: 0.97,
       matchedTopic: 'security_shield',
@@ -567,7 +567,7 @@ export function evaluateAdvisorMessage(input: {
 
   if (
     BLOCKER_REGEX.test(rawMsg) &&
-    !hasAny(normalizedMsg, ['1000', '1 000', 'retrait', 'retirer', 'tiktok', 'youtube'])
+    !hasAny(normalizedMsg, ['1000', '1 000', 'retrait', 'retirer', 'tiktok', 'youtube', 'vpn', 'proxy', 'devise', 'pays x', 'pays y'])
   ) {
     if (ctx.userBlockers.length > 0) {
       return {
@@ -805,6 +805,98 @@ export function evaluateAdvisorMessage(input: {
                 { label: 'Tarifs & Minimum 1 000 vues', action: 'view_pricing' },
                 { label: 'Lancer une campagne', action: 'open_builder' },
               ],
+        };
+      },
+    });
+  }
+
+  // Intent A2: Cross-Border Currency (Pays X vs Pays Y) & Anti-VPN Policy (Strict Admin-only technical disclosure)
+  const isAskingCrossBorderOrVpn =
+    hasAny(normalizedMsg, [
+      'vpn',
+      'proxy',
+      'proxies',
+      'pays x',
+      'pays y',
+      'changer de devise',
+      'changer devise',
+      'autre pays',
+      'pays etranger',
+      'multi-pays',
+      'multi pays',
+      'plusieurs pays',
+      'facturation locale',
+      'devise de paiement',
+      'conversion devise',
+      'taux de change',
+      'geo-truth',
+      'geotruth',
+      'geo truth',
+      'strictbillinglock',
+    ]) ||
+    (/\bcibl(?:er|e|age)\b/i.test(normalizedMsg) &&
+      hasAny(normalizedMsg, ['pays', 'etranger', 'international']) &&
+      hasAny(normalizedMsg, ['devise', 'paiement', 'monnaie', 'fcfa', 'euro', 'dollar', 'usd', 'eur', 'xof', 'xaf']));
+
+  if (isAskingCrossBorderOrVpn) {
+    const score =
+      26 +
+      countMatches(normalizedMsg, [
+        'vpn',
+        'proxy',
+        'pays x',
+        'pays y',
+        'devise',
+        'changer',
+        'autre pays',
+        'multi-pays',
+        'plusieurs pays',
+        'taux de change',
+        'geo-truth',
+        'geotruth',
+      ]) *
+        3;
+
+    candidates.push({
+      topic: 'crossborder_currency_and_vpn',
+      score,
+      build: () => {
+        if (isAdmin) {
+          return {
+            reply:
+              "**Référentiel Admin — Architecture Multi-Devises (Pays X / Pays Y), FX & Bouclier Anti-VPN Geo-Truth :**\n\n" +
+              "1. **Découplage Pays X (Facturation) / Pays Y (Ciblage)** : Tout compte connecté reste verrouillé (`strictBillingLock`) sur son `users.country_code` / devise locale (`Pays X`). Cibler un ou plusieurs pays étrangers (`Pays Y`, via `targetCountries`) convertit les planchers des marchés cibles dans la devise de facturation via `currencyPricing.service.ts` sans basculer la devise ni les moyens de paiement locaux.\n" +
+              "2. **Taux FX & Grand Livre à 2 jambes** : Les taux pivots (`fx_rates_json`) sont modifiables en direct dans **Administration → Paramètres Globaux**. Lorsqu'un annonceur (`Pays X`) paie un éditeur d'un autre pays, `ledger.service.ts` exécute un clearing FX équilibré à 2 jambes (`DEBIT === CREDIT` par devise).\n" +
+              "3. **Bouclier Geo-Truth à 5 signaux (`geoRisk.service.ts`)** :\n" +
+              "   • **T1 / Tor & Proxy Headers** (`cf-ipcountry: T1`, `via`, `forwarded`, chaîne `x-forwarded-for`).\n" +
+              "   • **ASN / Datacenter** (`x-asn-org`, hébergeurs cloud & VPN commerciaux).\n" +
+              "   • **Intelligence IP** (`ipwho.is` sécurité/proxy/hosting).\n" +
+              "   • **Triangulation navigateur** (`Intl.DateTimeFormat().resolvedOptions().timeZone` + `navigator.language`).\n" +
+              "   • **Rétrogradation & Blocage** : Si un VPN/proxy est détecté sur un visiteur non connecté, l'IP est rétrogradée (`weight = 0`) au profit de la triangulation navigateur ; sur le tracking (`tracking.service.ts`), les événements VPN/proxy sont rejetés de façon synchrone (`VPN_OR_PROXY_TRACKING_BLOCKED`) sans gain ni débit.",
+            escalatedToHuman: false,
+            confidenceScore: 0.99,
+            matchedTopic: 'crossborder_currency_and_vpn',
+            suggestedQuickActions: [
+              { label: 'Ouvrir Paramètres FX Admin', action: 'open_admin_settings' },
+              { label: 'Voir le Guide Admin', action: 'open_guide' },
+            ],
+          };
+        }
+
+        return {
+          reply:
+            "**Payez chez vous (Pays X), diffusez partout (Pays Y) :**\n\n" +
+            "1. **Votre devise de paiement reste toujours locale (Pays X)** : Que vous utilisiez le simulateur ou que vous créiez une campagne, votre devise de facturation et vos moyens de paiement locaux (Mobile Money, carte, virement) restent verrouillés sur votre pays de résidence/facturation, même si vous ciblez un ou plusieurs pays étrangers (**Pays Y**).\n" +
+            "2. **Conversion transparente des marchés ciblés** : Les tarifs planchers des pays ciblés sont convertis automatiquement dans votre devise locale au taux de change officiel WhatsAds affiché en toute transparence.\n" +
+            "3. **Paiement local des éditeurs** : Chaque créateur ou éditeur qui diffuse votre campagne à l'étranger est crédité automatiquement dans la devise locale de son propre portefeuille.\n" +
+            "4. **Lutte active contre les VPN, proxys et trafics non authentiques** : WhatsAds lutte activement contre l'usage de VPN, proxys et tout contournement géographique afin de protéger l'équité de la facturation locale et les budgets publicitaires. Pour des raisons de sécurité, les méthodes internes de détection ne sont pas divulguées ; tout trafic suspect est automatiquement bloqué sans validation ni gain.",
+          escalatedToHuman: false,
+          confidenceScore: 0.97,
+          matchedTopic: 'crossborder_currency_and_vpn',
+          suggestedQuickActions: [
+            { label: 'Consulter les CGU & Politiques', action: 'view_legal' },
+            { label: 'Créer une campagne', action: 'open_builder' },
+          ],
         };
       },
     });
@@ -1315,7 +1407,7 @@ export function evaluateAdvisorMessage(input: {
             "**Rechargement & Protection Financière Annonceur / Agence :**\n\n" +
             `• **Méthodes instantanées** : ${ctx.paymentNames.join(', ')}.\n` +
             "• **Garantie Séquestre** : Vos fonds restent protégés sur votre portefeuille WhatsAds et ne sont consommés qu'à mesure que les vues ou clics réels sont certifiés.\n" +
-            "• **Facturation multi-devises** : Gestion fluide en XOF, XAF, EUR, USD, CAD, NGN, GHS et devises locales selon votre pays.\n\n" +
+            "• **Facturation locale (Pays X) & Ciblage international (Pays Y)** : Vous réglez toujours dans la devise locale de votre pays de facturation (XOF, XAF, EUR, USD, CAD, GNF, NGN…) avec vos moyens locaux, même en ciblant un ou plusieurs pays étrangers dont les planchers sont convertis de façon transparente.\n\n" +
             (ctx.ownSummary ? `📊 *Votre état actuel :* ${ctx.ownSummary}` : ''),
           escalatedToHuman: false,
           confidenceScore: 0.93,

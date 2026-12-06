@@ -1191,6 +1191,39 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
           </table>
         </div>
       </div>
+
+      {/* Section 4: Cross-Border Currencies (Pays X / Pays Y) & Traffic Integrity */}
+      <div className={`${cardClass} p-5 sm:p-6 space-y-3`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Facturation Pays X vs Ciblage International Pays Y &amp; Intégrité Anti-VPN</span>
+          </h3>
+          <span className="font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+            Payez chez vous · Diffusez partout
+          </span>
+        </div>
+        <div className={`grid grid-cols-1 md:grid-cols-2 gap-4 text-xs ${mutedText}`}>
+          <div className="space-y-1.5 leading-relaxed">
+            <div className="font-bold text-slate-900 dark:text-white">
+              Devise ancrée à votre pays (Pays X), diffusion dans tout pays (Pays Y)
+            </div>
+            <p>
+              Votre devise de facturation et vos moyens de paiement locaux (Mobile Money, virement ou carte) restent toujours ceux de votre zone d’établissement (Pays X), même si vous ciblez un ou plusieurs marchés étrangers (Pays Y). Les tarifs planchers du marché ciblé sont convertis automatiquement dans votre devise de paiement, et les créateurs reçoivent leurs gains dans leur propre devise locale.
+            </p>
+          </div>
+          <div className="space-y-1.5 leading-relaxed">
+            <div className="font-bold text-slate-900 dark:text-white">
+              Protection active contre les VPN, proxys et contournements
+            </div>
+            <p>
+              {perspective === 'admin'
+                ? 'Administration : La triangulation Geo-Truth et le verrouillage de facturation Pays X protègent la cohérence tarifaire tout en rejetant les clics/vues VPN/proxy avant crédit. Le règlement cross-border utilise une compensation à 2 jambes équilibrée dans le Grand Livre.'
+                : 'WhatsAds lutte activement contre l’usage de VPN, de proxys et de trafic artificiel afin de protéger la tarification locale, les budgets annonceurs et les paiements des créateurs légitimes. Tout trafic non authentique est automatiquement rejeté.'}
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

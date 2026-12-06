@@ -1178,6 +1178,96 @@ function ensureDefaultFaqsSeeded(): void {
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }
+
+  const faqV15Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v15_crossborder_currency_and_vpn_policy'")
+    .get() as { value: string } | undefined;
+
+  if (faqV15Flag?.value !== 'true') {
+    const v15Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'advertiser',
+        question: 'Quelle devise et quels moyens de paiement sont utilisés si je cible un autre pays (Pays X vs Pays Y) ?',
+        answer:
+          'Vous payez toujours chez vous dans votre devise de facturation (Pays X) avec vos moyens de paiement locaux, même lorsque vous ciblez un ou plusieurs pays étrangers (Pays Y). Les planchers tarifaires des marchés ciblés sont convertis de façon transparente dans votre devise de facturation au taux officiel en vigueur, et chaque éditeur perçoit ses gains dans sa propre devise locale.',
+        tags: 'devise paiement pays x pays y ciblage multi-pays etranger facturation locale taux conversion',
+        sortOrder: 5,
+      },
+      {
+        category: 'general',
+        question: 'Puis-je utiliser un VPN ou un proxy pour changer ma devise ou générer des vues/clics ?',
+        answer:
+          'Non. {{site_name}} lutte activement contre l’usage de VPN, proxys et de tout trafic non authentique afin de protéger l’équité de la facturation locale et les budgets des annonceurs. Toute tentative de contournement géographique ou de trafic suspect est automatiquement rejetée et ne génère aucune validation ni aucun gain.',
+        tags: 'vpn proxy anonymiseur trafic non authentique securite facturation locale blocage',
+        sortOrder: 8,
+      },
+      {
+        category: 'publisher',
+        question: 'Dans quelle devise suis-je payé si je diffuse la campagne d’un annonceur d’un autre pays ?',
+        answer:
+          'Vous êtes toujours crédité et payé dans la devise locale de votre portefeuille éditeur : même si l’annonceur ou l’agence règle sa campagne depuis un autre pays, la conversion est effectuée automatiquement au taux de change officiel {{site_name}}, et vous retirez vos gains directement via votre Mobile Money ou compte bancaire local.',
+        tags: 'editeur devise paiement international conversion automatique portefeuille retrait local',
+        sortOrder: 5,
+      },
+    ];
+
+    const existingRowsV15 = db
+      .prepare('SELECT id, question FROM faq_items')
+      .all() as Array<{ id: string; question: string }>;
+    const existingByKeyV15 = new Map<string, string>();
+    for (const er of existingRowsV15) {
+      const k = normalizeFaqQuestionKey(er.question);
+      if (k && !existingByKeyV15.has(k)) {
+        existingByKeyV15.set(k, er.id);
+      }
+    }
+
+    const updateV15 = db.prepare(
+      'UPDATE faq_items SET category = ?, question = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?'
+    );
+    const insertV15 = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v15Seeds) {
+      const targetKey = normalizeFaqQuestionKey(item.question);
+      const existingId = existingByKeyV15.get(targetKey);
+      if (existingId) {
+        updateV15.run(item.category, item.question, item.answer, item.tags, item.sortOrder, now, existingId);
+      } else {
+        const newId = randomUUID();
+        insertV15.run(newId, item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+        existingByKeyV15.set(targetKey, newId);
+      }
+    }
+
+    const postV15Rows = db
+      .prepare('SELECT rowid, id, question, active, updated_at FROM faq_items ORDER BY active DESC, updated_at DESC, rowid DESC')
+      .all() as Array<{ rowid: number; id: string; question: string; active: number; updated_at: string }>;
+    const delStmtV15 = db.prepare('DELETE FROM faq_items WHERE id = ?');
+    const seenV15 = new Set<string>();
+    for (const r of postV15Rows) {
+      const k = normalizeFaqQuestionKey(r.question);
+      if (!k || seenV15.has(k)) {
+        delStmtV15.run(r.id);
+      } else {
+        seenV15.add(k);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v15_crossborder_currency_and_vpn_policy', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
 }
 
 function applyDynamicSiteTokens(

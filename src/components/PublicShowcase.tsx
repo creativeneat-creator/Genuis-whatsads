@@ -26,13 +26,12 @@ import {
   SUPPORTED_CURRENCIES,
   formatMoney,
   formatSmartMoney,
-  getDefaultCurrencyForCountry,
   getMinorFactorForCurrency,
   setUserPreferredCurrency,
   type CurrencyCode,
 } from '../lib/formatters.ts';
 import { PUBLIC_COPY, getLanguageMeta, localizePublicCopy, type AppLanguage } from '../lib/i18n.ts';
-import { useSiteConfig, type ResolvedPublicPricingSnapshot } from '../lib/siteConfig.ts';
+import { getBrowserGeoHints, useSiteConfig, type ResolvedPublicPricingSnapshot } from '../lib/siteConfig.ts';
 import type { MarketplacePublisher, YouTubeAdminPricingConfig, YouTubePackId } from '../types/whatsads.ts';
 import { LanguageSwitcher } from './LanguageSwitcher.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
@@ -44,10 +43,11 @@ import { ThemeSwitcher } from './ThemeSwitcher.tsx';
 import { SocialNetworksShowcase } from './SocialNetworksShowcase.tsx';
 import { OfflineIndicator } from './OfflineIndicator.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { GeoCountryMultiSelector, GeoMultiCountryBar, type GeoCountryAvailability } from './GeoCountryMultiSelector.tsx';
+import { LanguageMultiSelector, LanguageChipsBar, type LanguageAvailabilityData } from './LanguageMultiSelector.tsx';
 import {
   AGE_BRACKET_CATALOG,
   CONTENT_CATEGORY_CATALOG,
-  COUNTRY_PREFIX_CATALOG,
   INTEREST_CATALOG,
   LANGUAGE_CATALOG,
 } from '../lib/targetingCatalog.ts';
@@ -519,9 +519,13 @@ export function PublicShowcase({
   const [simBillingModel, setSimBillingModel] = useState<'CPV' | 'CPC' | 'CPM' | 'CPL' | 'CPA' | 'FORFAIT' | 'HYBRIDE' | 'CPD'>('CPV');
   const [simChannel, setSimChannel] = useState<'whatsapp_status' | 'whatsapp_channel' | 'tiktok' | 'youtube' | 'telegram' | 'facebook' | 'instagram' | 'web_partner'>('whatsapp_status');
   const [simCountry, setSimCountry] = useState<string>('BJ');
+  const [simTargetCountries, setSimTargetCountries] = useState<string[]>(['BJ']);
+  const [simCountryExplorerOpen, setSimCountryExplorerOpen] = useState(false);
   const [simCity, setSimCity] = useState<string>('');
   const [simCategory, setSimCategory] = useState<string>('ALL');
   const [simLanguage, setSimLanguage] = useState<string>('ALL');
+  const [simLanguages, setSimLanguages] = useState<string[]>(['ALL']);
+  const [simLanguageExplorerOpen, setSimLanguageExplorerOpen] = useState(false);
   const [simAgeBracket, setSimAgeBracket] = useState<string>('ALL');
   const [simInterests, setSimInterests] = useState<string[]>([]);
   const [simInterestMenuOpen, setSimInterestMenuOpen] = useState(false);
@@ -560,7 +564,19 @@ export function PublicShowcase({
     billingModels: Array<{ id: string; label: string; description: string; unitLabel: string; defaultRate: number }>;
     countries?: Array<{ countryCode: string; countryName: string; currency: string; feexpaySupported?: boolean }>;
     youtubeConfig?: YouTubeAdminPricingConfig;
+    countryAvailability?: Record<string, GeoCountryAvailability>;
+    languageAvailability?: Record<string, LanguageAvailabilityData>;
     resolvedPricing?: ResolvedPublicPricingSnapshot;
+    targetMarketPricing?: ResolvedPublicPricingSnapshot;
+    fxMeta?: {
+      billingCountryCode: string;
+      billingCurrency: string;
+      targetCountryCode: string;
+      targetMarketCurrency: string;
+      converted: boolean;
+      majorRate: number;
+      summaryText: string;
+    };
     currencyPolicies?: Array<{
       currency: string;
       minorFactor: 1 | 100;
@@ -593,19 +609,18 @@ export function PublicShowcase({
   const hasManualSimCountryRef = useRef(false);
   const lastSyncedSimCurrencyRef = useRef<string>('XOF');
 
-  const selectedSimCountryCurrency =
-    benchmarks?.countries?.find((c) => c.countryCode === simCountry)?.currency ||
-    getDefaultCurrencyForCountry(simCountry);
-  const simMinorFactor = getMinorFactorForCurrency(selectedSimCountryCurrency);
+  // Devise de facturation strictement ancrée au Pays X (détection IP/navigateur ou sélecteur utilisateur)
+  const billingCurrency = ((pricing?.currency || 'XOF').toUpperCase()) as CurrencyCode;
+  const simMinorFactor = getMinorFactorForCurrency(billingCurrency);
   const activeSimPolicy =
-    (selectedSimCountryCurrency === pricing.currency
-      ? pricing
-      : benchmarks?.currencyPolicies?.find((p) => p.currency === selectedSimCountryCurrency)) || pricing;
-  const simMinCpvFormatted = formatSmartMoney(activeSimPolicy.minCpvMinor, selectedSimCountryCurrency);
-  const simMinCpmFormatted = formatSmartMoney(activeSimPolicy.minCpmMinor, selectedSimCountryCurrency);
+    (benchmarks?.resolvedPricing && benchmarks.resolvedPricing.currency === billingCurrency
+      ? benchmarks.resolvedPricing
+      : pricing) || pricing;
+  const simMinCpvFormatted = formatSmartMoney(activeSimPolicy.minCpvMinor, billingCurrency);
+  const simMinCpmFormatted = formatSmartMoney(activeSimPolicy.minCpmMinor, billingCurrency);
   const simMinPubNetCpvFormatted = formatSmartMoney(
     activeSimPolicy.minPublisherNetCpvMinor,
-    selectedSimCountryCurrency
+    billingCurrency
   );
 
   const [advBudget, setAdvBudget] = useState(25000);
@@ -613,11 +628,25 @@ export function PublicShowcase({
   const [advSalePrice, setAdvSalePrice] = useState(15000);
   const [advMargin, setAdvMargin] = useState(35);
   const [advConvRate, setAdvConvRate] = useState(2);
+  const [showProfitabilityCalc, setShowProfitabilityCalc] = useState(false);
   const [advSimResult, setAdvSimResult] = useState<{
     billingModel: string;
     channelType: string;
     countryCode?: string;
+    targetCountries?: string[];
     currency?: string;
+    billingCurrency?: string;
+    billingCountryCode?: string | null;
+    targetMarketCurrency?: string;
+    fxConversion?: {
+      converted: boolean;
+      fromCurrency: string;
+      toCurrency: string;
+      majorRate: number;
+      summaryText: string;
+      targetRecommendedRateInBillingMinor: number;
+      targetMinRateInBillingMinor: number;
+    };
     effectiveBudgetMinor?: number;
     unitPriceMinor: number;
     minViewsRequired?: number | null;
@@ -703,25 +732,34 @@ export function PublicShowcase({
   useEffect(() => {
     if (!hasManualSimCountryRef.current && pricing.countryCode && pricing.countryCode !== simCountry) {
       setSimCountry(pricing.countryCode);
+      setSimTargetCountries([pricing.countryCode]);
     }
   }, [pricing.countryCode]);
 
   useEffect(() => {
-    apiRequest<typeof benchmarks>(`/api/v1/reference/simulator-benchmarks?country=${encodeURIComponent(simCountry)}`)
+    const { tz, locale: browserLocale } = getBrowserGeoHints();
+    const qs = new URLSearchParams({
+      country: simCountry,
+      billingCountry: pricing.countryCode || '',
+      currency: billingCurrency,
+      tz,
+      locale: browserLocale,
+    });
+    apiRequest<typeof benchmarks>(`/api/v1/reference/simulator-benchmarks?${qs.toString()}`)
       .then((res) => {
         setBenchmarks(res);
         if (res?.youtubeConfig) setSimYtConfig(res.youtubeConfig);
       })
       .catch(() => {});
-  }, [simCountry]);
+  }, [simCountry, pricing.countryCode, billingCurrency]);
 
   useEffect(() => {
-    apiRequest<{ youtubeConfig: YouTubeAdminPricingConfig }>(`/api/v1/reference/youtube-config?currency=${encodeURIComponent(selectedSimCountryCurrency)}`)
+    apiRequest<{ youtubeConfig: YouTubeAdminPricingConfig }>(`/api/v1/reference/youtube-config?currency=${encodeURIComponent(billingCurrency)}`)
       .then((res) => {
         if (res.youtubeConfig) setSimYtConfig(res.youtubeConfig);
       })
       .catch(() => {});
-  }, [selectedSimCountryCurrency]);
+  }, [billingCurrency]);
 
   // Adapt creative format & sensible goal presets automatically when channel switches
   const handleSelectSimChannel = (ch: typeof simChannel) => {
@@ -775,35 +813,34 @@ export function PublicShowcase({
     }
   };
 
-  // Auto-tune budget, unit price & sale price in major units when billing model, channel or currency changes
+  // Auto-tune budget & sale price ONLY when Pays X billing currency changes; convert target market rate into Pays X without resetting user's budget
   useEffect(() => {
-    if (lastSyncedSimCurrencyRef.current !== selectedSimCountryCurrency) {
-      lastSyncedSimCurrencyRef.current = selectedSimCountryCurrency;
+    if (lastSyncedSimCurrencyRef.current !== billingCurrency) {
+      lastSyncedSimCurrencyRef.current = billingCurrency;
       setAdvBudget(Math.max(10, Math.round(activeSimPolicy.sampleBudgetMinor / simMinorFactor)));
-      setAdvSalePrice(simMinorFactor === 100 ? 30 : selectedSimCountryCurrency === 'GNF' ? 200000 : 15000);
+      setAdvSalePrice(simMinorFactor === 100 ? 30 : billingCurrency === 'GNF' ? 200000 : 15000);
     }
 
     const rulesList = benchmarks?.rules || [];
-    const rule =
+    const targetNativeRule =
       rulesList.find(
         (r) =>
           r.channel_type === simChannel &&
           r.billing_model.toUpperCase() === simBillingModel &&
-          r.country_code.toUpperCase() === simCountry &&
-          r.currency.toUpperCase() === selectedSimCountryCurrency.toUpperCase()
+          r.country_code.toUpperCase() === simCountry
       ) ||
       rulesList.find(
         (r) =>
           r.channel_type === simChannel &&
           r.billing_model.toUpperCase() === simBillingModel &&
           r.country_code.toUpperCase() === 'ALL' &&
-          r.currency.toUpperCase() === selectedSimCountryCurrency.toUpperCase()
+          r.currency.toUpperCase() === billingCurrency.toUpperCase()
       ) ||
       rulesList.find(
         (r) =>
           r.channel_type === simChannel &&
           r.billing_model.toUpperCase() === simBillingModel &&
-          r.currency.toUpperCase() === selectedSimCountryCurrency.toUpperCase()
+          r.currency.toUpperCase() === billingCurrency.toUpperCase()
       );
 
     const policyMinorRate =
@@ -821,11 +858,37 @@ export function PublicShowcase({
         ? Math.round(activeSimPolicy.minCpdMinor * 0.8)
         : activeSimPolicy.minCpcMinor;
 
-    const chosenMinor = rule ? rule.recommended_rate_minor : policyMinorRate;
+    let chosenMinor = policyMinorRate;
+    if (targetNativeRule) {
+      const ruleCurrency = targetNativeRule.currency.toUpperCase();
+      if (ruleCurrency === billingCurrency.toUpperCase()) {
+        chosenMinor = targetNativeRule.recommended_rate_minor;
+      } else if (
+        benchmarks?.fxMeta?.converted &&
+        benchmarks.fxMeta.billingCurrency.toUpperCase() === billingCurrency.toUpperCase() &&
+        benchmarks.fxMeta.targetMarketCurrency.toUpperCase() === ruleCurrency
+      ) {
+        const ruleFactor = getMinorFactorForCurrency(ruleCurrency);
+        chosenMinor = Number(
+          ((targetNativeRule.recommended_rate_minor / ruleFactor) * benchmarks.fxMeta.majorRate * simMinorFactor).toFixed(2)
+        );
+      } else {
+        const bmConverted = benchmarks?.billingModels?.find((m) => m.id === simBillingModel)?.defaultRate;
+        if (bmConverted && bmConverted > 0) {
+          chosenMinor = bmConverted;
+        }
+      }
+    } else if (benchmarks?.fxMeta?.converted) {
+      const bmConverted = benchmarks?.billingModels?.find((m) => m.id === simBillingModel)?.defaultRate;
+      if (bmConverted && bmConverted > 0) {
+        chosenMinor = bmConverted;
+      }
+    }
+
     const majorRate = Number((chosenMinor / simMinorFactor).toFixed(simMinorFactor === 100 ? 2 : 1));
     setAdvUnitPrice(majorRate);
     setPubRate(majorRate);
-  }, [simBillingModel, simChannel, simCountry, selectedSimCountryCurrency, simMinorFactor, activeSimPolicy, benchmarks]);
+  }, [simBillingModel, simChannel, simCountry, billingCurrency, simMinorFactor, activeSimPolicy, benchmarks]);
 
   const simHasSocialGoalsChannel = ['youtube', 'tiktok', 'instagram', 'facebook', 'telegram', 'whatsapp_channel'].includes(simChannel);
 
@@ -842,9 +905,13 @@ export function PublicShowcase({
         billingModel: simBillingModel,
         channelType: simChannel,
         countryCode: simCountry,
+        targetCountries: simTargetCountries,
+        billingCurrency,
+        billingCountryCode: pricing.countryCode || 'BJ',
         interests: simInterests,
         category: simCategory,
         language: simLanguage,
+        languages: simLanguages,
         ageBracket: simAgeBracket,
         city: simCity,
         objective: simObjective,
@@ -882,9 +949,14 @@ export function PublicShowcase({
     simBillingModel,
     simChannel,
     simCountry,
+    simTargetCountries,
+    billingCurrency,
+    pricing.countryCode,
+    simMinorFactor,
     simInterests,
     simCategory,
     simLanguage,
+    simLanguages,
     simAgeBracket,
     simCity,
     simObjective,
@@ -920,7 +992,7 @@ export function PublicShowcase({
         unitRateMinor: Number((pubRate * simMinorFactor).toFixed(4)),
         billingModel: simBillingModel,
         channelType: simChannel,
-        countryCode: simCountry,
+        countryCode: pricing.countryCode || simCountry,
         interests: simInterests,
         category: simCategory,
         language: simLanguage,
@@ -958,6 +1030,8 @@ export function PublicShowcase({
     simBillingModel,
     simChannel,
     simCountry,
+    pricing.countryCode,
+    simMinorFactor,
     simInterests,
     simCategory,
     simLanguage,
@@ -1008,24 +1082,32 @@ export function PublicShowcase({
     setSimInterests((prev) => (prev.includes(value) ? prev.filter((item) => item !== value) : [...prev, value].slice(0, 6)));
   };
 
+  const handleSimCountriesChange = (nextCountries: string[], nextPrimary: string) => {
+    hasManualSimCountryRef.current = true;
+    const cleaned = nextCountries.length > 0 ? nextCountries : [pricing.countryCode || 'BJ'];
+    const primary = cleaned.includes(nextPrimary) ? nextPrimary : cleaned[0];
+    setSimTargetCountries(cleaned);
+    setSimCountry(primary);
+  };
+
+  const handleSimLanguagesChange = (nextLangs: string[], nextPrimary: string) => {
+    const isAll = nextLangs.length === 0 || nextLangs.includes('ALL');
+    if (isAll) {
+      setSimLanguages(['ALL']);
+      setSimLanguage('ALL');
+    } else {
+      setSimLanguages(nextLangs);
+      setSimLanguage(nextPrimary || nextLangs[0]);
+    }
+  };
+
   const simActiveCurrency =
     simTab === 'advertiser'
-      ? advSimResult?.currency || selectedSimCountryCurrency
-      : pubSimResult?.currency || selectedSimCountryCurrency;
+      ? advSimResult?.billingCurrency || advSimResult?.currency || billingCurrency
+      : billingCurrency;
 
   const handleHeaderCurrencyChange = (nextCurr: CurrencyCode) => {
     setUserPreferredCurrency(nextCurr);
-    const repCountry: Record<CurrencyCode, string> = {
-      XOF: 'BJ',
-      XAF: 'CM',
-      EUR: 'FR',
-      USD: 'US',
-      CAD: 'CA',
-      GNF: 'GN',
-      NGN: 'NG',
-    };
-    hasManualSimCountryRef.current = true;
-    setSimCountry(repCountry[nextCurr] || 'BJ');
   };
 
   return (
@@ -2472,16 +2554,22 @@ export function PublicShowcase({
           {/* 3. Multi-Criteria Audience & Geographic Targeting */}
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                3. Pays, Profil d’audience &amp; Centres d’intérêts :
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                  3. Pays ciblé (Y), Profil d’audience &amp; Centres d’intérêts :
+                </label>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">
+                  Paiement (Pays X) : {billingCurrency}
+                </span>
+              </div>
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
                 {advSimResult?.appliedCriteriaSummary && (
                   <span className="font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
                     {advSimResult.appliedCriteriaSummary}
                   </span>
                 )}
-                {(simCountry !== 'BJ' ||
+                {(simCountry !== (pricing.countryCode || 'BJ') ||
+                  simTargetCountries.length > 1 ||
                   simCity.trim() !== '' ||
                   simCategory !== 'ALL' ||
                   simLanguage !== 'ALL' ||
@@ -2490,10 +2578,14 @@ export function PublicShowcase({
                   <button
                     type="button"
                     onClick={() => {
-                      setSimCountry('BJ');
+                      const resetCc = pricing.countryCode || 'BJ';
+                      hasManualSimCountryRef.current = false;
+                      setSimCountry(resetCc);
+                      setSimTargetCountries([resetCc]);
                       setSimCity('');
                       setSimCategory('ALL');
                       setSimLanguage('ALL');
+                      setSimLanguages(['ALL']);
                       setSimAgeBracket('ALL');
                       setSimInterests([]);
                     }}
@@ -2506,30 +2598,19 @@ export function PublicShowcase({
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
-              <div className="min-w-0">
-                <label className="block text-[11px] font-bold text-slate-700 mb-1 truncate">Pays &amp; devise</label>
-                <select
-                  value={simCountry}
-                  onChange={(e) => {
-                    hasManualSimCountryRef.current = true;
-                    setSimCountry(e.target.value);
-                  }}
-                  className="w-full h-10 border border-slate-300 rounded-xl px-2 sm:px-2.5 bg-white font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 truncate"
-                >
-                  {(benchmarks?.countries && benchmarks.countries.length > 0
-                    ? benchmarks.countries
-                    : COUNTRY_PREFIX_CATALOG.map((c) => ({
-                        countryCode: c.countryCode,
-                        countryName: c.countryName,
-                        currency: c.countryCode === 'FR' || c.countryCode === 'CA' ? 'EUR' : c.countryCode === 'CM' || c.countryCode === 'GA' ? 'XAF' : 'XOF',
-                      }))
-                  ).map((c) => (
-                    <option key={c.countryCode} value={c.countryCode}>
-                      {c.countryName} ({c.currency})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <GeoCountryMultiSelector
+                label="Pays ciblé(s) (Y) · Continent & Monde"
+                selectedCountries={simTargetCountries}
+                primaryCountry={simCountry}
+                onChangeCountries={handleSimCountriesChange}
+                billingCurrency={billingCurrency}
+                billingCountryCode={pricing.countryCode || 'BJ'}
+                channelType={simChannel}
+                countryAvailability={benchmarks?.countryAvailability}
+                fxSummaryText={benchmarks?.fxMeta?.summaryText}
+                open={simCountryExplorerOpen}
+                onOpenChange={setSimCountryExplorerOpen}
+              />
 
               <div className="min-w-0">
                 <label className="block text-[11px] font-bold text-slate-700 mb-1 truncate">Ville / Zone</label>
@@ -2558,21 +2639,16 @@ export function PublicShowcase({
                 </select>
               </div>
 
-              <div className="min-w-0">
-                <label className="block text-[11px] font-bold text-slate-700 mb-1 truncate">Langue</label>
-                <select
-                  value={simLanguage}
-                  onChange={(e) => setSimLanguage(e.target.value)}
-                  className="w-full h-10 border border-slate-300 rounded-xl px-2 sm:px-2.5 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 truncate"
-                >
-                  <option value="ALL">Toutes langues</option>
-                  {LANGUAGE_CATALOG.map((lang) => (
-                    <option key={lang.value} value={lang.value}>
-                      {lang.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <LanguageMultiSelector
+                label="Langue(s) · Véhiculaires & Locales"
+                selectedLanguages={simLanguages}
+                primaryLanguage={simLanguage}
+                onChangeLanguages={handleSimLanguagesChange}
+                targetCountries={simTargetCountries}
+                languageAvailability={benchmarks?.languageAvailability}
+                open={simLanguageExplorerOpen}
+                onOpenChange={setSimLanguageExplorerOpen}
+              />
 
               <div className="min-w-0">
                 <label className="block text-[11px] font-bold text-slate-700 mb-1 truncate">Tranche d’âge</label>
@@ -2706,6 +2782,26 @@ export function PublicShowcase({
                 })}
               </div>
             )}
+
+            {/* Active Language Chips Bar when specific languages are chosen */}
+            {!simLanguages.includes('ALL') && simLanguages.length > 0 && (
+              <LanguageChipsBar
+                selectedLanguages={simLanguages}
+                onChangeLanguages={handleSimLanguagesChange}
+                onOpenSelector={() => setSimLanguageExplorerOpen(true)}
+              />
+            )}
+
+            {/* Multi-country diffusion selector (Payez chez vous [Pays X], diffusez partout [Pays Y]) */}
+            <GeoMultiCountryBar
+              selectedCountries={simTargetCountries}
+              primaryCountry={simCountry}
+              onChangeCountries={handleSimCountriesChange}
+              onOpenExplorer={() => setSimCountryExplorerOpen(true)}
+              billingCurrency={billingCurrency}
+              billingCountryCode={pricing.countryCode || 'BJ'}
+              variant="compact"
+            />
           </div>
 
           {/* Real Admin Benchmark & Pioneer 100 Reality Strip */}
@@ -2714,16 +2810,20 @@ export function PublicShowcase({
               <div className="flex flex-wrap items-center gap-2 font-semibold">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>
-                  Barème officiel WhatsAds ({simBillingModel} / {simChannel} · {simCountry}) :
+                  Barème marché ciblé ({simBillingModel} / {simChannel} · {simTargetCountries.join('+')}) :
                 </span>
                 <span className="font-mono font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-md">
-                  {advSimResult?.matchedPricingRule
+                  {advSimResult?.fxConversion?.converted
+                    ? `${formatSmartMoney(advSimResult.fxConversion.targetRecommendedRateInBillingMinor, billingCurrency)} conseillé`
+                    : advSimResult?.matchedPricingRule
                     ? `${formatSmartMoney(advSimResult.matchedPricingRule.recommended_rate_minor, advSimResult.matchedPricingRule.currency)} conseillé`
                     : `${formatSmartMoney(Math.round(advUnitPrice * simMinorFactor), simActiveCurrency)} recommandé`}
                 </span>
                 {advSimResult?.matchedPricingRule && (
                   <span className="text-slate-500 text-[11px]">
-                    (Fourchette : {formatSmartMoney(advSimResult.matchedPricingRule.min_rate_minor, advSimResult.matchedPricingRule.currency)} – {formatSmartMoney(advSimResult.matchedPricingRule.max_rate_minor, advSimResult.matchedPricingRule.currency)})
+                    ({advSimResult.fxConversion?.converted
+                      ? `Marché ${simCountry} : ${formatSmartMoney(advSimResult.matchedPricingRule.recommended_rate_minor, advSimResult.matchedPricingRule.currency)} · ${advSimResult.fxConversion.summaryText}`
+                      : `Fourchette : ${formatSmartMoney(advSimResult.matchedPricingRule.min_rate_minor, advSimResult.matchedPricingRule.currency)} – ${formatSmartMoney(advSimResult.matchedPricingRule.max_rate_minor, advSimResult.matchedPricingRule.currency)}`})
                   </span>
                 )}
               </div>
@@ -2731,10 +2831,13 @@ export function PublicShowcase({
                 <span>🎯 Matching méritocratique ({advSimResult?.realPublisherStats?.activePublishersCount ?? 0} éditeurs actifs)</span>
                 <span>
                   🚀 Pioneer 100 : {benchmarks?.withdrawalPolicySummary?.pioneerSlotsRemaining ?? 100}/
-                  {benchmarks?.withdrawalPolicySummary?.promoLimitCount ?? 100} places dès {formatSmartMoney(benchmarks?.withdrawalPolicySummary?.promoMinMinor ?? activeSimPolicy.promoMinPayoutMinor, simActiveCurrency)}
+                  {benchmarks?.withdrawalPolicySummary?.promoLimitCount ?? 100} places dès {formatSmartMoney(benchmarks?.withdrawalPolicySummary?.promoMinMinor ?? activeSimPolicy.promoMinPayoutMinor, billingCurrency)}
                 </span>
               </div>
             </div>
+            <p className="text-[10px] text-slate-500">
+              Facturation ancrée à votre zone ({pricing.countryCode || 'local'} · {billingCurrency}) même si vous ciblez l’international. WhatsAds lutte activement contre les VPN et proxys pour protéger la tarification locale.
+            </p>
           </div>
 
           {/* SIMULATOR TAB CONTENT */}
@@ -2784,7 +2887,7 @@ export function PublicShowcase({
                     {(simBillingModel === 'CPV' || simBillingModel === 'CPM') && (
                       <div className="text-[10px] text-slate-500 mt-1 space-y-0.5">
                         <div>
-                          Min. 1 000 vues :{' '}
+                          Plancher campagne (min. 1 000 vues) :{' '}
                           <span className="font-mono font-semibold text-slate-700">
                             {formatSmartMoney(
                               advSimResult?.minBudgetFor1000ViewsMinor ??
@@ -2830,41 +2933,83 @@ export function PublicShowcase({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1 truncate">Prix de vente ({simActiveCurrency})</label>
-                    <input
-                      type="number"
-                      min={simMinorFactor === 100 ? 1 : 100}
-                      step={simMinorFactor === 100 ? 5 : 500}
-                      value={advSalePrice}
-                      onChange={(e) => setAdvSalePrice(Math.max(0, Number(e.target.value)))}
-                      className="w-full text-xs sm:text-sm font-mono border border-slate-300 rounded-xl px-2.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                {/* Optional Profitability / ROAS Calculator Toggle */}
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowProfitabilityCalc((prev) => !prev)}
+                    aria-expanded={showProfitabilityCalc}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-100/70 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-slate-800 flex flex-wrap items-center gap-1.5">
+                        <span>Calculer mon potentiel de ventes &amp; ROAS (Optionnel)</span>
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                          0 % pris sur vos ventes
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        {showProfitabilityCalc
+                          ? 'Calculette personnelle uniquement : WhatsAds facture uniquement votre budget pub.'
+                          : 'Utile si vous vendez un produit ou service et voulez estimer votre rentabilité.'}
+                      </p>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-500 shrink-0 transition-transform duration-150 ${
+                        showProfitabilityCalc ? 'rotate-180 text-emerald-600' : ''
+                      }`}
                     />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1 truncate">Marge (%)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={95}
-                      value={advMargin}
-                      onChange={(e) => setAdvMargin(Math.max(1, Math.min(95, Number(e.target.value))))}
-                      className="w-full text-xs sm:text-sm font-mono border border-slate-300 rounded-xl px-2.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1 truncate">Conversion (%)</label>
-                    <input
-                      type="number"
-                      min={0.5}
-                      step={0.5}
-                      max={50}
-                      value={advConvRate}
-                      onChange={(e) => setAdvConvRate(Math.max(0.1, Number(e.target.value)))}
-                      className="w-full text-xs sm:text-sm font-mono border border-slate-300 rounded-xl px-2.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                    />
-                  </div>
+                  </button>
+
+                  {showProfitabilityCalc && (
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200 space-y-2.5 bg-white">
+                      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 mb-1 truncate" title="Prix auquel vous vendez votre propre article">
+                            Prix de votre article ({simActiveCurrency})
+                          </label>
+                          <input
+                            type="number"
+                            min={simMinorFactor === 100 ? 1 : 100}
+                            step={simMinorFactor === 100 ? 5 : 500}
+                            value={advSalePrice}
+                            onChange={(e) => setAdvSalePrice(Math.max(0, Number(e.target.value)))}
+                            className="w-full text-xs sm:text-sm font-mono border border-slate-300 rounded-xl px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 mb-1 truncate" title="Votre bénéfice brut sur chaque article vendu">
+                            Gain / vente (%)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={95}
+                            value={advMargin}
+                            onChange={(e) => setAdvMargin(Math.max(1, Math.min(95, Number(e.target.value))))}
+                            className="w-full text-xs sm:text-sm font-mono border border-slate-300 rounded-xl px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-700 mb-1 truncate" title="Part des visiteurs qui achètent">
+                            Conversion (%)
+                          </label>
+                          <input
+                            type="number"
+                            min={0.5}
+                            step={0.5}
+                            max={50}
+                            value={advConvRate}
+                            onChange={(e) => setAdvConvRate(Math.max(0.1, Number(e.target.value)))}
+                            className="w-full text-xs sm:text-sm font-mono border border-slate-300 rounded-xl px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        Vous conservez <strong>100 % de votre chiffre d’affaires</strong> : ces données restent strictement dans votre simulation.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-3 rounded-2xl bg-emerald-50/80 border border-emerald-200 text-[11px] text-emerald-900 space-y-1">
@@ -2909,37 +3054,76 @@ export function PublicShowcase({
                     </div>
                   </div>
 
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                    <div className="text-xs text-slate-500 font-medium">Ventes prévues</div>
-                    <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 mt-1">
-                      {advSimResult?.estimatedConversions.toLocaleString(locale) ?? '—'}
-                    </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">
-                      soit ~{advSimResult ? formatSmartMoney(advSimResult.costPerConversionMinor, simActiveCurrency) : '—'} / client
-                    </div>
-                  </div>
+                  {showProfitabilityCalc ? (
+                    <>
+                      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                        <div className="text-xs text-slate-500 font-medium">Ventes prévues</div>
+                        <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+                          {advSimResult?.estimatedConversions.toLocaleString(locale) ?? '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          soit ~{advSimResult ? formatSmartMoney(advSimResult.costPerConversionMinor, simActiveCurrency) : '—'} / client
+                        </div>
+                      </div>
 
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                    <div className="text-xs text-slate-500 font-medium">ROAS prévu</div>
-                    <div className="text-xl font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
-                      {advSimResult ? `${advSimResult.roas}x` : '—'}
-                    </div>
-                    <div className={`text-[10px] font-medium mt-0.5 ${(advSimResult?.roiPercent ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                      ROI : {advSimResult && advSimResult.roiPercent > 0 ? '+' : ''}
-                      {advSimResult?.roiPercent ?? 0}%
-                    </div>
-                    <div className="text-[10px] text-slate-400 mt-1 leading-tight">
-                      Estimation indicative selon vos paramètres
-                    </div>
-                  </div>
+                      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                        <div className="text-xs text-slate-500 font-medium">ROAS prévu</div>
+                        <div className="text-xl font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
+                          {advSimResult ? `${advSimResult.roas}x` : '—'}
+                        </div>
+                        <div className={`text-[10px] font-medium mt-0.5 ${(advSimResult?.roiPercent ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                          ROI : {advSimResult && advSimResult.roiPercent > 0 ? '+' : ''}
+                          {advSimResult?.roiPercent ?? 0}%
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-1 leading-tight">
+                          Estimation indicative selon vos paramètres
+                        </div>
+                      </div>
 
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                    <div className="text-xs text-slate-500 font-medium">Seuil rentabilité</div>
-                    <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 mt-1">
-                      {advSimResult?.breakEvenConversions ?? '—'}
-                    </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">ventes pour équilibre</div>
-                  </div>
+                      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                        <div className="text-xs text-slate-500 font-medium">Seuil rentabilité</div>
+                        <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+                          {advSimResult?.breakEvenConversions ?? '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">ventes pour amortir la pub</div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                        <div className="text-xs text-slate-500 font-medium">Clics &amp; Trafic est.</div>
+                        <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+                          ~{advSimResult?.estimatedClicks?.toLocaleString(locale) ?? '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          CTR canal ~{advSimResult?.assumedCtrPercent ?? 3.5}%
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                        <div className="text-xs text-slate-500 font-medium">Coût / Clic effectif</div>
+                        <div className="text-xl font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
+                          {advSimResult && advSimResult.estimatedClicks > 0
+                            ? formatSmartMoney(
+                                Math.round((advSimResult.effectiveBudgetMinor ?? Math.round(advBudget * simMinorFactor)) / advSimResult.estimatedClicks),
+                                simActiveCurrency
+                              )
+                            : '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          {simBillingModel} · clôture auto 100 %
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                        <div className="text-xs text-slate-500 font-medium">Prospects / Leads est.</div>
+                        <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+                          ~{advSimResult?.estimatedLeads?.toLocaleString(locale) ?? '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">contacts qualifiés estimés</div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {/* Channel Quantitative Goals Projection Strip */}
@@ -2974,33 +3158,80 @@ export function PublicShowcase({
                   </div>
                 )}
 
-                {/* Secondary Financial Summary Strip */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-900 text-white rounded-2xl p-4 text-xs font-mono">
-                  <div>
-                    <div className="text-[10px] text-slate-400 uppercase">Chiffre d’affaires</div>
-                    <div className="text-sm font-bold text-white mt-0.5">
-                      {advSimResult ? formatMoney(advSimResult.revenueMinor, simActiveCurrency) : '—'}
+                {/* Secondary Summary Strip */}
+                {showProfitabilityCalc ? (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-900 text-white rounded-2xl p-4 text-xs font-mono">
+                      <div>
+                        <div className="text-[10px] text-slate-400 uppercase">Chiffre d’affaires</div>
+                        <div className="text-sm font-bold text-white mt-0.5">
+                          {advSimResult ? formatMoney(advSimResult.revenueMinor, simActiveCurrency) : '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-sans">100 % pour vous</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-400 uppercase">Bénéfice net (après coût)</div>
+                        <div className={`text-sm font-bold mt-0.5 ${(advSimResult?.netProfitMinor ?? 0) >= 0 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                          {advSimResult ? formatMoney(advSimResult.netProfitMinor, simActiveCurrency) : '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-sans">Marge − budget pub</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-400 uppercase">Clics &amp; Trafic</div>
+                        <div className="text-sm font-bold text-white mt-0.5">
+                          ~{advSimResult?.estimatedClicks.toLocaleString(locale) ?? 0} clics
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-400 uppercase">Réseau actif (instantané)</div>
+                        <div className="text-sm font-bold text-white mt-0.5">
+                          {(advSimResult?.realPublisherStats?.totalNetworkReach ?? 0).toLocaleString(locale)} pers.
+                        </div>
+                        {(advSimResult?.realPublisherStats?.totalNetworkReach ?? 0) > 0 &&
+                          (advSimResult?.estimatedViews ?? 0) > (advSimResult?.realPublisherStats?.totalNetworkReach ?? 0) && (
+                            <div className="text-[10px] text-emerald-300 font-sans">Multi-vagues &amp; Vague 2</div>
+                          )}
+                      </div>
+                    </div>
+                    {advSimResult &&
+                      advSimResult.breakEvenConversions !== null &&
+                      advSimResult.netProfitMinor <=
+                        (advSimResult.effectiveBudgetMinor ?? Math.round(advBudget * simMinorFactor)) * 0.15 && (
+                      <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                        💡 À ce budget test, vous amortissez votre publicité dès <strong>{advSimResult.breakEvenConversions} vente(s)</strong> (pour{' '}
+                        <strong>{formatMoney(advSimResult.revenueMinor, simActiveCurrency)}</strong> de ventes encaissées), puis vos clients fidélisés augmentent votre gain réel.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-900 text-white rounded-2xl p-4 text-xs font-mono">
+                    <div>
+                      <div className="text-[10px] text-slate-400 uppercase">Budget protégé</div>
+                      <div className="text-sm font-bold text-emerald-400 mt-0.5">100 % #ESC</div>
+                      <div className="text-[10px] text-slate-400 font-sans">Clôture auto à 100 %</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 uppercase">Commission ventes</div>
+                      <div className="text-sm font-bold text-white mt-0.5">0 %</div>
+                      <div className="text-[10px] text-slate-400 font-sans">Vous gardez 100 % du CA</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 uppercase">Politique diffusion</div>
+                      <div className="text-sm font-bold text-white mt-0.5">Anti-Monopole</div>
+                      <div className="text-[10px] text-slate-400 font-sans">Répartition multi-éditeurs</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 uppercase">Réseau actif (instantané)</div>
+                      <div className="text-sm font-bold text-white mt-0.5">
+                        {(advSimResult?.realPublisherStats?.totalNetworkReach ?? 0).toLocaleString(locale)} pers.
+                      </div>
+                      {(advSimResult?.realPublisherStats?.totalNetworkReach ?? 0) > 0 &&
+                        (advSimResult?.estimatedViews ?? 0) > (advSimResult?.realPublisherStats?.totalNetworkReach ?? 0) && (
+                          <div className="text-[10px] text-emerald-300 font-sans">Multi-vagues &amp; Vague 2</div>
+                        )}
                     </div>
                   </div>
-                  <div>
-                    <div className="text-[10px] text-slate-400 uppercase">Bénéfice Net</div>
-                    <div className="text-sm font-bold text-emerald-400 mt-0.5">
-                      {advSimResult ? formatMoney(advSimResult.netProfitMinor, simActiveCurrency) : '—'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-slate-400 uppercase">Clics &amp; Trafic</div>
-                    <div className="text-sm font-bold text-white mt-0.5">
-                      ~{advSimResult?.estimatedClicks.toLocaleString(locale) ?? 0} clics
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-slate-400 uppercase">Réseau Compatible</div>
-                    <div className="text-sm font-bold text-white mt-0.5">
-                      {(advSimResult?.realPublisherStats?.totalNetworkReach ?? 0).toLocaleString(locale)} pers.
-                    </div>
-                  </div>
-                </div>
+                )}
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
                   <p className="text-[11px] text-slate-500 leading-relaxed max-w-xl">

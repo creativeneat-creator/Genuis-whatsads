@@ -175,7 +175,7 @@ export function CampaignAcceptanceModal({
             </div>
 
             <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-              <strong className="text-slate-900">4. Échelle des Sanctions :</strong> Avertissement formel (1er manquement) &rarr; Déduction financière &rarr; Suspension 14 jours &amp; Rétrogradation Standard &rarr; Bannissement définitif et saisie des gains en cas de récidive ou fraude.
+              <strong className="text-slate-900">4. Échelle des Sanctions &amp; Trafic Authentique (Anti-VPN/Proxy) :</strong> WhatsAds lutte activement contre les VPN, proxys et trafics non authentiques : tout événement issu d’un proxy/VPN est rejeté (0 gain), et chaque mission internationale est réglée automatiquement dans votre devise locale. Sanctions : Avertissement &rarr; Déduction &rarr; Suspension 14j &rarr; Bannissement et saisie des gains en cas de fraude.
             </div>
 
             <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">

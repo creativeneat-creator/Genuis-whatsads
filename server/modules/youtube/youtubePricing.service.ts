@@ -98,32 +98,12 @@ export const DEFAULT_YOUTUBE_PACKS: YouTubePackConfig[] = [
   },
 ];
 
-const MINOR_FACTORS: Record<string, number> = {
-  XOF: 1,
-  XAF: 1,
-  EUR: 100,
-  USD: 100,
-  CAD: 100,
-  GNF: 1,
-  NGN: 1,
-};
-
-const EXCHANGE_RATES_FROM_XOF: Record<string, number> = {
-  XOF: 1,
-  XAF: 1,
-  EUR: 1 / 655.957,
-  USD: 1 / 615,
-  CAD: 1 / 450,
-  GNF: 14.5,
-  NGN: 2.5,
-};
+import { convertCurrencyMinor } from '../finance/currencyPricing.service.ts';
 
 export function convertXofMinorToCurrencyMinor(xofMinor: number, targetCurrency: string): number {
   const curr = String(targetCurrency || 'XOF').toUpperCase();
   if (curr === 'XOF' || curr === 'XAF') return Math.max(0, Math.round(xofMinor));
-  const rate = EXCHANGE_RATES_FROM_XOF[curr] ?? 1;
-  const factor = MINOR_FACTORS[curr] ?? 1;
-  return Math.max(1, Math.round(xofMinor * rate * factor));
+  return convertCurrencyMinor(xofMinor, 'XOF', curr, { minOneIfPositive: true });
 }
 
 export function parseQuantityPresets(raw: string | undefined | null, fallback: number[]): number[] {

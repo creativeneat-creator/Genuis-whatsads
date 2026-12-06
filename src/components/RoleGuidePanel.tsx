@@ -587,6 +587,31 @@ export function RoleGuidePanel({
               )}
             </div>
           </div>
+
+          {/* Multi-Devises (Pays X / Pays Y) & Protection Anti-VPN */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-2 text-xs">
+            <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              <span>
+                {role === 'admin'
+                  ? 'Architecture Multi-Devises (Pays X / Pays Y), FX 2 Jambes & Bouclier Geo-Truth (Admin)'
+                  : 'Facturation Locale (Pays X), Diffusion Internationale (Pays Y) & Lutte Anti-VPN'}
+              </span>
+            </div>
+            {role === 'admin' ? (
+              <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                <strong>Interne Admin uniquement :</strong> L’utilisateur paie dans la devise de son Pays X (détecté silencieusement en visite publique via IP + fuseau horaire <code>Intl</code> + locale navigateur, avec déclassement IP à <code>weight = 0</code> en cas de VPN/Tor/Datacenter, puis verrouillé sur son compte connecté). S’il cible un Pays Y ou plusieurs pays, les barèmes du marché Y sont convertis via la table FX admin (<code>Paramètres Globaux</code>). Le règlement des éditeurs situés dans une autre devise passe par une compensation à <strong>2 jambes équilibrées</strong> dans le Grand Livre (0 écart), tandis que les événements de tracking sous VPN/proxy sont bloqués en amont (0 gain) et remontés dans le monitoring.
+              </p>
+            ) : role === 'publisher' ? (
+              <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                <strong>Règlement dans votre devise locale &amp; trafic authentique :</strong> Même si vous diffusez une campagne lancée par un annonceur depuis un autre pays, vos gains sont automatiquement convertis et versés dans votre devise locale sur Mobile Money ou virement. WhatsAds lutte activement contre les VPN, proxys et trafics artificiels : veillez à diffuser uniquement auprès d’une audience réelle et authentique.
+              </p>
+            ) : (
+              <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                <strong>Payez chez vous (Pays X), diffusez partout (Pays Y) :</strong> Votre devise de paiement et vos moyens de rechargement locaux restent inchangés même lorsque vous ciblez un ou plusieurs autres pays. Les planchers du marché ciblé sont convertis de façon transparente dans votre devise, et WhatsAds lutte activement contre les VPN et proxys pour protéger votre budget et garantir la justesse des diffusions.
+              </p>
+            )}
+          </div>
         </section>
       )}
     </div>

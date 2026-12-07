@@ -153,15 +153,15 @@ export function AdvisorChatWidget({
   const [hasUnread, setHasUnread] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Mobile creative UX states: scroll-aware opacity, draggable vertical edge position, swipe-down close
+  // Unified creative UX states: scroll-aware opacity, draggable vertical right-edge position, swipe-down close
   const [isScrolling, setIsScrolling] = useState(false);
   const [showEphemeralHint, setShowEphemeralHint] = useState(false);
   const [edgeTopPercent, setEdgeTopPercent] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('whatsads_advisor_tab_top'));
-      if (Number.isFinite(saved) && saved >= 24 && saved <= 80) return saved;
+      if (Number.isFinite(saved) && saved >= 20 && saved <= 82) return saved;
     } catch {}
-    return 72;
+    return 66;
   });
   const [sheetDragY, setSheetDragY] = useState(0);
 
@@ -169,8 +169,14 @@ export function AdvisorChatWidget({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollTimerRef = useRef<number | null>(null);
-  const tabTouchRef = useRef<{ startY: number; startTop: number; moved: boolean } | null>(null);
+  const tabDragRef = useRef<{ startY: number; startTop: number; moved: boolean } | null>(null);
+  const justDraggedRef = useRef(false);
+  const edgeTopRef = useRef(edgeTopPercent);
   const sheetTouchStartYRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    edgeTopRef.current = edgeTopPercent;
+  }, [edgeTopPercent]);
 
   useEffect(() => {
     onUnreadChange?.(hasUnread);
@@ -569,41 +575,53 @@ export function AdvisorChatWidget({
     setMessages([welcome]);
   };
 
-  // Draggable right-edge tab handlers for mobile public / auth screens
-  const handleTabTouchStart = (e: React.TouchEvent<HTMLButtonElement>) => {
-    const touch = e.touches[0];
-    if (!touch) return;
-    tabTouchRef.current = {
-      startY: touch.clientY,
-      startTop: edgeTopPercent,
+  // Draggable right-edge vertical tab handlers (mouse + touch) for desktop & mobile
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const state = tabDragRef.current;
+      if (!state) return;
+      const deltaY = e.clientY - state.startY;
+      if (Math.abs(deltaY) > 6) {
+        state.moved = true;
+        const vh = window.innerHeight || 700;
+        const nextPercent = Math.max(20, Math.min(82, state.startTop + (deltaY / vh) * 100));
+        edgeTopRef.current = nextPercent;
+        setEdgeTopPercent(nextPercent);
+      }
+    };
+
+    const onPointerUp = () => {
+      const state = tabDragRef.current;
+      if (!state) return;
+      tabDragRef.current = null;
+      if (state.moved) {
+        justDraggedRef.current = true;
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 120);
+        try {
+          window.localStorage.setItem('whatsads_advisor_tab_top', String(Math.round(edgeTopRef.current)));
+        } catch {}
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, []);
+
+  const handleTabPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    tabDragRef.current = {
+      startY: e.clientY,
+      startTop: edgeTopRef.current,
       moved: false,
     };
-  };
-
-  const handleTabTouchMove = (e: React.TouchEvent<HTMLButtonElement>) => {
-    const state = tabTouchRef.current;
-    const touch = e.touches[0];
-    if (!state || !touch) return;
-    const deltaY = touch.clientY - state.startY;
-    if (Math.abs(deltaY) > 8) {
-      state.moved = true;
-      const vh = window.innerHeight || 700;
-      const nextPercent = Math.max(24, Math.min(80, state.startTop + (deltaY / vh) * 100));
-      setEdgeTopPercent(nextPercent);
-    }
-  };
-
-  const handleTabTouchEnd = () => {
-    const state = tabTouchRef.current;
-    tabTouchRef.current = null;
-    if (!state) return;
-    if (state.moved) {
-      try {
-        window.localStorage.setItem('whatsads_advisor_tab_top', String(Math.round(edgeTopPercent)));
-      } catch {}
-    } else {
-      setIsOpen(true);
-    }
   };
 
   // Swipe-down-to-close handlers on mobile bottom sheet header
@@ -629,67 +647,54 @@ export function AdvisorChatWidget({
   return (
     <>
       {!isOpen && (
-        <>
-          {/* DESKTOP LAUNCHER (>= md): Classic clean pill button */}
+        <div
+          className={`${hideMobileFloating ? 'hidden md:flex' : 'flex'} fixed right-0 z-[90] items-center gap-2 -translate-y-1/2 select-none group`}
+          style={{ top: `${edgeTopPercent}%` }}
+        >
+          {showEphemeralHint && !isScrolling && (
+            <button
+              type="button"
+              onClick={() => setIsOpen(true)}
+              className="md:hidden px-2.5 py-1.5 rounded-full bg-slate-900/90 text-white text-[11px] font-semibold shadow-lg border border-emerald-400/30 backdrop-blur-md animate-in fade-in slide-in-from-right-3 duration-200 whitespace-nowrap"
+            >
+              Une question ?
+            </button>
+          )}
+
+          {/* Desktop subtle hover pill */}
+          <span className="hidden md:inline-flex pointer-events-none opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-200 px-2.5 py-1 rounded-full bg-slate-900/95 text-white text-[11px] font-semibold shadow-lg border border-emerald-400/35 whitespace-nowrap">
+            Conseiller WhatsAds
+          </span>
+
           <button
             type="button"
-            onClick={() => setIsOpen(true)}
-            className="hidden md:flex fixed bottom-5 right-5 z-[90] items-center gap-2.5 px-4 py-3 rounded-full bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-500 hover:from-emerald-500 hover:to-teal-400 text-white shadow-2xl shadow-emerald-950/80 border border-emerald-400/30 transition-all duration-300 hover:scale-105 active:scale-95 group"
-            title="Ouvrir le Conseiller WhatsAds"
+            onClick={() => {
+              if (justDraggedRef.current) return;
+              setIsOpen(true);
+            }}
+            onPointerDown={handleTabPointerDown}
+            aria-label="Ouvrir le Conseiller WhatsAds"
+            title="Conseiller WhatsAds (glisser verticalement pour déplacer)"
+            className={`w-[38px] md:w-[40px] min-h-[50px] md:py-2.5 pl-1.5 pr-1 flex flex-col items-center justify-center gap-1.5 rounded-l-2xl bg-slate-900/85 hover:bg-slate-900 backdrop-blur-md border border-r-0 border-emerald-400/40 text-white shadow-xl shadow-slate-950/40 transition-[opacity,transform,background-color] duration-300 touch-none cursor-pointer active:scale-95 ${
+              isScrolling && !hasUnread
+                ? 'opacity-40 translate-x-1.5 hover:opacity-95 hover:translate-x-0'
+                : 'opacity-95 translate-x-0'
+            }`}
           >
+            <span className="w-1 h-3 rounded-full bg-slate-500/70" aria-hidden="true" />
             <div className="relative">
-              <Bot className="h-5 w-5 transition-transform group-hover:rotate-12" />
-              <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-emerald-400 border-2 border-slate-950" />
-            </div>
-            <span className="text-xs font-bold tracking-tight">Conseiller WhatsAds</span>
-            {hasUnread && (
-              <span className="h-2.5 w-2.5 rounded-full bg-amber-400 animate-pulse" />
-            )}
-          </button>
-
-          {/* MOBILE VISITOR/AUTH LAUNCHER (< md when not inside dashboard): Translucent Draggable Edge Tab */}
-          {!hideMobileFloating && (
-            <div
-              className="md:hidden fixed right-0 z-[85] flex items-center gap-2 -translate-y-1/2 select-none"
-              style={{ top: `${edgeTopPercent}%` }}
-            >
-              {showEphemeralHint && !isScrolling && (
-                <button
-                  type="button"
-                  onClick={() => setIsOpen(true)}
-                  className="px-2.5 py-1.5 rounded-full bg-slate-900/90 text-white text-[11px] font-semibold shadow-lg border border-emerald-400/30 backdrop-blur-md animate-in fade-in slide-in-from-right-3 duration-200 whitespace-nowrap"
-                >
-                  Une question ?
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (!tabTouchRef.current?.moved) setIsOpen(true);
-                }}
-                onTouchStart={handleTabTouchStart}
-                onTouchMove={handleTabTouchMove}
-                onTouchEnd={handleTabTouchEnd}
-                aria-label="Ouvrir le Conseiller WhatsAds"
-                title="Conseiller WhatsAds (glisser pour déplacer)"
-                className={`w-[38px] min-h-[50px] pl-1.5 pr-1 flex flex-col items-center justify-center gap-1 rounded-l-2xl bg-slate-900/80 backdrop-blur-md border border-r-0 border-emerald-400/40 text-white shadow-lg shadow-slate-950/35 transition-[opacity,transform] duration-300 touch-none active:scale-95 ${
-                  isScrolling && !hasUnread ? 'opacity-35 translate-x-1.5' : 'opacity-95 translate-x-0'
+              <Bot className="h-4.5 w-4.5 text-emerald-300 transition-transform group-hover:scale-110" />
+              <span
+                className={`absolute -top-1 -right-1 h-2 w-2 rounded-full border border-slate-900 ${
+                  hasUnread ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
                 }`}
-              >
-                <span className="w-1 h-3 rounded-full bg-slate-500/70" aria-hidden="true" />
-                <div className="relative">
-                  <Bot className="h-4.5 w-4.5 text-emerald-300" />
-                  <span
-                    className={`absolute -top-1 -right-1 h-2 w-2 rounded-full border border-slate-900 ${
-                      hasUnread ? 'bg-amber-400' : 'bg-emerald-400'
-                    }`}
-                  />
-                </div>
-              </button>
+              />
             </div>
-          )}
-        </>
+            <span className="hidden md:block text-[10px] font-bold tracking-wide text-emerald-100/95 [writing-mode:vertical-rl] rotate-180 select-none">
+              Conseiller
+            </span>
+          </button>
+        </div>
       )}
 
       {isOpen && (

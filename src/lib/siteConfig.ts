@@ -12,6 +12,12 @@ export interface PublicSiteConfig {
   contactPhoneSecondary: string;
   contactWhatsapp: string;
   contactEmail: string;
+  contactPrivacyEmail: string;
+  contactLegalEmail: string;
+  companyLegalName: string;
+  supportSlaResponseTime: string;
+  directLineResponseTime: string;
+  copyrightText: string;
   contactAddress: string;
   contactHours: string;
   seoTitle: string;
@@ -38,6 +44,62 @@ export interface PublicSiteConfig {
   bankTransferBankName: string;
   bankTransferIban: string;
   bankTransferSwift: string;
+}
+
+export interface PrivacyArticle {
+  id: string;
+  num: string;
+  title: string;
+  summary: string;
+  bullets: string[];
+  highlight?: boolean;
+}
+
+export interface LegalRuleItem {
+  title: string;
+  body: string;
+}
+
+export interface TenClauseItem {
+  num: string;
+  title: string;
+  body: string;
+}
+
+export interface AboutPlatformItem {
+  id: string;
+  index: string;
+  name: string;
+  shortLabel: string;
+  role: string;
+  audience: string;
+  synergyStep: string;
+  description: string;
+  capabilities: string[];
+  highlight?: boolean;
+}
+
+export interface ArchitecturePillarItem {
+  index: string;
+  title: string;
+  text: string;
+}
+
+export interface SupportedChannelItem {
+  name: string;
+  models: string;
+  detail: string;
+}
+
+export interface DynamicLegalContent {
+  privacyArticles: PrivacyArticle[];
+  publisherRules: LegalRuleItem[];
+  advertiserRules: LegalRuleItem[];
+  agencyRules: LegalRuleItem[];
+  tenClauses: TenClauseItem[];
+  aboutPlatforms: AboutPlatformItem[];
+  architecturePillars: ArchitecturePillarItem[];
+  supportedChannels: SupportedChannelItem[];
 }
 
 export interface PublicTrustMetrics {
@@ -102,6 +164,12 @@ export const DEFAULT_SITE_CONFIG: PublicSiteConfig = {
   contactPhoneSecondary: '0196567436',
   contactWhatsapp: '+2290140355823',
   contactEmail: 'assistance@whatsads.com',
+  contactPrivacyEmail: 'privacy@whatsads.com',
+  contactLegalEmail: 'legal@whatsads.com',
+  companyLegalName: 'GROUPE GENUIS BOX SARL',
+  supportSlaResponseTime: '< 2h ouvrées',
+  directLineResponseTime: 'Instantané',
+  copyrightText: 'Copyright {year} WhatsAds / Genuis Box.',
   contactAddress: 'Cotonou (BÉNIN)',
   contactHours: 'Lun – Sam · 08h00 – 20h00 (WAT)',
   seoTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Médias | Genuis Box',
@@ -179,6 +247,7 @@ let cachedConfig: PublicSiteConfig = DEFAULT_SITE_CONFIG;
 let cachedTrust: PublicTrustMetrics = DEFAULT_TRUST_METRICS;
 let cachedFaqs: PublicFaqItem[] = [];
 let cachedPricing: ResolvedPublicPricingSnapshot = DEFAULT_PRICING_SNAPSHOT;
+let cachedLegalContent: DynamicLegalContent | null = null;
 let hasLoadedOnce = false;
 let inFlightFetch: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -193,6 +262,7 @@ if (typeof window !== 'undefined') {
         trust?: Partial<PublicTrustMetrics>;
         faqs?: PublicFaqItem[];
         pricing?: ResolvedPublicPricingSnapshot;
+        legalContent?: DynamicLegalContent;
       };
       if (parsed.config) {
         cachedConfig = { ...DEFAULT_SITE_CONFIG, ...parsed.config };
@@ -205,6 +275,9 @@ if (typeof window !== 'undefined') {
       }
       if (parsed.pricing?.formatted?.minCpv) {
         cachedPricing = parsed.pricing;
+      }
+      if (parsed.legalContent) {
+        cachedLegalContent = parsed.legalContent;
       }
     }
   } catch {
@@ -222,6 +295,7 @@ function savePublicSnapshot(): void {
         trust: cachedTrust,
         faqs: cachedFaqs,
         pricing: cachedPricing,
+        legalContent: cachedLegalContent,
         savedAt: Date.now(),
       })
     );
@@ -429,6 +503,7 @@ export async function refreshSiteConfig(
     trust?: PublicTrustMetrics;
     faqs?: PublicFaqItem[];
     pricing?: ResolvedPublicPricingSnapshot;
+    legalContent?: DynamicLegalContent;
   }>(url)
     .then((res) => {
       if (Array.isArray(res?.faqs)) {
@@ -436,6 +511,9 @@ export async function refreshSiteConfig(
       }
       if (res?.pricing?.formatted?.minCpv) {
         cachedPricing = res.pricing;
+      }
+      if (res?.legalContent) {
+        cachedLegalContent = res.legalContent;
       }
       if (res?.config) {
         cachedConfig = { ...DEFAULT_SITE_CONFIG, ...res.config };
@@ -467,11 +545,41 @@ export function setSiteConfigSnapshot(next: Partial<PublicSiteConfig>): void {
   notifyListeners();
 }
 
+export async function refreshLegalContent(): Promise<DynamicLegalContent | null> {
+  try {
+    const res = await apiRequest<{ content: DynamicLegalContent }>('/api/v1/public/legal-content');
+    if (res?.content) {
+      cachedLegalContent = res.content;
+      savePublicSnapshot();
+      notifyListeners();
+      return cachedLegalContent;
+    }
+  } catch {
+    // non-blocking
+  }
+  return cachedLegalContent;
+}
+
+export function interpolateLegalTokens(
+  text: string,
+  tokens: Record<string, string | number | undefined | null>
+): string {
+  if (!text) return '';
+  let result = text;
+  for (const [key, val] of Object.entries(tokens)) {
+    if (val !== undefined && val !== null) {
+      result = result.split(`{${key}}`).join(String(val));
+    }
+  }
+  return result;
+}
+
 export function useSiteConfig(): {
   config: PublicSiteConfig;
   trust: PublicTrustMetrics;
   faqs: PublicFaqItem[];
   pricing: ResolvedPublicPricingSnapshot;
+  legalContent: DynamicLegalContent | null;
 } {
   const [, setTick] = useState(0);
 
@@ -496,7 +604,7 @@ export function useSiteConfig(): {
     };
   }, []);
 
-  return { config: cachedConfig, trust: cachedTrust, faqs: cachedFaqs, pricing: cachedPricing };
+  return { config: cachedConfig, trust: cachedTrust, faqs: cachedFaqs, pricing: cachedPricing, legalContent: cachedLegalContent };
 }
 
 export type BehavioralEventType =

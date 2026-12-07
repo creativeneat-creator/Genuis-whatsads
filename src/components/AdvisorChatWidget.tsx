@@ -648,21 +648,21 @@ export function AdvisorChatWidget({
     <>
       {!isOpen && (
         <div
-          className={`${hideMobileFloating ? 'hidden md:flex' : 'flex'} fixed right-0 z-[90] items-center gap-2 -translate-y-1/2 select-none group`}
+          className={`${hideMobileFloating ? 'hidden md:flex' : 'flex'} pointer-events-none fixed right-0 z-[90] items-center gap-2 -translate-y-1/2 select-none group`}
           style={{ top: `${edgeTopPercent}%` }}
         >
           {showEphemeralHint && !isScrolling && (
             <button
               type="button"
               onClick={() => setIsOpen(true)}
-              className="md:hidden px-2.5 py-1.5 rounded-full bg-slate-900/90 text-white text-[11px] font-semibold shadow-lg border border-emerald-400/30 backdrop-blur-md animate-in fade-in slide-in-from-right-3 duration-200 whitespace-nowrap"
+              className="md:hidden pointer-events-auto px-2.5 py-1.5 rounded-full bg-slate-900/90 text-white text-[11px] font-semibold shadow-lg border border-emerald-400/30 backdrop-blur-md animate-in fade-in slide-in-from-right-3 duration-200 whitespace-nowrap"
             >
               Une question ?
             </button>
           )}
 
-          {/* Desktop subtle hover pill */}
-          <span className="hidden md:inline-flex pointer-events-none opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-200 px-2.5 py-1 rounded-full bg-slate-900/95 text-white text-[11px] font-semibold shadow-lg border border-emerald-400/35 whitespace-nowrap">
+          {/* Desktop subtle hover pill (absolute so it takes zero hit-box space when hidden) */}
+          <span className="hidden md:inline-flex pointer-events-none absolute right-full mr-2 opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-200 px-2.5 py-1 rounded-full bg-slate-900/95 text-white text-[11px] font-semibold shadow-lg border border-emerald-400/35 whitespace-nowrap">
             Conseiller WhatsAds
           </span>
 
@@ -675,7 +675,7 @@ export function AdvisorChatWidget({
             onPointerDown={handleTabPointerDown}
             aria-label="Ouvrir le Conseiller WhatsAds"
             title="Conseiller WhatsAds (glisser verticalement pour déplacer)"
-            className={`w-[38px] md:w-[40px] min-h-[50px] md:py-2.5 pl-1.5 pr-1 flex flex-col items-center justify-center gap-1.5 rounded-l-2xl bg-slate-900/85 hover:bg-slate-900 backdrop-blur-md border border-r-0 border-emerald-400/40 text-white shadow-xl shadow-slate-950/40 transition-[opacity,transform,background-color] duration-300 touch-none cursor-pointer active:scale-95 ${
+            className={`pointer-events-auto w-[38px] md:w-[40px] min-h-[50px] md:py-2.5 pl-1.5 pr-1 flex flex-col items-center justify-center gap-1.5 rounded-l-2xl bg-slate-900/85 hover:bg-slate-900 backdrop-blur-md border border-r-0 border-emerald-400/40 text-white shadow-xl shadow-slate-950/40 transition-[opacity,transform,background-color] duration-300 touch-none cursor-pointer active:scale-95 ${
               isScrolling && !hasUnread
                 ? 'opacity-40 translate-x-1.5 hover:opacity-95 hover:translate-x-0'
                 : 'opacity-95 translate-x-0'

@@ -993,6 +993,7 @@ export default function App() {
             u.searchParams.delete('page');
             window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
           } catch {}
+          setShowLandingPageWhileLoggedIn(false);
           setAuthIntent({ mode, role });
           setView('auth');
         }}
@@ -1015,6 +1016,7 @@ export default function App() {
             u.searchParams.delete('page');
             window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
           } catch {}
+          setShowLandingPageWhileLoggedIn(false);
           setAuthIntent({ mode, role });
           setView('auth');
         }}
@@ -1057,6 +1059,7 @@ export default function App() {
             u.searchParams.delete('page');
             window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
           } catch {}
+          setShowLandingPageWhileLoggedIn(false);
           setAuthIntent({ mode, role });
           setView('auth');
         }}
@@ -1204,7 +1207,7 @@ export default function App() {
     </>
   );
 
-  if (showLandingPageWhileLoggedIn && user) {
+  if (showLandingPageWhileLoggedIn && user && view !== 'auth') {
     return renderWithGlobalOverlays(
       <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
         <div className="bg-slate-900 text-white px-3 sm:px-4 py-2.5 sm:py-3 text-xs flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 sticky top-0 z-50 shadow-md">
@@ -1213,7 +1216,10 @@ export default function App() {
           </span>
           <button
             type="button"
-            onClick={() => setShowLandingPageWhileLoggedIn(false)}
+            onClick={() => {
+              setShowLandingPageWhileLoggedIn(false);
+              setView('workspace');
+            }}
             className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition-colors shrink-0 shadow-xs"
           >
             Mon tableau de bord ➔
@@ -1225,6 +1231,11 @@ export default function App() {
             isAutoLanguage={isAutoLanguage}
             onLanguageChange={handleLanguageChange}
             onOpenAuth={(mode, role) => {
+              setShowLandingPageWhileLoggedIn(false);
+              if (mode === 'login' || (role && user.role === role)) {
+                setView('workspace');
+                return;
+              }
               setAuthIntent({ mode, role });
               setView('auth');
             }}
@@ -1233,8 +1244,14 @@ export default function App() {
             onOpenAbout={() => openAboutPage('public')}
             onLaunchCampaign={() => {
               setShowLandingPageWhileLoggedIn(false);
-              setActiveTab('builder');
-              setHighlightCampaignBuilder(true);
+              if (user.role === 'publisher') {
+                setPublisherTabIntent('campaigns');
+                setPublisherTabNonce((n) => n + 1);
+              } else {
+                setActiveTab('builder');
+                setHighlightCampaignBuilder(true);
+              }
+              setView('workspace');
             }}
             onOpenAdvisor={() => setAdvisorOpen(true)}
           />

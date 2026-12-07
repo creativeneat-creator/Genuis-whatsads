@@ -60,9 +60,11 @@ import { validatePhoneRealness } from '../modules/security/disposablePhone.servi
 import { sendTwilioOtpSms } from '../modules/notifications/twilioSms.service.ts';
 import {
   getAdminSiteSettings,
+  getDynamicLegalContent,
   getOtpConfig,
   getPublicSiteConfig,
   saveAdminSiteSettings,
+  saveDynamicLegalContent,
   sendSmtpEmail,
 } from '../modules/site/siteConfig.service.ts';
 import { getYouTubeAdminConfig, getYouTubeProtectionRules } from '../modules/youtube/youtubePricing.service.ts';
@@ -3675,6 +3677,7 @@ workspaceRouter.get('/public/site-config', async (req, res) => {
       billingCurrency: normalizeCurrencyCode(pricing.currency),
     },
     faqs: getPublicFaqItems(pricing),
+    legalContent: getDynamicLegalContent(),
     trust: {
       ledgerBalanced: ledger.balanced,
       ledgerTransactionsCount: ledger.transactionCount,
@@ -3684,6 +3687,10 @@ workspaceRouter.get('/public/site-config', async (req, res) => {
       zeroContactExport: true,
     },
   });
+});
+
+workspaceRouter.get('/public/legal-content', (_req, res) => {
+  res.json({ content: getDynamicLegalContent() });
 });
 
 workspaceRouter.post('/public/faqs/:id/feedback', (req, res) => {
@@ -3899,6 +3906,38 @@ workspaceRouter.put('/admin/site-settings', authenticateSession, requireRoles('s
   });
   res.json({ updated: true, settings: updated });
 });
+
+workspaceRouter.get(
+  '/admin/legal-content',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (_req, res) => {
+    res.json({ content: getDynamicLegalContent() });
+  }
+);
+
+workspaceRouter.put(
+  '/admin/legal-content',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    const updated = saveDynamicLegalContent(req.body ?? {}, { markAdminCustomized: true });
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_LEGAL_CONTENT_UPDATED',
+      targetType: 'system_settings',
+      details: {
+        privacyArticlesCount: updated.privacyArticles?.length,
+        publisherRulesCount: updated.publisherRules?.length,
+        advertiserRulesCount: updated.advertiserRules?.length,
+        agencyRulesCount: updated.agencyRules?.length,
+        tenClausesCount: updated.tenClauses?.length,
+      },
+    });
+    res.json({ updated: true, content: updated });
+  }
+);
 
 workspaceRouter.post(
   '/admin/site-settings/test-smtp',

@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import type { AppLanguage } from '../lib/i18n.ts';
-import { useSiteConfig } from '../lib/siteConfig.ts';
+import { useSiteConfig, interpolateLegalTokens } from '../lib/siteConfig.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 import { LanguageSwitcher } from './LanguageSwitcher.tsx';
 import { ThemeSwitcher } from './ThemeSwitcher.tsx';
@@ -54,7 +54,7 @@ export function ContactPage({
   const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const cleanWhatsappDigits = (config.contactWhatsapp || config.contactPhonePrimary || '+2290140355823').replace(/[^\d]/g, '');
+  const cleanWhatsappDigits = (config.contactWhatsapp || config.contactPhonePrimary || '').replace(/[^\d]/g, '');
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -137,11 +137,11 @@ export function ContactPage({
               <div className="space-y-2 text-slate-200">
                 <div className="flex items-center justify-between border-b border-slate-700/70 pb-1.5">
                   <span>Assistance Email</span>
-                  <span className="font-mono font-bold text-emerald-300">&lt; 2h ouvrées</span>
+                  <span className="font-mono font-bold text-emerald-300">{config.supportSlaResponseTime || '< 2h ouvrées'}</span>
                 </div>
                 <div className="flex items-center justify-between border-b border-slate-700/70 pb-1.5">
                   <span>Ligne Directe &amp; WhatsApp</span>
-                  <span className="font-mono font-bold text-emerald-300">Instantané</span>
+                  <span className="font-mono font-bold text-emerald-300">{config.directLineResponseTime || 'Instantané'}</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span>Horaires</span>
@@ -206,6 +206,22 @@ export function ContactPage({
                     <p className="text-[11px] text-slate-500">Support annonceurs, éditeurs, litiges &amp; facturation</p>
                   </div>
                 </a>
+
+                {/* Privacy & Legal Email Channels */}
+                <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                  <div>
+                    <span className="font-bold text-slate-700 block">DPO &amp; Données personnelles :</span>
+                    <a href={`mailto:${config.contactPrivacyEmail || 'privacy@whatsads.com'}`} className="font-mono font-semibold text-emerald-700 hover:underline break-all">
+                      {config.contactPrivacyEmail || 'privacy@whatsads.com'}
+                    </a>
+                  </div>
+                  <div>
+                    <span className="font-bold text-slate-700 block">Conformité &amp; Mandats Agence :</span>
+                    <a href={`mailto:${config.contactLegalEmail || 'legal@whatsads.com'}`} className="font-mono font-semibold text-emerald-700 hover:underline break-all">
+                      {config.contactLegalEmail || 'legal@whatsads.com'}
+                    </a>
+                  </div>
+                </div>
 
                 {/* Address */}
                 <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 flex items-start gap-3">
@@ -333,7 +349,7 @@ export function ContactPage({
                   type="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+229 01 ..."
+                  placeholder={config.contactPhonePrimary ? `Ex: ${config.contactPhonePrimary}` : '+... (indicatif & numéro)'}
                   className="w-full h-11 border border-slate-300 rounded-xl px-3.5 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
                 />
               </div>
@@ -419,7 +435,15 @@ export function ContactPage({
           </div>
         </div>
         <div className="max-w-7xl mx-auto mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-row flex-nowrap items-center justify-between gap-2 text-[9.5px] min-[390px]:text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400">
-          <span className="whitespace-nowrap truncate">Copyright 2026 WhatsAds/Genuis Box.</span>
+          <span className="whitespace-nowrap truncate">
+            {config.copyrightText
+              ? interpolateLegalTokens(config.copyrightText, {
+                  year: new Date().getFullYear(),
+                  siteName: config.siteName,
+                  companyLegalName: config.companyLegalName,
+                })
+              : `Copyright ${new Date().getFullYear()} ${config.siteName}/${config.companyLegalName || 'Genuis Box'}.`}
+          </span>
           <span className="whitespace-nowrap shrink-0 font-medium text-slate-600 dark:text-slate-300">
             Développé par <strong className="font-bold text-emerald-700 dark:text-emerald-400">Genuis Box</strong>.
           </span>

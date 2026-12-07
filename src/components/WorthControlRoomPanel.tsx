@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Smartphone,
   XCircle,
   Youtube,
 } from 'lucide-react';
@@ -228,6 +229,8 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
   const [maxCaptureAgeMinutes, setMaxCaptureAgeMinutes] = useState(20);
   const [enableTemporalPersistenceProbe, setEnableTemporalPersistenceProbe] = useState(true);
   const [enableTopClockOcrCheck, setEnableTopClockOcrCheck] = useState(true);
+  const [officialWhatsappNumber, setOfficialWhatsappNumber] = useState('+2290140355823');
+  const [savingSentinelNumber, setSavingSentinelNumber] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [sentinelAuditBanner, setSentinelAuditBanner] = useState<{
     caseId: string;
@@ -268,7 +271,7 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
         apiRequest<{ cases: AdminCaseRow[] }>(`/api/v1/worth/admin/cases${chParam ? `?${chParam}` : ''}`),
         apiRequest<TikTokAdminOverviewPayload>('/api/v1/worth/admin/tiktok/overview'),
         apiRequest<YouTubeAdminOverviewPayload>('/api/v1/youtube/admin/overview'),
-        apiRequest<{ activePolicy: PolicyVersionRow; versions: PolicyVersionRow[] }>('/api/v1/worth/admin/policies'),
+        apiRequest<{ activePolicy: PolicyVersionRow; versions: PolicyVersionRow[]; officialWhatsappNumber?: string }>('/api/v1/worth/admin/policies'),
         apiRequest<{ logs: typeof auditLogs }>('/api/v1/worth/admin/audit-logs'),
       ]);
       setOverview(ov);
@@ -278,6 +281,9 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
       setYoutubeOverview(yt);
       setActivePolicy(pol.activePolicy);
       setPolicyVersions(pol.versions || []);
+      if (pol.officialWhatsappNumber) {
+        setOfficialWhatsappNumber(pol.officialWhatsappNumber);
+      }
       if (pol.activePolicy?.rules) {
         setEngineMode(pol.activePolicy.rules.engineMode || 'local_zero_cost');
         setDailyApiCapUsd(Number(pol.activePolicy.rules.dailyExternalApiCapUsd ?? 0));
@@ -374,6 +380,27 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
     }
   };
 
+  const handleSaveSentinelNumber = async () => {
+    setSavingSentinelNumber(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; officialWhatsappNumber: string }>(
+        '/api/v1/worth/admin/sentinel-number',
+        {
+          method: 'POST',
+          body: { officialWhatsappNumber },
+        }
+      );
+      if (res?.officialWhatsappNumber) {
+        setOfficialWhatsappNumber(res.officialWhatsappNumber);
+      }
+      onMessage?.(`Numéro officiel WhatsAds Sentinelle mis à jour : ${officialWhatsappNumber}`);
+    } catch (e: unknown) {
+      onError?.(e instanceof Error ? e.message : 'Impossible de mettre à jour le numéro Sentinelle.');
+    } finally {
+      setSavingSentinelNumber(false);
+    }
+  };
+
   const handleSaveNewPolicy = async () => {
     setSavingPolicy(true);
     try {
@@ -382,6 +409,7 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
         body: {
           title: policyTitle,
           activate: true,
+          officialWhatsappNumber,
           rules: {
             engineMode,
             dailyExternalApiCapUsd: Number(dailyApiCapUsd),
@@ -1226,6 +1254,55 @@ export function WorthControlRoomPanel({ onMessage, onError }: WorthControlRoomPa
                 Configurateur de Politique Confidentielle WhatsAds
               </h4>
               <span className="font-mono text-emerald-700 font-bold">Active : {activePolicy?.versionCode}</span>
+            </div>
+
+            {/* Dedicated Official Sentinelle & Alerts WhatsApp Number Configuration */}
+            <div className="rounded-2xl bg-gradient-to-r from-emerald-50/90 via-teal-50/50 to-white border border-emerald-300 p-4 space-y-2.5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span className="font-extrabold text-slate-900 text-xs">
+                    Numéro Officiel WhatsAds Alertes &amp; Sentinelle (Présence 24h)
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono font-bold text-emerald-800 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-full">
+                  Diffusé en direct aux éditeurs
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Ce numéro est automatiquement transmis et affiché sur le tableau de bord de chaque éditeur (avec bouton direct <em>« Ouvrir sur WhatsApp »</em> en 1 clic). Il sert à valider le maintien en ligne 24h, activer les liens cliquables de statut et lancer vos audits surprises d’un simple clic sans robot scraper (0 risque de ban WhatsApp/Meta).
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="relative flex-1 min-w-[220px]">
+                  <input
+                    type="text"
+                    value={officialWhatsappNumber}
+                    onChange={(e) => setOfficialWhatsappNumber(e.target.value)}
+                    placeholder="+2290140355823"
+                    className="w-full h-10 px-3 font-mono font-bold text-slate-900 bg-white border border-slate-300 rounded-xl focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={savingSentinelNumber}
+                  onClick={handleSaveSentinelNumber}
+                  className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingSentinelNumber ? 'Enregistrement...' : 'Enregistrer le numéro'}</span>
+                </button>
+                {officialWhatsappNumber.replace(/[^\d]/g, '') && (
+                  <a
+                    href={`https://wa.me/${officialWhatsappNumber.replace(/[^\d]/g, '')}?text=${encodeURIComponent('Test audit Admin WhatsAds Sentinelle.')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-10 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs inline-flex items-center gap-1.5 shrink-0"
+                    title="Ouvrir WhatsApp pour tester la ligne officielle"
+                  >
+                    <span>Tester lien wa.me</span>
+                  </a>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

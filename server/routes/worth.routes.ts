@@ -24,7 +24,7 @@ import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
 } from '../modules/campaigns/collectiveGoal.service.ts';
-import { getPublicSiteConfig } from '../modules/site/siteConfig.service.ts';
+import { getPublicSiteConfig, saveAdminSiteSettings } from '../modules/site/siteConfig.service.ts';
 
 export const worthRouter = Router();
 
@@ -1177,19 +1177,47 @@ worthRouter.get('/admin/policies', authenticateSession, requireRoles(...ADMIN_RO
   res.json({
     activePolicy: getActiveWorthPolicy(),
     versions: listWorthPolicies(),
+    officialWhatsappNumber: getPublicSiteConfig().contactWhatsapp || '',
   });
+});
+
+worthRouter.post('/admin/sentinel-number', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
+  try {
+    const rawNumber = String(req.body?.officialWhatsappNumber ?? req.body?.sentinelWhatsappNumber ?? '').trim();
+    if (rawNumber) {
+      saveAdminSiteSettings({ contactWhatsapp: rawNumber });
+    }
+    const updated = getPublicSiteConfig();
+    logWorthAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'SENTINEL_WHATSAPP_NUMBER_UPDATED',
+      targetType: 'system_settings',
+      details: { officialWhatsappNumber: updated.contactWhatsapp },
+    });
+    res.json({ ok: true, officialWhatsappNumber: updated.contactWhatsapp });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour numéro Sentinelle.' });
+  }
 });
 
 worthRouter.post('/admin/policies', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
   try {
-    const { title, rules, activate } = req.body ?? {};
+    const { title, rules, activate, officialWhatsappNumber, sentinelWhatsappNumber } = req.body ?? {};
+    const candidateNumber = officialWhatsappNumber ?? sentinelWhatsappNumber;
+    if (typeof candidateNumber === 'string' && candidateNumber.trim()) {
+      saveAdminSiteSettings({ contactWhatsapp: candidateNumber.trim() });
+    }
     const created = createWorthPolicyVersion({
       title: String(title || 'Politique WhatsAds personnalisée'),
       rules: (rules && typeof rules === 'object' ? rules : {}) as Record<string, unknown>,
       actorUserId: req.user!.id,
       activate: activate !== false,
     });
-    res.status(201).json(created);
+    res.status(201).json({
+      ...created,
+      officialWhatsappNumber: getPublicSiteConfig().contactWhatsapp || '',
+    });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création politique WhatsAds.' });
   }

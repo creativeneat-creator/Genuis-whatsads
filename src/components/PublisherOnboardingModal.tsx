@@ -16,6 +16,7 @@ import {
   getDefaultPrefixForCountry,
 } from '../lib/targetingCatalog.ts';
 import { LocalContactPrefixAnalyzer } from './AudienceCalibrationWidgets.tsx';
+import { getCulturalPersonaForCountry } from '../lib/culturalLocalization.ts';
 
 export interface PublisherCriteriaDraft {
   publicName: string;
@@ -175,6 +176,7 @@ export function PublisherOnboardingModal({
                     type="text"
                     value={draft.publicName}
                     onChange={(e) => setDraft({ ...draft, publicName: e.target.value })}
+                    placeholder={`Ex: ${getCulturalPersonaForCountry(draft.countryCode).channelTitleExample}`}
                     className="w-full h-11 text-sm border border-slate-300 rounded-xl px-3"
                   />
                 </div>
@@ -227,7 +229,7 @@ export function PublisherOnboardingModal({
                     type="text"
                     value={draft.city}
                     onChange={(e) => setDraft({ ...draft, city: e.target.value })}
-                    placeholder="Ex: Cotonou, Abidjan, Dakar..."
+                    placeholder={`Ex: ${getCulturalPersonaForCountry(draft.countryCode).flagshipCity}`}
                     className="w-full h-11 text-sm border border-slate-300 rounded-xl px-3"
                   />
                 </div>

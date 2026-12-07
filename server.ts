@@ -336,6 +336,7 @@ app.get('/c/:token', rateLimit(40, 60_000), (req, res) => {
         token: req.params.token,
         publicName: pub.public_name,
         city: pub.city,
+        publisherCountryCode: pub.country_code,
         defaultCountryCode: detectedCountry || pub.country_code || 'BJ',
       })
     );

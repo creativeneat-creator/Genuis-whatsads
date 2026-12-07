@@ -2239,6 +2239,8 @@ export function PublisherWorkspace({
                   {/* WhatsApp Calibration Link & Real Measured Audience Card */}
                   <WhatsAppCalibrationCard
                     publicName={data.profile.public_name}
+                    countryCode={data.profile.country_code}
+                    city={data.profile.city}
                     calibrationUrl={data.profile.calibrationUrl}
                     calibrationQrDataUrl={data.profile.calibrationQrDataUrl}
                     calibrationClicks={data.profile.calibrationClicks ?? 0}
@@ -4644,6 +4646,8 @@ export function PublisherWorkspace({
                   {data && (
                     <WhatsAppCalibrationCard
                       publicName={data.profile.public_name}
+                      countryCode={data.profile.country_code}
+                      city={data.profile.city}
                       calibrationUrl={data.profile.calibrationUrl}
                       calibrationQrDataUrl={data.profile.calibrationQrDataUrl}
                       calibrationClicks={data.profile.calibrationClicks ?? 0}

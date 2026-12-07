@@ -7,7 +7,11 @@ import {
   computeWeightedViewsSettlement,
   resolvePublisherRealityProfile,
 } from '../server/modules/finance/multiCountryPricing.service.ts';
-import { registerCalibrationVisit } from '../server/modules/targeting/audienceLearning.service.ts';
+import {
+  registerCalibrationVisit,
+  renderCalibrationPageHtml,
+} from '../server/modules/targeting/audienceLearning.service.ts';
+import { buildStatusTestCopy } from '../src/lib/culturalLocalization.ts';
 import { createTrackingLink, recordTrackingEvent } from '../server/modules/tracking/tracking.service.ts';
 import {
   getUserLegalDossierDetail,
@@ -661,6 +665,28 @@ try {
 }
 
 console.log('✅ Test 9 Passed: Sonde GPS click burst triggers Decision D and Admin Sentinel Audit exposes WhatsApp verification link.');
+
+// 10. Test Cultural Localization for Status Test (Gabon, China, legacy name cleanup)
+const gaCopy = buildStatusTestCopy({ countryCode: 'GA', publicName: 'Mon Audience', calibrationUrl: 'https://whatsads.com/c/ga1' });
+assert.strictEqual(gaCopy.activeCity, 'Libreville', 'Gabon publisher must resolve flagship city Libreville');
+assert.ok(gaCopy.displayCreatorName.includes('Kévin Ondo'), `Expected Gabonese persona name, got ${gaCopy.displayCreatorName}`);
+assert.ok(gaCopy.shareText.includes('Libreville') && !/bons plans/i.test(gaCopy.shareText), 'Gabon shareText must be professional and culturally adapted');
+
+const cnCopy = buildStatusTestCopy({ countryCode: 'CN', publicName: 'Amina Bons Plans Cotonou', calibrationUrl: 'https://whatsads.com/c/cn1' });
+assert.strictEqual(cnCopy.activeCity, 'Shanghai', 'China publisher must resolve flagship city Shanghai');
+assert.ok(cnCopy.displayCreatorName.includes('Wei Chen'), `Expected Chinese persona name, got ${cnCopy.displayCreatorName}`);
+assert.ok(!/bons plans/i.test(cnCopy.displayCreatorName) && !/amina/i.test(cnCopy.displayCreatorName), 'Legacy name must be sanitized to local cultural persona');
+
+const gaHtml = renderCalibrationPageHtml({
+  token: 'cal_ga_demo',
+  publicName: 'Amina Bons Plans Cotonou',
+  city: null,
+  publisherCountryCode: 'GA',
+  defaultCountryCode: 'GA',
+});
+assert.ok(gaHtml.includes('Kévin Ondo') && gaHtml.includes('Libreville') && !/Bons Plans/i.test(gaHtml), 'Public calibration page must localize name/city without Bons Plans');
+console.log('✅ Test 10 Passed: Dynamic cultural localization (Gabon, China, legacy cleanup) verified.');
+
 console.log('🎉 ALL FORENSICS & WEIGHTED PRICING TESTS PASSED!');
 await terminateOcrWorker();
 process.exit(0);

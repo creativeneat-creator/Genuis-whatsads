@@ -25,6 +25,7 @@ import {
   STATUS_TEST_POSTER_BG_URL,
   renderStatusTestPosterAsPngBase64,
 } from '../lib/worthEdge.ts';
+import { buildStatusTestCopy } from '../lib/culturalLocalization.ts';
 
 interface LocalContactPrefixAnalyzerProps {
   primaryCountryCode: string;
@@ -342,6 +343,8 @@ export function LocalContactPrefixAnalyzer({
 
 interface WhatsAppCalibrationCardProps {
   publicName?: string;
+  countryCode?: string;
+  city?: string | null;
   calibrationUrl?: string;
   calibrationQrDataUrl?: string;
   calibrationClicks: number;
@@ -357,6 +360,8 @@ interface WhatsAppCalibrationCardProps {
 
 export function WhatsAppCalibrationCard({
   publicName = 'Mon Audience',
+  countryCode,
+  city,
   calibrationUrl,
   calibrationQrDataUrl,
   calibrationClicks,
@@ -379,11 +384,15 @@ export function WhatsAppCalibrationCard({
     .slice(0, 3)
     .map(([h]) => `${h}h UTC`);
 
-  const shareText = calibrationUrl
-    ? `Salut la famille ! Dites-moi d’où vous suivez mes statuts en 1 clic (anonyme) pour m’aider à recevoir de meilleures pubs adaptées :\n${calibrationUrl}`
-    : '';
+  const statusCopy = buildStatusTestCopy({
+    countryCode,
+    city,
+    publicName,
+    calibrationUrl,
+  });
+  const shareText = statusCopy.shareText;
   const whatsappUrl = shareText ? `https://wa.me/?text=${encodeURIComponent(shareText)}` : '#';
-  const displayShortUrl = calibrationUrl ? calibrationUrl.replace(/^https?:\/\//i, '') : '';
+  const displayShortUrl = statusCopy.shortUrl;
 
   const handleCopy = async () => {
     if (!calibrationUrl) return;
@@ -402,14 +411,16 @@ export function WhatsAppCalibrationCard({
     setDownloadingPoster(true);
     try {
       const dataUrl = await renderStatusTestPosterAsPngBase64({
-        publicName,
+        publicName: statusCopy.displayCreatorName,
+        countryCode: statusCopy.countryCode,
+        city: statusCopy.activeCity,
         calibrationUrl,
       });
       if (!dataUrl) {
         onCopied('Impossible de générer l’affiche sur ce navigateur. Utilisez le bouton « Publier sur Statut ».');
         return;
       }
-      const slug = publicName
+      const slug = statusCopy.displayCreatorName
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '')
@@ -489,17 +500,17 @@ export function WhatsAppCalibrationCard({
               />
               <div className="absolute inset-0 bg-gradient-to-b from-slate-950/20 via-slate-950/60 to-slate-950/95 p-3 flex flex-col justify-between">
                 <div className="inline-flex self-start px-2 py-1 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-extrabold tracking-wide text-emerald-200">
-                  WHATSADS · SONDAGE
+                  {statusCopy.badgeLabel}
                 </div>
                 <div className="space-y-2">
                   <div className="text-[10px] font-bold text-emerald-300 truncate">
-                    {publicName}
+                    {statusCopy.headerBadgeName}
                   </div>
                   <div className="text-sm font-extrabold leading-tight text-white">
-                    Depuis quel pays voyez-vous mon statut ?
+                    {statusCopy.headline}
                   </div>
                   <div className="rounded-xl bg-emerald-500 text-slate-950 text-[10px] font-extrabold py-1.5 px-2 text-center">
-                    Cliquez sur mon lien ↓
+                    {statusCopy.ctaButtonPreviewLabel}
                   </div>
                   <div className="rounded-lg bg-slate-900/90 border border-emerald-400/30 px-2 py-1 text-[9px] font-mono text-emerald-100 truncate text-center">
                     {displayShortUrl}

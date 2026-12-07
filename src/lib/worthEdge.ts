@@ -4,6 +4,8 @@
  * Zero external API calls. Zero sensitive device identifiers stored.
  */
 
+import { buildStatusTestCopy } from './culturalLocalization.ts';
+
 export interface WorthEdgeAnalysisHints {
   sharpness: number;
   creativeHistogramMatch: number;
@@ -344,6 +346,8 @@ export const STATUS_TEST_POSTER_BG_URL =
  */
 export async function renderStatusTestPosterAsPngBase64(opts: {
   publicName: string;
+  countryCode?: string | null;
+  city?: string | null;
   calibrationUrl: string;
   baseImageUrl?: string;
 }): Promise<string | null> {
@@ -388,52 +392,58 @@ export async function renderStatusTestPosterAsPngBase64(opts: {
     ctx.fillRect(0, 0, w, h);
 
     // Top WhatsAds brand mark
+    const statusCopy = buildStatusTestCopy({
+      countryCode: opts.countryCode,
+      city: opts.city,
+      publicName: opts.publicName,
+      calibrationUrl: opts.calibrationUrl,
+    });
     const padX = 88;
     ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
     ctx.strokeStyle = 'rgba(110, 231, 183, 0.65)';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.roundRect(padX, 118, 560, 74, 20);
+    ctx.roundRect(padX, 118, 600, 74, 20);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#a7f3d0';
     ctx.font = '800 30px system-ui, -apple-system, sans-serif';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillText('WHATSADS  ·  SONDAGE STATUT', padX + 34, 155);
+    ctx.fillText(statusCopy.badgeLabel, padX + 34, 155);
 
     // Center hero question
-    const creatorLabel = (opts.publicName || 'Créateur WhatsAds').trim().slice(0, 32);
+    const creatorLabel = statusCopy.headerBadgeName.slice(0, 36);
     let cursorY = 660;
     ctx.fillStyle = '#6ee7b7';
     ctx.font = '700 36px system-ui, -apple-system, sans-serif';
     ctx.textBaseline = 'top';
-    ctx.fillText(`Audience de ${creatorLabel}`, padX, cursorY);
+    ctx.fillText(creatorLabel, padX, cursorY);
     cursorY += 72;
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = '800 84px system-ui, -apple-system, sans-serif';
+    ctx.font = '800 78px system-ui, -apple-system, sans-serif';
     const headlineLines = wrapCanvasText(
       ctx,
-      'Depuis quel pays voyez-vous mon statut ?',
+      statusCopy.headline,
       w - padX * 2
     ).slice(0, 4);
     for (const line of headlineLines) {
       ctx.fillText(line, padX, cursorY);
-      cursorY += 104;
+      cursorY += 98;
     }
 
     cursorY += 28;
     ctx.fillStyle = '#cbd5e1';
-    ctx.font = '500 40px system-ui, -apple-system, sans-serif';
+    ctx.font = '500 38px system-ui, -apple-system, sans-serif';
     const subLines = wrapCanvasText(
       ctx,
-      '1 petit clic sur le lien en bas prend 2 secondes et m’aide à recevoir de meilleures pubs.',
+      statusCopy.subtitle,
       w - padX * 2
     ).slice(0, 3);
     for (const line of subLines) {
       ctx.fillText(line, padX, cursorY);
-      cursorY += 58;
+      cursorY += 56;
     }
 
     // Bottom Action Box + Arrow pointing to WhatsApp Status link area
@@ -444,10 +454,10 @@ export async function renderStatusTestPosterAsPngBase64(opts: {
     ctx.fill();
 
     ctx.fillStyle = '#022c22';
-    ctx.font = '800 42px system-ui, -apple-system, sans-serif';
+    ctx.font = '800 40px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('CLIQUEZ SUR MON LIEN EN BAS  ↓', w / 2, ctaY + 66);
+    ctx.fillText(statusCopy.ctaButtonLabel, w / 2, ctaY + 66);
 
     // Link box preview
     const linkCardY = ctaY + 168;

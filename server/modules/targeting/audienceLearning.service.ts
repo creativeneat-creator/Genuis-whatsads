@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { getDb } from '../../db/client.ts';
 import { COUNTRY_PREFIX_CATALOG, PRIORITY_COUNTRIES } from '../../../src/lib/targetingCatalog.ts';
+import { resolveCulturalContext } from '../../../src/lib/culturalLocalization.ts';
 import { evaluateAdvancedAntiVpnSignals } from '../security/geoRisk.service.ts';
 import { recordForensicIncident } from '../security/forensicDossier.service.ts';
 
@@ -554,8 +555,14 @@ export function renderCalibrationPageHtml(params: {
   token: string;
   publicName: string;
   city: string | null;
+  publisherCountryCode?: string | null;
   defaultCountryCode: string;
 }): string {
+  const cultural = resolveCulturalContext({
+    countryCode: params.publisherCountryCode || params.defaultCountryCode,
+    city: params.city,
+    publicName: params.publicName,
+  });
   const quickCountries = PRIORITY_COUNTRIES.slice(0, 12);
   const quickCodes = new Set(quickCountries.map((c) => c.countryCode));
   const extraCountries = COUNTRY_PREFIX_CATALOG.filter((c) => !quickCodes.has(c.countryCode));
@@ -577,7 +584,7 @@ export function renderCalibrationPageHtml(params: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WhatsAds · Vérification Audience (${escapeHtml(params.publicName)})</title>
+  <title>WhatsAds · Vérification Audience (${escapeHtml(cultural.displayCreatorName)})</title>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
     body { margin: 0; background: linear-gradient(155deg, #022c22 0%, #0f172a 100%); color: #0f172a; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
@@ -604,9 +611,9 @@ export function renderCalibrationPageHtml(params: {
 <body>
   <div class="card">
     <div class="brand"><span class="badge">W</span> WhatsAds · Statut Vérifié</div>
-    <div class="auto-pill">✓ Merci ! Votre visite depuis <strong>${escapeHtml(params.defaultCountryCode)}</strong> aide déjà ${escapeHtml(params.publicName)}.</div>
+    <div class="auto-pill">✓ Merci ! Votre visite depuis <strong>${escapeHtml(params.defaultCountryCode)}</strong> aide déjà ${escapeHtml(cultural.displayCreatorName)}.</div>
     <h1>Confirmez votre pays en 1 seconde</h1>
-    <p>Aidez ${escapeHtml(params.publicName)}${params.city ? ` (${escapeHtml(params.city)})` : ''} à recevoir des campagnes et offres adaptées à son vrai public.</p>
+    <p>Aidez ${escapeHtml(cultural.displayCreatorName)} (${escapeHtml(cultural.activeCity)}) à recevoir des campagnes et offres vérifiées adaptées à son vrai public.</p>
     <div class="grid">${buttonsHtml}</div>
     <select class="other-select" onchange="if(this.value){confirmZone(this.value, null);}">
       <option value="">Autre pays dans le monde...</option>

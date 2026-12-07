@@ -95,7 +95,7 @@ export function seedTemporaryTestAccounts(): void {
       '+22990000102',
       pwHash,
       'publisher',
-      'Amina Bello (Test Éditeur)',
+      'Nadia Koudjo (Test Éditeur)',
       'BJ',
       now,
       now
@@ -113,7 +113,7 @@ export function seedTemporaryTestAccounts(): void {
           base_rate_cpc_minor, base_rate_cpl_minor, base_rate_cpa_minor, base_rate_forfait_minor,
           currency, verification_status, is_premium, onboarding_completed, trust_score, created_at, updated_at
         ) VALUES (
-          'tmp_test_pub_prof', 'tmp_test_pub_user', 'Amina Bons Plans Cotonou',
+          'tmp_test_pub_prof', 'tmp_test_pub_user', 'Nadia Koudjo · Cotonou Sélection',
           'Communauté locale lifestyle, shopping et offres vérifiées.',
           'BJ', 'Littoral', 'Cotonou', 'Akpakpa',
           '["+229","+228"]', '{"BJ":75,"TG":25}', 'cal_demo_pub_bj',
@@ -140,9 +140,14 @@ export function seedTemporaryTestAccounts(): void {
             education_levels_json = CASE WHEN onboarding_completed = 0 THEN '["universitaire","secondaire","lycee"]' ELSE education_levels_json END,
             professions_json = CASE WHEN onboarding_completed = 0 THEN '["commercant","etudiant","entrepreneur"]' ELSE professions_json END,
             refused_categories_json = CASE WHEN onboarding_completed = 0 THEN '["paris_jeux","tabac"]' ELSE refused_categories_json END,
+            public_name = CASE WHEN public_name LIKE '%Bons Plans%' THEN 'Nadia Koudjo · Cotonou Sélection' ELSE public_name END,
             onboarding_completed = 1
         WHERE id = 'tmp_test_pub_prof'
       `)
+      .run();
+
+    database
+      .prepare(`UPDATE users SET full_name = 'Nadia Koudjo (Test Éditeur)' WHERE id = 'tmp_test_pub_user' AND full_name LIKE '%Amina Bello%'`)
       .run();
 
     database
@@ -159,7 +164,11 @@ export function seedTemporaryTestAccounts(): void {
           id, publisher_id, channel_type, handle_or_name, declared_reach, reach_source, active, created_at
         ) VALUES (?, 'tmp_test_pub_prof', ?, ?, ?, 'DECLARED_BY_PUBLISHER', 1, ?)
       `)
-      .run('tmp_test_pub_ch2', 'whatsapp_channel', 'Chaîne Bons Plans Bénin', 1300, now);
+      .run('tmp_test_pub_ch2', 'whatsapp_channel', 'Chaîne Offres Vérifiées Bénin', 1300, now);
+
+    database
+      .prepare(`UPDATE publisher_channels SET handle_or_name = 'Chaîne Offres Vérifiées Bénin' WHERE id = 'tmp_test_pub_ch2' AND handle_or_name LIKE '%Bons Plans%'`)
+      .run();
 
     // 3. Test Agency
     insertUser.run(

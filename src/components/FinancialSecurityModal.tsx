@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { Fingerprint, KeyRound, Lock, Mail, ShieldCheck, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { formatWebAuthnError, toFrenchErrorMessage } from '../lib/errorMessages.ts';
 
 export interface FinancialSecurityMethods {
   hasPin: boolean;
@@ -137,7 +138,7 @@ export function FinancialSecurityModal({
         setSubmitting(true);
         await onConfirmWithAuth({ payoutPin: cleanNew });
       } catch (e2: unknown) {
-        setErr(e2 instanceof Error ? e2.message : 'Impossible d’enregistrer le Code PIN.');
+        setErr(toFrenchErrorMessage(e2, 'Impossible d’enregistrer le Code PIN.'));
       } finally {
         setSettingUpPin(false);
         setSubmitting(false);
@@ -154,7 +155,7 @@ export function FinancialSecurityModal({
     try {
       await onConfirmWithAuth({ payoutPin: cleanPin });
     } catch (e2: unknown) {
-      setErr(e2 instanceof Error ? e2.message : 'Code PIN refusé.');
+      setErr(toFrenchErrorMessage(e2, 'Code PIN refusé.'));
     } finally {
       setSubmitting(false);
     }
@@ -171,7 +172,7 @@ export function FinancialSecurityModal({
       setEmailOtpSentTo(res.email);
       setEmailCooldown(res.cooldownSeconds || 60);
     } catch (e2: unknown) {
-      setErr(e2 instanceof Error ? e2.message : 'Impossible d’envoyer le code par e-mail.');
+      setErr(toFrenchErrorMessage(e2, 'Impossible d’envoyer le code par e-mail.'));
     } finally {
       setEmailOtpBusy(false);
     }
@@ -189,7 +190,7 @@ export function FinancialSecurityModal({
     try {
       await onConfirmWithAuth({ emailOtpCode: clean });
     } catch (e2: unknown) {
-      setErr(e2 instanceof Error ? e2.message : 'Code e-mail invalide ou expiré.');
+      setErr(toFrenchErrorMessage(e2, 'Code e-mail invalide ou expiré.'));
     } finally {
       setSubmitting(false);
     }
@@ -207,7 +208,7 @@ export function FinancialSecurityModal({
     try {
       await onConfirmWithAuth({ totpCode: clean });
     } catch (e2: unknown) {
-      setErr(e2 instanceof Error ? e2.message : 'Code MFA incorrect.');
+      setErr(toFrenchErrorMessage(e2, 'Code MFA incorrect.'));
     } finally {
       setSubmitting(false);
     }
@@ -235,7 +236,7 @@ export function FinancialSecurityModal({
       setSubmitting(true);
       await onConfirmWithAuth({ financePasskeyToken: verified.financePasskeyToken });
     } catch (e2: unknown) {
-      setErr(e2 instanceof Error ? e2.message : 'Vérification biométrique Passkey annulée ou refusée.');
+      setErr(formatWebAuthnError(e2, 'finance'));
     } finally {
       setPasskeyBusy(false);
       setSubmitting(false);

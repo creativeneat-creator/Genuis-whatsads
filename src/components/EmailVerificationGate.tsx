@@ -1,6 +1,7 @@
 import { useState, useEffect, type FormEvent } from 'react';
 import { ShieldCheck, Mail, Phone, Clock, RefreshCw, LogOut, ArrowRight, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { toFrenchErrorMessage } from '../lib/errorMessages.ts';
 import type { AuthSessionUser } from './AuthPortal.tsx';
 import type { AppLanguage } from '../lib/i18n.ts';
 import { BrandLogo } from './BrandLogo.tsx';
@@ -63,15 +64,11 @@ export function EmailVerificationGate({ user, onVerified, onLogout, language }: 
     if (e) e.preventDefault();
     const clean = code.trim().replace(/\D/g, '');
     if (clean.length < 4) {
-      setError(language === 'fr' ? 'Veuillez saisir votre code à 6 chiffres.' : 'Please enter your 6-digit code.');
+      setError('Veuillez saisir votre code à 6 chiffres.');
       return;
     }
     if (secondsLeft === 0) {
-      setError(
-        language === 'fr'
-          ? 'Ce code a expiré (délai de 5 minutes dépassé). Veuillez cliquer sur "Renvoyer un nouveau code".'
-          : 'This code has expired (5-minute limit exceeded). Please click "Resend code".'
-      );
+      setError('Ce code a expiré (délai de 5 minutes dépassé). Veuillez cliquer sur « Renvoyer un nouveau code ».');
       return;
     }
 
@@ -101,13 +98,7 @@ export function EmailVerificationGate({ user, onVerified, onLogout, language }: 
         }, 600);
       }
     } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : language === 'fr'
-          ? 'Code de vérification incorrect ou expiré.'
-          : 'Invalid or expired verification code.'
-      );
+      setError(toFrenchErrorMessage(err, 'Code de vérification incorrect ou expiré.'));
     } finally {
       setLoading(false);
     }
@@ -136,13 +127,7 @@ export function EmailVerificationGate({ user, onVerified, onLogout, language }: 
             : 'New OTP code generated and sent (valid for 5 minutes).')
       );
     } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : language === 'fr'
-          ? 'Impossible de générer un nouveau code pour le moment.'
-          : 'Unable to request a new code at this time.'
-      );
+      setError(toFrenchErrorMessage(err, 'Impossible de générer un nouveau code pour le moment.'));
     } finally {
       setLoading(false);
     }

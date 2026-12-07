@@ -1,4 +1,5 @@
 import { enqueueOfflineAction } from './pwaManager';
+import { toFrenchErrorMessage } from './errorMessages';
 
 // Bearer token kept strictly in JS memory (never localStorage or sessionStorage)
 let memoryToken: string | null = null;
@@ -92,7 +93,10 @@ export async function apiRequest<T = unknown>(
         message: 'Réseau indisponible : action mise en file d’attente et synchronisée automatiquement dès reconnexion.',
       } as unknown as T;
     }
-    throw err;
+    throw new ApiError(
+      toFrenchErrorMessage(err, 'Connexion au serveur impossible. Vérifiez votre accès internet et réessayez.'),
+      0
+    );
   }
 
   const text = await res.text();
@@ -105,7 +109,20 @@ export async function apiRequest<T = unknown>(
 
   if (!res.ok) {
     const obj = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
-    const errMsg = typeof obj.error === 'string' && obj.error ? obj.error : `Erreur HTTP ${res.status}`;
+    const statusFallback =
+      res.status === 401
+        ? 'Authentification requise ou identifiants incorrects.'
+        : res.status === 403
+        ? 'Accès refusé : permissions insuffisantes.'
+        : res.status === 404
+        ? 'Ressource introuvable.'
+        : res.status === 429
+        ? 'Trop de requêtes. Veuillez patienter quelques instants.'
+        : res.status >= 500
+        ? 'Erreur interne du serveur WhatsAds.'
+        : `Erreur de requête (HTTP ${res.status}).`;
+    const rawErr = typeof obj.error === 'string' && obj.error ? obj.error : statusFallback;
+    const errMsg = toFrenchErrorMessage(rawErr, statusFallback);
     throw new ApiError(errMsg, res.status, obj);
   }
 

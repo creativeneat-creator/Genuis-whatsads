@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { startRegistration } from '@simplewebauthn/browser';
 import { apiRequest, getAuthToken, setAuthToken } from './lib/api.ts';
+import { formatWebAuthnError, toFrenchErrorMessage } from './lib/errorMessages.ts';
 import {
   SUPPORTED_CURRENCIES,
   getUserPreferredCurrency,
@@ -737,7 +738,7 @@ export default function App() {
           );
           setSecMsg('Code OTP vérifié avec succès.');
         } catch (e: unknown) {
-          setSecMsg(e instanceof Error ? e.message : 'Code invalide.');
+          setSecMsg(toFrenchErrorMessage(e, 'Code OTP invalide.'));
         }
       },
     });
@@ -769,7 +770,7 @@ export default function App() {
           setMfaSetup(null);
           setSecMsg('Double protection activée sur votre compte.');
         } catch (e: unknown) {
-          setSecMsg(e instanceof Error ? e.message : 'Code temporaire invalide.');
+          setSecMsg(toFrenchErrorMessage(e, 'Code temporaire invalide.'));
         }
       },
     });
@@ -844,7 +845,7 @@ export default function App() {
       setSecMsg(res.message || 'Code PIN financier enregistré avec succès (protection 0 SMS).');
       loadFinancialSecurity();
     } catch (e: unknown) {
-      setSecMsg(e instanceof Error ? e.message : 'Impossible d’enregistrer le Code PIN financier.');
+      setSecMsg(toFrenchErrorMessage(e, 'Impossible d’enregistrer le Code PIN financier.'));
     } finally {
       setPinBusy(false);
     }
@@ -871,7 +872,7 @@ export default function App() {
       setSecMsg('Passkey / clé biométrique FIDO2 enregistrée avec succès.');
       loadPasskeys();
     } catch (e: unknown) {
-      setSecMsg(e instanceof Error ? e.message : 'Enregistrement Passkey annulé ou refusé.');
+      setSecMsg(formatWebAuthnError(e, 'register'));
     } finally {
       setPasskeyBusy(false);
     }
@@ -884,7 +885,7 @@ export default function App() {
       setSecMsg('Clé de sécurité supprimée.');
       loadPasskeys();
     } catch (e: unknown) {
-      setSecMsg(e instanceof Error ? e.message : 'Erreur suppression clé.');
+      setSecMsg(toFrenchErrorMessage(e, 'Erreur lors de la suppression de la clé.'));
     }
   };
 

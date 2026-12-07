@@ -619,9 +619,13 @@ export async function sendSmtpEmail(opts: {
 
     return { sent: true, messageId: info.messageId };
   } catch (err: unknown) {
+    const raw = err instanceof Error ? err.message : '';
+    const msg = /[àâäéèêëîïôöùûüç’]/i.test(raw)
+      ? raw
+      : 'Échec de connexion ou d’authentification avec le serveur e-mail (SMTP).';
     return {
       sent: false,
-      reason: err instanceof Error ? err.message : 'Échec de connexion au serveur SMTP.',
+      reason: msg,
     };
   }
 }

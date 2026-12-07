@@ -19,6 +19,30 @@ interface PendingChallenge {
   expiresAt: number;
 }
 
+function translateWebAuthnServerError(err: unknown, fallback: string): Error {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('unexpected') && lower.includes('origin')) {
+    return new Error('Origine du navigateur incompatible avec la vérification Passkey.');
+  }
+  if (lower.includes('unexpected rp id') || lower.includes('rpid')) {
+    return new Error('Domaine de sécurité incompatible avec la clé Passkey.');
+  }
+  if (lower.includes('challenge')) {
+    return new Error('Défi Passkey expiré ou invalide. Veuillez réessayer.');
+  }
+  if (lower.includes('user verification')) {
+    return new Error('Vérification biométrique ou PIN utilisateur requise sur votre appareil.');
+  }
+  if (lower.includes('counter')) {
+    return new Error('Compteur de sécurité de la clé Passkey incohérent. Clé refusée par sécurité.');
+  }
+  if (/[àâäéèêëîïôöùûüç’]/i.test(raw)) {
+    return new Error(raw);
+  }
+  return new Error(fallback);
+}
+
 function cleanupExpiredChallenges() {
   try {
     const db = getDb();
@@ -135,6 +159,8 @@ export async function createPasskeyRegistrationOptions(params: {
       residentKey: 'preferred',
       userVerification: 'preferred',
     },
+  }).catch((err: unknown) => {
+    throw translateWebAuthnServerError(err, 'Impossible de générer les options d’enregistrement Passkey.');
   });
 
   const challengeToken = randomUUID();
@@ -161,13 +187,18 @@ export async function verifyAndSavePasskeyRegistration(params: {
     throw new Error('Challenge WebAuthn expiré ou invalide.');
   }
 
-  const verification = await verifyRegistrationResponse({
-    response: params.response,
-    expectedChallenge: pending.challenge,
-    expectedOrigin: pending.origin,
-    expectedRPID: pending.rpID,
-    requireUserVerification: false,
-  });
+  let verification: Awaited<ReturnType<typeof verifyRegistrationResponse>>;
+  try {
+    verification = await verifyRegistrationResponse({
+      response: params.response,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: pending.origin,
+      expectedRPID: pending.rpID,
+      requireUserVerification: false,
+    });
+  } catch (err: unknown) {
+    throw translateWebAuthnServerError(err, 'La vérification biométrique/Passkey a échoué.');
+  }
 
   if (!verification.verified || !verification.registrationInfo) {
     throw new Error('La vérification biométrique/Passkey a échoué.');
@@ -235,6 +266,8 @@ export async function createPasskeyAuthenticationOptions(params: { req: Request;
     rpID,
     userVerification: 'preferred',
     allowCredentials,
+  }).catch((err: unknown) => {
+    throw translateWebAuthnServerError(err, 'Impossible d’initialiser l’authentification Passkey.');
   });
 
   const challengeToken = randomUUID();
@@ -280,19 +313,24 @@ export async function verifyPasskeyAuthentication(params: {
     throw new Error('Cette clé ne correspond pas au compte demandé.');
   }
 
-  const verification = await verifyAuthenticationResponse({
-    response: params.response,
-    expectedChallenge: pending.challenge,
-    expectedOrigin: pending.origin,
-    expectedRPID: pending.rpID,
-    requireUserVerification: false,
-    credential: {
-      id: cred.credential_id,
-      publicKey: new Uint8Array(Buffer.from(cred.public_key_b64, 'base64url')),
-      counter: Number(cred.counter || 0),
-      transports: cred.transports_json ? (JSON.parse(cred.transports_json) as AuthenticatorTransport[]) : undefined,
-    },
-  });
+  let verification: Awaited<ReturnType<typeof verifyAuthenticationResponse>>;
+  try {
+    verification = await verifyAuthenticationResponse({
+      response: params.response,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: pending.origin,
+      expectedRPID: pending.rpID,
+      requireUserVerification: false,
+      credential: {
+        id: cred.credential_id,
+        publicKey: new Uint8Array(Buffer.from(cred.public_key_b64, 'base64url')),
+        counter: Number(cred.counter || 0),
+        transports: cred.transports_json ? (JSON.parse(cred.transports_json) as AuthenticatorTransport[]) : undefined,
+      },
+    });
+  } catch (err: unknown) {
+    throw translateWebAuthnServerError(err, 'Authentification Passkey refusée.');
+  }
 
   if (!verification.verified) {
     throw new Error('Authentification Passkey refusée.');

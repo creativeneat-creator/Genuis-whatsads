@@ -2110,7 +2110,7 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
       });
       const tokenData = (await tokenResp.json()) as { access_token?: string; error_description?: string };
       if (!tokenResp.ok || !tokenData.access_token) {
-        sendPopupError(tokenData.error_description || 'Échec de vérification Google.');
+        sendPopupError('Échec de vérification de la connexion Google. Veuillez réessayer.');
         return;
       }
 
@@ -2137,7 +2137,7 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
       const tokenResp = await fetch(`https://graph.facebook.com/v21.0/oauth/access_token?${tokenParams.toString()}`);
       const tokenData = (await tokenResp.json()) as { access_token?: string; error?: { message?: string } };
       if (!tokenResp.ok || !tokenData.access_token) {
-        sendPopupError(tokenData.error?.message || 'Échec de vérification Facebook.');
+        sendPopupError('Échec de vérification de la connexion Facebook. Veuillez réessayer.');
         return;
       }
 
@@ -2362,7 +2362,9 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
       </script>
     </body></html>`);
   } catch (err: unknown) {
-    sendPopupError(err instanceof Error ? err.message : 'Erreur lors de la connexion sociale.');
+    const raw = err instanceof Error ? err.message : '';
+    const msg = /[àâäéèêëîïôöùûüç’]/i.test(raw) ? raw : 'Erreur lors de la connexion sociale.';
+    sendPopupError(msg);
   }
 });
 

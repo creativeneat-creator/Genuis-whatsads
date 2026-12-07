@@ -40,9 +40,12 @@ export async function sendTwilioOtpSms(opts: {
 
     const data = (await res.json()) as { sid?: string; message?: string; status?: string };
     if (!res.ok) {
+      const rawMsg = typeof data.message === 'string' ? data.message : '';
       return {
         sent: false,
-        error: data.message || `Erreur Twilio HTTP ${res.status}`,
+        error: /[àâäéèêëîïôöùûüç’]/i.test(rawMsg)
+          ? rawMsg
+          : `Échec de l’envoi du SMS via Twilio (HTTP ${res.status}).`,
       };
     }
 
@@ -51,9 +54,10 @@ export async function sendTwilioOtpSms(opts: {
       messageId: data.sid,
     };
   } catch (err: unknown) {
+    const raw = err instanceof Error ? err.message : '';
     return {
       sent: false,
-      error: err instanceof Error ? err.message : 'Échec de connexion au service Twilio SMS.',
+      error: /[àâäéèêëîïôöùûüç’]/i.test(raw) ? raw : 'Échec de connexion au service Twilio SMS.',
     };
   }
 }

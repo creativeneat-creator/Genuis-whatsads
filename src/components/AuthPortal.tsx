@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { ApiError, apiRequest, setAuthToken } from '../lib/api.ts';
+import { formatWebAuthnError, toFrenchErrorMessage } from '../lib/errorMessages.ts';
 import { AUTH_COPY, type AppLanguage } from '../lib/i18n.ts';
 import type { UserRole } from '../types/whatsads.ts';
 import { LanguageSwitcher } from './LanguageSwitcher.tsx';
@@ -133,7 +134,7 @@ export function AuthPortal({
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Erreur connexion compte test.');
+      setError(toFrenchErrorMessage(err, 'Erreur lors de la connexion au compte de test.'));
     } finally {
       setLoading(false);
     }
@@ -171,19 +172,15 @@ export function AuthPortal({
         setPendingOAuthMfaToken(String(event.data.token));
         setMode('login');
         setMfaPrompt(true);
-        setError(
-          language === 'fr'
-            ? 'Veuillez saisir votre code MFA TOTP à 6 chiffres pour finaliser la connexion.'
-            : 'Please enter your 6-digit MFA TOTP code to complete sign-in.'
-        );
+        setError('Veuillez saisir votre code MFA TOTP à 6 chiffres pour finaliser la connexion.');
       } else if (event.data?.type === 'WHATSADS_OAUTH_ERROR') {
         setSocialLoading(null);
-        setError(event.data.error || 'Connexion sociale annulée ou refusée.');
+        setError(toFrenchErrorMessage(event.data.error, 'Connexion sociale annulée ou refusée.'));
       }
     };
     window.addEventListener('message', handleOAuthMessage);
     return () => window.removeEventListener('message', handleOAuthMessage);
-  }, [onAuthenticated, language]);
+  }, [onAuthenticated]);
 
   const handleSocialAuth = async (provider: 'google' | 'facebook') => {
     setError(null);
@@ -197,10 +194,10 @@ export function AuthPortal({
       if (!res.ok || !data.url) {
         setSocialLoading(null);
         setError(
-          data.error ||
-            (language === 'fr'
-              ? `Le fournisseur ${provider === 'google' ? 'Google' : 'Facebook'} n’est pas encore configuré.`
-              : `${provider} authentication is not configured yet.`)
+          toFrenchErrorMessage(
+            data.error,
+            `Le fournisseur ${provider === 'google' ? 'Google' : 'Facebook'} n’est pas encore configuré.`
+          )
         );
         return;
       }
@@ -208,11 +205,7 @@ export function AuthPortal({
       const popup = window.open(data.url, 'whatsads_oauth', 'width=540,height=680');
       if (!popup) {
         setSocialLoading(null);
-        setError(
-          language === 'fr'
-            ? 'Veuillez autoriser l’ouverture des fenêtres pop-up pour finaliser la connexion.'
-            : 'Please allow pop-ups in your browser to finish signing in.'
-        );
+        setError('Veuillez autoriser l’ouverture des fenêtres pop-up pour finaliser la connexion.');
         return;
       }
 
@@ -224,7 +217,7 @@ export function AuthPortal({
       }, 600);
     } catch (err: unknown) {
       setSocialLoading(null);
-      setError(err instanceof Error ? err.message : 'Erreur OAuth.');
+      setError(toFrenchErrorMessage(err, 'Erreur lors de la connexion OAuth.'));
     }
   };
 
@@ -250,13 +243,7 @@ export function AuthPortal({
       setAuthToken(verifyRes.token);
       onAuthenticated(verifyRes.user);
     } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : language === 'fr'
-          ? 'Connexion par Passkey / biométrie annulée ou refusée.'
-          : 'Passkey sign-in cancelled or failed.'
-      );
+      setError(formatWebAuthnError(err, 'login'));
     } finally {
       setPasskeyLoading(false);
     }
@@ -334,7 +321,7 @@ export function AuthPortal({
         }
       } else if (mode === 'register') {
         if (!acceptTerms) {
-          setError(t.termsRequiredError);
+          setError('Veuillez accepter les Conditions d’Utilisation et la Politique de Confidentialité pour continuer.');
           setLoading(false);
           return;
         }
@@ -389,7 +376,7 @@ export function AuthPortal({
       if (err instanceof ApiError && err.data?.geoChallengeRequired && err.data?.geoChallenge) {
         setGeoChallenge(err.data.geoChallenge as { token: string; question: string; reasons?: string[] });
       }
-      const msg = err instanceof Error ? err.message : language === 'fr' ? 'Erreur d’authentification.' : 'Authentication error.';
+      const msg = toFrenchErrorMessage(err, 'Erreur d’authentification.');
       if (msg.includes('MFA')) setMfaPrompt(true);
       setError(msg);
     } finally {

@@ -175,11 +175,23 @@ interface AgencyData {
 export function AgencyWorkspace({
   onInspectMap,
   liveIncomingEvent,
+  requestedTab,
+  requestedTabNonce,
 }: {
   onInspectMap?: (opts: { clientId?: string; campaignId?: string }) => void;
   liveIncomingEvent?: WorldTrafficEvent | null;
+  requestedTab?: 'clients' | 'overview' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile';
+  requestedTabNonce?: number;
 } = {}) {
-  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile'>('clients');
+  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile'>(
+    requestedTab || 'clients'
+  );
+
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab);
+    }
+  }, [requestedTab, requestedTabNonce]);
   const [selectedWorkspaceClientId, setSelectedWorkspaceClientId] = useState<string>('ALL');
   const [selectedWorkspaceCampaignId, setSelectedWorkspaceCampaignId] = useState<string>('ALL');
   const [selectedTikTokClientId, setSelectedTikTokClientId] = useState<string>('');

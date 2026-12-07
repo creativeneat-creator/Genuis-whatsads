@@ -38,6 +38,7 @@ import {
   Sparkles,
   Bot,
   Scale,
+  Briefcase,
 } from 'lucide-react';
 import { startRegistration } from '@simplewebauthn/browser';
 import { apiRequest, getAuthToken, setAuthToken } from './lib/api.ts';
@@ -95,6 +96,7 @@ type WorkspaceTab =
   | 'role_guide'
   | 'profile'
   | 'agency'
+  | 'agency_clients'
   | 'admin'
   | 'admin_contacts'
   | 'security';
@@ -332,6 +334,7 @@ export default function App() {
     return true;
   });
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [agencyClientsNonce, setAgencyClientsNonce] = useState(0);
   const [notifications, setNotifications] = useState<AppNotificationItem[]>([]);
   const [liveTrackingEvent, setLiveTrackingEvent] = useState<WorldTrafficEvent | null>(null);
   const [mapPreset, setMapPreset] = useState<{ clientId?: string; campaignId?: string }>({});
@@ -612,6 +615,7 @@ export default function App() {
       'role_guide',
       'profile',
       'agency',
+      'agency_clients',
       'admin',
       'admin_contacts',
       'security',
@@ -623,7 +627,7 @@ export default function App() {
         if (saved && validTabs.includes(saved)) {
           if ((saved === 'admin' || saved === 'admin_contacts') && !isRoleAdmin) {
             restoredTab = null;
-          } else if (saved === 'agency' && authedUser.role !== 'agency') {
+          } else if ((saved === 'agency' || saved === 'agency_clients') && authedUser.role !== 'agency') {
             restoredTab = null;
           } else {
             restoredTab = saved;
@@ -1362,6 +1366,7 @@ export default function App() {
     { id: 'traffic_map', label: 'Carte des Visites', mobileLabel: 'Visites', group: 'Pilotage', icon: Globe, show: !isFinancier, mobilePriority: 6 },
     { id: 'agency', label: 'Agency Center', mobileLabel: 'Agence', group: 'Pilotage', icon: Building2, show: user.role === 'agency', mobilePriority: 2 },
     { id: 'builder', label: 'Créer une campagne', mobileLabel: 'Créer', group: 'Croissance & Réseau', icon: PlusCircle, show: user.role === 'advertiser' || user.role === 'agency' || (isAdmin && !isFinancier && !isSuperviseur), mobilePriority: 3 },
+    { id: 'agency_clients', label: 'Gestion des Clients', mobileLabel: 'Client', group: 'Pilotage', icon: Briefcase, show: user.role === 'agency', mobilePriority: 3 },
     { id: 'marketplace', label: 'Catalogue Éditeurs', mobileLabel: 'Éditeurs', group: 'Croissance & Réseau', icon: Store, show: !isFinancier, mobilePriority: 7 },
     { id: 'wallet', label: 'Portefeuille & Historique', mobileLabel: 'Solde', group: 'Finances & Sécurité', icon: Wallet, show: !isAdmin || isFinancier, mobilePriority: 4 },
     {
@@ -1371,7 +1376,7 @@ export default function App() {
       group: 'Pilotage',
       icon: BookOpen,
       show: true,
-      mobilePriority: 3,
+      mobilePriority: 8,
     },
     { id: 'billing_guide', label: 'Modèles de facturation', mobileLabel: 'Facturation', group: 'Finances & Sécurité', icon: BookOpen, show: true, mobilePriority: 8 },
     { id: 'profile', label: 'Mon Profil & Exports', mobileLabel: 'Profil', group: 'Finances & Sécurité', icon: User, show: user.role === 'advertiser', mobilePriority: 5 },
@@ -1490,6 +1495,7 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           if (item.id === 'traffic_map') setMapPreset({});
+                          if (item.id === 'agency_clients') setAgencyClientsNonce((n) => n + 1);
                           setActiveTab(item.id);
                         }}
                         className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
@@ -1666,8 +1672,10 @@ export default function App() {
               }}
             />
           )}
-          {activeTab === 'agency' && (
+          {(activeTab === 'agency' || activeTab === 'agency_clients') && (
             <AgencyWorkspace
+              requestedTab={activeTab === 'agency_clients' ? 'clients' : undefined}
+              requestedTabNonce={agencyClientsNonce}
               liveIncomingEvent={liveTrackingEvent}
               onInspectMap={(opts) => {
                 setMapPreset(opts);
@@ -2005,6 +2013,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => {
+                if (item.id === 'agency_clients') setAgencyClientsNonce((n) => n + 1);
                 setActiveTab(item.id);
                 setShowMobileMenuDrawer(false);
               }}
@@ -2067,6 +2076,7 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => {
+                      if (item.id === 'agency_clients') setAgencyClientsNonce((n) => n + 1);
                       setActiveTab(item.id);
                       setShowMobileMenuDrawer(false);
                     }}

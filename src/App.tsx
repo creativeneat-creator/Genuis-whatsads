@@ -79,6 +79,7 @@ import { PublisherCard, PublisherDetailModal, formatChannelTypeLabel } from './c
 import { CONTENT_CATEGORY_CATALOG, INTEREST_CATALOG, LANGUAGE_CATALOG } from './lib/targetingCatalog.ts';
 import { BillingModelsGuidePage } from './components/BillingModelsGuidePage.tsx';
 import { RoleGuidePanel } from './components/RoleGuidePanel.tsx';
+import { TipsPanel } from './components/TipsPanel.tsx';
 import { NotificationCenter, type AppNotificationItem } from './components/NotificationCenter.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
@@ -95,6 +96,7 @@ type WorkspaceTab =
   | 'wallet'
   | 'billing_guide'
   | 'role_guide'
+  | 'tips'
   | 'profile'
   | 'agency'
   | 'agency_clients'
@@ -336,7 +338,9 @@ export default function App() {
   });
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [agencyClientsNonce, setAgencyClientsNonce] = useState(0);
-  const [agencyTabIntent, setAgencyTabIntent] = useState<'clients' | 'tips' | undefined>(undefined);
+  const [agencyTabIntent, setAgencyTabIntent] = useState<
+    'clients' | 'overview' | 'spectators' | 'invoices' | 'profile' | 'tips' | undefined
+  >(undefined);
   const [advertiserTipsNonce, setAdvertiserTipsNonce] = useState(0);
   const [notifications, setNotifications] = useState<AppNotificationItem[]>([]);
   const [liveTrackingEvent, setLiveTrackingEvent] = useState<WorldTrafficEvent | null>(null);
@@ -616,6 +620,7 @@ export default function App() {
       'wallet',
       'billing_guide',
       'role_guide',
+      'tips',
       'profile',
       'agency',
       'agency_clients',
@@ -1334,14 +1339,7 @@ export default function App() {
     }
 
     if (viewHint === 'tips' || textHint.includes('astuce')) {
-      if (user.role === 'agency') {
-        setAgencyTabIntent('tips');
-        setAgencyClientsNonce((n) => n + 1);
-        setActiveTab('agency');
-      } else {
-        setAdvertiserTipsNonce((n) => n + 1);
-        setActiveTab('overview');
-      }
+      setActiveTab('tips');
     } else if (viewHint === 'wallet' || textHint.includes('paiement') || textHint.includes('solde') || textHint.includes('dépôt')) {
       setActiveTab('wallet');
     } else if (viewHint === 'agency' || (user.role === 'agency' && textHint.includes('agence'))) {
@@ -1392,6 +1390,15 @@ export default function App() {
       icon: BookOpen,
       show: true,
       mobilePriority: 8,
+    },
+    {
+      id: 'tips',
+      label: 'Astuces & Bonnes Pratiques',
+      mobileLabel: 'Astuces',
+      group: 'Pilotage',
+      icon: Lightbulb,
+      show: user.role === 'advertiser' || user.role === 'agency',
+      mobilePriority: 7,
     },
     { id: 'billing_guide', label: 'Modèles de facturation', mobileLabel: 'Facturation', group: 'Finances & Sécurité', icon: BookOpen, show: true, mobilePriority: 8 },
     { id: 'profile', label: 'Mon Profil & Exports', mobileLabel: 'Profil', group: 'Finances & Sécurité', icon: User, show: user.role === 'advertiser', mobilePriority: 5 },
@@ -1719,6 +1726,24 @@ export default function App() {
               }
               onOpenBillingGuide={() => setActiveTab('billing_guide')}
               onOpenAdvisor={() => setAdvisorOpen(true)}
+            />
+          )}
+          {activeTab === 'tips' && (
+            <TipsPanel
+              onCreateCampaign={
+                user.role === 'advertiser' || user.role === 'agency'
+                  ? () => setActiveTab('builder')
+                  : undefined
+              }
+              onNavigateAgencyTab={
+                user.role === 'agency'
+                  ? (nextTab) => {
+                      setAgencyTabIntent(nextTab);
+                      setAgencyClientsNonce((n) => n + 1);
+                      setActiveTab(nextTab === 'clients' ? 'agency_clients' : 'agency');
+                    }
+                  : undefined
+              }
             />
           )}
           {activeTab === 'admin' && (

@@ -16,13 +16,18 @@ import {
 } from '../modules/worth/crypto.service.ts';
 import { generateOrGetPublisherMediaVariant, runWatermarkRobustnessLab } from '../modules/worth/watermark.service.ts';
 import { submitAndEvaluateWorthProof } from '../modules/worth/evidenceEngine.service.ts';
-import { releaseWorthReservationGains, settleWorthDocumentedViews } from '../modules/finance/ledger.service.ts';
+import {
+  getCampaignEscrowBreakdown,
+  releaseWorthReservationGains,
+  settleWorthDocumentedViews,
+} from '../modules/finance/ledger.service.ts';
 import { isAllowedMediaMime, uploadBufferToCloudflareR2 } from '../modules/media/cloudflare.service.ts';
 import { sendNotification } from '../modules/notifications/notifications.service.ts';
 import { runAutoVerifiedBadgeSweep } from '../modules/reputation/verification.service.ts';
 import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
+  reconcileStoppedCampaignEscrow,
 } from '../modules/campaigns/collectiveGoal.service.ts';
 import { getPublicSiteConfig, saveAdminSiteSettings } from '../modules/site/siteConfig.service.ts';
 
@@ -1098,9 +1103,12 @@ worthRouter.post('/admin/cases/:id/actions', authenticateSession, requireRoles(.
             : viewsCount;
         const unitP = Math.max(1, Number(wc.unit_price_minor || (bm === 'CPV' ? 1 : 1000)));
         const rawGross = bm === 'CPV' ? cappedViews * unitP : Math.round((cappedViews * unitP) / 1000);
-        const gross = collectiveState
+        const escrowSnap = getCampaignEscrowBreakdown(String(wc.campaign_id));
+        const escrowMax = escrowSnap ? escrowSnap.escrowRemainingMinor : rawGross;
+        const capByCollective = collectiveState
           ? Math.min(rawGross, collectiveState.maxBillableBudgetNowForPublisherMinor)
           : rawGross;
+        const gross = Number(wc.is_admin_sponsored || 0) === 1 ? rawGross : Math.min(capByCollective, escrowMax);
         if (gross > 0) {
           try {
             settleWorthDocumentedViews({
@@ -1127,6 +1135,9 @@ worthRouter.post('/admin/cases/:id/actions', authenticateSession, requireRoles(.
       now,
       caseId
     );
+    try {
+      reconcileStoppedCampaignEscrow(String(wc.campaign_id));
+    } catch {}
   } else if (action === 'reject_refund_advertiser') {
     if (Number(wc.held_amount_minor || 0) > 0) {
       try {
@@ -1156,6 +1167,9 @@ worthRouter.post('/admin/cases/:id/actions', authenticateSession, requireRoles(.
       now,
       caseId
     );
+    try {
+      reconcileStoppedCampaignEscrow(String(wc.campaign_id));
+    } catch {}
   } else {
     res.status(400).json({ error: 'Action dossier WhatsAds inconnue.' });
     return;

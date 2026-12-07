@@ -14,7 +14,7 @@ import {
 import { purgeTemporaryTestAccounts } from '../modules/identity/testAccounts.seed.ts';
 import { authenticateSession, requireCapability, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { DEFAULT_ROLE_CAPABILITIES } from '../modules/identity/roleCapabilities.ts';
-import { settleWorthDocumentedViews, verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
+import { getCampaignEscrowBreakdown, settleWorthDocumentedViews, verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
 import { decryptSensitivePii, encryptSensitivePii } from '../modules/security/piiCrypto.ts';
 import {
   getUserLegalDossierDetail,
@@ -40,6 +40,7 @@ import {
   getAdaptiveSolidarityPolicyMatrix,
   getAntiMonopolyBaseGraceHours,
   getCampaignCollectiveGoalState,
+  reconcileStoppedCampaignEscrow,
 } from '../modules/campaigns/collectiveGoal.service.ts';
 import {
   evaluatePublisherEligibility,
@@ -1466,9 +1467,9 @@ workspaceRouter.post(
     const db = getDb();
     const reservation = db
       .prepare(`
-        SELECT r.id, r.campaign_id, r.publisher_id, r.reported_views, r.verified_views, r.allocated_budget_minor,
+        SELECT r.id, r.campaign_id, r.publisher_id, r.status as reservation_status, r.reported_views, r.verified_views, r.allocated_budget_minor,
                pp.user_id as publisher_user_id, c.title as campaign_title, c.advertiser_user_id,
-               c.billing_model, c.channel_type, c.unit_price_minor, c.currency, c.commission_bps,
+               c.status as campaign_status, c.billing_model, c.channel_type, c.unit_price_minor, c.currency, c.commission_bps,
                c.budget_total_minor, c.budget_spent_minor, c.is_admin_sponsored
         FROM reservations r
         JOIN publisher_profiles pp ON pp.id = r.publisher_id
@@ -1480,12 +1481,14 @@ workspaceRouter.post(
           id: string;
           campaign_id: string;
           publisher_id: string;
+          reservation_status: string;
           reported_views: number;
           verified_views: number;
           allocated_budget_minor: number;
           publisher_user_id: string;
           campaign_title: string;
           advertiser_user_id: string;
+          campaign_status: string;
           billing_model: string;
           channel_type: string;
           unit_price_minor: number;
@@ -1512,9 +1515,18 @@ workspaceRouter.post(
       reservation.campaign_id,
       reservation.publisher_id
     );
-    let deltaViews = normalizedDecision === 'verified' ? Math.max(0, requestedApproved - prevVerifiedViews) : 0;
+    const escrowSnapshot = getCampaignEscrowBreakdown(reservation.campaign_id);
+    const blockedByStoppedCampaign =
+      ['cancelled', 'draft'].includes(reservation.campaign_status) ||
+      ['rejected', 'cancelled'].includes(reservation.reservation_status);
+
+    let deltaViews =
+      normalizedDecision === 'verified' && !blockedByStoppedCampaign
+        ? Math.max(0, requestedApproved - prevVerifiedViews)
+        : 0;
     if (
       normalizedDecision === 'verified' &&
+      !blockedByStoppedCampaign &&
       collectiveState &&
       collectiveState.maxBillableViewsNowForPublisher !== null
     ) {
@@ -1527,20 +1539,26 @@ workspaceRouter.post(
     const billingUpper = String(reservation.billing_model || '').toUpperCase();
     const supportsViewSettlement = billingUpper === 'CPV' || billingUpper === 'CPM';
 
-    if (normalizedDecision === 'verified' && supportsViewSettlement && deltaViews > 0) {
+    if (normalizedDecision === 'verified' && !blockedByStoppedCampaign && supportsViewSettlement && deltaViews > 0) {
       const unitP = Math.max(1, Number(reservation.unit_price_minor || (billingUpper === 'CPV' ? 1 : 1000)));
       const rawGross =
         billingUpper === 'CPV'
           ? deltaViews * unitP
           : Math.round((deltaViews * unitP) / 1000);
-      const campRemaining = Math.max(0, Number(reservation.budget_total_minor || 0) - Number(reservation.budget_spent_minor || 0));
+      const campRemaining = escrowSnapshot
+        ? escrowSnapshot.escrowRemainingMinor
+        : Math.max(0, Number(reservation.budget_total_minor || 0) - Number(reservation.budget_spent_minor || 0));
       const collectiveCap = collectiveState
         ? collectiveState.maxBillableBudgetNowForPublisherMinor
         : campRemaining;
+      const stoppingResCap =
+        reservation.campaign_status === 'stopping' && escrowSnapshot
+          ? Math.max(0, Number(escrowSnapshot.reservationsLockedCaps[reservation.id] ?? 0))
+          : campRemaining;
       settledGrossMinor =
         Number(reservation.is_admin_sponsored || 0) === 1
           ? rawGross
-          : Math.min(rawGross, campRemaining, collectiveCap);
+          : Math.min(rawGross, campRemaining, collectiveCap, stoppingResCap);
 
       if (Number(reservation.is_admin_sponsored || 0) !== 1 && settledGrossMinor < rawGross) {
         deltaViews =
@@ -1565,14 +1583,24 @@ workspaceRouter.post(
       }
     }
 
+    const nextResStatusForStop =
+      reservation.campaign_status === 'stopping' && ['accepted', 'published_declared'].includes(reservation.reservation_status)
+        ? 'completed'
+        : reservation.reservation_status;
+
     db.prepare(`
       UPDATE reservations
-      SET verified_views = ?, views_verification_status = ?, updated_at = ?
+      SET verified_views = ?, views_verification_status = ?, status = ?, updated_at = ?
       WHERE id = ?
-    `).run(approvedCount, normalizedDecision, now, reservation.id);
+    `).run(approvedCount, normalizedDecision, nextResStatusForStop, now, reservation.id);
 
     if (normalizedDecision === 'verified') {
       checkAndAutoCloseCampaignIfGoalReached(reservation.campaign_id);
+    }
+    if (reservation.campaign_status === 'stopping') {
+      try {
+        reconcileStoppedCampaignEscrow(reservation.campaign_id);
+      } catch {}
     }
 
     sendNotification({

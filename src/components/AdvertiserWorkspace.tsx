@@ -36,6 +36,8 @@ import {
   ShoppingBag,
   Send,
   BookOpen,
+  Square,
+  Lock,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api.ts';
 import type { PayoutMethodType, PayoutPreference } from '../types/whatsads.ts';
@@ -91,6 +93,15 @@ interface CampaignItem {
     graceHoursRemaining?: number;
     gracePolicyLabel?: string;
     durationDays?: number;
+  } | null;
+  escrowSummary?: {
+    escrowRemainingMinor: number;
+    lockedCommitmentMinor: number;
+    releasableNowMinor: number;
+    alreadyReleasedMinor: number;
+    acceptedOrPublishedCount: number;
+    openWorthCasesCount: number;
+    pendingViewsReservationsCount: number;
   } | null;
 }
 
@@ -375,6 +386,90 @@ export function AdvertiserWorkspace({
           loadCampaigns();
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : 'Erreur changement statut campagne.';
+          setActionErr(msg);
+        }
+      },
+    });
+  };
+
+  const handleStopCampaign = async (camp: CampaignItem) => {
+    setActionErr(null);
+    let preview: {
+      currency: string;
+      budgetTotalMinor: number;
+      budgetSpentMinor: number;
+      escrowRemainingMinor: number;
+      lockedCommitmentMinor: number;
+      releasableNowMinor: number;
+      acceptedOrPublishedCount: number;
+      openWorthCasesCount: number;
+      pendingViewsReservationsCount: number;
+      proposedReservationsCount: number;
+    } | null = null;
+
+    try {
+      preview = await apiRequest(`/api/v1/campaigns/${camp.id}/escrow-status`);
+    } catch {
+      // Fallback to local summary if preview fails
+    }
+
+    const curr = preview?.currency || camp.currency;
+    const releasable = preview?.releasableNowMinor ?? camp.escrowSummary?.releasableNowMinor ?? Math.max(0, camp.budget_total_minor - camp.budget_spent_minor);
+    const locked = preview?.lockedCommitmentMinor ?? camp.escrowSummary?.lockedCommitmentMinor ?? 0;
+    const acceptedCnt = preview?.acceptedOrPublishedCount ?? camp.escrowSummary?.acceptedOrPublishedCount ?? 0;
+    const pendingProofsCnt =
+      (preview?.openWorthCasesCount ?? camp.escrowSummary?.openWorthCasesCount ?? 0) +
+      (preview?.pendingViewsReservationsCount ?? camp.escrowSummary?.pendingViewsReservationsCount ?? 0);
+
+    const detailLines: string[] = [];
+    if (releasable > 0) {
+      detailLines.push(
+        `• ${formatMoney(releasable, curr)} de budget non engagé seront immédiatement débloqués et replacés sur votre solde disponible WhatsAds.`
+      );
+    }
+    if (locked > 0) {
+      detailLines.push(
+        `• ${formatMoney(locked, curr)} restent temporairement sécurisés sous séquestre pour couvrir ${acceptedCnt} mission(s) déjà acceptée(s)/diffusée(s)${
+          pendingProofsCnt > 0 ? ` et ${pendingProofsCnt} preuve(s)/vue(s) en attente de validation` : ''
+        }. Tout reliquat non consommé sera automatiquement reversé sur votre solde disponible dès clôture.`
+      );
+    }
+    if (releasable === 0 && locked === 0) {
+      detailLines.push('• Aucune nouvelle diffusion ne sera acceptée et la campagne sera clôturée définitivement.');
+    }
+
+    askConfirm({
+      title: 'Arrêter définitivement la campagne ?',
+      message: `Vous êtes sur le point d’arrêter « ${camp.title} ».\n\n${detailLines.join('\n')}`,
+      confirmLabel: releasable > 0 ? 'Arrêter & Récupérer le reliquat' : 'Confirmer l’arrêt',
+      danger: true,
+      onConfirm: async () => {
+        setActionErr(null);
+        try {
+          const res = await apiRequest<{
+            finalStatus: string;
+            releasedMinor: number;
+            lockedCommitmentMinor: number;
+          }>(`/api/v1/campaigns/${camp.id}/stop`, {
+            method: 'POST',
+          });
+          if (res.finalStatus === 'stopping') {
+            setActionMsg(
+              `Arrêt enregistré : ${formatMoney(res.releasedMinor, curr)} replacés sur votre solde disponible · ${formatMoney(
+                res.lockedCommitmentMinor,
+                curr
+              )} restent sécurisés sous séquestre jusqu’à validation des diffusions acceptées.`
+            );
+          } else {
+            setActionMsg(
+              res.releasedMinor > 0
+                ? `Campagne arrêtée : ${formatMoney(res.releasedMinor, curr)} ont été instantanément replacés sur votre solde disponible.`
+                : 'Campagne arrêtée définitivement.'
+            );
+          }
+          loadCampaigns();
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Erreur lors de l’arrêt de la campagne.';
           setActionErr(msg);
         }
       },
@@ -1011,19 +1106,36 @@ export function AdvertiserWorkspace({
                             {Number(c.is_flash_brief) === 1 && <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
                             <span className="truncate">{c.title}</span>
                           </span>
-                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                            c.moderation_status === 'approved'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : c.moderation_status === 'needs_revision'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-slate-100 text-slate-700'
-                          }`}>
-                            {c.moderation_status === 'approved'
-                              ? 'Validée'
-                              : c.moderation_status === 'needs_revision'
-                              ? 'À corriger'
-                              : 'En vérification'}
-                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {c.status === 'stopping' && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-800">
+                                Arrêt en cours
+                              </span>
+                            )}
+                            {c.status === 'cancelled' && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-rose-100 text-rose-800">
+                                Arrêtée
+                              </span>
+                            )}
+                            {c.status === 'paused' && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-slate-200 text-slate-700">
+                                En pause
+                              </span>
+                            )}
+                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                              c.moderation_status === 'approved'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : c.moderation_status === 'needs_revision'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}>
+                              {c.moderation_status === 'approved'
+                                ? 'Validée'
+                                : c.moderation_status === 'needs_revision'
+                                ? 'À corriger'
+                                : 'En vérification'}
+                            </span>
+                          </div>
                         </div>
                         <div className="text-xs text-slate-500 mt-1">
                           {c.mode === 'express' ? 'Express' : 'Avancée'} · {c.billing_model} · {c.channel_type.replace(/_/g, ' ')} · {c.duration_days || 3}j
@@ -1086,16 +1198,56 @@ export function AdvertiserWorkspace({
                         >
                           <FileText className="w-3.5 h-3.5" /> Bilan PDF Campagne
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleStatus(selectedCamp)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded-xl text-xs font-medium hover:bg-slate-50"
-                        >
-                          {selectedCamp.status === 'active' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                          {selectedCamp.status === 'active' ? 'Mettre en pause' : 'Réactiver'}
-                        </button>
+                        {(selectedCamp.status === 'active' || selectedCamp.status === 'paused') && (
+                          <button
+                            type="button"
+                            onClick={() => toggleStatus(selectedCamp)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-300 rounded-xl text-xs font-medium hover:bg-slate-50"
+                          >
+                            {selectedCamp.status === 'active' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                            {selectedCamp.status === 'active' ? 'Mettre en pause' : 'Réactiver'}
+                          </button>
+                        )}
+                        {['active', 'paused', 'draft'].includes(selectedCamp.status) && (
+                          <button
+                            type="button"
+                            onClick={() => handleStopCampaign(selectedCamp)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-rose-300 text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-xl text-xs font-bold"
+                          >
+                            <Square className="w-3.5 h-3.5" />
+                            Arrêter &amp; Récupérer
+                          </button>
+                        )}
                       </div>
                     </div>
+
+                    {selectedCamp.status === 'stopping' && (
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
+                        <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-bold">Arrêt demandé · Séquestre engagé sécurisé</div>
+                          <p className="mt-0.5 text-[11px] leading-relaxed">
+                            Les propositions non acceptées ont été annulées et leur part a été libérée.{' '}
+                            <strong>
+                              {formatMoney(selectedCamp.escrowSummary?.lockedCommitmentMinor || 0, selectedCamp.currency)}
+                            </strong>{' '}
+                            restent temporairement bloqués pour couvrir les missions déjà acceptées / vues en attente de validation ; tout reliquat non utilisé sera reversé automatiquement sur votre solde disponible à clôture.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                    {selectedCamp.status === 'cancelled' && (selectedCamp.escrowSummary?.alreadyReleasedMinor || 0) > 0 && (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-900 flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span>
+                          Campagne arrêtée ·{' '}
+                          <strong>
+                            {formatMoney(selectedCamp.escrowSummary?.alreadyReleasedMinor || 0, selectedCamp.currency)}
+                          </strong>{' '}
+                          reversés sur votre solde disponible WhatsAds.
+                        </span>
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-slate-100 text-xs">
                       <div>

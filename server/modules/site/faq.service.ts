@@ -511,8 +511,8 @@ function ensureDefaultFaqsSeeded(): void {
         category: 'advertiser',
         question: 'Puis-je stopper une campagne en cours et récupérer mon budget ?',
         answer:
-          'Oui, à tout moment. Depuis votre tableau de bord Annonceur, un clic sur « Mettre en pause » ou « Arrêter » stoppe immédiatement la diffusion des annonces. La portion de budget sous séquestre non engagée sur des diffusions validées est instantanément débloquée et replacée sur votre solde disponible.',
-        tags: 'stopper campagne pause arreter recuperer budget solde instantane',
+          'Oui, à tout moment et en 1 clic. Depuis votre tableau de bord Annonceur (ou Agency Center), le bouton « Arrêter » stoppe immédiatement la diffusion et applique un protocole de protection en 2 temps :\n\n1. **Déblocage immédiat du budget non engagé** : La portion de budget sous séquestre non encore acceptée par des éditeurs est instantanément débloquée et replacée sur votre solde disponible. Aucune nouvelle proposition n’est envoyée.\n2. **Sécurisation stricte des missions en cours (statut « Arrêt en cours »)** : Les fonds couvrant les éditeurs ayant déjà accepté la mission, publié votre visuel ou soumis des preuves restent temporairement réservés sous séquestre. Les créateurs ayant travaillé sont assurés d’être rémunérés pour leurs diffusions valides, et vous ne payez que les résultats réels et vérifiés (Proof Intelligence P3/P4).\n3. **Restitution automatique du reliquat final** : Dès validation des preuves ou expiration du délai de soumission, tout reliquat budgétaire non consommé est automatiquement restitué à 100 % sur votre solde disponible, et la campagne passe en statut « Arrêtée ». WhatsAds ne prélève aucun frais d’annulation.',
+        tags: 'stopper campagne pause arreter recuperer budget solde instantane sequestre reliquat restitution',
         sortOrder: 6,
       },
 
@@ -755,7 +755,7 @@ function ensureDefaultFaqsSeeded(): void {
         category: 'advertiser',
         question: 'Que devient mon budget si ma campagne s’arrête ou si tous les objectifs ne sont pas consommés ?',
         answer:
-          'Votre budget de campagne est consigné sous séquestre transparent (#ESC) dans le Grand Livre comptable au lancement. Il n’est définitivement débité et versé aux créateurs qu’une fois la campagne totalement terminée et ses résultats validés. Si vous arrêtez la campagne ou si votre objectif est atteint avant d’épuiser le budget, tout reliquat non consommé est automatiquement recrédité sur votre solde disponible.',
+          'Votre budget de campagne est consigné sous séquestre transparent (#ESC) dans le Grand Livre comptable au lancement. Il n’est définitivement débité et versé aux créateurs qu’une fois les résultats réels vérifiés (vues P3, clics, conversions). Si vous arrêtez la campagne en cours, la portion non engagée est immédiatement recréditée sur votre solde disponible, tandis que les missions déjà acceptées restent garanties sous séquestre jusqu’à vérification des preuves. Dès validation ou expiration, tout reliquat non consommé est automatiquement restitué à 100 %.',
         tags: 'budget sequestre debit campagne terminee validee reliquat solde disponible remboursement',
         sortOrder: 3,
       },
@@ -1265,6 +1265,34 @@ function ensureDefaultFaqsSeeded(): void {
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
       VALUES ('faq_v15_crossborder_currency_and_vpn_policy', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV16Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v16_campaign_stop_and_escrow_protection'")
+    .get() as { value: string } | undefined;
+
+  if (faqV16Flag?.value !== 'true') {
+    db.prepare(`
+      UPDATE faq_items
+      SET answer = 'Oui, à tout moment et en 1 clic. Depuis votre tableau de bord Annonceur (ou Agency Center), le bouton « Arrêter » stoppe immédiatement la diffusion et applique un protocole de protection en 2 temps :\\n\\n1. **Déblocage immédiat du budget non engagé** : La portion de budget sous séquestre non encore acceptée par des éditeurs est instantanément débloquée et replacée sur votre solde disponible. Aucune nouvelle proposition n’est envoyée.\\n2. **Sécurisation stricte des missions en cours (statut « Arrêt en cours »)** : Les fonds couvrant les éditeurs ayant déjà accepté la mission, publié votre visuel ou soumis des preuves restent temporairement réservés sous séquestre. Les créateurs ayant travaillé sont assurés d’être rémunérés pour leurs diffusions valides, et vous ne payez que les résultats réels et vérifiés (Proof Intelligence P3/P4).\\n3. **Restitution automatique du reliquat final** : Dès validation des preuves ou expiration du délai de soumission, tout reliquat budgétaire non consommé est automatiquement restitué à 100 % sur votre solde disponible, et la campagne passe en statut « Arrêtée ». WhatsAds ne prélève aucun frais d’annulation.',
+          tags = 'stopper campagne pause arreter recuperer budget solde instantane sequestre reliquat restitution',
+          updated_at = ?
+      WHERE question LIKE 'Puis-je stopper une campagne en cours et récupérer mon budget%'
+    `).run(now);
+
+    db.prepare(`
+      UPDATE faq_items
+      SET answer = 'Votre budget de campagne est consigné sous séquestre transparent (#ESC) dans le Grand Livre comptable au lancement. Il n’est définitivement débité et versé aux créateurs qu’une fois les résultats réels vérifiés (vues P3, clics, conversions). Si vous arrêtez la campagne en cours, la portion non engagée est immédiatement recréditée sur votre solde disponible, tandis que les missions déjà acceptées restent garanties sous séquestre jusqu’à vérification des preuves. Dès validation ou expiration, tout reliquat non consommé est automatiquement restitué à 100 %.',
+          tags = 'budget sequestre debit campagne terminee validee reliquat solde disponible remboursement',
+          updated_at = ?
+      WHERE question LIKE 'Que devient mon budget si ma campagne s’arrête%'
+    `).run(now);
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v16_campaign_stop_and_escrow_protection', 'true', ?)
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }

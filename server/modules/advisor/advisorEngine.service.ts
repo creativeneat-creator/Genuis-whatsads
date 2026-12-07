@@ -902,6 +902,36 @@ export function evaluateAdvisorMessage(input: {
     });
   }
 
+  // Intent A3: Arrêt de campagne en cours, récupération de budget & séquestre protecteur (1 clic)
+  const isAskingCampaignStop =
+    (hasAny(normalizedMsg, ['stopper', 'arreter', 'pause', 'annuler', 'interrompre']) &&
+      hasAny(normalizedMsg, ['campagne', 'budget', 'recuperer', 'rembours', 'sequestre', 'solde', 'cours'])) ||
+    /\b(stopper|arreter|annuler)\s+(une\s+)?campagne\b/i.test(normalizedMsg) ||
+    /\b(recuperer|rembourser)\s+(mon\s+)?budget\b/i.test(normalizedMsg);
+
+  if (isAskingCampaignStop) {
+    candidates.push({
+      topic: 'campaign_stop_and_escrow_recovery',
+      score: 24,
+      build: () => ({
+        reply:
+          "**Arrêt de Campagne en Cours & Récupération Sécurisée du Budget (1 Clic) :**\n\n" +
+          "Oui, vous pouvez stopper une campagne active à tout moment d'un simple clic depuis votre tableau de bord Annonceur ou Agency Center. WhatsAds applique une protection bilatérale stricte :\n\n" +
+          "1. **Déblocage immédiat du budget non engagé** : Toute la portion du séquestre qui n'a pas encore été acceptée par des créateurs est instantanément débloquée et replacée sur votre solde disponible. Aucune nouvelle invitation n'est envoyée.\n" +
+          "2. **Protection stricte des missions en cours (statut « Arrêt en cours »)** : Les fonds couvrant les créateurs ayant déjà accepté la mission ou publié votre annonce restent temporairement réservés sous séquestre. Les créateurs ayant travaillé loyalement sont ainsi assurés d'être rémunérés pour leurs diffusions valides, tandis que vous êtes garanti de ne payer que pour des résultats réels et vérifiés (Proof Intelligence P3/P4).\n" +
+          "3. **Restitution automatique du reliquat final** : Dès la validation des preuves soumises ou à l'expiration du créneau de soumission, tout reliquat budgétaire non consommé est automatiquement restitué à 100 % sur votre solde disponible et la campagne passe en statut « Arrêtée ». WhatsAds ne prélève aucun frais d'annulation.",
+        escalatedToHuman: false,
+        confidenceScore: 0.98,
+        matchedTopic: 'campaign_stop_and_escrow_recovery',
+        suggestedQuickActions: [
+          { label: 'Mes campagnes actives', action: 'open_dashboard' },
+          { label: 'Consulter les CGU Annonceur', action: 'view_legal' },
+          { label: 'Parler à un conseiller humain', action: 'call_human' },
+        ],
+      }),
+    });
+  }
+
   // Intent A0: TikTok vs YouTube Comparison (structural difference)
   if (isAskingTikTokVsYouTube) {
     candidates.push({

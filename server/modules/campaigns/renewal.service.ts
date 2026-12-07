@@ -1,10 +1,15 @@
 import { getDb, withTransaction } from '../../db/client.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
 import { logAudit } from '../audit/audit.service.ts';
-import { settleCpdDayReservation, settleForfaitReservation } from '../finance/ledger.service.ts';
+import {
+  getCampaignEscrowBreakdown,
+  settleCpdDayReservation,
+  settleForfaitReservation,
+} from '../finance/ledger.service.ts';
 import {
   checkAndAutoCloseCampaignIfGoalReached,
   getAntiMonopolyBaseGraceHours,
+  reconcileStoppedCampaignEscrow,
   resolveAdaptiveGraceHours,
 } from './collectiveGoal.service.ts';
 
@@ -49,7 +54,7 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
         JOIN campaigns c ON c.id = r.campaign_id
         JOIN publisher_profiles pp ON pp.id = r.publisher_id
         WHERE UPPER(c.billing_model) = 'CPD'
-          AND c.status = 'active'
+          AND c.status IN ('active', 'stopping')
           AND r.status IN ('accepted', 'published_declared')
       `)
       .all() as Array<{
@@ -85,10 +90,13 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
       );
       if (elapsedDays <= Number(cpd.cpd_days_settled || 0)) continue;
 
-      let remainingCampBudget = Math.max(
-        0,
-        Number(cpd.budget_total_minor || 0) - Number(cpd.budget_spent_minor || 0)
-      );
+      const cpdEscrow = getCampaignEscrowBreakdown(cpd.campaign_id);
+      let remainingCampBudget =
+        Number(cpd.is_admin_sponsored || 0) === 1
+          ? Number.MAX_SAFE_INTEGER
+          : cpdEscrow
+          ? cpdEscrow.escrowRemainingMinor
+          : Math.max(0, Number(cpd.budget_total_minor || 0) - Number(cpd.budget_spent_minor || 0));
       const alreadyAllocatedUsed = Number(cpd.cpd_days_settled || 0) * Number(cpd.unit_price_minor || 0);
       let remainingResBudget = Math.max(0, Number(cpd.allocated_budget_minor || 0) - alreadyAllocatedUsed);
 
@@ -167,17 +175,18 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
       }
     }
 
-    // 1. Expire campaigns whose end_date has elapsed
+    // 1. Expire campaigns whose end_date has elapsed (handles both active and stopping campaigns)
     const dueCampaigns = db
       .prepare(`
-        SELECT id, advertiser_user_id, title, billing_model, currency, commission_bps, budget_total_minor, budget_spent_minor, is_admin_sponsored, end_date
+        SELECT id, advertiser_user_id, title, status, billing_model, currency, commission_bps, budget_total_minor, budget_spent_minor, is_admin_sponsored, end_date
         FROM campaigns
-        WHERE status = 'active' AND end_date IS NOT NULL AND end_date <= ?
+        WHERE status IN ('active', 'stopping') AND end_date IS NOT NULL AND end_date <= ?
       `)
       .all(nowIso) as Array<{
         id: string;
         advertiser_user_id: string;
         title: string;
+        status: string;
         billing_model: string;
         currency: string;
         commission_bps: number;
@@ -189,6 +198,7 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
 
     if (dueCampaigns.length > 0) {
       for (const camp of dueCampaigns) {
+        const wasStopping = camp.status === 'stopping';
         const forfaitReservations =
           String(camp.billing_model || '').toUpperCase() === 'FORFAIT'
             ? (db
@@ -202,9 +212,11 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
             : [];
 
         withTransaction((database) => {
-          database
-            .prepare("UPDATE campaigns SET status = 'completed', updated_at = ? WHERE id = ? AND status = 'active'")
-            .run(nowIso, camp.id);
+          if (!wasStopping) {
+            database
+              .prepare("UPDATE campaigns SET status = 'completed', updated_at = ? WHERE id = ? AND status = 'active'")
+              .run(nowIso, camp.id);
+          }
 
           database
             .prepare(`
@@ -216,17 +228,25 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
 
           expiredCampaigns += 1;
 
-          sendNotification({
-            userId: camp.advertiser_user_id,
-            title: `Campagne terminée : ${camp.title}`,
-            body: 'La durée de validité de votre campagne est arrivée à expiration.',
-            channel: 'in_app',
-            dedupKey: `camp_exp_${camp.id}`,
-          });
+          if (!wasStopping) {
+            sendNotification({
+              userId: camp.advertiser_user_id,
+              title: `Campagne terminée : ${camp.title}`,
+              body: 'La durée de validité de votre campagne est arrivée à expiration.',
+              channel: 'in_app',
+              dedupKey: `camp_exp_${camp.id}`,
+            });
+          }
         });
 
         // Settle FORFAIT reservations that were published before completion
-        let remainingBudget = Math.max(0, Number(camp.budget_total_minor || 0) - Number(camp.budget_spent_minor || 0));
+        const dueEscrow = getCampaignEscrowBreakdown(camp.id);
+        let remainingBudget =
+          Number(camp.is_admin_sponsored || 0) === 1
+            ? Number.MAX_SAFE_INTEGER
+            : dueEscrow
+            ? dueEscrow.escrowRemainingMinor
+            : Math.max(0, Number(camp.budget_total_minor || 0) - Number(camp.budget_spent_minor || 0));
         for (const fRes of forfaitReservations) {
           const payoutGross = Math.min(remainingBudget, Number(fRes.allocated_budget_minor || 0));
           if (payoutGross > 0) {
@@ -248,6 +268,10 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
               // ignore non-fatal settlement conflicts
             }
           }
+        }
+
+        if (wasStopping) {
+          reconcileStoppedCampaignEscrow(camp.id);
         }
       }
     }

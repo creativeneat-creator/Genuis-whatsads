@@ -2,6 +2,12 @@ import { getDb, withTransaction } from '../../db/client.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
 import { logAudit } from '../audit/audit.service.ts';
 import { matchPublishersForCampaign } from '../reputation/reputation.service.ts';
+import {
+  getCampaignEscrowBreakdown,
+  getCampaignReleasedEscrowMinor,
+  releaseCampaignUnusedEscrow,
+  type CampaignEscrowBreakdown,
+} from '../finance/ledger.service.ts';
 
 export interface CollectiveGoalState {
   campaignId: string;
@@ -172,11 +178,12 @@ export function getCampaignCollectiveGoalState(
   const currency = String(camp.currency || 'XOF');
   const budgetTotalMinor = Math.max(0, Number(camp.budget_total_minor || 0));
   const budgetSpentMinor = Math.max(0, Number(camp.budget_spent_minor || 0));
+  const releasedEscrowMinor = getCampaignReleasedEscrowMinor(campaignId);
   const unitPriceMinor = Math.max(0, Number(camp.unit_price_minor || 0));
   const isAdminSponsored = Number(camp.is_admin_sponsored || 0) === 1;
   const remainingBudgetMinor = isAdminSponsored
     ? Number.MAX_SAFE_INTEGER
-    : Math.max(0, budgetTotalMinor - budgetSpentMinor);
+    : Math.max(0, budgetTotalMinor - budgetSpentMinor - releasedEscrowMinor);
 
   const explicitCap = Number(camp.max_billable_views_cap || 0);
   const isViewGoal = billingModel === 'CPV' || billingModel === 'CPM' || explicitCap > 0;
@@ -585,3 +592,295 @@ export function inviteWaveTwoPublisherOnReject(
 
   return { invitedPublisherId: nextMatch.publisherId };
 }
+
+export interface CampaignStopResult {
+  stopped: boolean;
+  alreadyStopped: boolean;
+  finalStatus: 'stopping' | 'cancelled' | 'completed';
+  releasedMinor: number;
+  lockedCommitmentMinor: number;
+  cancelledProposedCount: number;
+  escrowBreakdown: CampaignEscrowBreakdown | null;
+}
+
+export function stopCampaignWithEscrowProtection(params: {
+  campaignId: string;
+  actorUserId: string;
+  actorRole: string;
+  reason?: string;
+}): CampaignStopResult {
+  const db = getDb();
+  const initialBreakdown = getCampaignEscrowBreakdown(params.campaignId);
+  if (!initialBreakdown) {
+    throw new Error('Campagne introuvable.');
+  }
+  if (initialBreakdown.status === 'cancelled') {
+    return {
+      stopped: true,
+      alreadyStopped: true,
+      finalStatus: 'cancelled',
+      releasedMinor: 0,
+      lockedCommitmentMinor: initialBreakdown.lockedCommitmentMinor,
+      cancelledProposedCount: 0,
+      escrowBreakdown: initialBreakdown,
+    };
+  }
+  if (initialBreakdown.status === 'completed') {
+    // Reconcile any unspent remainder on a completed campaign that still holds un-disputed escrow
+    const rec = reconcileStoppedCampaignEscrow(params.campaignId, { forceFinalizeCompleted: true });
+    return {
+      stopped: true,
+      alreadyStopped: true,
+      finalStatus: 'completed',
+      releasedMinor: rec.releasedMinor,
+      lockedCommitmentMinor: rec.escrowBreakdown?.lockedCommitmentMinor || 0,
+      cancelledProposedCount: 0,
+      escrowBreakdown: rec.escrowBreakdown,
+    };
+  }
+
+  const now = new Date().toISOString();
+  const stopMeta = withTransaction((database) => {
+    const proposedRows = database
+      .prepare(`
+        SELECT r.id, pp.user_id
+        FROM reservations r
+        JOIN publisher_profiles pp ON pp.id = r.publisher_id
+        WHERE r.campaign_id = ? AND r.status = 'proposed'
+      `)
+      .all(params.campaignId) as Array<{ id: string; user_id: string }>;
+    const propUids = proposedRows.map((r) => r.user_id);
+
+    const cancelRes = database
+      .prepare(`
+        UPDATE reservations
+        SET status = 'cancelled',
+            proof_note = COALESCE(proof_note, 'Campagne arrêtée par l’annonceur avant acceptation.'),
+            updated_at = ?
+        WHERE campaign_id = ? AND status = 'proposed'
+      `)
+      .run(now, params.campaignId);
+    const cancelledCount = Number(cancelRes.changes || 0);
+
+    const acceptedRows = database
+      .prepare(`
+        SELECT DISTINCT pp.user_id
+        FROM reservations r
+        JOIN publisher_profiles pp ON pp.id = r.publisher_id
+        WHERE r.campaign_id = ? AND r.status IN ('accepted', 'published_declared', 'disputed')
+      `)
+      .all(params.campaignId) as Array<{ user_id: string }>;
+    const accUids = acceptedRows.map((r) => r.user_id);
+
+    const freshBreakdown = getCampaignEscrowBreakdown(params.campaignId);
+    if (!freshBreakdown) {
+      throw new Error('Campagne introuvable.');
+    }
+
+    const lockedMinor = freshBreakdown.lockedCommitmentMinor;
+    let relMinor = 0;
+    if (freshBreakdown.releasableNowMinor > 0 && !freshBreakdown.isAdminSponsored) {
+      const rel = releaseCampaignUnusedEscrow({
+        advertiserUserId: freshBreakdown.advertiserUserId,
+        campaignId: params.campaignId,
+        currency: freshBreakdown.currency,
+        amountMinor: freshBreakdown.releasableNowMinor,
+        seq: freshBreakdown.releaseTxCount + 1,
+        actorUserId: params.actorUserId,
+        reason:
+          params.reason ||
+          `Arrêt campagne "${freshBreakdown.title}" : restitution séquestre non engagé vers solde disponible`,
+      });
+      relMinor = rel.releasedMinor;
+    }
+
+    const hasPendingObligations =
+      freshBreakdown.lockedCommitmentMinor > 0 ||
+      freshBreakdown.acceptedOrPublishedCount > 0 ||
+      freshBreakdown.openWorthCasesCount > 0 ||
+      freshBreakdown.pendingViewsReservationsCount > 0;
+
+    const resolvedStatus: 'stopping' | 'cancelled' = hasPendingObligations ? 'stopping' : 'cancelled';
+    database
+      .prepare('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?')
+      .run(resolvedStatus, now, params.campaignId);
+
+    return {
+      releasedMinor: relMinor,
+      lockedCommitmentMinor: lockedMinor,
+      cancelledProposedCount: cancelledCount,
+      finalStatus: resolvedStatus,
+      acceptedPubUserIds: accUids,
+      proposedPubUserIds: propUids,
+    };
+  });
+
+  const {
+    releasedMinor,
+    lockedCommitmentMinor,
+    cancelledProposedCount,
+    finalStatus,
+    acceptedPubUserIds,
+    proposedPubUserIds,
+  } = stopMeta;
+  const finalBreakdown = getCampaignEscrowBreakdown(params.campaignId);
+
+  sendNotification({
+    userId: initialBreakdown.advertiserUserId,
+    title:
+      finalStatus === 'stopping'
+        ? `Arrêt demandé (séquestre protégé) : ${initialBreakdown.title}`
+        : `Campagne arrêtée & solde débloqué : ${initialBreakdown.title}`,
+    body:
+      finalStatus === 'stopping'
+        ? `${releasedMinor > 0 ? `${releasedMinor.toLocaleString('fr-FR')} ${initialBreakdown.currency} ont été replacés sur votre solde disponible. ` : ''}${lockedCommitmentMinor.toLocaleString('fr-FR')} ${initialBreakdown.currency} restent sécurisés sous séquestre pour couvrir les missions déjà acceptées / vues en attente de validation ; tout reliquat non consommé vous sera automatiquement reversé à clôture.`
+        : releasedMinor > 0
+        ? `Campagne arrêtée. ${releasedMinor.toLocaleString('fr-FR')} ${initialBreakdown.currency} de budget non engagé ont été instantanément replacés sur votre solde disponible.`
+        : 'Campagne arrêtée définitivement. Aucun nouvel engagement ne sera accepté.',
+    channel: 'in_app',
+    linkView: 'advertiser',
+    dedupKey: `camp_stop_adv_${params.campaignId}_${finalBreakdown?.releaseTxCount || 0}_${finalStatus}`,
+  });
+
+  for (const pubUid of proposedPubUserIds) {
+    sendNotification({
+      userId: pubUid,
+      title: `Proposition annulée : ${initialBreakdown.title}`,
+      body: 'L’annonceur a arrêté cette campagne avant acceptation.',
+      channel: 'in_app',
+      linkView: 'publisher',
+      dedupKey: `camp_stop_prop_${params.campaignId}_${pubUid}`,
+    });
+  }
+
+  for (const pubUid of acceptedPubUserIds) {
+    sendNotification({
+      userId: pubUid,
+      title: `Campagne en clôture (vos droits protégés) : ${initialBreakdown.title}`,
+      body: 'L’annonceur a demandé l’arrêt de la campagne pour de nouveaux éditeurs. Votre mission déjà acceptée reste couverte par le séquestre jusqu’à validation de vos preuves.',
+      channel: 'in_app',
+      linkView: 'publisher',
+      dedupKey: `camp_stop_acc_${params.campaignId}_${pubUid}`,
+    });
+  }
+
+  logAudit({
+    actorUserId: params.actorUserId,
+    actorRole: params.actorRole,
+    action: 'CAMPAIGN_STOPPED_ESCROW_PROTECTED',
+    targetType: 'campaign',
+    targetId: params.campaignId,
+    details: {
+      finalStatus,
+      releasedMinor,
+      lockedCommitmentMinor,
+      cancelledProposedCount,
+      acceptedOrPublishedCount: finalBreakdown?.acceptedOrPublishedCount || 0,
+      openWorthCasesCount: finalBreakdown?.openWorthCasesCount || 0,
+    },
+  });
+
+  return {
+    stopped: true,
+    alreadyStopped: false,
+    finalStatus,
+    releasedMinor,
+    lockedCommitmentMinor,
+    cancelledProposedCount,
+    escrowBreakdown: finalBreakdown,
+  };
+}
+
+export function reconcileStoppedCampaignEscrow(
+  campaignId: string,
+  options?: { forceFinalizeCompleted?: boolean }
+): {
+  reconciled: boolean;
+  releasedMinor: number;
+  finalStatus: string;
+  escrowBreakdown: CampaignEscrowBreakdown | null;
+} {
+  const initial = getCampaignEscrowBreakdown(campaignId);
+  if (!initial) {
+    return { reconciled: false, releasedMinor: 0, finalStatus: 'unknown', escrowBreakdown: null };
+  }
+  const allowCompleted = Boolean(options?.forceFinalizeCompleted) && initial.status === 'completed';
+  if (initial.status !== 'stopping' && !allowCompleted) {
+    return { reconciled: false, releasedMinor: 0, finalStatus: initial.status, escrowBreakdown: initial };
+  }
+
+  const now = new Date().toISOString();
+  let releasedMinor = 0;
+  let finalStatus = initial.status;
+
+  withTransaction((database) => {
+    const fresh = getCampaignEscrowBreakdown(campaignId);
+    if (!fresh) return;
+    const isStopping = fresh.status === 'stopping';
+    const isComp = Boolean(options?.forceFinalizeCompleted) && fresh.status === 'completed';
+    if (!isStopping && !isComp) return;
+
+    if (fresh.releasableNowMinor > 0 && !fresh.isAdminSponsored) {
+      const rel = releaseCampaignUnusedEscrow({
+        advertiserUserId: fresh.advertiserUserId,
+        campaignId,
+        currency: fresh.currency,
+        amountMinor: fresh.releasableNowMinor,
+        seq: fresh.releaseTxCount + 1,
+        actorUserId: fresh.advertiserUserId,
+        reason: `Clôture diffusions acceptées "${fresh.title}" : déblocage reliquat séquestre`,
+      });
+      releasedMinor = rel.releasedMinor;
+    }
+
+    const postRelease = getCampaignEscrowBreakdown(campaignId);
+    if (!postRelease) return;
+
+    const allDone =
+      postRelease.acceptedOrPublishedCount === 0 &&
+      postRelease.openWorthCasesCount === 0 &&
+      postRelease.pendingViewsReservationsCount === 0 &&
+      postRelease.lockedCommitmentMinor === 0;
+
+    if (isStopping && allDone) {
+      database
+        .prepare("UPDATE campaigns SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'stopping'")
+        .run(now, campaignId);
+      finalStatus = 'cancelled';
+    }
+  });
+
+  const finalBreakdown = getCampaignEscrowBreakdown(campaignId);
+  if (releasedMinor > 0 || finalStatus === 'cancelled') {
+    if (releasedMinor > 0) {
+      sendNotification({
+        userId: initial.advertiserUserId,
+        title: `Reliquat séquestre débloqué : ${initial.title}`,
+        body: `${releasedMinor.toLocaleString('fr-FR')} ${initial.currency} de séquestre non consommé viennent d’être replacés sur votre solde disponible.`,
+        channel: 'in_app',
+        linkView: 'advertiser',
+        dedupKey: `camp_reconcile_rel_${campaignId}_${finalBreakdown?.releaseTxCount || 0}`,
+      });
+    }
+    logAudit({
+      actorUserId: initial.advertiserUserId,
+      actorRole: 'system',
+      action: 'CAMPAIGN_STOP_ESCROW_RECONCILED',
+      targetType: 'campaign',
+      targetId: campaignId,
+      details: {
+        releasedMinor,
+        finalStatus,
+        remainingLockedMinor: finalBreakdown?.lockedCommitmentMinor || 0,
+      },
+    });
+  }
+
+  return {
+    reconciled: releasedMinor > 0 || finalStatus !== initial.status,
+    releasedMinor,
+    finalStatus,
+    escrowBreakdown: finalBreakdown,
+  };
+}
+

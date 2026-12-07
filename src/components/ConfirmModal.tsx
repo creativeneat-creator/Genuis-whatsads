@@ -53,7 +53,7 @@ export function ConfirmModal({
           </button>
         </div>
 
-        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{message}</p>
+        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">{message}</p>
 
         <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2.5 pt-3 border-t border-slate-100">
           <button

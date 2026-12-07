@@ -1274,3 +1274,350 @@ export function clawbackPublisherRewardMinor(params: {
 
   return { ...txLocal, recoveredMinor: recoveredCampMinor };
 }
+
+export interface CampaignEscrowBreakdown {
+  campaignId: string;
+  title: string;
+  advertiserUserId: string;
+  status: string;
+  currency: string;
+  billingModel: string;
+  isAdminSponsored: boolean;
+  hasEscrowReservation: boolean;
+  budgetTotalMinor: number;
+  budgetSpentMinor: number;
+  alreadyReleasedMinor: number;
+  theoreticalRemainingMinor: number;
+  advWalletReservedMinor: number;
+  escrowRemainingMinor: number;
+  lockedCommitmentMinor: number;
+  releasableNowMinor: number;
+  acceptedOrPublishedCount: number;
+  openWorthCasesCount: number;
+  pendingViewsReservationsCount: number;
+  proposedReservationsCount: number;
+  reservationsLockedCaps: Record<string, number>;
+  releaseTxCount: number;
+}
+
+export function getCampaignReleasedEscrowMinor(campaignId: string): number {
+  const db = getDb();
+  const row = db
+    .prepare(`
+      SELECT COALESCE(SUM(le.amount_minor), 0) as released_minor
+      FROM ledger_transactions lt
+      JOIN ledger_entries le ON le.transaction_id = lt.id
+      WHERE lt.tx_type = 'CAMPAIGN_ESCROW_RELEASE'
+        AND lt.reference_type = 'campaign'
+        AND lt.reference_id = ?
+        AND le.bucket = 'reserved_minor'
+        AND le.direction = 'DEBIT'
+    `)
+    .get(campaignId) as { released_minor: number } | undefined;
+  return Math.max(0, Number(row?.released_minor || 0));
+}
+
+export function getCampaignEscrowBreakdown(campaignId: string): CampaignEscrowBreakdown | null {
+  const db = getDb();
+  const camp = db
+    .prepare(`
+      SELECT id, title, advertiser_user_id, status, billing_model, currency,
+             budget_total_minor, budget_spent_minor, unit_price_minor,
+             COALESCE(is_admin_sponsored, 0) as is_admin_sponsored
+      FROM campaigns
+      WHERE id = ?
+      LIMIT 1
+    `)
+    .get(campaignId) as
+    | {
+        id: string;
+        title: string;
+        advertiser_user_id: string;
+        status: string;
+        billing_model: string;
+        currency: string;
+        budget_total_minor: number;
+        budget_spent_minor: number;
+        unit_price_minor: number;
+        is_admin_sponsored: number;
+      }
+    | undefined;
+
+  if (!camp) return null;
+
+  const currency = normalizeCurrencyCode(camp.currency || 'XOF');
+  const billingUpper = String(camp.billing_model || 'CPC').toUpperCase();
+  const isAdminSponsored = Number(camp.is_admin_sponsored || 0) === 1;
+  const budgetTotalMinor = Math.max(0, Number(camp.budget_total_minor || 0));
+  const budgetSpentMinor = Math.max(0, Number(camp.budget_spent_minor || 0));
+  const unitPrice = Math.max(0, Number(camp.unit_price_minor || 0));
+
+  const hasReserveTxRow = db
+    .prepare('SELECT 1 as ok FROM ledger_transactions WHERE idempotency_key = ? LIMIT 1')
+    .get(`reserve_campaign_${campaignId}`) as { ok: number } | undefined;
+  const hasEscrowReservation = Boolean(hasReserveTxRow) || (camp.status !== 'draft' && !isAdminSponsored && budgetTotalMinor > 0);
+
+  const releaseMetaRow = db
+    .prepare(`
+      SELECT COUNT(DISTINCT lt.id) as tx_count,
+             COALESCE(SUM(le.amount_minor), 0) as released_minor
+      FROM ledger_transactions lt
+      JOIN ledger_entries le ON le.transaction_id = lt.id
+      WHERE lt.tx_type = 'CAMPAIGN_ESCROW_RELEASE'
+        AND lt.reference_type = 'campaign'
+        AND lt.reference_id = ?
+        AND le.bucket = 'reserved_minor'
+        AND le.direction = 'DEBIT'
+    `)
+    .get(campaignId) as { tx_count: number; released_minor: number } | undefined;
+
+  const alreadyReleasedMinor = Math.max(0, Number(releaseMetaRow?.released_minor || 0));
+  const releaseTxCount = Math.max(0, Number(releaseMetaRow?.tx_count || 0));
+
+  const advWalletId = ensureUserWallet('advertiser', camp.advertiser_user_id, currency);
+  const advWalletRow = db
+    .prepare('SELECT reserved_minor FROM wallets WHERE id = ?')
+    .get(advWalletId) as { reserved_minor: number } | undefined;
+  const advWalletReservedMinor = Math.max(0, Number(advWalletRow?.reserved_minor || 0));
+
+  const isUnfundedDraft = camp.status === 'draft' && !hasReserveTxRow && budgetSpentMinor === 0;
+  const theoreticalRemainingMinor =
+    isAdminSponsored || isUnfundedDraft
+      ? 0
+      : Math.max(0, budgetTotalMinor - budgetSpentMinor - alreadyReleasedMinor);
+  const escrowRemainingMinor =
+    isAdminSponsored || isUnfundedDraft ? 0 : Math.min(theoreticalRemainingMinor, advWalletReservedMinor);
+
+  const resRows = db
+    .prepare(`
+      SELECT id, publisher_id, status, allocated_budget_minor,
+             COALESCE(reported_views, 0) as reported_views,
+             COALESCE(verified_views, 0) as verified_views,
+             views_verification_status
+      FROM reservations
+      WHERE campaign_id = ?
+    `)
+    .all(campaignId) as Array<{
+    id: string;
+    publisher_id: string;
+    status: string;
+    allocated_budget_minor: number;
+    reported_views: number;
+    verified_views: number;
+    views_verification_status: string | null;
+  }>;
+
+  const worthSettledRows = db
+    .prepare(`
+      SELECT wp.reservation_id, COALESCE(SUM(wd.gross_settlement_minor), 0) as settled_minor
+      FROM worth_decisions wd
+      JOIN worth_proofs wp ON wp.id = wd.proof_id
+      WHERE wp.campaign_id = ? AND wd.decision_code IN ('A', 'B') AND wp.reservation_id IS NOT NULL
+      GROUP BY wp.reservation_id
+    `)
+    .all(campaignId) as Array<{ reservation_id: string; settled_minor: number }>;
+  const worthSettledByRes = new Map(worthSettledRows.map((r) => [r.reservation_id, Number(r.settled_minor || 0)]));
+
+  const trackSettledRows = db
+    .prepare(`
+      SELECT publisher_id, COALESCE(SUM(payout_minor + commission_minor), 0) as settled_minor
+      FROM tracking_events
+      WHERE campaign_id = ? AND status = 'validated' AND publisher_id IS NOT NULL
+      GROUP BY publisher_id
+    `)
+    .all(campaignId) as Array<{ publisher_id: string; settled_minor: number }>;
+  const trackSettledByPub = new Map(trackSettledRows.map((r) => [r.publisher_id, Number(r.settled_minor || 0)]));
+
+  const forfaitCpdRows = db
+    .prepare(`
+      SELECT lt.reference_id as reservation_id, COALESCE(SUM(le.amount_minor), 0) as settled_minor
+      FROM ledger_transactions lt
+      JOIN ledger_entries le ON le.transaction_id = lt.id
+      WHERE lt.tx_type IN ('FORFAIT_RESERVATION_SETTLEMENT', 'CPD_DAILY_SETTLEMENT')
+        AND lt.reference_type = 'reservation'
+        AND lt.reference_id IN (SELECT id FROM reservations WHERE campaign_id = ?)
+        AND le.wallet_id = ?
+        AND le.bucket = 'spent_minor'
+        AND le.direction = 'CREDIT'
+      GROUP BY lt.reference_id
+    `)
+    .all(campaignId, advWalletId) as Array<{ reservation_id: string; settled_minor: number }>;
+  const forfaitCpdByRes = new Map(forfaitCpdRows.map((r) => [r.reservation_id, Number(r.settled_minor || 0)]));
+
+  const openCaseRows = db
+    .prepare(`
+      SELECT wc.id, wc.held_amount_minor, wp.reservation_id, wp.decision_code,
+             COALESCE(wp.declared_views_count, 0) as declared_views_count,
+             COALESCE(wd.gross_settlement_minor, 0) as gross_settlement_minor
+      FROM worth_cases wc
+      LEFT JOIN worth_proofs wp ON wp.id = wc.proof_id
+      LEFT JOIN worth_decisions wd ON wd.proof_id = wp.id
+      WHERE wc.campaign_id = ? AND wc.status IN ('open', 'investigating', 'appealed')
+    `)
+    .all(campaignId) as Array<{
+    id: string;
+    held_amount_minor: number;
+    reservation_id: string | null;
+    decision_code: string | null;
+    declared_views_count: number;
+    gross_settlement_minor: number;
+  }>;
+
+  const isViewBilling = billingUpper === 'CPV' || billingUpper === 'CPM';
+  const computeViewsExposure = (viewsCount: number): number => {
+    if (!isViewBilling || viewsCount <= 0 || unitPrice <= 0) return 0;
+    return billingUpper === 'CPV'
+      ? Math.round(viewsCount * unitPrice)
+      : Math.round((viewsCount * unitPrice) / 1000);
+  };
+
+  const openCaseUnpaidByRes = new Map<string, number>();
+  let openCaseWithoutResExposure = 0;
+  for (const wc of openCaseRows) {
+    // Only C/D cases with 0 prior gross settlement will draw from advertiser reserved_minor if later approved
+    const unpaidCaseExposure =
+      Number(wc.gross_settlement_minor || 0) === 0
+        ? Math.max(
+            computeViewsExposure(Number(wc.declared_views_count || 0)),
+            Number(wc.held_amount_minor || 0)
+          )
+        : 0;
+    if (wc.reservation_id) {
+      openCaseUnpaidByRes.set(
+        wc.reservation_id,
+        (openCaseUnpaidByRes.get(wc.reservation_id) || 0) + unpaidCaseExposure
+      );
+    } else {
+      openCaseWithoutResExposure += unpaidCaseExposure;
+    }
+  }
+
+  let acceptedOrPublishedCount = 0;
+  let pendingViewsReservationsCount = 0;
+  let proposedReservationsCount = 0;
+  let rawCommittedMinor = openCaseWithoutResExposure;
+  const reservationsLockedCaps: Record<string, number> = {};
+
+  for (const r of resRows) {
+    if (r.status === 'proposed') {
+      proposedReservationsCount += 1;
+      continue;
+    }
+
+    const alreadyAuditedViews = ['verified', 'rejected', 'worth_p3_verified', 'whatsads_tiktok_p3_verified'].includes(
+      String(r.views_verification_status || '')
+    );
+    const unverifiedDelta =
+      isViewBilling &&
+      escrowRemainingMinor > 0 &&
+      !['rejected', 'cancelled'].includes(r.status) &&
+      !alreadyAuditedViews &&
+      Number(r.reported_views || 0) > Number(r.verified_views || 0)
+        ? Number(r.reported_views || 0) - Number(r.verified_views || 0)
+        : 0;
+    const unverifiedViewsExposure = computeViewsExposure(unverifiedDelta);
+    if (unverifiedDelta > 0) {
+      pendingViewsReservationsCount += 1;
+    }
+    const openCaseResExposure = openCaseUnpaidByRes.get(r.id) || 0;
+
+    if (['accepted', 'published_declared', 'disputed'].includes(r.status)) {
+      acceptedOrPublishedCount += 1;
+      const settledOnRes =
+        (worthSettledByRes.get(r.id) || 0) +
+        (trackSettledByPub.get(r.publisher_id) || 0) +
+        (forfaitCpdByRes.get(r.id) || 0);
+      const allocated = Math.max(0, Number(r.allocated_budget_minor || 0));
+      const baseRemainingAlloc =
+        allocated > 0 ? Math.max(0, allocated - settledOnRes) : theoreticalRemainingMinor;
+      const capForRes = Math.min(
+        theoreticalRemainingMinor,
+        Math.max(baseRemainingAlloc, unverifiedViewsExposure, openCaseResExposure)
+      );
+      reservationsLockedCaps[r.id] = capForRes;
+      rawCommittedMinor += capForRes;
+    } else if (r.status === 'completed') {
+      const postCompletionExposure = Math.min(
+        theoreticalRemainingMinor,
+        Math.max(unverifiedViewsExposure, openCaseResExposure)
+      );
+      if (postCompletionExposure > 0) {
+        reservationsLockedCaps[r.id] = postCompletionExposure;
+        rawCommittedMinor += postCompletionExposure;
+      }
+    }
+  }
+
+  const lockedCommitmentMinor = isAdminSponsored
+    ? 0
+    : Math.min(escrowRemainingMinor, rawCommittedMinor);
+  const releasableNowMinor = isAdminSponsored
+    ? 0
+    : Math.max(0, escrowRemainingMinor - lockedCommitmentMinor);
+
+  return {
+    campaignId: camp.id,
+    title: camp.title,
+    advertiserUserId: camp.advertiser_user_id,
+    status: camp.status,
+    currency,
+    billingModel: billingUpper,
+    isAdminSponsored,
+    hasEscrowReservation,
+    budgetTotalMinor,
+    budgetSpentMinor,
+    alreadyReleasedMinor,
+    theoreticalRemainingMinor,
+    advWalletReservedMinor,
+    escrowRemainingMinor,
+    lockedCommitmentMinor,
+    releasableNowMinor,
+    acceptedOrPublishedCount,
+    openWorthCasesCount: openCaseRows.length,
+    pendingViewsReservationsCount,
+    proposedReservationsCount,
+    reservationsLockedCaps,
+    releaseTxCount,
+  };
+}
+
+export function releaseCampaignUnusedEscrow(params: {
+  advertiserUserId: string;
+  campaignId: string;
+  currency: string;
+  amountMinor: number;
+  seq: number;
+  actorUserId?: string | null;
+  reason: string;
+}) {
+  if (!Number.isInteger(params.amountMinor) || params.amountMinor <= 0) {
+    return { transactionId: '', deduplicated: true, releasedMinor: 0 };
+  }
+  const currency = normalizeCurrencyCode(params.currency || 'XOF');
+  const advWalletId = ensureUserWallet('advertiser', params.advertiserUserId, currency);
+  const db = getDb();
+  const wallet = db.prepare('SELECT reserved_minor FROM wallets WHERE id = ?').get(advWalletId) as
+    | { reserved_minor: number }
+    | undefined;
+  const safeAmount = Math.min(params.amountMinor, Math.max(0, Number(wallet?.reserved_minor || 0)));
+  if (safeAmount <= 0) {
+    return { transactionId: '', deduplicated: true, releasedMinor: 0 };
+  }
+
+  const tx = postDoubleEntryTransaction({
+    idempotencyKey: `release_campaign_${params.campaignId}_seq_${Math.max(1, params.seq)}`,
+    txType: 'CAMPAIGN_ESCROW_RELEASE',
+    referenceType: 'campaign',
+    referenceId: params.campaignId,
+    currency,
+    description: params.reason,
+    createdBy: params.actorUserId ?? params.advertiserUserId,
+    postings: [
+      { walletId: advWalletId, bucket: 'reserved_minor', direction: 'DEBIT', amountMinor: safeAmount },
+      { walletId: advWalletId, bucket: 'available_minor', direction: 'CREDIT', amountMinor: safeAmount },
+    ],
+  });
+
+  return { ...tx, releasedMinor: tx.deduplicated ? 0 : safeAmount };
+}
+

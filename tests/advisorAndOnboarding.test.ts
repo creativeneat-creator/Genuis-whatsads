@@ -593,6 +593,32 @@ async function runHeavyDocumentTests() {
   );
 
   console.log('✅ Test 16 Passed: FAQ v15, Pays X/Y advisor guidance, and strict Admin-only anti-VPN secrecy verified.');
+
+  // Test 17: FAQ v16 & Advisor Campaign Stop with Strict Escrow Protection
+  const v16Faqs = getPublicFaqItems();
+  const stopFaq = v16Faqs.find((f) => f.question.includes('stopper une campagne en cours'));
+  assert.ok(stopFaq, 'Stop campaign FAQ item must be present');
+  assert.ok(
+    stopFaq.answer.includes('Déblocage immédiat du budget non engagé') &&
+      stopFaq.answer.includes('Arrêt en cours') &&
+      stopFaq.answer.includes('Restitution automatique du reliquat'),
+    'FAQ must explain the 2-stage escrow protection protocol cleanly'
+  );
+
+  const stopAdvisorEval = evaluateAdvisorMessage({
+    userMessage: 'Puis-je stopper une campagne en cours et récupérer mon budget ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(stopAdvisorEval.matchedTopic, 'campaign_stop_and_escrow_recovery');
+  assert.ok(
+    stopAdvisorEval.reply.includes('Déblocage immédiat du budget non engagé') &&
+      stopAdvisorEval.reply.includes('Arrêt en cours') &&
+      stopAdvisorEval.reply.includes('Restitution automatique du reliquat final'),
+    'Advisor must provide exact 2-stage escrow release and protection explanation'
+  );
+
+  console.log('✅ Test 17 Passed: FAQ v16, Advertiser guides & Advisor campaign stop with 2-stage escrow protection verified.');
   console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING & ONBOARDING TESTS PASSED!');
 }
 

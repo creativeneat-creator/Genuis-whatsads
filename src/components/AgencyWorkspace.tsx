@@ -27,6 +27,7 @@ import {
   FileText,
   AlertTriangle,
   BookOpen,
+  Square,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
@@ -240,6 +241,58 @@ export function AgencyWorkspace({
   });
   const askConfirm = (opts: Omit<ConfirmModalState, 'isOpen'>) => {
     setConfirmModal({ ...opts, isOpen: true });
+  };
+
+  const handleStopAgencyCampaign = async (c: AgencyData['campaigns'][number]) => {
+    setErr(null);
+    let preview: {
+      currency: string;
+      lockedCommitmentMinor: number;
+      releasableNowMinor: number;
+      acceptedOrPublishedCount: number;
+    } | null = null;
+    try {
+      preview = await apiRequest(`/api/v1/campaigns/${c.id}/escrow-status`);
+    } catch {}
+    const curr = preview?.currency || c.currency;
+    const releasable = preview?.releasableNowMinor ?? Math.max(0, c.budget_total_minor - c.budget_spent_minor);
+    const locked = preview?.lockedCommitmentMinor ?? 0;
+    const detail = [
+      releasable > 0
+        ? `• ${formatMoney(releasable, curr)} non engagés seront immédiatement replacés sur le solde disponible.`
+        : null,
+      locked > 0
+        ? `• ${formatMoney(locked, curr)} restent sécurisés sous séquestre pour ${preview?.acceptedOrPublishedCount || 0} mission(s) déjà acceptée(s) ou preuve(s) en attente.`
+        : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    askConfirm({
+      title: `Arrêter « ${c.title} » ?`,
+      message: detail || 'Confirmer l’arrêt définitif de cette campagne client ?',
+      confirmLabel: releasable > 0 ? 'Arrêter & Récupérer' : 'Confirmer l’arrêt',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          const res = await apiRequest<{ releasedMinor: number; lockedCommitmentMinor: number; finalStatus: string }>(
+            `/api/v1/campaigns/${c.id}/stop`,
+            { method: 'POST' }
+          );
+          setMsg(
+            res.finalStatus === 'stopping'
+              ? `Arrêt enregistré pour « ${c.title} » : ${formatMoney(res.releasedMinor, curr)} débloqués, ${formatMoney(
+                  res.lockedCommitmentMinor,
+                  curr
+                )} maintenus sous séquestre.`
+              : `Campagne « ${c.title} » arrêtée (${formatMoney(res.releasedMinor, curr)} restitués au solde disponible).`
+          );
+          loadAgency();
+        } catch (e: unknown) {
+          setErr(e instanceof Error ? e.message : 'Erreur lors de l’arrêt de la campagne.');
+        }
+      },
+    });
   };
 
   const loadAgency = useCallback(() => {
@@ -1791,7 +1844,7 @@ export function AgencyWorkspace({
                         <th className="py-3 px-3 text-right">Vues / Clics</th>
                         <th className="py-3 px-3 text-right">Budget engagé</th>
                         <th className="py-3 px-3 text-right">Dépensé</th>
-                        {onInspectMap && <th className="py-3 px-2 text-right">Carte</th>}
+                        <th className="py-3 px-2 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1808,8 +1861,22 @@ export function AgencyWorkspace({
                             </div>
                           </td>
                           <td className="py-2.5 px-2 font-mono">
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
-                              {c.status}
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                c.status === 'stopping'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : c.status === 'cancelled'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : c.status === 'active'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {c.status === 'stopping'
+                                ? 'Arrêt en cours'
+                                : c.status === 'cancelled'
+                                ? 'Arrêtée'
+                                : c.status}
                             </span>
                             {c.collectiveGoal && (
                               <div className="mt-1 text-[10px] text-slate-600 font-sans">
@@ -1831,17 +1898,28 @@ export function AgencyWorkspace({
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700 font-bold">
                             {formatMoney(c.budget_spent_minor, c.currency)}
                           </td>
-                          {onInspectMap && (
-                            <td className="py-2.5 px-2 text-right">
-                              <button
-                                type="button"
-                                onClick={() => onInspectMap({ campaignId: c.id, clientId: c.client_id || undefined })}
-                                className="px-2.5 py-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold inline-flex items-center gap-1"
-                              >
-                                <Globe className="w-3 h-3" /> Map
-                              </button>
-                            </td>
-                          )}
+                          <td className="py-2.5 px-2 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              {['active', 'paused', 'draft'].includes(c.status) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleStopAgencyCampaign(c)}
+                                  className="px-2 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <Square className="w-3 h-3" /> Arrêter
+                                </button>
+                              )}
+                              {onInspectMap && (
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectMap({ campaignId: c.id, clientId: c.client_id || undefined })}
+                                  className="px-2.5 py-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <Globe className="w-3 h-3" /> Map
+                                </button>
+                              )}
+                            </div>
+                          </td>
                         </tr>
                         );
                       })}

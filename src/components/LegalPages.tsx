@@ -248,6 +248,10 @@ const ADVERTISER_RULES = [
     title: '8. Politique Anti-Monopole Adaptative, Durée Max & Clôture à 100 %',
     body: 'Lorsqu’au moins 2 éditeurs répondent à vos critères, WhatsAds protège la diversité de diffusion grâce à une fenêtre de solidarité adaptative (65 % / 60 % pendant 6h–24h selon modèle et durée ; 0h en Forfait/CPD) qui se lève automatiquement ensuite pour ne jamais bloquer la livraison. Si un éditeur refuse l’invitation, un remplaçant éligible est sollicité (Vague 2). Pour les modèles à la performance (CPV/CPM/CPC/CPL/CPA/Hybride), la durée choisie (ex. 7 jours) est une limite maximale : dès que le total cumulé atteint 100 % de l’objectif ou du budget, la campagne se clôture automatiquement sans aucun dépassement.',
   },
+  {
+    title: '9. Arrêt de campagne en cours, déblocage immédiat & sécurisation stricte du séquestre engagé',
+    body: 'L’Annonceur peut à tout moment stopper une campagne active d’un simple clic depuis son tableau de bord. Le protocole applique une double protection équitable : la portion du budget sous séquestre non encore engagée (propositions non acceptées par des éditeurs) est instantanément débloquée et replacée sur son solde disponible (0 frais d’annulation). Les fonds couvrant les réservations déjà acceptées par des éditeurs, les diffusions en cours de créneau ou les litiges ouverts restent temporairement réservés sous séquestre (statut « Arrêt en cours ») afin de garantir la rémunération stricte des créateurs ayant loyalement exécuté leur mission. Dès validation définitive des preuves ou à l’expiration du créneau de soumission, tout reliquat non consommé est automatiquement restitué à 100 % à l’Annonceur et la campagne passe en statut « Arrêtée ».',
+  },
 ];
 
 const WHATSADS_POLICY_TEN_CLAUSES = [
@@ -293,8 +297,8 @@ const WHATSADS_POLICY_TEN_CLAUSES = [
   },
   {
     num: '09',
-    title: 'Campagnes terminées & validées, séquestre protecteur & audit fraude',
-    body: 'Le déblocage et le paiement des gains s’effectuent exclusivement pour les campagnes intégralement terminées et validées. En cas de doute, signalement ou suspicion de fraude (Décision D), seul le montant lié à la réservation litigieuse fait l’objet d’un audit de sécurité approfondi (pouvant prolonger le délai standard de 24h), tandis que l’éditeur conserve le libre usage du reste de ses gains validés.',
+    title: 'Campagnes terminées & validées, séquestre protecteur & garantie en cas d’arrêt annonceur',
+    body: 'Le déblocage et le paiement des gains s’effectuent exclusivement pour les campagnes terminées et validées. En cas d’arrêt anticipé de la campagne par l’annonceur, les créateurs ayant déjà accepté la mission ou publié sont intégralement protégés : les fonds correspondants restent verrouillés sous séquestre (#ESC) et les preuves soumises dans les délais sont rémunérées normalement au prorata des vues/actions réelles vérifiées. En cas de suspicion de fraude (Décision D), seul le montant lié à la réservation litigieuse fait l’objet d’un audit approfondi, tandis que l’éditeur conserve le libre usage de ses gains validés.',
   },
   {
     num: '10',
@@ -331,6 +335,10 @@ const AGENCY_RULES = [
   {
     title: '7. Équité multi-éditeurs, remplacement Vague 2 & clôture à 100 %',
     body: 'Les campagnes pilotées par une Agence bénéficient automatiquement de la Politique Anti-Monopole WhatsAds sur tous les canaux : répartition solidaire temporaire adaptative (6h à 24h selon modèle et durée ; 0h en Forfait/CPD) dès 2 éditeurs, invitation automatique d’un créateur de remplacement (Vague 2) en cas de refus, et clôture automatique à 100 % de l’objectif collectif sans dépassement budgétaire client.',
+  },
+  {
+    title: '8. Arrêt de campagne client, déblocage immédiat & sécurisation stricte du séquestre engagé',
+    body: 'L’Agence peut interrompre ou clôturer de façon anticipée une campagne client en 1 clic depuis l’Agency Center. Le budget non engagé sur des propositions non acceptées est immédiatement restitué sur le portefeuille client (ou portefeuille agence selon le mode de facturation choisi). Les missions déjà acceptées par les éditeurs demeurent garanties sous séquestre jusqu’à l’audit des preuves P3/P4. Dès achèvement des contrôles ou expiration, le reliquat exact non consommé est reversé sans frais et la campagne passe au statut « Arrêtée ».',
   },
 ];
 

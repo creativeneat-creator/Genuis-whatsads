@@ -2392,15 +2392,18 @@ try {
         createdFaqIds.push(draftRes.faqId);
       }
 
-      const thirdKw = kwDiscovery.keywords[2] as { id: string; keyword: string } | undefined;
+      const thirdKw = (kwDiscovery.keywords.find(
+        (k: any) => k.channel_type === 'whatsapp_status' && k.id !== firstKw.id && (!secondKw || k.id !== secondKw.id)
+      ) || kwDiscovery.keywords[2]) as { id: string; keyword: string; channel_type?: string } | undefined;
       if (thirdKw?.id) {
         createdKwIds.push(thirdKw.id);
         const localInt = integrateKeywordTarget(thirdKw.id, 'local_page');
         assert.equal(localInt.status, 'integrated_local');
+        const channelSlug = thirdKw.channel_type === 'tiktok' ? 'tiktok' : 'whatsapp-status';
         const progWithLocalKw = renderProgrammaticGeoChannelHtml({
           baseUrl: 'https://whatsads.com',
           countrySlug: 'bj',
-          channelSlug: 'whatsapp-status',
+          channelSlug,
         });
         assert.ok(progWithLocalKw && progWithLocalKw.toLowerCase().includes(thirdKw.keyword.toLowerCase()));
       }

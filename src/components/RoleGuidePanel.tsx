@@ -23,6 +23,8 @@ import {
   AlertTriangle,
   ArrowRight,
   Users,
+  StopCircle,
+  RotateCcw,
 } from 'lucide-react';
 
 export type GuideRole = 'advertiser' | 'agency' | 'publisher' | 'admin';
@@ -202,10 +204,10 @@ export function RoleGuidePanel({
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
                 <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <Lock className="w-4 h-4 text-emerald-600" />
-                  <span>2. Séquestre #ESC &amp; Vérification</span>
+                  <span>2. Séquestre #ESC &amp; Arrêt 1 Clic</span>
                 </div>
                 <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Votre budget reste bloqué sous séquestre tant que l’éditeur n’a pas publié et prouvé la diffusion (captures originales vérifiées, API ou clics traçables). En TikTok CPV/CPM, le palier démarre à <strong>1 000 vues documentées</strong>.
+                  Votre budget est consigné sous séquestre. Vous pouvez stopper votre campagne à tout instant en 1 clic : le budget non engagé est restitué immédiatement, tandis que les missions déjà acceptées restent protégées jusqu’à vérification des preuves.
                 </p>
               </div>
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
@@ -586,6 +588,40 @@ export function RoleGuidePanel({
                 </button>
               )}
             </div>
+          </div>
+
+          {/* Arrêt de Campagne en cours & Restitution Séquestre Sécurisée */}
+          <div className="rounded-2xl border border-sky-200 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/40 p-4 space-y-2 text-xs">
+            <div className="font-extrabold text-sky-950 dark:text-sky-200 flex items-center gap-2">
+              <StopCircle className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>
+                {role === 'publisher'
+                  ? 'Garantie de Paiement des Créateurs en cas d’Arrêt Anticipé par l’Annonceur'
+                  : 'Arrêt de Campagne en Cours & Déblocage Immédiat du Séquestre (1 Clic)'}
+              </span>
+            </div>
+            {role === 'publisher' ? (
+              <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+                Si un annonceur décide d’arrêter sa campagne avant son terme, <strong>les créateurs ayant déjà accepté la mission ou publié sont 100 % protégés</strong> : les fonds nécessaires restent strictement verrouillés sous séquestre (#ESC). Vos preuves soumises dans les délais sont auditées et payées normalement sur le travail réellement accompli. Aucun travail légitime n’est perdu.
+              </p>
+            ) : (
+              <div className="text-slate-700 dark:text-slate-200 leading-relaxed space-y-1.5">
+                <p>
+                  Vous pouvez stopper toute campagne active à tout moment d’un simple clic depuis votre tableau de bord Annonceur ou Agency Center. Le protocole applique une double protection équitable :
+                </p>
+                <ul className="space-y-1.5 pl-1">
+                  <li>
+                    • <strong>1. Déblocage instantané du non-engagé :</strong> Toute la portion de budget sous séquestre correspondant à des propositions non encore acceptées par des éditeurs est immédiatement débloquée et replacée sur votre solde disponible. Aucune nouvelle invitation n’est envoyée.
+                  </li>
+                  <li>
+                    • <strong>2. Verrouillage protecteur des missions en cours (statut « Arrêt en cours ») :</strong> Les montants couvrant les éditeurs ayant déjà accepté, mis en ligne le visuel ou soumis des preuves restent temporairement réservés sous séquestre. Les créateurs engagés sont ainsi assurés d’être rémunérés pour leurs diffusions valides, tandis que vous êtes garanti de ne payer que pour des résultats réels et vérifiés (Proof Intelligence P3/P4).
+                  </li>
+                  <li>
+                    • <strong>3. Restitution automatique du reliquat final :</strong> Dès que les preuves en cours sont vérifiées ou à expiration du créneau de soumission, tout reliquat non consommé est automatiquement reversé sur votre solde disponible et la campagne passe définitivement en « Arrêtée ». WhatsAds ne prélève aucuns frais d’annulation.
+                  </li>
+                </ul>
+              </div>
+            )}
           </div>
 
           {/* Multi-Devises (Pays X / Pays Y) & Protection Anti-VPN */}

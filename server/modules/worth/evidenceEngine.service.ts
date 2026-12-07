@@ -4,12 +4,17 @@ import { getActiveWorthPolicy, logWorthAudit } from './policy.service.ts';
 import { hashSensitiveToken } from './crypto.service.ts';
 import { dhashSimilarity } from './pngForensics.ts';
 import { analyzeProofMedia } from './vision.service.ts';
-import { holdWorthReservationGains, settleWorthDocumentedViews } from '../finance/ledger.service.ts';
+import {
+  getCampaignEscrowBreakdown,
+  holdWorthReservationGains,
+  settleWorthDocumentedViews,
+} from '../finance/ledger.service.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
 import { dispatchForensicsSignal } from './signalBus.service.ts';
 import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
+  reconcileStoppedCampaignEscrow,
 } from '../campaigns/collectiveGoal.service.ts';
 import {
   computeWeightedViewsSettlement,
@@ -518,9 +523,12 @@ export async function submitAndEvaluateWorthProof(params: {
 
   // Apply collective campaign goal & temporary multi-publisher solidarity share across ALL channels
   const collectiveState = getCampaignCollectiveGoalState(params.campaignId, params.publisherId);
-  if (collectiveState && collectiveState.status !== 'active' && (decisionCode === 'A' || decisionCode === 'B')) {
+  const canSettleStoppingReservation =
+    collectiveState?.status === 'stopping' &&
+    ['accepted', 'published_declared', 'disputed'].includes(resRow.status);
+  if (collectiveState && collectiveState.status !== 'active' && !canSettleStoppingReservation && (decisionCode === 'A' || decisionCode === 'B')) {
     billableViews = 0;
-    publicReason = 'Campagne déjà clôturée : objectif collectif atteint.';
+    publicReason = 'Campagne déjà clôturée ou arrêtée.';
   } else if (collectiveState && billableViews > 0) {
     if (collectiveState.maxBillableViewsNowForPublisher !== null && billableViews > collectiveState.maxBillableViewsNowForPublisher) {
       billableViews = collectiveState.maxBillableViewsNowForPublisher;
@@ -583,14 +591,21 @@ export async function submitAndEvaluateWorthProof(params: {
     const rawGross = weightedBreakdownPayload.grossSettlementMinor;
     billableViews = weightedBreakdownPayload.billableTargetedViews;
 
-    const campRemaining = Math.max(0, Number(resRow.budget_total_minor || 0) - Number(resRow.budget_spent_minor || 0));
+    const escrowSnapshot = getCampaignEscrowBreakdown(params.campaignId);
+    const campRemaining = escrowSnapshot
+      ? escrowSnapshot.escrowRemainingMinor
+      : Math.max(0, Number(resRow.budget_total_minor || 0) - Number(resRow.budget_spent_minor || 0));
     const collectiveBudgetCap = collectiveState
       ? collectiveState.maxBillableBudgetNowForPublisherMinor
       : campRemaining;
+    const stoppingResCap =
+      collectiveState?.status === 'stopping' && escrowSnapshot
+        ? Math.max(0, Number(escrowSnapshot.reservationsLockedCaps[params.reservationId] ?? 0))
+        : campRemaining;
     grossSettlementMinor =
       Number(resRow.is_admin_sponsored || 0) === 1
         ? rawGross
-        : Math.min(rawGross, campRemaining, collectiveBudgetCap);
+        : Math.min(rawGross, campRemaining, collectiveBudgetCap, stoppingResCap);
 
     const effectiveRate = Math.max(0.5, weightedBreakdownPayload.effectiveBlendedRateMinor || unitPrice);
     if (grossSettlementMinor < rawGross && Number(resRow.is_admin_sponsored || 0) !== 1 && billableViews > 0) {
@@ -1007,6 +1022,25 @@ export async function submitAndEvaluateWorthProof(params: {
   }
 
   const autoClose = checkAndAutoCloseCampaignIfGoalReached(params.campaignId);
+
+  if (collectiveState?.status === 'stopping' && (decisionCode === 'A' || decisionCode === 'B')) {
+    try {
+      const remainingOpenSessions = db
+        .prepare(`
+          SELECT COUNT(*) as cnt
+          FROM worth_proof_sessions
+          WHERE reservation_id = ? AND status IN ('pending', 'locked', 'needs_retry')
+        `)
+        .get(params.reservationId) as { cnt: number } | undefined;
+      const postProofEscrow = getCampaignEscrowBreakdown(params.campaignId);
+      const resCapLeft = Number(postProofEscrow?.reservationsLockedCaps[params.reservationId] ?? 0);
+      if (Number(remainingOpenSessions?.cnt || 0) === 0 || resCapLeft <= 0) {
+        db.prepare("UPDATE reservations SET status = 'completed', updated_at = ? WHERE id = ? AND status IN ('accepted', 'published_declared')")
+          .run(new Date().toISOString(), params.reservationId);
+      }
+      reconcileStoppedCampaignEscrow(params.campaignId);
+    } catch {}
+  }
 
   // Return strictly sanitized summary (NO internal weights/thresholds/risk rules exposed to publisher)
   return {

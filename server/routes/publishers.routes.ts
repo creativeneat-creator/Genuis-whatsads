@@ -14,6 +14,7 @@ import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
   inviteWaveTwoPublisherOnReject,
+  reconcileStoppedCampaignEscrow,
 } from '../modules/campaigns/collectiveGoal.service.ts';
 import {
   confirmCalibrationCountry,
@@ -1334,7 +1335,11 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
       }
     });
 
-    if (freedForWaveTwo > 0) {
+    if (reservation.campaign_status === 'stopping' || reservation.campaign_status === 'cancelled') {
+      try {
+        reconcileStoppedCampaignEscrow(reservation.campaign_id);
+      } catch {}
+    } else if (freedForWaveTwo > 0) {
       const wave2 = inviteWaveTwoPublisherOnReject(reservation.campaign_id, freedForWaveTwo);
       if (!wave2.invitedPublisherId) {
         const siblings = db
@@ -1367,6 +1372,12 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
   }
 
   const closeCheck = checkAndAutoCloseCampaignIfGoalReached(reservation.campaign_id);
+  if (reservation.campaign_status === 'stopping' || reservation.campaign_status === 'cancelled') {
+    res.status(409).json({
+      error: 'Cette campagne a été arrêtée par l’annonceur : aucune nouvelle acceptation n’est autorisée.',
+    });
+    return;
+  }
   if (reservation.campaign_status !== 'active' || closeCheck.closed) {
     res.status(409).json({
       error: 'Cette campagne vient d’atteindre son objectif collectif et est automatiquement clôturée.',
@@ -1708,17 +1719,28 @@ publishersRouter.post('/reservations/:reservationId/report-views', authenticateS
 
   const reservation = db
     .prepare(`
-      SELECT r.id, r.campaign_id, r.status, c.title as campaign_title, c.advertiser_user_id
+      SELECT r.id, r.campaign_id, r.status, c.title as campaign_title, c.advertiser_user_id, c.status as campaign_status
       FROM reservations r
       JOIN campaigns c ON c.id = r.campaign_id
       WHERE r.id = ? AND r.publisher_id = ?
     `)
     .get(req.params.reservationId, profile.id) as
-    | { id: string; campaign_id: string; status: string; campaign_title: string; advertiser_user_id: string }
+    | {
+        id: string;
+        campaign_id: string;
+        status: string;
+        campaign_title: string;
+        advertiser_user_id: string;
+        campaign_status: string;
+      }
     | undefined;
 
   if (!reservation || !['accepted', 'published_declared', 'completed'].includes(reservation.status)) {
     res.status(400).json({ error: 'La campagne doit être acceptée ou diffusée pour déclarer les vues obtenues.' });
+    return;
+  }
+  if (['cancelled', 'draft'].includes(reservation.campaign_status)) {
+    res.status(409).json({ error: 'Cette campagne est définitivement arrêtée : le dépôt de vues est clôturé.' });
     return;
   }
 

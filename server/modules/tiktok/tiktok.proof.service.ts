@@ -2,12 +2,17 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { getDb, withTransaction } from '../../db/client.ts';
 import { logWorthAudit } from '../worth/policy.service.ts';
 import { submitAndEvaluateWorthProof } from '../worth/evidenceEngine.service.ts';
-import { holdWorthReservationGains, settleWorthDocumentedViews } from '../finance/ledger.service.ts';
+import {
+  getCampaignEscrowBreakdown,
+  holdWorthReservationGains,
+  settleWorthDocumentedViews,
+} from '../finance/ledger.service.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
 import { uploadBufferToCloudflareR2, isAllowedMediaMime } from '../media/cloudflare.service.ts';
 import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
+  reconcileStoppedCampaignEscrow,
 } from '../campaigns/collectiveGoal.service.ts';
 import { recordForensicIncident } from '../security/forensicDossier.service.ts';
 import { decryptTikTokToken, encryptTikTokToken, isSafeHttpUrl } from './tiktok.crypto.ts';
@@ -528,7 +533,7 @@ export async function recordTikTokSnapshotAndEvaluate(params: {
   const db = getDb();
   const assoc = db
     .prepare(`
-      SELECT a.*, r.allocated_budget_minor, r.verified_views, r.reported_views,
+      SELECT a.*, r.allocated_budget_minor, r.verified_views, r.reported_views, r.status as reservation_status,
              c.advertiser_user_id, c.title as campaign_title, c.billing_model, c.currency,
              c.unit_price_minor, c.commission_bps, c.budget_total_minor, c.budget_spent_minor, c.is_admin_sponsored,
              pp.user_id as publisher_user_id, pp.trust_score, pp.public_name as publisher_name,
@@ -681,11 +686,14 @@ export async function recordTikTokSnapshotAndEvaluate(params: {
 
   const collectiveState = getCampaignCollectiveGoalState(String(assoc.campaign_id), String(assoc.publisher_id));
   const candidateDeltaViews = Math.max(0, viewCount - Number(assoc.verified_views || 0));
+  const canSettleStopping =
+    collectiveState?.status === 'stopping' &&
+    ['accepted', 'published_declared', 'disputed'].includes(String(assoc.reservation_status || ''));
 
   if ((decisionCode === 'A' || decisionCode === 'B') && candidateDeltaViews > 0) {
-    if (collectiveState && collectiveState.status !== 'active') {
+    if (collectiveState && collectiveState.status !== 'active' && !canSettleStopping) {
       billableDeltaViews = 0;
-      publicReason = 'Campagne déjà clôturée : objectif collectif atteint.';
+      publicReason = 'Campagne déjà clôturée ou arrêtée.';
     } else if (collectiveState && collectiveState.maxBillableViewsNowForPublisher !== null) {
       billableDeltaViews = Math.max(0, Math.min(candidateDeltaViews, collectiveState.maxBillableViewsNowForPublisher));
       if (candidateDeltaViews > billableDeltaViews && collectiveState.solidarityHoldActive) {
@@ -708,11 +716,20 @@ export async function recordTikTokSnapshotAndEvaluate(params: {
   if (isViewBased && billableDeltaViews > 0 && unitPrice > 0) {
     const rawGross =
       billingUpper === 'CPV' ? billableDeltaViews * unitPrice : Math.round((billableDeltaViews * unitPrice) / 1000);
-    const remainingCamp = Math.max(0, Number(assoc.budget_total_minor || 0) - Number(assoc.budget_spent_minor || 0));
+    const escrowSnapshot = getCampaignEscrowBreakdown(String(assoc.campaign_id));
+    const remainingCamp = escrowSnapshot
+      ? escrowSnapshot.escrowRemainingMinor
+      : Math.max(0, Number(assoc.budget_total_minor || 0) - Number(assoc.budget_spent_minor || 0));
     const collectiveCapMinor = collectiveState
       ? collectiveState.maxBillableBudgetNowForPublisherMinor
       : remainingCamp;
-    grossSettlementMinor = assoc.is_admin_sponsored ? rawGross : Math.min(rawGross, remainingCamp, collectiveCapMinor);
+    const stoppingResCap =
+      collectiveState?.status === 'stopping' && escrowSnapshot
+        ? Math.max(0, Number(escrowSnapshot.reservationsLockedCaps[String(assoc.reservation_id)] ?? 0))
+        : remainingCamp;
+    grossSettlementMinor = assoc.is_admin_sponsored
+      ? rawGross
+      : Math.min(rawGross, remainingCamp, collectiveCapMinor, stoppingResCap);
 
     if (!assoc.is_admin_sponsored && grossSettlementMinor < rawGross) {
       billableDeltaViews =
@@ -1016,6 +1033,17 @@ export async function recordTikTokSnapshotAndEvaluate(params: {
   });
 
   const autoClose = checkAndAutoCloseCampaignIfGoalReached(String(assoc.campaign_id));
+  if (collectiveState?.status === 'stopping' && (decisionCode === 'A' || decisionCode === 'B')) {
+    try {
+      const postSnap = getCampaignEscrowBreakdown(String(assoc.campaign_id));
+      const resCapLeft = Number(postSnap?.reservationsLockedCaps[String(assoc.reservation_id)] ?? 0);
+      if (snapshotWindow === 'T+24h' || snapshotWindow === 'T+48h' || resCapLeft <= 0) {
+        db.prepare("UPDATE reservations SET status = 'completed', updated_at = ? WHERE id = ? AND status IN ('accepted', 'published_declared')")
+          .run(new Date().toISOString(), String(assoc.reservation_id));
+      }
+      reconcileStoppedCampaignEscrow(String(assoc.campaign_id));
+    } catch {}
+  }
 
   return {
     snapshotId,

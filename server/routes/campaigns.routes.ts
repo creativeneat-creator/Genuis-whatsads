@@ -16,6 +16,7 @@ import { runSmartCreativeStudio } from '../modules/creative-studio/studio.servic
 import { generateCampaignForecast, simulateAdvertiserProfitability, simulatePublisherRevenue } from '../modules/forecast/forecast.service.ts';
 import {
   computeEffectiveCommissionBps,
+  getCampaignEscrowBreakdown,
   getUserPrimaryCurrency,
   reserveCampaignBudget,
   settleForfaitReservation,
@@ -34,7 +35,10 @@ import { matchPublishersForCampaign } from '../modules/reputation/reputation.ser
 import { broadcastToUsers, sendNotification } from '../modules/notifications/notifications.service.ts';
 import { recordWeeklyActivityStreak, rewardReferralIfQualified } from '../modules/community/community.service.ts';
 import { processCampaignAutoRenewals } from '../modules/campaigns/renewal.service.ts';
-import { getCampaignCollectiveGoalState } from '../modules/campaigns/collectiveGoal.service.ts';
+import {
+  getCampaignCollectiveGoalState,
+  stopCampaignWithEscrowProtection,
+} from '../modules/campaigns/collectiveGoal.service.ts';
 import { logAudit } from '../modules/audit/audit.service.ts';
 import { createHmac } from 'node:crypto';
 import {
@@ -662,6 +666,19 @@ campaignsRouter.get('/', authenticateSession, (req: AuthRequest, res) => {
           graceHoursRemaining: cg.graceHoursRemaining,
           gracePolicyLabel: cg.gracePolicyLabel,
           durationDays: cg.durationDays,
+        };
+      })(),
+      escrowSummary: (() => {
+        const eb = getCampaignEscrowBreakdown(String(r.id));
+        if (!eb) return null;
+        return {
+          escrowRemainingMinor: eb.escrowRemainingMinor,
+          lockedCommitmentMinor: eb.lockedCommitmentMinor,
+          releasableNowMinor: eb.releasableNowMinor,
+          alreadyReleasedMinor: eb.alreadyReleasedMinor,
+          acceptedOrPublishedCount: eb.acceptedOrPublishedCount,
+          openWorthCasesCount: eb.openWorthCasesCount,
+          pendingViewsReservationsCount: eb.pendingViewsReservationsCount,
         };
       })(),
     })),
@@ -1332,20 +1349,59 @@ campaignsRouter.get('/:campaignId/tracking', authenticateSession, (req: AuthRequ
   res.json({ links, events });
 });
 
-// Pause / Resume campaign
+// Live escrow & locked commitments breakdown before stopping a campaign
+campaignsRouter.get('/:campaignId/escrow-status', authenticateSession, (req: AuthRequest, res) => {
+  const breakdown = getCampaignEscrowBreakdown(req.params.campaignId);
+  const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
+  if (!breakdown || (breakdown.advertiserUserId !== req.user!.id && !isAdminActor)) {
+    res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
+    return;
+  }
+  res.json(breakdown);
+});
+
+// Definitive Stop with Strict Escrow Protection (only unaccepted/uncommitted escrow is returned to available_minor)
+campaignsRouter.post('/:campaignId/stop', authenticateSession, (req: AuthRequest, res) => {
+  try {
+    const db = getDb();
+    const camp = db
+      .prepare('SELECT id, advertiser_user_id FROM campaigns WHERE id = ?')
+      .get(req.params.campaignId) as { id: string; advertiser_user_id: string } | undefined;
+    const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
+    if (!camp || (camp.advertiser_user_id !== req.user!.id && !isAdminActor)) {
+      res.status(403).json({ error: 'Accès refusé.' });
+      return;
+    }
+
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 240) : undefined;
+    const result = stopCampaignWithEscrowProtection({
+      campaignId: camp.id,
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      reason,
+    });
+    schedulePostgresAutoSync(200);
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de l’arrêt de la campagne.' });
+  }
+});
+
+// Pause / Resume / Stop campaign
 campaignsRouter.patch('/:campaignId/status', authenticateSession, (req: AuthRequest, res) => {
   const { status } = req.body ?? {};
-  if (!['active', 'paused', 'completed'].includes(status)) {
+  if (!['active', 'paused', 'completed', 'cancelled', 'stopped'].includes(status)) {
     res.status(400).json({ error: 'Statut invalide.' });
     return;
   }
   const db = getDb();
   const camp = db
-    .prepare('SELECT id, advertiser_user_id, channel_type, billing_model, currency, commission_bps, budget_total_minor, budget_spent_minor, is_admin_sponsored FROM campaigns WHERE id = ?')
+    .prepare('SELECT id, advertiser_user_id, status as current_status, channel_type, billing_model, currency, commission_bps, budget_total_minor, budget_spent_minor, is_admin_sponsored FROM campaigns WHERE id = ?')
     .get(req.params.campaignId) as
     | {
         id: string;
         advertiser_user_id: string;
+        current_status: string;
         channel_type: string;
         billing_model: string;
         currency: string;
@@ -1360,6 +1416,25 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, (req: AuthRequ
     res.status(403).json({ error: 'Accès refusé.' });
     return;
   }
+
+  if (status === 'cancelled' || status === 'stopped') {
+    const result = stopCampaignWithEscrowProtection({
+      campaignId: camp.id,
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+    });
+    schedulePostgresAutoSync(200);
+    res.json({ updated: true, status: result.finalStatus, ...result });
+    return;
+  }
+
+  if (['cancelled', 'stopping', 'completed'].includes(camp.current_status) && (status === 'active' || status === 'paused')) {
+    res.status(409).json({
+      error: 'Cette campagne est arrêtée ou déjà clôturée : son séquestre est verrouillé ou restitué. Veuillez lancer une nouvelle campagne.',
+    });
+    return;
+  }
+
   if (status === 'active' && !isAdminActor) {
     const ksCamp = db.prepare("SELECT value FROM system_settings WHERE key = 'killswitch_campaigns_launch'").get() as { value: string } | undefined;
     if (ksCamp?.value === 'true') {
@@ -1386,7 +1461,13 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, (req: AuthRequ
       .all(camp.id) as Array<{ id: string; allocated_budget_minor: number; publisher_user_id: string }>;
 
     db.prepare("UPDATE reservations SET status = 'completed', updated_at = ? WHERE campaign_id = ? AND status IN ('published_declared', 'accepted')").run(now, camp.id);
-    let remaining = Math.max(0, Number(camp.budget_total_minor || 0) - Number(camp.budget_spent_minor || 0));
+    const escrowBefore = getCampaignEscrowBreakdown(camp.id);
+    let remaining =
+      Number(camp.is_admin_sponsored || 0) === 1
+        ? Number.MAX_SAFE_INTEGER
+        : escrowBefore
+        ? escrowBefore.escrowRemainingMinor
+        : Math.max(0, Number(camp.budget_total_minor || 0) - Number(camp.budget_spent_minor || 0));
     for (const fRow of forfaitRows) {
       const gross = Math.min(remaining, Number(fRow.allocated_budget_minor || 0));
       if (gross > 0) {

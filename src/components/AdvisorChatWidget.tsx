@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
 import {
   X,
   Send,
@@ -9,15 +9,36 @@ import {
   HelpCircle,
   AlertTriangle,
   RotateCcw,
+  Copy,
+  Check,
+  ArrowRight,
+  Clock,
+  Lightbulb,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { playHumanHandoffChime, playMessageSentChime } from '../lib/advisorAudioChime.ts';
+
+export interface AdvisorQuickAction {
+  label: string;
+  action: string;
+  prompt?: string;
+  copyText?: string;
+  variant?: 'primary' | 'copy' | 'secondary' | 'warning';
+}
+
+export interface AdvisorCopyableTemplate {
+  id: string;
+  title: string;
+  badge?: string;
+  text: string;
+}
 
 export interface AdvisorChatWidgetProps {
   userRole?: string;
   userName?: string;
   userId?: string;
   onOpenGuide?: () => void;
+  onNavigateAction?: (action: string) => void;
   isOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   onUnreadChange?: (unread: boolean) => void;
@@ -30,6 +51,59 @@ interface ChatMessage {
   content: string;
   createdAt: string;
   agentName?: string;
+  suggestedQuickActions?: AdvisorQuickAction[];
+  copyableTemplates?: AdvisorCopyableTemplate[];
+  contextualBadges?: string[];
+}
+
+const NAVIGATION_ACTIONS = new Set([
+  'open_tips',
+  'open_builder',
+  'open_guide',
+  'open_dashboard',
+  'open_channels',
+  'open_publisher_contacts',
+  'open_wallet',
+  'open_security',
+  'open_agency_clients',
+  'open_agency_spectators',
+  'open_agency_invoices',
+  'open_admin_settings',
+  'open_admin_tips',
+  'view_legal',
+  'view_stats',
+]);
+
+const ACTION_TO_PROMPT: Record<string, string> = {
+  ask_tiktok: 'Comment fonctionnent les annonces TikTok ?',
+  ask_anti_monopoly: 'Explique-moi la politique anti-monopole et la clôture automatique',
+  compare_tiktok_yt: 'Quelle est la différence entre TikTok et YouTube Power-Boost ?',
+  view_pricing: 'Quels sont les tarifs officiels et le minimum 1 000 vues ?',
+  view_payout: 'Quel est le seuil et la procédure de retrait Mobile Money ?',
+  view_payments: 'Quels moyens de paiement et de retrait sont disponibles ?',
+  proof_rules: 'Quelles sont les règles de capture et de preuve officielle ?',
+  publisher_guide: 'Comment fonctionne le guide étape par étape éditeur ?',
+  publisher_tips: 'Quelles sont les meilleures astuces éditeur pour avoir plus de vues et de gains ?',
+  marketing_advice: 'Quelles sont les bonnes pratiques marketing et quel réseau choisir ?',
+  ask_tips_copy_kits: 'Montre-moi les astuces essentielles et les modèles prêts à copier-coller',
+  ask_tips: 'Quelles sont les bonnes pratiques officielles pour mon espace ?',
+  check_blocker: 'Peux-tu vérifier si mon compte est bloqué ou a un problème ?',
+  call_human: 'Parler à un conseiller humain',
+  satisfied: 'C’est clair, merci !',
+};
+
+function renderFormattedMessageText(text: string): ReactNode {
+  const parts = String(text || '').split(/(\*\*[^*\n]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
 }
 
 function getOrCreateVisitorId(): string {
@@ -51,6 +125,7 @@ export function AdvisorChatWidget({
   userName = 'Partenaire',
   userId,
   onOpenGuide,
+  onNavigateAction,
   isOpen: controlledOpen,
   onOpenChange,
   onUnreadChange,
@@ -76,6 +151,7 @@ export function AdvisorChatWidget({
   const [assignedAgent, setAssignedAgent] = useState<string | null>(null);
   const [ticketId, setTicketId] = useState<string | null>(null);
   const [hasUnread, setHasUnread] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Mobile creative UX states: scroll-aware opacity, draggable vertical edge position, swipe-down close
   const [isScrolling, setIsScrolling] = useState(false);
@@ -91,6 +167,7 @@ export function AdvisorChatWidget({
 
   const visitorIdRef = useRef<string>(getOrCreateVisitorId());
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const scrollTimerRef = useRef<number | null>(null);
   const tabTouchRef = useRef<{ startY: number; startTop: number; moved: boolean } | null>(null);
   const sheetTouchStartYRef = useRef<number | null>(null);
@@ -145,42 +222,76 @@ export function AdvisorChatWidget({
     userRole.includes('admin') ||
     ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(userRole);
 
+  const buildWelcomeActions = useCallback((): AdvisorQuickAction[] => {
+    if (isPublisher) {
+      return [
+        { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+        { label: 'Astuces + modèles à copier', action: 'ask_tips_copy_kits', variant: 'secondary' },
+        { label: 'Ouvrir Mes Audiences (/c/...)', action: 'open_publisher_contacts', variant: 'secondary' },
+        { label: 'Seuil de retrait MoMo', action: 'view_payout', variant: 'secondary' },
+      ];
+    }
+    if (isAgency) {
+      return [
+        { label: 'Ouvrir Astuces Agence', action: 'open_tips', variant: 'primary' },
+        { label: 'Kit Prospection & ROI', action: 'ask_tips_copy_kits', variant: 'secondary' },
+        { label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'secondary' },
+        { label: 'Ouvrir Spectateurs & Trafic', action: 'open_agency_spectators', variant: 'secondary' },
+      ];
+    }
+    if (isAdmin) {
+      return [
+        { label: 'Ouvrir Studio Astuces Admin', action: 'open_admin_tips', variant: 'primary' },
+        { label: 'Politique Anti-Monopole', action: 'ask_anti_monopoly', variant: 'secondary' },
+        { label: 'Tarifs & Minimum 1 000 vues', action: 'view_pricing', variant: 'secondary' },
+      ];
+    }
+    return [
+      { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+      { label: 'Astuces + modèles à copier', action: 'ask_tips_copy_kits', variant: 'secondary' },
+      { label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' },
+      { label: 'Tarifs 1 000 vues min', action: 'view_pricing', variant: 'secondary' },
+    ];
+  }, [isPublisher, isAgency, isAdmin]);
+
   const quickSuggestions = isAdmin
     ? [
         'Politique anti-monopole & clôture auto',
+        'Astuces et modèles à copier',
         'Expliquer TikTok UGC à mon équipe',
         'Différence TikTok vs YouTube',
-        'Comment l’éditeur épingle le commentaire ?',
         'Comment fonctionne ce chat interne ?',
       ]
     : isAdvertiser
     ? [
+        'Astuces & modèles pour vendre plus',
+        'Message pré-rempli WhatsApp & A/B 80/20',
         'Politique anti-monopole & clôture auto',
         'Comment marche le Brief Créateur TikTok ?',
-        'À quoi sert le 1er commentaire épinglé ?',
         'Combien coûte 1 000 vues ?',
-        'Différence TikTok vs YouTube',
         'Parler à un conseiller humain',
       ]
     : isPublisher
     ? [
-        'Politique anti-monopole & clôture auto',
-        'Comment publier une annonce TikTok ?',
+        'Astuces pour booster mes vues WhatsApp',
+        'Modèles à copier & règle du 3 pour 1',
+        'Heures de forte audience & sonde /c/...',
         'Comment épingler le 1er commentaire ?',
-        'Comment fonctionne le guide étape par étape ?',
         'Quel est le seuil de retrait ?',
         'Parler à un conseiller humain',
       ]
     : isAgency
     ? [
-        'Politique anti-monopole & clôture auto',
+        'Astuces Agence, ROI & marque blanche',
+        'Kit prospection CM prêt à copier',
+        'Plafond budget_cap_minor & CAPI',
         'Comment gérer TikTok UGC pour mes clients ?',
-        'Comment gérer mes clients ?',
         'Tarifs agence 1 000 vues min',
         'Parler à un conseiller humain',
       ]
     : [
         'Comment fonctionne WhatsAds ?',
+        'Bonnes pratiques & modèles à copier',
         'Politique anti-monopole & clôture auto',
         'Comment marchent les annonces TikTok ?',
         'Quels sont les tarifs officiels ?',
@@ -272,23 +383,24 @@ export function AdvisorChatWidget({
             content:
               `👋 Bonjour ${userName} ! Je suis votre conseiller intégré officiel WhatsAds (100 % interne, sans API externe).\n\n` +
               (isAdmin
-                ? "Mode Supervision Équipe & Partenaires prêt : demandez-moi de détailler le mécanisme TikTok Relais/UGC, les commentaires épinglés, YouTube Power-Boost ou la grille tarifaire."
+                ? "Mode Supervision Équipe & Partenaires prêt : demandez-moi de détailler le mécanisme TikTok Relais/UGC, les commentaires épinglés, les astuces publiées ou la grille tarifaire."
                 : isAdvertiser
-                ? "Je vous accompagne pour lancer vos campagnes (WhatsApp, TikTok Relais/Brief UGC, YouTube Power-Boost...) dès 1 000 vues en CPV/CPM."
+                ? "Je vous accompagne pour lancer vos campagnes (WhatsApp, TikTok Relais/Brief UGC, YouTube Power-Boost...) dès 1 000 vues et appliquer nos guides de conversion."
                 : isPublisher
-                ? "Je vous guide pas à pas pour publier vos missions (WhatsApp, TikTok 1er commentaire, YouTube...), soumettre vos preuves et retirer vos gains."
+                ? "Je vous guide pas à pas pour publier vos missions (WhatsApp, TikTok 1er commentaire, YouTube...), booster vos vues avec nos guides et retirer vos gains."
                 : isAgency
-                ? "Je vous assiste pour piloter vos comptes clients, valider les brouillons UGC 24h et partager des rapports certifiés."
+                ? "Je vous assiste pour piloter vos comptes clients (`budget_cap_minor`), valider les brouillons UGC 24h, prouver le ROI et partager des rapports certifiés."
                 : "Je suis à votre disposition pour vous orienter et répondre à toutes vos questions sur la plateforme.") +
               "\n\nComment puis-je vous aider aujourd'hui ?",
             createdAt: new Date().toISOString(),
             agentName: 'Conseiller WhatsAds',
+            suggestedQuickActions: buildWelcomeActions(),
           };
           setMessages([welcome]);
         }
       })
       .catch(() => {});
-  }, [userId, userRole, userName, isAdvertiser, isPublisher, isAgency, isAdmin]);
+  }, [userId, userRole, userName, isAdvertiser, isPublisher, isAgency, isAdmin, buildWelcomeActions]);
 
   // Listen to authenticated WebSocket events forwarded by App.tsx
   useEffect(() => {
@@ -332,6 +444,14 @@ export function AdvisorChatWidget({
     }
   }, [messages, isOpen]);
 
+  const handleCopySnippet = useCallback(async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 2200);
+    } catch {}
+  }, []);
+
   const handleSendMessage = async (textToSend?: string) => {
     const text = String(textToSend || inputMessage).trim();
     if (!text || loading) return;
@@ -356,6 +476,9 @@ export function AdvisorChatWidget({
         messages?: ChatMessage[];
         requiresHuman?: boolean;
         waitingForHuman?: boolean;
+        suggestedQuickActions?: AdvisorQuickAction[];
+        copyableTemplates?: AdvisorCopyableTemplate[];
+        contextualBadges?: string[];
       }>('/api/v1/advisor/chat', {
         method: 'POST',
         headers: { 'X-WhatsAds-Visitor-Id': visitorIdRef.current },
@@ -380,6 +503,9 @@ export function AdvisorChatWidget({
             content: res.reply,
             createdAt: new Date().toISOString(),
             agentName: 'Conseiller WhatsAds',
+            suggestedQuickActions: res.suggestedQuickActions,
+            copyableTemplates: res.copyableTemplates,
+            contextualBadges: res.contextualBadges,
           });
         }
       }
@@ -397,6 +523,37 @@ export function AdvisorChatWidget({
     }
   };
 
+  const handleQuickActionClick = (act: AdvisorQuickAction, msgId: string, idx: number) => {
+    if (act.copyText) {
+      void handleCopySnippet(`act_${msgId}_${idx}`, act.copyText);
+      return;
+    }
+
+    if (act.action === 'detail_problem') {
+      inputRef.current?.focus();
+      return;
+    }
+
+    if (NAVIGATION_ACTIONS.has(act.action)) {
+      if (act.action === 'open_guide' && !onNavigateAction) {
+        onOpenGuide?.();
+      } else if (onNavigateAction) {
+        onNavigateAction(act.action);
+      } else if (act.action === 'open_guide') {
+        onOpenGuide?.();
+      }
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setIsOpen(false);
+      }
+      return;
+    }
+
+    const prompt = act.prompt || ACTION_TO_PROMPT[act.action] || act.label;
+    if (prompt) {
+      void handleSendMessage(prompt);
+    }
+  };
+
   const handleRestart = () => {
     setTicketId(null);
     setRequiresHuman(false);
@@ -407,6 +564,7 @@ export function AdvisorChatWidget({
       content: `👋 Nouvelle discussion ouverte. Bonjour ${userName} ! Sur quel sujet puis-je vous orienter ?`,
       createdAt: new Date().toISOString(),
       agentName: 'Conseiller WhatsAds',
+      suggestedQuickActions: buildWelcomeActions(),
     };
     setMessages([welcome]);
   };
@@ -544,7 +702,7 @@ export function AdvisorChatWidget({
 
           <div
             style={sheetDragY > 0 ? { transform: `translateY(${sheetDragY}px)` } : undefined}
-            className="fixed inset-x-0 bottom-0 sm:inset-auto sm:bottom-6 sm:right-6 z-[100] w-full sm:w-[420px] h-[84dvh] sm:h-[580px] sm:max-h-[88vh] bg-slate-900/95 backdrop-blur-xl border-t sm:border border-slate-700/70 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-5 duration-200 transition-transform"
+            className="fixed inset-x-0 bottom-0 sm:inset-auto sm:bottom-6 sm:right-6 z-[100] w-full sm:w-[430px] h-[84dvh] sm:h-[600px] sm:max-h-[88vh] bg-slate-900/95 backdrop-blur-xl border-t sm:border border-slate-700/70 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-5 duration-200 transition-transform"
           >
             {/* Mobile Swipe-Down Drag Handle */}
             <div
@@ -590,6 +748,16 @@ export function AdvisorChatWidget({
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
+                {onNavigateAction && (
+                  <button
+                    type="button"
+                    onClick={() => handleQuickActionClick({ label: 'Astuces', action: 'open_tips' }, 'hdr', 0)}
+                    className="p-2 text-amber-300 hover:text-amber-200 rounded-lg hover:bg-slate-800 transition-colors"
+                    title="Ouvrir Astuces & Guides Pratiques"
+                  >
+                    <Lightbulb className="h-4 w-4" />
+                  </button>
+                )}
                 {onOpenGuide && (
                   <button
                     type="button"
@@ -635,10 +803,14 @@ export function AdvisorChatWidget({
             </div>
 
             {/* Messages Area */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
               {messages.map((msg) => {
                 const isUser = msg.senderRole === 'user';
                 const isAgent = msg.senderRole === 'human_agent';
+                const badges = !isUser && Array.isArray(msg.contextualBadges) ? msg.contextualBadges : [];
+                const templates = !isUser && Array.isArray(msg.copyableTemplates) ? msg.copyableTemplates : [];
+                const quickActions =
+                  !isUser && Array.isArray(msg.suggestedQuickActions) ? msg.suggestedQuickActions : [];
 
                 return (
                   <div
@@ -664,11 +836,13 @@ export function AdvisorChatWidget({
                           <span className="text-teal-400 font-semibold">Conseiller WhatsAds (Interne)</span>
                         </>
                       )}
-                      <span>• {new Date(msg.createdAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span>
+                      <span>
+                        • {new Date(msg.createdAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                      </span>
                     </div>
 
                     <div
-                      className={`max-w-[85%] p-3.5 rounded-2xl text-xs sm:text-[13px] leading-relaxed ${
+                      className={`max-w-[90%] p-3.5 rounded-2xl text-xs sm:text-[13px] leading-relaxed space-y-2.5 ${
                         isUser
                           ? 'bg-emerald-600 text-white rounded-tr-none shadow-md shadow-emerald-950/40'
                           : isAgent
@@ -676,8 +850,120 @@ export function AdvisorChatWidget({
                           : 'bg-slate-800/90 text-slate-200 border border-slate-700/80 rounded-tl-none'
                       }`}
                     >
-                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                      {badges.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {badges.map((badge, bIdx) => (
+                            <span
+                              key={`${msg.id}_b_${bIdx}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 text-[10px] font-bold text-amber-300"
+                            >
+                              {badge.includes('Nouveauté') ? (
+                                <Sparkles className="w-2.5 h-2.5 text-emerald-300 shrink-0" />
+                              ) : (
+                                <Clock className="w-2.5 h-2.5 text-amber-300 shrink-0" />
+                              )}
+                              <span>{badge}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <p className="whitespace-pre-wrap">{renderFormattedMessageText(msg.content)}</p>
+
+                      {templates.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          {templates.map((tpl) => {
+                            const copyKey = `tpl_${msg.id}_${tpl.id}`;
+                            const isCopied = copiedKey === copyKey;
+                            return (
+                              <div
+                                key={tpl.id}
+                                className="rounded-xl bg-slate-950/80 border border-slate-700/80 p-2.5 space-y-2"
+                              >
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                                      Modèle prêt à copier-coller
+                                    </span>
+                                    {tpl.badge && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-semibold">
+                                        {tpl.badge}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopySnippet(copyKey, tpl.text)}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors shrink-0 ${
+                                      isCopied
+                                        ? 'bg-emerald-500 text-white'
+                                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                    }`}
+                                  >
+                                    {isCopied ? (
+                                      <>
+                                        <Check className="w-3 h-3" />
+                                        Copié !
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3 h-3" />
+                                        Copier le texte
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                                <div className="text-[11px] font-semibold text-slate-300">{tpl.title}</div>
+                                <p className="text-[11px] text-slate-200 whitespace-pre-line leading-relaxed select-all bg-slate-900/70 rounded-lg p-2 border border-slate-800">
+                                  {tpl.text}
+                                </p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
+
+                    {quickActions.length > 0 && (
+                      <div className="max-w-[90%] flex flex-wrap items-center gap-1.5 mt-1.5 px-0.5">
+                        {quickActions.map((act, aIdx) => {
+                          const actKey = `act_${msg.id}_${aIdx}`;
+                          const isActCopied = copiedKey === actKey;
+                          const isPrimary = act.variant === 'primary';
+                          const isCopyBtn = Boolean(act.copyText) || act.variant === 'copy';
+
+                          return (
+                            <button
+                              key={actKey}
+                              type="button"
+                              disabled={loading}
+                              onClick={() => handleQuickActionClick(act, msg.id, aIdx)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all active:scale-95 disabled:opacity-50 ${
+                                isPrimary
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs shadow-emerald-950/60'
+                                  : isCopyBtn
+                                  ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/35'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                              }`}
+                            >
+                              {isCopyBtn ? (
+                                isActCopied ? (
+                                  <Check className="w-3 h-3 text-emerald-300 shrink-0" />
+                                ) : (
+                                  <Copy className="w-3 h-3 shrink-0" />
+                                )
+                              ) : act.action === 'open_tips' || act.action === 'open_admin_tips' ? (
+                                <Lightbulb className="w-3 h-3 shrink-0" />
+                              ) : null}
+                              <span>{isActCopied ? 'Copié !' : act.label}</span>
+                              {!isCopyBtn && NAVIGATION_ACTIONS.has(act.action) && (
+                                <ArrowRight className="w-3 h-3 shrink-0 opacity-85" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -694,8 +980,9 @@ export function AdvisorChatWidget({
             {/* Input Bar */}
             <div className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900/90 border-t border-slate-800 flex items-center gap-2">
               <input
+                ref={inputRef}
                 type="text"
-                placeholder="Posez votre question (tarif, règles, retrait...)"
+                placeholder="Posez votre question (astuces, tarif, règles, retrait...)"
                 value={inputMessage}
                 onChange={(e) => setInputMessage(e.target.value)}
                 onKeyDown={(e) => {

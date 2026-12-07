@@ -261,6 +261,9 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
         content: evaluation.reply,
         createdAt: new Date().toISOString(),
         agentName: 'Conseiller WhatsAds',
+        suggestedQuickActions: evaluation.suggestedQuickActions,
+        copyableTemplates: evaluation.copyableTemplates,
+        contextualBadges: evaluation.contextualBadges,
       };
       payload.conversation.push(botMsgObj);
       if (evaluation.escalatedToHuman) {
@@ -302,6 +305,8 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
         reply: evaluation.reply,
         requiresHuman: payload.requiresHuman,
         suggestedQuickActions: evaluation.suggestedQuickActions || [],
+        copyableTemplates: evaluation.copyableTemplates || [],
+        contextualBadges: evaluation.contextualBadges || [],
       });
       return;
     }
@@ -393,6 +398,9 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
       content: evaluation.reply,
       createdAt: new Date().toISOString(),
       agentName: 'Conseiller WhatsAds',
+      suggestedQuickActions: evaluation.suggestedQuickActions,
+      copyableTemplates: evaluation.copyableTemplates,
+      contextualBadges: evaluation.contextualBadges,
     };
     conversation.push(botMsgObj);
 
@@ -424,6 +432,8 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
       reply: evaluation.reply,
       requiresHuman: Boolean(requiresHuman),
       suggestedQuickActions: evaluation.suggestedQuickActions || [],
+      copyableTemplates: evaluation.copyableTemplates || [],
+      contextualBadges: evaluation.contextualBadges || [],
     });
   } catch (err: unknown) {
     res.status(500).json({

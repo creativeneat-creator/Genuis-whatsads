@@ -128,6 +128,8 @@ interface PublisherWorkspaceProps {
   liveTrackingEvent?: WorldTrafficEvent | null;
   onOpenAdvisor?: () => void;
   advisorUnread?: boolean;
+  requestedTab?: PublisherAppTab;
+  requestedTabNonce?: number;
 }
 
 interface PublisherMeResponse {
@@ -473,6 +475,8 @@ export function PublisherWorkspace({
   liveTrackingEvent,
   onOpenAdvisor,
   advisorUnread = false,
+  requestedTab,
+  requestedTabNonce,
 }: PublisherWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<PublisherAppTab>(() => {
     try {
@@ -494,6 +498,12 @@ export function PublisherWorkspace({
     } catch {}
     return 'home';
   });
+
+  useEffect(() => {
+    if (requestedTab && requestedTabNonce && requestedTabNonce > 0) {
+      setActiveTab(requestedTab);
+    }
+  }, [requestedTab, requestedTabNonce]);
 
   useEffect(() => {
     try {

@@ -342,6 +342,10 @@ export default function App() {
     'clients' | 'overview' | 'spectators' | 'invoices' | 'profile' | 'tips' | undefined
   >(undefined);
   const [advertiserTipsNonce, setAdvertiserTipsNonce] = useState(0);
+  const [publisherTabIntent, setPublisherTabIntent] = useState<
+    'home' | 'traffic_map' | 'campaigns' | 'guide' | 'contacts' | 'channels' | 'wallet' | 'community' | 'tips' | 'billing_guide' | 'profile' | undefined
+  >(undefined);
+  const [publisherTabNonce, setPublisherTabNonce] = useState(0);
   const [notifications, setNotifications] = useState<AppNotificationItem[]>([]);
   const [liveTrackingEvent, setLiveTrackingEvent] = useState<WorldTrafficEvent | null>(null);
   const [mapPreset, setMapPreset] = useState<{ clientId?: string; campaignId?: string }>({});
@@ -1073,6 +1077,94 @@ export default function App() {
     );
   }
 
+  const handleAdvisorNavigateAction = (action: string) => {
+    if (action === 'open_guide') {
+      setShowOnboardingGuide(true);
+      return;
+    }
+    if (action === 'view_legal') {
+      const legalRole: LegalRoleSection =
+        user?.role === 'publisher' || user?.role === 'agency' || user?.role === 'advertiser'
+          ? user.role
+          : 'all';
+      openLegalPage('terms', legalRole, view === 'auth' ? 'auth' : 'public');
+      return;
+    }
+
+    if (!user) {
+      setAuthIntent({ mode: 'register', role: action.includes('agency') ? 'agency' : 'advertiser' });
+      setView('auth');
+      return;
+    }
+
+    setShowLandingPageWhileLoggedIn(false);
+    setView('workspace');
+
+    const userIsAdmin =
+      user.role.includes('admin') ||
+      ['moderator', 'support', 'analyst', 'compliance_officer', 'financier', 'superviseur'].includes(user.role);
+
+    if (user.role === 'publisher') {
+      const pubTarget =
+        action === 'open_tips'
+          ? 'tips'
+          : action === 'open_publisher_contacts'
+          ? 'contacts'
+          : action === 'open_channels'
+          ? 'channels'
+          : action === 'open_wallet'
+          ? 'wallet'
+          : action === 'open_security'
+          ? 'profile'
+          : 'campaigns';
+      setPublisherTabIntent(pubTarget);
+      setPublisherTabNonce((n) => n + 1);
+      return;
+    }
+
+    if (userIsAdmin) {
+      if (action === 'open_admin_tips' || action === 'open_tips') {
+        setActiveTab('admin');
+        setAdminSection('tips');
+      } else if (action === 'open_admin_settings') {
+        setActiveTab('admin');
+        setAdminSection('settings');
+      } else if (action === 'open_builder') {
+        setActiveTab('builder');
+      } else if (action === 'open_security') {
+        setActiveTab('security');
+      } else {
+        setActiveTab('admin');
+      }
+      return;
+    }
+
+    if (action === 'open_tips') {
+      setActiveTab('tips');
+    } else if (action === 'open_builder') {
+      setActiveTab('builder');
+      setHighlightCampaignBuilder(true);
+    } else if (action === 'open_wallet') {
+      setActiveTab('wallet');
+    } else if (action === 'open_security') {
+      setActiveTab('security');
+    } else if (action === 'open_agency_clients') {
+      setAgencyTabIntent('clients');
+      setAgencyClientsNonce((n) => n + 1);
+      setActiveTab('agency_clients');
+    } else if (action === 'open_agency_spectators') {
+      setAgencyTabIntent('spectators');
+      setAgencyClientsNonce((n) => n + 1);
+      setActiveTab('agency');
+    } else if (action === 'open_agency_invoices') {
+      setAgencyTabIntent('invoices');
+      setAgencyClientsNonce((n) => n + 1);
+      setActiveTab('agency');
+    } else if (action === 'open_dashboard' || action === 'view_stats') {
+      setActiveTab(user.role === 'agency' ? 'agency' : 'overview');
+    }
+  };
+
   const renderWithGlobalOverlays = (content: React.ReactNode) => (
     <>
       {content}
@@ -1091,6 +1183,7 @@ export default function App() {
         userName={user?.fullName || 'Partenaire'}
         userId={user?.id}
         onOpenGuide={() => setShowOnboardingGuide(true)}
+        onNavigateAction={handleAdvisorNavigateAction}
         isOpen={advisorOpen}
         onOpenChange={setAdvisorOpen}
         onUnreadChange={setAdvisorUnread}
@@ -1245,6 +1338,8 @@ export default function App() {
         liveTrackingEvent={liveTrackingEvent}
         onOpenAdvisor={() => setAdvisorOpen(true)}
         advisorUnread={advisorUnread}
+        requestedTab={publisherTabIntent}
+        requestedTabNonce={publisherTabNonce}
       />
     );
   }

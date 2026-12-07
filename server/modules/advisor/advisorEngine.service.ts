@@ -1,11 +1,29 @@
 import { getDb } from '../../db/client.ts';
 
+export interface AdvisorQuickAction {
+  label: string;
+  action: string;
+  prompt?: string;
+  copyText?: string;
+  variant?: 'primary' | 'copy' | 'secondary' | 'warning';
+}
+
+export interface AdvisorCopyableTemplate {
+  id: string;
+  title: string;
+  badge?: string;
+  text: string;
+}
+
 export interface AdvisorMessage {
   id: string;
   senderRole: 'user' | 'advisor' | 'human_agent';
   content: string;
   createdAt: string;
   agentName?: string;
+  suggestedQuickActions?: AdvisorQuickAction[];
+  copyableTemplates?: AdvisorCopyableTemplate[];
+  contextualBadges?: string[];
 }
 
 export interface KnowledgeItem {
@@ -19,12 +37,28 @@ export interface KnowledgeItem {
   fileUrl?: string;
 }
 
+export interface TipKnowledgeItem {
+  id: string;
+  targetRole: string;
+  category: string;
+  title: string;
+  badgeLabel: string | null;
+  bodyText: string;
+  copyTemplate: string | null;
+  pinnedPriorityUntil: string | null;
+  updatedAt: string | null;
+  createdAt: string;
+  score: number;
+}
+
 export interface AdvisorEvaluationResult {
   reply: string;
   escalatedToHuman: boolean;
   confidenceScore: number;
   matchedTopic?: string;
-  suggestedQuickActions?: Array<{ label: string; action: string }>;
+  suggestedQuickActions?: AdvisorQuickAction[];
+  copyableTemplates?: AdvisorCopyableTemplate[];
+  contextualBadges?: string[];
 }
 
 // Comprehensive courtesy & profanity/insult shield (French, English, West-African slang)
@@ -190,6 +224,342 @@ export function searchLocalKnowledge(query: string, limit = 5): Array<KnowledgeI
 
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, limit);
+}
+
+const TIP_CATEGORY_META: Record<string, { label: string; keywords: string }> = {
+  audience_growth: {
+    label: 'Croissance d’audience propre',
+    keywords: 'audience contacts wa me lien qr entraide enregistrement mutuel reponse automatique whatsapp business sonde quartier',
+  },
+  engagement: {
+    label: 'Engagement & Horaires',
+    keywords: 'engagement horaire heure forte audience 7h30 12h30 19h30 22h 3 pour 1 mur de publicite sondage question contexte statut',
+  },
+  validation_rules: {
+    label: 'Preuves & Règles d’or',
+    keywords: 'capture preuve non retouchee ocr 20h 24h cycle anti vpn proxy auto clic authentique',
+  },
+  multichannel: {
+    label: 'Multi-Canaux (TikTok / YT)',
+    keywords: 'tiktok bio 1er commentaire epingle brouillon 24h youtube 30s verrou 30 jours canaux actifs',
+  },
+  toolkit_payments: {
+    label: 'Boîte à outils & Gains',
+    keywords: 'modele copier groupe 6 astuces express pin financier pioneer 500 2500 retrait',
+  },
+  offer_creative: {
+    label: 'Offre & Visuel 9:16',
+    keywords: 'prix avantage accroche 1 message 1 action visuel vertical 9 16 brief ugc brouillon 24h',
+  },
+  whatsapp_conversion: {
+    label: 'Conversion WhatsApp',
+    keywords: 'message pre rempli whatsapp moins 5 minutes reponses rapides catalogue 3 messages +1 client',
+  },
+  campaign_setup: {
+    label: 'Paramétrage & A/B',
+    keywords: 'ab testing 80 20 deux visuels cpv forfait cpc cpa week end paie fin mois geomatrix pays',
+  },
+  budget_protection: {
+    label: 'Budget, Preuves & Kit',
+    keywords: 'sequestre esc arret 1 clic anti vpn 0 f p1 p4 memo express 5 astuces copier',
+  },
+  agency_roi: {
+    label: 'Preuve & ROI Client',
+    keywords: 'agence roi preuve anti fraude offre test montee en puissance tunnel spectateurs 0 f rapport public',
+  },
+  agency_ops: {
+    label: 'Gestion Multi-Clients',
+    keywords: 'plafond budget_cap_minor sous client ab testing capi postback s2s oauth cloisonne ugc 24h',
+  },
+  agency_margin: {
+    label: 'Marge & Marque Blanche',
+    keywords: 'pack mensuel cm community management marque blanche pdf temps forts honoraires bps factures',
+  },
+  agency_kit: {
+    label: 'Kit Prospection Agence',
+    keywords: 'demarcher prospection kit copier 5 astuces agence cm',
+  },
+  general: {
+    label: 'Conseils généraux',
+    keywords: 'astuce conseil guide bonne pratique',
+  },
+};
+
+function isTipPriorityActiveServer(pinnedPriorityUntil?: string | null, nowMs = Date.now()): boolean {
+  if (!pinnedPriorityUntil) return false;
+  const untilMs = Date.parse(pinnedPriorityUntil);
+  return Number.isFinite(untilMs) && untilMs > nowMs;
+}
+
+function getWhatsAppPeakHourSlot(date = new Date()): string | null {
+  const mins = date.getHours() * 60 + date.getMinutes();
+  if (mins >= 7 * 60 + 30 && mins <= 9 * 60) return 'Créneau fort en cours (7h30–9h)';
+  if (mins >= 12 * 60 + 30 && mins <= 14 * 60) return 'Créneau fort en cours (12h30–14h)';
+  if (mins >= 19 * 60 + 30 && mins <= 22 * 60) return 'Créneau fort en cours (19h30–22h)';
+  return null;
+}
+
+function getHighPurchaseWindowSlot(date = new Date()): string | null {
+  const day = date.getDay();
+  const dom = date.getDate();
+  const isWeekend = day === 0 || day === 5 || day === 6;
+  const isPaydayWindow = dom >= 28 || dom <= 5;
+  if (isWeekend && isPaydayWindow) return 'Week-end + période de paie en cours';
+  if (isWeekend) return 'Fenêtre week-end favorable (Ven–Dim)';
+  if (isPaydayWindow) return 'Période début/fin de mois favorable';
+  return null;
+}
+
+function getMonthlyCycleWindowSlot(date = new Date()): string | null {
+  const dom = date.getDate();
+  if (dom >= 25 || dom <= 5) return 'Clôture mensuelle & temps forts clients en cours';
+  return null;
+}
+
+function computeContextualBadges(role: string, matchedTips: TipKnowledgeItem[] = []): string[] {
+  const badges: string[] = [];
+  const nowMs = Date.now();
+  const hasPriority = matchedTips.some((t) => isTipPriorityActiveServer(t.pinnedPriorityUntil, nowMs));
+  if (hasPriority) {
+    badges.push('Nouveauté · Épinglé 24h');
+  }
+
+  const normalizedRole = role.toLowerCase();
+  const hasPubContext =
+    normalizedRole === 'publisher' ||
+    normalizedRole === 'creator' ||
+    normalizedRole === 'influencer' ||
+    matchedTips.some((t) => t.targetRole === 'publisher' || t.category === 'engagement');
+  const hasAdvContext =
+    normalizedRole === 'advertiser' ||
+    normalizedRole === 'client' ||
+    matchedTips.some((t) => t.targetRole === 'advertiser' || t.category === 'campaign_setup');
+  const hasAgencyContext =
+    normalizedRole === 'agency' ||
+    matchedTips.some((t) => t.targetRole === 'agency' || t.category.startsWith('agency_'));
+
+  if (hasPubContext) {
+    const peak = getWhatsAppPeakHourSlot();
+    if (peak) badges.push(peak);
+  }
+  if (hasAdvContext) {
+    const buyWin = getHighPurchaseWindowSlot();
+    if (buyWin) badges.push(buyWin);
+  }
+  if (hasAgencyContext) {
+    const cycleWin = getMonthlyCycleWindowSlot();
+    if (cycleWin) badges.push(cycleWin);
+  }
+
+  return Array.from(new Set(badges)).slice(0, 3);
+}
+
+/**
+ * Dynamically searches active tips in `tips_and_tricks` (populated via migrations and Admin Studio),
+ * strictly scoped to the caller's allowed role visibility.
+ */
+export function searchDatabaseTips(
+  query: string,
+  userRole: string,
+  options?: { limit?: number; preferTemplates?: boolean; allowAllPublicForBroadGuide?: boolean }
+): TipKnowledgeItem[] {
+  const db = getDb();
+  const limit = options?.limit ?? 4;
+  const role = (userRole || 'visitor').toLowerCase();
+  const isPublisher = role === 'publisher' || role === 'creator' || role === 'influencer';
+  const isAdvertiser = role === 'advertiser' || role === 'client';
+  const isAgency = role === 'agency';
+  const isAdmin =
+    role.includes('admin') ||
+    ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(role);
+
+  const normQuery = normalizeText(query);
+  const queryTokens = tokenizeText(query, true);
+  const asksPublisherExplicitly = hasAny(normQuery, ['editeur', 'createur', 'statut whatsapp', 'mes vues', 'gains']);
+  const asksAdvertiserExplicitly = hasAny(normQuery, ['annonceur', 'client final', 'booster ventes', 'vendre plus', 'conversion']);
+  const asksAgencyExplicitly = hasAny(normQuery, ['agence', 'community manager', 'cm', 'marque blanche', 'sous-client', 'sous client']);
+
+  const allowedRoles = new Set<string>(['all']);
+  if (isAdmin) {
+    allowedRoles.add('publisher');
+    allowedRoles.add('advertiser');
+    allowedRoles.add('agency');
+  } else if (isPublisher) {
+    allowedRoles.add('publisher');
+  } else if (isAgency) {
+    allowedRoles.add('agency');
+    if (asksAdvertiserExplicitly) allowedRoles.add('advertiser');
+  } else if (isAdvertiser) {
+    allowedRoles.add('advertiser');
+  } else {
+    // Visitor / pre-signup discovery
+    if (asksPublisherExplicitly) allowedRoles.add('publisher');
+    if (asksAgencyExplicitly) allowedRoles.add('agency');
+    if (asksAdvertiserExplicitly || (!asksPublisherExplicitly && !asksAgencyExplicitly)) {
+      allowedRoles.add('advertiser');
+    }
+    if (options?.allowAllPublicForBroadGuide) {
+      allowedRoles.add('publisher');
+      allowedRoles.add('advertiser');
+      allowedRoles.add('agency');
+    }
+  }
+
+  const placeholders = Array.from(allowedRoles).map(() => '?').join(', ');
+  let rows: Array<{
+    id: string;
+    target_role: string;
+    category: string | null;
+    title: string;
+    badge_label: string | null;
+    body_text: string;
+    copy_template: string | null;
+    pinned_priority_until: string | null;
+    updated_at: string | null;
+    created_at: string;
+  }> = [];
+
+  try {
+    rows = db
+      .prepare(
+        `SELECT id, target_role, category, title, badge_label, body_text, copy_template, pinned_priority_until, updated_at, created_at
+         FROM tips_and_tricks
+         WHERE active = 1 AND target_role IN (${placeholders})`
+      )
+      .all(...Array.from(allowedRoles)) as typeof rows;
+  } catch {
+    return [];
+  }
+
+  const nowMs = Date.now();
+  const scored: TipKnowledgeItem[] = [];
+
+  for (const row of rows) {
+    const category = row.category || 'general';
+    const catMeta = TIP_CATEGORY_META[category] || TIP_CATEGORY_META.general;
+    const titleTokens = tokenizeText(row.title, true);
+    const bodyTokens = tokenizeText(row.body_text, true);
+    const badgeTokens = tokenizeText(row.badge_label || '', true);
+    const copyTokens = tokenizeText(row.copy_template || '', true);
+    const catTokens = tokenizeText(`${catMeta.label} ${catMeta.keywords}`, true);
+
+    let score = 0;
+    for (const token of queryTokens) {
+      if (titleTokens.some((t) => t === token || t.startsWith(token))) score += 5;
+      if (badgeTokens.some((t) => t === token || t.startsWith(token))) score += 4;
+      if (catTokens.some((t) => t === token || t.startsWith(token))) score += 3;
+      if (bodyTokens.some((t) => t === token || t.startsWith(token))) score += 2;
+      if (copyTokens.some((t) => t === token || t.startsWith(token))) score += 2;
+    }
+
+    if (isAdmin) {
+      if (asksPublisherExplicitly && row.target_role === 'publisher') score += 4;
+      if (asksAdvertiserExplicitly && row.target_role === 'advertiser') score += 4;
+      if (asksAgencyExplicitly && row.target_role === 'agency') score += 4;
+    }
+
+    if (options?.preferTemplates && row.copy_template) {
+      score += 5;
+    }
+
+    if (isTipPriorityActiveServer(row.pinned_priority_until, nowMs)) {
+      score += 3;
+    }
+
+    if (score > 0 || options?.allowAllPublicForBroadGuide) {
+      scored.push({
+        id: row.id,
+        targetRole: row.target_role,
+        category,
+        title: row.title,
+        badgeLabel: row.badge_label || null,
+        bodyText: row.body_text,
+        copyTemplate: row.copy_template || null,
+        pinnedPriorityUntil: row.pinned_priority_until || null,
+        updatedAt: row.updated_at || null,
+        createdAt: row.created_at,
+        score: score > 0 ? score : row.copy_template ? 2 : 1,
+      });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    const aPrio = isTipPriorityActiveServer(a.pinnedPriorityUntil, nowMs) ? 1 : 0;
+    const bPrio = isTipPriorityActiveServer(b.pinnedPriorityUntil, nowMs) ? 1 : 0;
+    if (bPrio !== aPrio) return bPrio - aPrio;
+    return Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt);
+  });
+
+  return scored.slice(0, limit);
+}
+
+function buildTipTemplatesAndActions(
+  role: string,
+  tips: TipKnowledgeItem[]
+): {
+  copyableTemplates: AdvisorCopyableTemplate[];
+  contextualBadges: string[];
+  quickActions: AdvisorQuickAction[];
+} {
+  const normalizedRole = (role || 'visitor').toLowerCase();
+  const isPublisher = normalizedRole === 'publisher' || normalizedRole === 'creator' || normalizedRole === 'influencer';
+  const isAgency = normalizedRole === 'agency';
+  const isAdmin =
+    normalizedRole.includes('admin') ||
+    ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(normalizedRole);
+
+  const copyableTemplates: AdvisorCopyableTemplate[] = [];
+  for (const tip of tips) {
+    if (tip.copyTemplate && copyableTemplates.length < 2) {
+      copyableTemplates.push({
+        id: tip.id,
+        title: tip.title,
+        badge: tip.badgeLabel || undefined,
+        text: tip.copyTemplate,
+      });
+    }
+  }
+
+  const contextualBadges = computeContextualBadges(role, tips);
+  const quickActions: AdvisorQuickAction[] = [];
+
+  if (isAdmin) {
+    quickActions.push({ label: 'Ouvrir Studio Astuces Admin', action: 'open_admin_tips', variant: 'primary' });
+  } else {
+    quickActions.push({ label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' });
+  }
+
+  if (isPublisher) {
+    quickActions.push({ label: 'Ouvrir Mes Audiences (/c/...)', action: 'open_publisher_contacts', variant: 'secondary' });
+    quickActions.push({ label: 'Ouvrir Mes Canaux', action: 'open_channels', variant: 'secondary' });
+  } else if (isAgency) {
+    const hasSpectatorTip = tips.some((t) => t.id.includes('spectateurs') || t.category === 'agency_roi');
+    const hasClientTip = tips.some((t) => t.id.includes('plafond_budget') || t.id.includes('marque_blanche') || t.category === 'agency_ops');
+    const hasInvoiceTip = tips.some((t) => t.id.includes('honoraires_bps') || t.id.includes('pack_mensuel') || t.category === 'agency_margin');
+    if (hasClientTip) {
+      quickActions.push({ label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'secondary' });
+    }
+    if (hasSpectatorTip) {
+      quickActions.push({ label: 'Ouvrir Spectateurs & Trafic', action: 'open_agency_spectators', variant: 'secondary' });
+    }
+    if (hasInvoiceTip) {
+      quickActions.push({ label: 'Ouvrir Factures', action: 'open_agency_invoices', variant: 'secondary' });
+    }
+    if (!hasClientTip && !hasSpectatorTip && !hasInvoiceTip) {
+      quickActions.push({ label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'secondary' });
+    }
+    quickActions.push({ label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' });
+  } else if (!isAdmin) {
+    quickActions.push({ label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' });
+    quickActions.push({ label: 'Estimer mon budget', action: 'view_pricing', variant: 'secondary' });
+  }
+
+  return {
+    copyableTemplates,
+    contextualBadges,
+    quickActions: quickActions.slice(0, 4),
+  };
 }
 
 /**
@@ -499,6 +869,8 @@ export function evaluateAdvisorMessage(input: {
       ctx.userBlockers.length > 0
         ? `\n\n💡 **Point d'attention détecté sur votre compte :**\n• ${ctx.userBlockers[0]}`
         : '';
+    const greetingTips = searchDatabaseTips('', role, { limit: 2, allowAllPublicForBroadGuide: true });
+    const greetingBadges = computeContextualBadges(role, greetingTips);
     return {
       reply:
         `Bonjour ${input.userName || 'partenaire'} ! Je suis votre conseiller officiel WhatsAds.\n` +
@@ -509,23 +881,36 @@ export function evaluateAdvisorMessage(input: {
           : isPublisher
           ? "Je vous guide pour connecter vos canaux, multiplier vos gains et retirer votre argent rapidement sur Mobile Money."
           : isAdmin
-          ? "Mode supervision interne prêt. Je peux résumer les règles tarifaires, la conformité ou tester la base de connaissances."
+          ? "Mode supervision interne prêt. Je peux résumer les règles tarifaires, la conformité, les astuces publiées ou tester la base de connaissances."
           : "Je peux vous présenter le fonctionnement de WhatsAds, nos tarifs dès 1 000 vues et la manière dont vous pouvez gagner en tant qu'annonceur, éditeur ou agence.") +
         blockerNote +
         "\n\nComment puis-je vous aider aujourd'hui ?",
       escalatedToHuman: false,
       confidenceScore: 0.9,
       matchedTopic: 'greeting',
+      contextualBadges: greetingBadges,
       suggestedQuickActions: isPublisher
         ? [
-            { label: 'Comment gagner plus ?', action: 'publisher_tips' },
-            { label: 'Seuil de retrait MoMo', action: 'view_payout' },
-            { label: 'Diagnostiquer mon compte', action: 'check_blocker' },
+            { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+            { label: 'Astuces + modèles à copier', action: 'ask_tips_copy_kits', variant: 'secondary' },
+            { label: 'Seuil de retrait MoMo', action: 'view_payout', variant: 'secondary' },
+          ]
+        : isAgency
+        ? [
+            { label: 'Ouvrir Astuces Agence', action: 'open_tips', variant: 'primary' },
+            { label: 'Kit Prospection & ROI', action: 'ask_tips_copy_kits', variant: 'secondary' },
+            { label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'secondary' },
+          ]
+        : isAdmin
+        ? [
+            { label: 'Ouvrir Studio Astuces Admin', action: 'open_admin_tips', variant: 'primary' },
+            { label: 'Politique Anti-Monopole', action: 'ask_anti_monopoly', variant: 'secondary' },
+            { label: 'Tarifs & Minimum 1 000 vues', action: 'view_pricing', variant: 'secondary' },
           ]
         : [
-            { label: 'Tarifs & Minimum 1 000 vues', action: 'view_pricing' },
-            { label: 'Conseil stratégie marketing', action: 'marketing_advice' },
-            { label: 'Diagnostiquer mon compte', action: 'check_blocker' },
+            { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+            { label: 'Astuces + modèles à copier', action: 'ask_tips_copy_kits', variant: 'secondary' },
+            { label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' },
           ],
     };
   }
@@ -1112,28 +1497,39 @@ export function evaluateAdvisorMessage(input: {
     candidates.push({
       topic: 'channel_whatsapp_status',
       score,
-      build: () => ({
-        reply:
-          "**Comment fonctionnent les annonces sur Statut WhatsApp :**\n\n" +
-          "1. **Visuel officiel + Lien traçable** : WhatsAds génère le visuel de campagne accompagné de votre message, bouton d'action et lien traçable unique.\n" +
-          "2. **Diffusion sur les contacts de confiance (24h)** : Les éditeurs sélectionnés dans votre zone géographique publient le statut pendant **20h à 24h** (avec option **Renouvellement automatique 24h** si votre campagne dure plusieurs jours).\n" +
-          `3. **Preuves documentées & Tarifs** : Facturation possible au **CPV / CPM** (minimum **1 000 vues documentées**, dès **${formatFr(
-            ctx.minXofCpm
-          )} FCFA** pour 1 000 vues annonceur / **1 FCFA/vue net minimum** éditeur) ainsi qu'en **CPC, CPL, CPA ou CPD**.\n` +
-          "4. **Confidentialité stricte** : WhatsAds ne collecte jamais les carnets d'adresses ni les numéros des personnes qui regardent les statuts.",
-        escalatedToHuman: false,
-        confidenceScore: 0.96,
-        matchedTopic: 'channel_whatsapp_status',
-        suggestedQuickActions: isPublisher
-          ? [
-              { label: 'Règles de capture WhatsApp', action: 'proof_rules' },
-              { label: 'Seuil de retrait Mobile Money', action: 'view_payout' },
-            ]
-          : [
-              { label: 'Créer une campagne Statut', action: 'open_builder' },
-              { label: 'Calculer mon budget', action: 'view_pricing' },
-            ],
-      }),
+      build: () => {
+        const waTipQuery = isPublisher
+          ? 'statut whatsapp 3 pour 1 heures forte audience capture'
+          : 'message pre rempli whatsapp moins 5 minutes';
+        const waTips = searchDatabaseTips(waTipQuery, role, { limit: 2, preferTemplates: true });
+        const kit = buildTipTemplatesAndActions(role, waTips);
+        return {
+          reply:
+            "**Comment fonctionnent les annonces sur Statut WhatsApp :**\n\n" +
+            "1. **Visuel officiel + Lien traçable** : WhatsAds génère le visuel de campagne accompagné de votre message, bouton d'action et lien traçable unique.\n" +
+            "2. **Diffusion sur les contacts de confiance (24h)** : Les éditeurs sélectionnés dans votre zone géographique publient le statut pendant **20h à 24h** (avec option **Renouvellement automatique 24h** si votre campagne dure plusieurs jours).\n" +
+            `3. **Preuves documentées & Tarifs** : Facturation possible au **CPV / CPM** (minimum **1 000 vues documentées**, dès **${formatFr(
+              ctx.minXofCpm
+            )} FCFA** pour 1 000 vues annonceur / **1 FCFA/vue net minimum** éditeur) ainsi qu'en **CPC, CPL, CPA ou CPD**.\n` +
+            "4. **Confidentialité stricte** : WhatsAds ne collecte jamais les carnets d'adresses ni les numéros des personnes qui regardent les statuts.",
+          escalatedToHuman: false,
+          confidenceScore: 0.96,
+          matchedTopic: 'channel_whatsapp_status',
+          contextualBadges: kit.contextualBadges,
+          copyableTemplates: kit.copyableTemplates,
+          suggestedQuickActions: isPublisher
+            ? [
+                { label: 'Règles de capture WhatsApp', action: 'proof_rules', variant: 'secondary' },
+                { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+                { label: 'Seuil de retrait Mobile Money', action: 'view_payout', variant: 'secondary' },
+              ]
+            : [
+                { label: 'Créer une campagne Statut', action: 'open_builder', variant: 'primary' },
+                { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'secondary' },
+                { label: 'Calculer mon budget', action: 'view_pricing', variant: 'secondary' },
+              ],
+        };
+      },
     });
   }
 
@@ -1452,16 +1848,33 @@ export function evaluateAdvisorMessage(input: {
     candidates.push({
       topic: 'agency_guide',
       score: countMatches(normalizedMsg, ['agence', 'mes clients', 'comptes clients', 'client', 'honoraires', 'rapport']) * 3 + 3,
-      build: () => ({
-        reply:
-          "**Espace Agence & Gestion Multi-Marques WhatsAds :**\n\n" +
-          "• **Portefeuille centralisé & Sous-comptes** : Créez les fiches de vos clients annonceurs, attribuez des budgets dédiés (ou plafonds) et générez des **rapports publics certifiés par lien partageable** en un clic.\n" +
-          "• **Tarification Agence** : Accédez à la création de campagnes multi-réseaux dès **1 000 vues minimum** en CPV/CPM (ou CPC/CPL/CPA/Forfait) pour piloter vos honoraires d'agence.\n" +
-          "• **Délégation de chaînes sociales** : Connectez les comptes YouTube/TikTok/Meta autorisés de vos clients en toute sécurité.",
-        escalatedToHuman: false,
-        confidenceScore: 0.94,
-        matchedTopic: 'agency_guide',
-      }),
+      build: () => {
+        const agencyTips = searchDatabaseTips(rawMsg, isAgency ? 'agency' : role, { limit: 2, preferTemplates: true });
+        const kit = buildTipTemplatesAndActions(isAgency ? 'agency' : role, agencyTips);
+        return {
+          reply:
+            "**Espace Agence & Gestion Multi-Marques WhatsAds :**\n\n" +
+            "• **Portefeuille centralisé & Sous-comptes** : Créez les fiches de vos clients annonceurs, fixez des plafonds budgétaires (`budget_cap_minor`) avec alertes 80 % / 100 % et générez des **rapports publics certifiés en marque blanche** sans exposer vos marges.\n" +
+            "• **ROI, Anti-Fraude & A/B Testing 80/20** : Démontrez les clics bots/VPN filtrés à 0 F dans le Cockpit Spectateurs, lancez 2 variantes créatives automatiques et branchez le suivi CAPI / postback.\n" +
+            "• **Honoraires bps & Délégation sécurisée** : Automatisez vos commissions bps et factures mensuelles groupées tout en cloisonnant les comptes TikTok/YouTube/Meta de chaque client.",
+          escalatedToHuman: false,
+          confidenceScore: 0.94,
+          matchedTopic: 'agency_guide',
+          contextualBadges: kit.contextualBadges,
+          copyableTemplates: kit.copyableTemplates,
+          suggestedQuickActions: isAgency
+            ? [
+                { label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'primary' },
+                { label: 'Ouvrir Spectateurs & Trafic', action: 'open_agency_spectators', variant: 'secondary' },
+                { label: 'Ouvrir Factures', action: 'open_agency_invoices', variant: 'secondary' },
+                { label: 'Ouvrir Astuces Agence', action: 'open_tips', variant: 'secondary' },
+              ]
+            : [
+                { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+                { label: 'Tarifs 1 000 vues min', action: 'view_pricing', variant: 'secondary' },
+              ],
+        };
+      },
     });
   }
 
@@ -1553,17 +1966,30 @@ export function evaluateAdvisorMessage(input: {
       score:
         countMatches(normalizedMsg, ['capture', 'preuve', 'calibr', 'compteur', 'score', 'certifie', 'gains', 'mission']) * 3 +
         (isPublisher ? 2 : 0),
-      build: () => ({
-        reply:
-          "**Coaching Créateur : Valider vos Preuves & Maximiser vos Gains :**\n\n" +
-          "1. **Respectez l'attente optimale** : Laissez votre statut WhatsApp actif **20h à 24h** afin de capter le maximum de vues avant de prendre la capture (ou activez le renouvellement 24h sur les campagnes multi-jours).\n" +
-          "2. **Netteté & Intégrité** : Montrez clairement le compteur de vues sans rogner, flouter ni retoucher l'image.\n" +
-          "3. **Calibrage d'Audience** : Partagez votre lien de calibrage pour prouver la réalité géographique de vos contacts et débloquer le badge **Créateur Certifié**.\n" +
-          "4. **Multi-canaux & Amis** : Vous ne recevez que les campagnes des canaux activés sur votre profil (0 canal = 0 annonce). Ajoutez vos autres canaux (TikTok, Chaîne WhatsApp, YouTube, Instagram, Facebook) en suivant le compteur d'annonces disponibles par canal et invitez vos amis à vous suivre.",
-        escalatedToHuman: false,
-        confidenceScore: 0.95,
-        matchedTopic: 'publisher_coaching',
-      }),
+      build: () => {
+        const pubTips = searchDatabaseTips(rawMsg, 'publisher', { limit: 2, preferTemplates: true });
+        const kit = buildTipTemplatesAndActions(role, pubTips);
+        return {
+          reply:
+            "**Coaching Créateur : Valider vos Preuves & Maximiser vos Gains :**\n\n" +
+            "1. **Respectez l'attente optimale & les créneaux forts** : Laissez votre statut actif **20h à 24h** et publiez aux heures de pointe (**7h30–9h**, **12h30–14h**, **19h30–22h**) en appliquant la **règle du 3 pour 1**.\n" +
+            "2. **Netteté & Intégrité** : Envoyez toujours des captures originales, non rognées et non retouchées montrant clairement le compteur de vues.\n" +
+            "3. **Sonde Quartier `/c/...` & Calibrage** : Certifiez vos quartiers dans **Mes Audiences** pour accéder aux campagnes géolocalisées premium.\n" +
+            "4. **Multi-canaux & Amis** : 0 canal activé = 0 annonce sur ce canal. Connectez tous vos réseaux (WhatsApp, TikTok, Chaîne WhatsApp, YouTube, Instagram, Facebook) dans l'onglet **Canaux**.",
+          escalatedToHuman: false,
+          confidenceScore: 0.95,
+          matchedTopic: 'publisher_coaching',
+          contextualBadges: kit.contextualBadges,
+          copyableTemplates: kit.copyableTemplates,
+          suggestedQuickActions: isPublisher
+            ? [
+                { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+                { label: 'Ouvrir Mes Audiences (/c/...)', action: 'open_publisher_contacts', variant: 'secondary' },
+                { label: 'Ouvrir Mes Canaux', action: 'open_channels', variant: 'secondary' },
+              ]
+            : [{ label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' }],
+        };
+      },
     });
   }
 
@@ -1572,22 +1998,160 @@ export function evaluateAdvisorMessage(input: {
     candidates.push({
       topic: 'marketing_coaching',
       score: 8,
-      build: () => ({
-        reply:
-          "**Stratégie Marketing WhatsAds — Choisir le Meilleur Levier :**\n\n" +
-          "• **WhatsApp Status & Chaînes WhatsApp** : Le roi de la **conversion directe** (e-commerce, restauration, mode, services locaux) grâce à la recommandation par des contacts de confiance.\n" +
-          "• **TikTok & Instagram Reels** : Le meilleur format pour la **viralité rapide** auprès des 18–35 ans (vidéo courte 15–30s avec lien bio/QR).\n" +
-          "• **YouTube & Facebook** : Idéal pour la **crédibilité, le B2B, l'immobilier et les formations** (vues qualifiées, abonnés et leads durables).\n" +
-          "• **Telegram & Web Partenaire** : Parfait pour les communautés tech, finance, offres éducatives et trafic continu.\n\n" +
-          "🎯 *Recommandation d'expert :* Activez toujours le lien traçable WhatsAds + ciblage par pays/ville et démarrez avec au moins **1 000 vues garanties** (CPV/CPM) par test créatif.",
-        escalatedToHuman: false,
-        confidenceScore: 0.93,
-        matchedTopic: 'marketing_coaching',
-        suggestedQuickActions: [
-          { label: 'Estimer mon budget', action: 'view_pricing' },
-          { label: 'Lancer une campagne', action: 'open_builder' },
-        ],
-      }),
+      build: () => {
+        const mktTips = searchDatabaseTips('conversion whatsapp visuel 9:16 ab testing', role, { limit: 2, preferTemplates: true });
+        const kit = buildTipTemplatesAndActions(role, mktTips);
+        return {
+          reply:
+            "**Stratégie Marketing WhatsAds — Choisir le Meilleur Levier :**\n\n" +
+            "• **WhatsApp Status & Chaînes WhatsApp** : Le roi de la **conversion directe** (e-commerce, restauration, mode, services locaux) grâce à la recommandation par des contacts de confiance.\n" +
+            "• **TikTok & Instagram Reels** : Le meilleur format pour la **viralité rapide** auprès des 18–35 ans (vidéo courte 15–30s avec lien bio/QR).\n" +
+            "• **YouTube & Facebook** : Idéal pour la **crédibilité, le B2B, l'immobilier et les formations** (vues qualifiées, abonnés et leads durables).\n" +
+            "• **Telegram & Web Partenaire** : Parfait pour les communautés tech, finance, offres éducatives et trafic continu.\n\n" +
+            "🎯 *Recommandation d'expert :* Activez le message pré-rempli WhatsApp, répondez en **moins de 5 minutes**, testez **2 visuels (A/B 80/20)** et démarrez avec au moins **1 000 vues garanties** (CPV/CPM).",
+          escalatedToHuman: false,
+          confidenceScore: 0.93,
+          matchedTopic: 'marketing_coaching',
+          contextualBadges: kit.contextualBadges,
+          copyableTemplates: kit.copyableTemplates,
+          suggestedQuickActions: [
+            { label: 'Lancer une campagne', action: 'open_builder', variant: 'primary' },
+            { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'secondary' },
+            { label: 'Estimer mon budget', action: 'view_pricing', variant: 'secondary' },
+          ],
+        };
+      },
+    });
+  }
+
+  // Intent Q: Dynamic Database Guides & Tips (tips_and_tricks — Publisher, Advertiser & Agency PDF guides + Admin additions)
+  const asksTipsOrGuideContent =
+    hasAny(normalizedMsg, [
+      'astuce',
+      'bonne pratique',
+      'bonnes pratiques',
+      'conseil',
+      '3 pour 1',
+      '3 statuts',
+      'mur de pub',
+      'liste de rappel',
+      'enregistrement mutuel',
+      'heures de forte',
+      'heure forte',
+      '7h30',
+      '12h30',
+      '19h30',
+      'reponse automatique',
+      'whatsapp business',
+      'sonde quartier',
+      'modele a copier',
+      'copier-coller',
+      'copier coller',
+      'kit express',
+      'script',
+      'visuel 9:16',
+      '9:16',
+      'a/b testing',
+      'ab testing',
+      '80/20',
+      'jours de paie',
+      'fin de semaine',
+      'repondre en moins de 5',
+      'moins de 5 min',
+      'catalogue whatsapp',
+      'message pre-rempli',
+      'message prerempli',
+      'budget_cap_minor',
+      'plafond budgetaire',
+      'capi',
+      'postback',
+      'marque blanche',
+      'pack mensuel',
+      'community manager',
+      'temps forts',
+      'spectateurs',
+      'prospection',
+      'augmenter mes vues',
+      'plus de vues',
+      'booster mes vues',
+      'multiplier mes clients',
+      'convertir plus',
+      'guide complet',
+      'guide editeur',
+      'guide annonceur',
+      'guide agence',
+    ]);
+
+  const asksForCopyKit = hasAny(normalizedMsg, [
+    'modele',
+    'copier',
+    'script',
+    'kit',
+    'message pre-rempli',
+    'message prerempli',
+    'reponse auto',
+    'liste de rappel',
+    'memo express',
+    'prospection',
+    '6 astuces',
+    '5 astuces',
+  ]);
+
+  const dbTipHits = searchDatabaseTips(rawMsg, role, {
+    limit: 3,
+    preferTemplates: asksForCopyKit,
+    allowAllPublicForBroadGuide: asksTipsOrGuideContent,
+  });
+
+  if (
+    dbTipHits.length > 0 &&
+    (asksTipsOrGuideContent ||
+      asksForCopyKit ||
+      (dbTipHits[0].score >= 10 && !isAskingPricing && !isAskingAntiMonopoly && !isAskingCrossBorderOrVpn && !isAskingCampaignStop))
+  ) {
+    const topTipScore = dbTipHits[0].score;
+    const intentScore =
+      asksTipsOrGuideContent || asksForCopyKit ? 15 + Math.min(18, topTipScore * 1.4) : Math.min(11, topTipScore);
+    candidates.push({
+      topic: 'tips_and_guides_db',
+      score: intentScore,
+      build: () => {
+        const kit = buildTipTemplatesAndActions(role, dbTipHits);
+        const nowMs = Date.now();
+        const roleHeading = isPublisher
+          ? 'Guide Éditeur & Bonnes Pratiques WhatsAds'
+          : isAgency
+          ? 'Guide Agence & Community Managers WhatsAds'
+          : isAdvertiser
+          ? 'Guide Annonceur & Conversion WhatsAds'
+          : 'Guides & Bonnes Pratiques WhatsAds';
+
+        const formattedTips = dbTipHits
+          .map((tip, idx) => {
+            const catLabel = (TIP_CATEGORY_META[tip.category] || TIP_CATEGORY_META.general).label;
+            const prioTag = isTipPriorityActiveServer(tip.pinnedPriorityUntil, nowMs) ? '✨ NOUVEAU ÉPINGLÉ 24H · ' : '';
+            const badgeStr = tip.badgeLabel ? ` [${tip.badgeLabel}]` : '';
+            return `${idx + 1}. **${prioTag}${tip.title}** *(${catLabel}${badgeStr})*\n${tip.bodyText}`;
+          })
+          .join('\n\n');
+
+        const copyHintLine =
+          kit.copyableTemplates.length > 0
+            ? '\n\n📋 *Modèle(s) prêt(s) à copier-coller ci-dessous en 1 clic !*'
+            : '';
+
+        return {
+          reply:
+            `**${roleHeading} (En direct de notre base officielle) :**\n\n` +
+            `${formattedTips}${copyHintLine}`,
+          escalatedToHuman: false,
+          confidenceScore: Math.min(0.98, 0.8 + topTipScore * 0.02),
+          matchedTopic: `tips:${dbTipHits[0].category}`,
+          contextualBadges: kit.contextualBadges,
+          copyableTemplates: kit.copyableTemplates,
+          suggestedQuickActions: kit.quickActions,
+        };
+      },
     });
   }
 
@@ -1609,8 +2173,9 @@ export function evaluateAdvisorMessage(input: {
       confidenceScore: Math.min(0.94, 0.65 + topKnowledge.score * 0.03),
       matchedTopic: `knowledge:${topKnowledge.category}`,
       suggestedQuickActions: [
-        { label: 'C’est clair, merci !', action: 'satisfied' },
-        { label: 'Parler à un conseiller humain', action: 'call_human' },
+        { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+        { label: 'C’est clair, merci !', action: 'satisfied', variant: 'secondary' },
+        { label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' },
       ],
     };
   }
@@ -1633,8 +2198,9 @@ export function evaluateAdvisorMessage(input: {
       confidenceScore: Math.min(0.9, 0.55 + topKnowledge.score * 0.05),
       matchedTopic: `knowledge:${topKnowledge.category}`,
       suggestedQuickActions: [
-        { label: 'C’est clair, merci !', action: 'satisfied' },
-        { label: 'Parler à un conseiller humain', action: 'call_human' },
+        { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+        { label: 'C’est clair, merci !', action: 'satisfied', variant: 'secondary' },
+        { label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' },
       ],
     };
   }
@@ -1653,6 +2219,7 @@ export function evaluateAdvisorMessage(input: {
       matchedTopic: 'auto_human_escalation_low_confidence',
       suggestedQuickActions: [
         { label: 'Ajouter une précision', action: 'detail_problem' },
+        { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'secondary' },
         { label: 'Revoir le guide d’accueil', action: 'open_guide' },
       ],
     };
@@ -1663,19 +2230,33 @@ export function evaluateAdvisorMessage(input: {
     reply:
       `Bonjour ${input.userName || 'partenaire'} ! Je suis votre conseiller polyvalent WhatsAds (support, finance, marketing & conformité).\n\n` +
       (isPublisher
-        ? "Je peux vous aider à connecter vos réseaux (WhatsApp, TikTok, YouTube...), comprendre les règles de capture, optimiser vos gains (dès 1 FCFA/vue) ou lancer un retrait Mobile Money."
+        ? "Je peux vous aider à connecter vos réseaux (WhatsApp, TikTok, YouTube...), appliquer les meilleures astuces pour booster vos vues, comprendre les règles de capture ou lancer un retrait Mobile Money."
         : isAgency
-        ? "Je peux vous orienter sur la création de comptes clients, le fonctionnement de chaque réseau, la tarification dès 1 000 vues ou l'envoi de rapports certifiés."
-        : "Je peux vous expliquer le fonctionnement précis de chaque canal (WhatsApp, TikTok, YouTube, Meta, Telegram), chiffrer votre budget CPV/CPM (minimum 1 000 vues / 2 500 FCFA) ou débloquer votre compte.") +
+        ? "Je peux vous orienter sur la gestion multi-clients (`budget_cap_minor`), le kit prospection CM, la tarification dès 1 000 vues ou l'envoi de rapports certifiés en marque blanche."
+        : "Je peux vous expliquer le fonctionnement précis de chaque canal (WhatsApp, TikTok, YouTube, Meta, Telegram), partager nos guides de conversion & modèles prêts à copier, ou chiffrer votre budget (min. 1 000 vues).") +
       "\n\nPrécisez-moi simplement votre besoin ou demandez-moi « Parler à un humain » à tout moment.",
     escalatedToHuman: false,
     confidenceScore: 0.65,
     matchedTopic: 'general_welcome',
-    suggestedQuickActions: [
-      { label: 'Comment marche TikTok ?', action: 'ask_tiktok' },
-      { label: 'Tarifs (1 000 vues min)', action: 'view_pricing' },
-      { label: 'Paiements & Retraits', action: 'view_payments' },
-      { label: 'Parler à un conseiller humain', action: 'call_human' },
-    ],
+    suggestedQuickActions: isPublisher
+      ? [
+          { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+          { label: 'Astuces + modèles à copier', action: 'ask_tips_copy_kits', variant: 'secondary' },
+          { label: 'Comment marche TikTok ?', action: 'ask_tiktok', variant: 'secondary' },
+          { label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' },
+        ]
+      : isAgency
+      ? [
+          { label: 'Ouvrir Astuces Agence', action: 'open_tips', variant: 'primary' },
+          { label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'secondary' },
+          { label: 'Kit Prospection Agence', action: 'ask_tips_copy_kits', variant: 'secondary' },
+          { label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' },
+        ]
+      : [
+          { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
+          { label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' },
+          { label: 'Tarifs (1 000 vues min)', action: 'view_pricing', variant: 'secondary' },
+          { label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' },
+        ],
   };
 }

@@ -51,6 +51,8 @@ import {
   Youtube,
   Bot,
   BookOpen,
+  Pin,
+  Power,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { AdminSanctionsPanel } from './AdminSanctionsPanel.tsx';
@@ -78,6 +80,13 @@ import { SmartFilterBar, matchesSmartQuery } from './SmartFilterBar.tsx';
 import { PublisherTierBadge, getInitials } from './PublisherMarketplaceCard.tsx';
 import { AdminSiteSettingsPanel } from './AdminSiteSettingsPanel.tsx';
 import type { TipItem } from './TipsPanel.tsx';
+import {
+  TIP_CATEGORIES,
+  formatRemainingPriority,
+  getTipCategoryMeta,
+  isTipPriorityActive,
+  type TipCategoryId,
+} from '../lib/tipCategories.ts';
 import { WorthControlRoomPanel } from './WorthControlRoomPanel.tsx';
 import { AdminCommunityPanel } from './AdminCommunityPanel.tsx';
 import { AdminAdvisorSupervisionPanel } from './AdminAdvisorSupervisionPanel.tsx';
@@ -328,6 +337,8 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
   const [tipQuery, setTipQuery] = useState('');
   const [tipRoleFilter, setTipRoleFilter] = useState('ALL');
   const [tipTypeFilter, setTipTypeFilter] = useState('ALL');
+  const [tipCategoryFilter, setTipCategoryFilter] = useState('ALL');
+  const [tipStatusFilter, setTipStatusFilter] = useState('ALL');
   const [modQuery, setModQuery] = useState('');
   const [modStatusFilter, setModStatusFilter] = useState('ALL');
   const [modChannelFilter, setModChannelFilter] = useState('ALL');
@@ -770,11 +781,17 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
 
   // Tips & In-Push CMS state
   const [tips, setTips] = useState<TipItem[]>([]);
-  const [tipTargetRole, setTipTargetRole] = useState<'all' | 'advertiser' | 'publisher' | 'agency'>('all');
+  const [editingTipId, setEditingTipId] = useState<string | null>(null);
+  const [tipTargetRole, setTipTargetRole] = useState<'all' | 'advertiser' | 'publisher' | 'agency'>('publisher');
+  const [tipCategory, setTipCategory] = useState<TipCategoryId>('audience_growth');
   const [tipTitle, setTipTitle] = useState('');
+  const [tipBadgeLabel, setTipBadgeLabel] = useState('');
   const [tipContentType, setTipContentType] = useState<'text' | 'image' | 'video'>('text');
   const [tipMediaUrl, setTipMediaUrl] = useState('');
   const [tipBodyText, setTipBodyText] = useState('');
+  const [tipCopyTemplate, setTipCopyTemplate] = useState('');
+  const [tipPinHours, setTipPinHours] = useState<number>(24);
+  const [tipNotifyOnUpdate, setTipNotifyOnUpdate] = useState(false);
   const [uploadingTipMedia, setUploadingTipMedia] = useState(false);
 
   // Advertiser Payment Methods state
@@ -1331,11 +1348,85 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
     }
   };
 
+  const resetTipForm = () => {
+    setEditingTipId(null);
+    setTipTargetRole('publisher');
+    setTipCategory('audience_growth');
+    setTipTitle('');
+    setTipBadgeLabel('');
+    setTipContentType('text');
+    setTipMediaUrl('');
+    setTipBodyText('');
+    setTipCopyTemplate('');
+    setTipPinHours(24);
+    setTipNotifyOnUpdate(false);
+  };
+
+  const startEditTip = (t: TipItem) => {
+    setEditingTipId(t.id);
+    setTipTargetRole((['all', 'publisher', 'advertiser', 'agency'].includes(t.target_role) ? t.target_role : 'all') as typeof tipTargetRole);
+    setTipCategory((t.category || 'general') as TipCategoryId);
+    setTipTitle(t.title);
+    setTipBadgeLabel(t.badge_label || '');
+    setTipContentType(t.content_type || 'text');
+    setTipMediaUrl(t.media_url || '');
+    setTipBodyText(t.body_text);
+    setTipCopyTemplate(t.copy_template || '');
+    setTipPinHours(isTipPriorityActive(t.pinned_priority_until) ? 24 : 0);
+    setTipNotifyOnUpdate(false);
+  };
+
   const handleCreateTip = (e: FormEvent) => {
     e.preventDefault();
+    if (editingTipId) {
+      askConfirm({
+        title: 'Mettre à jour cette astuce',
+        message: tipNotifyOnUpdate
+          ? `Enregistrer les modifications de "${tipTitle}" et diffuser une notification + épinglage prioritaire ?`
+          : `Enregistrer les modifications de l’astuce "${tipTitle}" dans la base de données ?`,
+        confirmLabel: 'Enregistrer',
+        onConfirm: async () => {
+          setErr(null);
+          setMsg(null);
+          try {
+            const res = await apiRequest<{ updated: boolean; notifiedCount: number }>(
+              `/api/v1/admin/tips/${editingTipId}`,
+              {
+                method: 'PUT',
+                body: {
+                  targetRole: tipTargetRole,
+                  category: tipCategory,
+                  title: tipTitle.trim(),
+                  badgeLabel: tipBadgeLabel.trim() || null,
+                  contentType: tipContentType,
+                  mediaUrl: tipContentType === 'text' ? null : tipMediaUrl.trim() || null,
+                  bodyText: tipBodyText.trim(),
+                  copyTemplate: tipCopyTemplate.trim() || null,
+                  rePinHours: tipNotifyOnUpdate ? Math.max(1, tipPinHours || 24) : tipPinHours,
+                  notifyUsers: tipNotifyOnUpdate,
+                },
+              }
+            );
+            resetTipForm();
+            setMsg(
+              res.notifiedCount > 0
+                ? `Astuce mise à jour, épinglée en priorité et notifiée à ${res.notifiedCount} utilisateur(s).`
+                : 'Astuce mise à jour en base de données.'
+            );
+            loadAdmin();
+          } catch (e2: unknown) {
+            setErr(e2 instanceof Error ? e2.message : 'Erreur modification astuce.');
+          }
+        },
+      });
+      return;
+    }
+
     askConfirm({
       title: 'Publier l’astuce et notifier (In-Push)',
-      message: `Diffuser "${tipTitle}" auprès de la cible (${tipTargetRole}) dans les tableaux de bord et par notification In-Push ?`,
+      message: `Diffuser "${tipTitle}" auprès de la cible (${tipTargetRole}) avec notification immédiate${
+        tipPinHours > 0 ? ` et épinglage prioritaire pendant ${tipPinHours}h` : ' (rotation aléatoire directe)'
+      } ?`,
       confirmLabel: 'Publier & Notifier',
       onConfirm: async () => {
         setErr(null);
@@ -1345,20 +1436,63 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
             method: 'POST',
             body: {
               targetRole: tipTargetRole,
+              category: tipCategory,
               title: tipTitle.trim(),
+              badgeLabel: tipBadgeLabel.trim() || null,
               contentType: tipContentType,
               mediaUrl: tipContentType === 'text' ? null : tipMediaUrl.trim() || null,
               bodyText: tipBodyText.trim(),
+              copyTemplate: tipCopyTemplate.trim() || null,
+              pinPriorityHours: tipPinHours,
             },
           });
-          setTipTitle('');
-          setTipMediaUrl('');
-          setTipBodyText('');
-          setTipContentType('text');
-          setMsg(`Astuce publiée et transmise en In-Push à ${res.notifiedCount} utilisateur(s).`);
+          resetTipForm();
+          setMsg(
+            `Astuce publiée, notifiée à ${res.notifiedCount} utilisateur(s)${
+              tipPinHours > 0 ? ` et épinglée en priorité pendant ${tipPinHours}h` : ''
+            }.`
+          );
           loadAdmin();
         } catch (e2: unknown) {
           setErr(e2 instanceof Error ? e2.message : 'Erreur création astuce.');
+        }
+      },
+    });
+  };
+
+  const handleToggleTipActive = async (t: TipItem) => {
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ active: boolean }>(`/api/v1/admin/tips/${t.id}/toggle`, { method: 'PATCH' });
+      setMsg(res.active ? `Astuce « ${t.title} » réactivée.` : `Astuce « ${t.title} » désactivée.`);
+      loadAdmin();
+    } catch (e2: unknown) {
+      setErr(e2 instanceof Error ? e2.message : 'Impossible de changer le statut de l’astuce.');
+    }
+  };
+
+  const handlePinTip24h = (t: TipItem) => {
+    askConfirm({
+      title: 'Épingler 24h & Notifier',
+      message: `Mettre « ${t.title} » en priorité absolue dans l’épinglage pendant 24h et envoyer une notification aux utilisateurs ciblés (${t.target_role}) ?`,
+      confirmLabel: 'Épingler 24h & Notifier',
+      onConfirm: async () => {
+        setErr(null);
+        setMsg(null);
+        try {
+          const res = await apiRequest<{ notifiedCount: number }>(`/api/v1/admin/tips/${t.id}`, {
+            method: 'PUT',
+            body: {
+              active: true,
+              rePinHours: 24,
+              notifyUsers: true,
+            },
+          });
+          setMsg(`« ${t.title} » épinglée pour 24h et notifiée à ${res.notifiedCount} utilisateur(s).`);
+          loadAdmin();
+        } catch (e2: unknown) {
+          setErr(e2 instanceof Error ? e2.message : 'Erreur lors de la mise en priorité 24h.');
         }
       },
     });
@@ -1374,6 +1508,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
         setErr(null);
         try {
           await apiRequest(`/api/v1/admin/tips/${tipId}`, { method: 'DELETE' });
+          if (editingTipId === tipId) resetTipForm();
           setMsg('Astuce supprimée.');
           loadAdmin();
         } catch (e2: unknown) {
@@ -2023,7 +2158,20 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
   const filteredTips = tips.filter((t) => {
     if (tipRoleFilter !== 'ALL' && t.target_role !== tipRoleFilter) return false;
     if (tipTypeFilter !== 'ALL' && t.content_type !== tipTypeFilter) return false;
-    return matchesSmartQuery(tipQuery, t.title, t.body_text, t.target_role, t.content_type);
+    if (tipCategoryFilter !== 'ALL' && (t.category || 'general') !== tipCategoryFilter) return false;
+    if (tipStatusFilter === 'active' && !t.active) return false;
+    if (tipStatusFilter === 'inactive' && t.active) return false;
+    if (tipStatusFilter === 'priority' && !isTipPriorityActive(t.pinned_priority_until)) return false;
+    return matchesSmartQuery(
+      tipQuery,
+      t.title,
+      t.body_text,
+      t.copy_template || '',
+      t.badge_label || '',
+      getTipCategoryMeta(t.category).label,
+      t.target_role,
+      t.content_type
+    );
   });
 
   const filteredModerationCampaigns = data.campaigns.filter((c) => {
@@ -5740,131 +5888,273 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
       {/* TAB: ASTUCES & IN-PUSH */}
       {tab === 'tips' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <form onSubmit={handleCreateTip} className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-5 space-y-4">
-            <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-              <div className="w-9 h-9 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-                <Lightbulb className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900">Nouvelle Astuce & Push In-App</h3>
-                <p className="text-[11px] text-slate-500">
-                  Affichée dans la section Astuces + bannière In-Push temps réel.
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Audience cible</label>
-                <select
-                  value={tipTargetRole}
-                  onChange={(e) => setTipTargetRole(e.target.value as typeof tipTargetRole)}
-                  className="w-full h-10 border border-slate-300 rounded-xl px-3 bg-white font-semibold"
-                >
-                  <option value="all">Tous (Éditeurs, Annonceurs, Agences)</option>
-                  <option value="publisher">Éditeurs uniquement</option>
-                  <option value="advertiser">Annonceurs uniquement</option>
-                  <option value="agency">Agences uniquement</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Titre de l’astuce *</label>
-                <input
-                  type="text"
-                  required
-                  value={tipTitle}
-                  onChange={(e) => setTipTitle(e.target.value)}
-                  placeholder="Ex: Publier à 19h double vos vues Statut"
-                  className="w-full h-10 border border-slate-300 rounded-xl px-3"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Format du média</label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: 'text', label: 'Texte' },
-                      { id: 'image', label: 'Image' },
-                      { id: 'video', label: 'Vidéo' },
-                    ] as const
-                  ).map((ct) => (
-                    <button
-                      key={ct.id}
-                      type="button"
-                      onClick={() => setTipContentType(ct.id)}
-                      className={`h-9 rounded-xl font-bold border ${
-                        tipContentType === ct.id
-                          ? 'bg-emerald-50 border-emerald-600 text-emerald-900'
-                          : 'bg-white border-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {ct.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {tipContentType !== 'text' && (
-                <div className="space-y-2">
-                  <label className="block font-bold text-slate-700">Média ({tipContentType === 'video' ? 'Vidéo' : 'Image'})</label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={tipMediaUrl}
-                      onChange={(e) => setTipMediaUrl(e.target.value)}
-                      placeholder="URL ou importer ci-contre..."
-                      className="flex-1 min-w-0 h-10 border border-slate-300 rounded-xl px-3"
-                    />
-                    <label className="inline-flex items-center gap-1.5 px-3 h-10 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer shrink-0">
-                      <Upload className="w-3.5 h-3.5" />
-                      {uploadingTipMedia ? 'Envoi...' : 'Importer'}
-                      <input
-                        type="file"
-                        accept={tipContentType === 'video' ? 'video/*' : 'image/*'}
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) void handleTipFileUpload(f);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
+          <div className="lg:col-span-5 space-y-4">
+            <form onSubmit={handleCreateTip} className="bg-white border border-slate-200 rounded-3xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2.5 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                    <Lightbulb className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      {editingTipId ? 'Modifier une Astuce' : 'Nouvelle Astuce & Push In-App'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Prioritaire 24h en épinglé à la création, puis rotation aléatoire.
+                    </p>
                   </div>
                 </div>
-              )}
-
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Contenu détaillé de l’astuce *</label>
-                <textarea
-                  rows={4}
-                  required
-                  value={tipBodyText}
-                  onChange={(e) => setTipBodyText(e.target.value)}
-                  placeholder="Rédigez votre conseil pratique étape par étape..."
-                  className="w-full border border-slate-300 rounded-xl p-3"
-                />
+                {editingTipId && (
+                  <button
+                    type="button"
+                    onClick={resetTipForm}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
+                  >
+                    <X className="w-3.5 h-3.5" /> Annuler
+                  </button>
+                )}
               </div>
-            </div>
 
-            <button
-              type="submit"
-              className="h-11 w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2"
-            >
-              <Bell className="w-4 h-4" /> Publier l’astuce & Envoyer en In-Push
-            </button>
-          </form>
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Audience cible</label>
+                    <select
+                      value={tipTargetRole}
+                      onChange={(e) => setTipTargetRole(e.target.value as typeof tipTargetRole)}
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3 bg-white font-semibold"
+                    >
+                      <option value="publisher">Éditeurs uniquement</option>
+                      <option value="all">Tous (Éditeurs, Annonceurs, Agences)</option>
+                      <option value="advertiser">Annonceurs uniquement</option>
+                      <option value="agency">Agences uniquement</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Catégorie</label>
+                    <select
+                      value={tipCategory}
+                      onChange={(e) => setTipCategory(e.target.value as TipCategoryId)}
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3 bg-white font-semibold"
+                    >
+                      {TIP_CATEGORIES.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Titre de l’astuce *</label>
+                  <input
+                    type="text"
+                    required
+                    value={tipTitle}
+                    onChange={(e) => setTipTitle(e.target.value)}
+                    placeholder="Ex: Publier aux créneaux 7h30–9h, 12h30–14h et 19h30–22h"
+                    className="w-full h-10 border border-slate-300 rounded-xl px-3"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Badge court (optionnel)</label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={tipBadgeLabel}
+                      onChange={(e) => setTipBadgeLabel(e.target.value)}
+                      placeholder="Ex: Règle du 3 pour 1"
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Priorité d’épinglage</label>
+                    <select
+                      value={tipPinHours}
+                      onChange={(e) => setTipPinHours(Number(e.target.value))}
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3 bg-white font-semibold"
+                    >
+                      <option value={24}>24 heures (1 journée · Défaut)</option>
+                      <option value={48}>48 heures (2 jours)</option>
+                      <option value={72}>72 heures (3 jours)</option>
+                      <option value={0}>0h (rotation aléatoire directe)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Format du média</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'text', label: 'Texte' },
+                        { id: 'image', label: 'Image' },
+                        { id: 'video', label: 'Vidéo' },
+                      ] as const
+                    ).map((ct) => (
+                      <button
+                        key={ct.id}
+                        type="button"
+                        onClick={() => setTipContentType(ct.id)}
+                        className={`h-9 rounded-xl font-bold border ${
+                          tipContentType === ct.id
+                            ? 'bg-emerald-50 border-emerald-600 text-emerald-900'
+                            : 'bg-white border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {ct.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {tipContentType !== 'text' && (
+                  <div className="space-y-2">
+                    <label className="block font-bold text-slate-700">
+                      Média ({tipContentType === 'video' ? 'Vidéo' : 'Image'})
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={tipMediaUrl}
+                        onChange={(e) => setTipMediaUrl(e.target.value)}
+                        placeholder="URL ou importer ci-contre..."
+                        className="flex-1 min-w-0 h-10 border border-slate-300 rounded-xl px-3"
+                      />
+                      <label className="inline-flex items-center gap-1.5 px-3 h-10 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer shrink-0">
+                        <Upload className="w-3.5 h-3.5" />
+                        {uploadingTipMedia ? 'Envoi...' : 'Importer'}
+                        <input
+                          type="file"
+                          accept={tipContentType === 'video' ? 'video/*' : 'image/*'}
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleTipFileUpload(f);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Contenu détaillé de l’astuce *</label>
+                  <textarea
+                    rows={4}
+                    required
+                    value={tipBodyText}
+                    onChange={(e) => setTipBodyText(e.target.value)}
+                    placeholder="Rédigez votre conseil pratique étape par étape..."
+                    className="w-full border border-slate-300 rounded-xl p-3"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Modèle prêt à copier-coller (optionnel)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={tipCopyTemplate}
+                    onChange={(e) => setTipCopyTemplate(e.target.value)}
+                    placeholder="Ex: Salut la famille, je partage souvent des bons plans sur mon statut WhatsApp..."
+                    className="w-full border border-slate-300 rounded-xl p-3 font-sans"
+                  />
+                </div>
+
+                {editingTipId && (
+                  <label className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={tipNotifyOnUpdate}
+                      onChange={(e) => setTipNotifyOnUpdate(e.target.checked)}
+                      className="rounded border-amber-400 text-emerald-600"
+                    />
+                    <span className="font-semibold">
+                      Renvoyer une notification &amp; épingler en priorité sur l’accueil
+                    </span>
+                  </label>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                className="h-11 w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2"
+              >
+                {editingTipId ? (
+                  <>
+                    <CheckCircle className="w-4 h-4" /> Enregistrer les modifications
+                  </>
+                ) : (
+                  <>
+                    <Bell className="w-4 h-4" /> Publier l’astuce &amp; Épingler {tipPinHours > 0 ? `${tipPinHours}h` : 'aléatoirement'}
+                  </>
+                )}
+              </button>
+            </form>
+
+            {/* Live Pinned Banner Preview */}
+            {(tipTitle.trim() || tipBodyText.trim()) && (
+              <div className="bg-white border border-slate-200 rounded-3xl p-4 space-y-2.5">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                  Aperçu en direct de l’épinglage
+                </div>
+                <div className="bg-gradient-to-r from-emerald-50 via-white to-amber-50 border border-emerald-300 rounded-2xl p-3.5 space-y-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-extrabold uppercase">
+                      <Sparkles className="w-3 h-3" />
+                      {tipPinHours > 0 ? `Nouveauté · Épinglé ${tipPinHours}h` : 'Épinglé · Aléatoire'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${getTipCategoryMeta(tipCategory).badgeClass}`}>
+                      {getTipCategoryMeta(tipCategory).shortLabel}
+                    </span>
+                    {tipBadgeLabel.trim() && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                        {tipBadgeLabel.trim()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs font-bold text-slate-900">{tipTitle || 'Titre de votre astuce'}</div>
+                  <p className="text-xs text-slate-600 line-clamp-2">{tipBodyText || 'Contenu de votre astuce...'}</p>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-5 space-y-4">
-            <h3 className="text-sm font-extrabold text-slate-900">
-              Astuces publiées et actives ({filteredTips.length}{filteredTips.length !== tips.length ? ` / ${tips.length}` : ''})
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Base d’astuces administrable ({filteredTips.length}
+                {filteredTips.length !== tips.length ? ` / ${tips.length}` : ''})
+              </h3>
+              <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl">
+                {tips.filter((t) => isTipPriorityActive(t.pinned_priority_until) && t.active).length} prioritaire(s) 24h ·{' '}
+                {tips.filter((t) => t.active).length} active(s)
+              </span>
+            </div>
+
             <SmartFilterBar
               query={tipQuery}
               onQueryChange={setTipQuery}
-              placeholder="Rechercher une astuce par titre, contenu, cible..."
+              placeholder="Rechercher par titre, contenu, catégorie, modèle..."
               facets={[
+                {
+                  id: 'category',
+                  label: 'Catégorie',
+                  value: tipCategoryFilter,
+                  onChange: setTipCategoryFilter,
+                  options: [
+                    { value: 'ALL', label: 'Toutes catégories' },
+                    ...TIP_CATEGORIES.map((c) => ({ value: c.id, label: c.shortLabel })),
+                  ],
+                },
                 {
                   id: 'targetRole',
                   label: 'Cible',
@@ -5872,10 +6162,22 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
                   onChange: setTipRoleFilter,
                   options: [
                     { value: 'ALL', label: 'Toutes cibles' },
-                    { value: 'all', label: 'Tous' },
                     { value: 'publisher', label: 'Éditeurs' },
+                    { value: 'all', label: 'Tous' },
                     { value: 'advertiser', label: 'Annonceurs' },
                     { value: 'agency', label: 'Agences' },
+                  ],
+                },
+                {
+                  id: 'status',
+                  label: 'Statut',
+                  value: tipStatusFilter,
+                  onChange: setTipStatusFilter,
+                  options: [
+                    { value: 'ALL', label: 'Tous statuts' },
+                    { value: 'active', label: 'Actives' },
+                    { value: 'priority', label: 'Épinglées 24h' },
+                    { value: 'inactive', label: 'Désactivées' },
                   ],
                 },
                 {
@@ -5898,39 +6200,116 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
                 setTipQuery('');
                 setTipRoleFilter('ALL');
                 setTipTypeFilter('ALL');
+                setTipCategoryFilter('ALL');
+                setTipStatusFilter('ALL');
               }}
             />
+
             {filteredTips.length === 0 ? (
               <p className="text-xs text-slate-500 py-8 text-center">Aucune astuce correspondante.</p>
             ) : (
-              <div className="space-y-3 max-h-[560px] overflow-y-auto">
-                {filteredTips.map((t) => (
-                  <div key={t.id} className="border border-slate-200 rounded-2xl p-4 flex items-start justify-between gap-3 text-xs">
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-bold uppercase text-[10px]">
-                          {t.target_role}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px]">
-                          {t.content_type}
-                        </span>
-                        <span className="font-bold text-slate-900">{t.title}</span>
+              <div className="space-y-3 max-h-[680px] overflow-y-auto pr-1">
+                {filteredTips.map((t) => {
+                  const catMeta = getTipCategoryMeta(t.category);
+                  const isPriority = isTipPriorityActive(t.pinned_priority_until);
+                  const rem = isPriority ? formatRemainingPriority(t.pinned_priority_until) : null;
+                  const isActive = Boolean(t.active);
+
+                  return (
+                    <div
+                      key={t.id}
+                      className={`border rounded-2xl p-4 space-y-2.5 text-xs ${
+                        !isActive
+                          ? 'border-slate-200 bg-slate-50/70 opacity-75'
+                          : isPriority
+                          ? 'border-emerald-300 bg-emerald-50/30'
+                          : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {isPriority && isActive && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white font-bold uppercase text-[10px]">
+                                <Pin className="w-3 h-3" />
+                                Prioritaire {rem ? `(${rem})` : '24h'}
+                              </span>
+                            )}
+                            <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${catMeta.badgeClass}`}>
+                              {catMeta.shortLabel}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-bold uppercase text-[10px]">
+                              {t.target_role}
+                            </span>
+                            {t.badge_label && (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold text-[10px]">
+                                {t.badge_label}
+                              </span>
+                            )}
+                            {!isActive && (
+                              <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 font-bold uppercase text-[10px]">
+                                Désactivée
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-extrabold text-slate-900 text-sm">{t.title}</div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handlePinTip24h(t)}
+                            className="p-2 text-emerald-700 hover:bg-emerald-50 rounded-xl"
+                            title="Épingler en priorité 24h & Notifier"
+                          >
+                            <Pin className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleTipActive(t)}
+                            className={`p-2 rounded-xl ${
+                              isActive ? 'text-amber-700 hover:bg-amber-50' : 'text-emerald-700 hover:bg-emerald-50'
+                            }`}
+                            title={isActive ? 'Désactiver cette astuce' : 'Réactiver cette astuce'}
+                          >
+                            <Power className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startEditTip(t)}
+                            className="p-2 text-slate-700 hover:bg-slate-100 rounded-xl"
+                            title="Modifier cette astuce"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTip(t.id, t.title)}
+                            className="p-2 text-rose-600 hover:bg-rose-50 rounded-xl"
+                            title="Supprimer l’astuce"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                      <p className="text-slate-600 whitespace-pre-line">{t.body_text}</p>
+
+                      <p className="text-slate-600 whitespace-pre-line leading-relaxed">{t.body_text}</p>
+
+                      {t.copy_template && (
+                        <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px] text-slate-700 whitespace-pre-line">
+                          <span className="font-bold text-slate-500 uppercase text-[10px] block mb-1">
+                            Modèle copier-coller :
+                          </span>
+                          {t.copy_template}
+                        </div>
+                      )}
+
                       {t.media_url && (
                         <p className="text-[11px] font-mono text-emerald-700 truncate">Média : {t.media_url}</p>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTip(t.id, t.title)}
-                      className="p-2 text-rose-600 hover:bg-rose-50 rounded-xl shrink-0"
-                      title="Supprimer l’astuce"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

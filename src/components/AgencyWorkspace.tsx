@@ -1390,7 +1390,7 @@ export function AgencyWorkspace({
       )}
 
       {/* TAB 2: TIPS PANEL */}
-      {activeTab === 'tips' && <TipsPanel />}
+      {activeTab === 'tips' && <TipsPanel onNavigateAgencyTab={(nextTab) => setActiveTab(nextTab)} />}
 
       {/* TAB 3: PROFILE & AGENCY FINANCIAL SETTINGS */}
       {activeTab === 'profile' && (

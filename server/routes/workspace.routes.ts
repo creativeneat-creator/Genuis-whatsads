@@ -2808,55 +2808,204 @@ workspaceRouter.put('/agency/organization', authenticateSession, requireRoles('a
 });
 
 // Tips & Tricks API endpoints
-workspaceRouter.get('/tips', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const role = req.user!.role;
-  const tips = db.prepare(`
-    SELECT * FROM tips_and_tricks
-    WHERE active = 1 AND (target_role = 'all' OR target_role = ? OR ? LIKE '%' || target_role || '%')
-    ORDER BY created_at DESC
-  `).all(role, role) as Array<unknown>;
-  res.json({ tips });
-});
+const ALLOWED_TIP_ROLES = new Set(['all', 'publisher', 'advertiser', 'agency']);
+const ALLOWED_TIP_TYPES = new Set(['text', 'image', 'video']);
+const ALLOWED_TIP_CATEGORIES = new Set([
+  'audience_growth',
+  'engagement',
+  'validation_rules',
+  'multichannel',
+  'toolkit_payments',
+  'offer_creative',
+  'whatsapp_conversion',
+  'campaign_setup',
+  'budget_protection',
+  'agency_roi',
+  'agency_ops',
+  'agency_margin',
+  'agency_kit',
+  'general',
+]);
 
-workspaceRouter.get('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
-  const db = getDb();
-  const tips = db.prepare('SELECT * FROM tips_and_tricks ORDER BY created_at DESC').all();
-  res.json({ tips });
-});
-
-workspaceRouter.post('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
-  const { targetRole, title, contentType, mediaUrl, bodyText } = req.body ?? {};
-  if (!title || !bodyText) {
-    res.status(400).json({ error: 'Titre et contenu obligatoires.' });
-    return;
+function sanitizeTipMediaUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed;
+    }
+  } catch {
+    return null;
   }
-  const db = getDb();
-  const tipId = randomUUID();
-  const now = new Date().toISOString();
+  return null;
+}
 
-  db.prepare(`
-    INSERT INTO tips_and_tricks (id, target_role, title, content_type, media_url, body_text, active, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-  `).run(tipId, targetRole || 'all', title, contentType || 'text', mediaUrl || null, bodyText, now);
+interface TipRow {
+  id: string;
+  target_role: string;
+  category: string;
+  title: string;
+  badge_label?: string | null;
+  content_type: string;
+  media_url?: string | null;
+  body_text: string;
+  copy_template?: string | null;
+  active: number;
+  pinned_priority_until?: string | null;
+  created_at: string;
+  updated_at?: string | null;
+}
 
-  // Broadcast real-time in-app push notification via WebSocket + DB
+function dispatchTipNotifications(
+  db: ReturnType<typeof getDb>,
+  tipId: string,
+  targetRole: string,
+  title: string,
+  bodyText: string,
+  isUpdate = false
+): number {
   let targetUsers: Array<{ id: string }> = [];
   if (targetRole === 'all' || !targetRole) {
     targetUsers = db.prepare('SELECT id FROM users WHERE status = ?').all('active') as Array<{ id: string }>;
   } else {
-    targetUsers = db.prepare('SELECT id FROM users WHERE role = ? AND status = ?').all(targetRole, 'active') as Array<{ id: string }>;
+    targetUsers = db
+      .prepare('SELECT id FROM users WHERE role = ? AND status = ?')
+      .all(targetRole, 'active') as Array<{ id: string }>;
   }
 
+  const notifTitle = isUpdate ? `Astuce mise à jour : ${title}` : `Nouvelle astuce : ${title}`;
+  const dedupSuffix = isUpdate ? `_${Date.now()}` : '';
   for (const u of targetUsers) {
     sendNotification({
       userId: u.id,
-      title: `Astuce : ${title}`,
+      title: notifTitle,
       body: bodyText.slice(0, 140),
       channel: 'in_app',
-      dedupKey: `tip_${tipId}_${u.id}`,
+      linkView: 'tips',
+      dedupKey: `tip_${tipId}${dedupSuffix}_${u.id}`,
     });
   }
+  return targetUsers.length;
+}
+
+workspaceRouter.get('/tips', authenticateSession, (req: AuthRequest, res) => {
+  const db = getDb();
+  const role = req.user!.role;
+  const tips = db
+    .prepare(
+      `
+      SELECT * FROM tips_and_tricks
+      WHERE active = 1 AND (target_role = 'all' OR target_role = ? OR ? LIKE '%' || target_role || '%')
+      ORDER BY created_at DESC
+    `
+    )
+    .all(role, role) as unknown as TipRow[];
+
+  const nowMs = Date.now();
+  const priorityTips = tips
+    .filter((t) => {
+      if (!t.pinned_priority_until) return false;
+      const untilMs = Date.parse(t.pinned_priority_until);
+      return Number.isFinite(untilMs) && untilMs > nowMs;
+    })
+    .sort((a, b) => {
+      const createdDiff = Date.parse(b.created_at) - Date.parse(a.created_at);
+      if (Number.isFinite(createdDiff) && createdDiff !== 0) return createdDiff;
+      return Date.parse(b.pinned_priority_until || '') - Date.parse(a.pinned_priority_until || '');
+    });
+
+  let pinnedTip: TipRow | null = null;
+  let isPriorityPinned = false;
+  let priorityRemainingSeconds = 0;
+
+  if (priorityTips.length > 0) {
+    pinnedTip = priorityTips[0];
+    isPriorityPinned = true;
+    priorityRemainingSeconds = Math.max(
+      0,
+      Math.floor((Date.parse(pinnedTip.pinned_priority_until!) - nowMs) / 1000)
+    );
+  } else if (tips.length > 0) {
+    pinnedTip = tips[Math.floor(Math.random() * tips.length)];
+  }
+
+  res.json({ tips, pinnedTip, isPriorityPinned, priorityRemainingSeconds });
+});
+
+workspaceRouter.get('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), (_req: AuthRequest, res) => {
+  const db = getDb();
+  const tips = db.prepare('SELECT * FROM tips_and_tricks ORDER BY active DESC, created_at DESC').all();
+  res.json({ tips });
+});
+
+workspaceRouter.post('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const {
+    targetRole,
+    category,
+    title,
+    badgeLabel,
+    contentType,
+    mediaUrl,
+    bodyText,
+    copyTemplate,
+    pinPriorityHours,
+  } = req.body ?? {};
+
+  const cleanTitle = typeof title === 'string' ? title.trim() : '';
+  const cleanBody = typeof bodyText === 'string' ? bodyText.trim() : '';
+  if (!cleanTitle || !cleanBody) {
+    res.status(400).json({ error: 'Titre et contenu obligatoires.' });
+    return;
+  }
+
+  const safeRole = ALLOWED_TIP_ROLES.has(String(targetRole)) ? String(targetRole) : 'all';
+  const safeCategory = ALLOWED_TIP_CATEGORIES.has(String(category)) ? String(category) : 'general';
+  const safeContentType = ALLOWED_TIP_TYPES.has(String(contentType)) ? String(contentType) : 'text';
+  const safeMediaUrl = safeContentType === 'text' ? null : sanitizeTipMediaUrl(mediaUrl);
+  if (safeContentType !== 'text' && typeof mediaUrl === 'string' && mediaUrl.trim() && !safeMediaUrl) {
+    res.status(400).json({ error: 'URL média invalide. Utilisez un lien http(s) ou un fichier importé.' });
+    return;
+  }
+
+  const cleanBadge = typeof badgeLabel === 'string' && badgeLabel.trim() ? badgeLabel.trim().slice(0, 60) : null;
+  const cleanCopyTemplate =
+    typeof copyTemplate === 'string' && copyTemplate.trim() ? copyTemplate.trim() : null;
+
+  const parsedHours = Number(pinPriorityHours);
+  const effectivePinHours =
+    Number.isFinite(parsedHours) ? Math.min(168, Math.max(0, Math.round(parsedHours))) : 24;
+
+  const db = getDb();
+  const tipId = randomUUID();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const pinnedPriorityUntil =
+    effectivePinHours > 0 ? new Date(nowMs + effectivePinHours * 3600_000).toISOString() : null;
+
+  db.prepare(`
+    INSERT INTO tips_and_tricks (
+      id, target_role, category, title, badge_label, content_type, media_url, body_text, copy_template, active, pinned_priority_until, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+  `).run(
+    tipId,
+    safeRole,
+    safeCategory,
+    cleanTitle,
+    cleanBadge,
+    safeContentType,
+    safeMediaUrl,
+    cleanBody,
+    cleanCopyTemplate,
+    pinnedPriorityUntil,
+    now,
+    now
+  );
+
+  const notifiedCount = dispatchTipNotifications(db, tipId, safeRole, cleanTitle, cleanBody, false);
 
   logAudit({
     actorUserId: req.user!.id,
@@ -2866,13 +3015,160 @@ workspaceRouter.post('/admin/tips', authenticateSession, requireRoles('super_adm
     targetId: tipId,
   });
 
-  res.json({ created: true, tipId, notifiedCount: targetUsers.length });
+  res.json({ created: true, tipId, notifiedCount, pinnedPriorityUntil });
+});
+
+workspaceRouter.put('/admin/tips/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM tips_and_tricks WHERE id = ?').get(req.params.id) as unknown as TipRow | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Astuce introuvable.' });
+    return;
+  }
+
+  const {
+    targetRole,
+    category,
+    title,
+    badgeLabel,
+    contentType,
+    mediaUrl,
+    bodyText,
+    copyTemplate,
+    active,
+    rePinHours,
+    notifyUsers,
+  } = req.body ?? {};
+
+  const cleanTitle = typeof title === 'string' ? title.trim() : existing.title;
+  const cleanBody = typeof bodyText === 'string' ? bodyText.trim() : existing.body_text;
+  if (!cleanTitle || !cleanBody) {
+    res.status(400).json({ error: 'Titre et contenu obligatoires.' });
+    return;
+  }
+
+  const safeRole = ALLOWED_TIP_ROLES.has(String(targetRole)) ? String(targetRole) : existing.target_role;
+  const safeCategory = ALLOWED_TIP_CATEGORIES.has(String(category)) ? String(category) : existing.category;
+  const safeContentType = ALLOWED_TIP_TYPES.has(String(contentType)) ? String(contentType) : existing.content_type;
+  const safeMediaUrl =
+    safeContentType === 'text'
+      ? null
+      : mediaUrl !== undefined
+      ? sanitizeTipMediaUrl(mediaUrl)
+      : existing.media_url || null;
+
+  if (safeContentType !== 'text' && typeof mediaUrl === 'string' && mediaUrl.trim() && !safeMediaUrl) {
+    res.status(400).json({ error: 'URL média invalide. Utilisez un lien http(s) ou un fichier importé.' });
+    return;
+  }
+
+  const cleanBadge =
+    badgeLabel !== undefined
+      ? typeof badgeLabel === 'string' && badgeLabel.trim()
+        ? badgeLabel.trim().slice(0, 60)
+        : null
+      : existing.badge_label || null;
+
+  const cleanCopyTemplate =
+    copyTemplate !== undefined
+      ? typeof copyTemplate === 'string' && copyTemplate.trim()
+        ? copyTemplate.trim()
+        : null
+      : existing.copy_template || null;
+
+  const nextActive = typeof active === 'boolean' ? (active ? 1 : 0) : existing.active;
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+
+  let nextPinnedPriorityUntil = existing.pinned_priority_until || null;
+  if (rePinHours !== undefined && rePinHours !== null) {
+    const parsedRePin = Number(rePinHours);
+    if (Number.isFinite(parsedRePin)) {
+      const clamped = Math.min(168, Math.max(0, Math.round(parsedRePin)));
+      nextPinnedPriorityUntil = clamped > 0 ? new Date(nowMs + clamped * 3600_000).toISOString() : null;
+    }
+  }
+
+  db.prepare(`
+    UPDATE tips_and_tricks
+    SET target_role = ?,
+        category = ?,
+        title = ?,
+        badge_label = ?,
+        content_type = ?,
+        media_url = ?,
+        body_text = ?,
+        copy_template = ?,
+        active = ?,
+        pinned_priority_until = ?,
+        updated_at = ?
+    WHERE id = ?
+  `).run(
+    safeRole,
+    safeCategory,
+    cleanTitle,
+    cleanBadge,
+    safeContentType,
+    safeMediaUrl,
+    cleanBody,
+    cleanCopyTemplate,
+    nextActive,
+    nextPinnedPriorityUntil,
+    now,
+    req.params.id
+  );
+
+  let notifiedCount = 0;
+  if (notifyUsers === true && nextActive === 1) {
+    notifiedCount = dispatchTipNotifications(db, req.params.id, safeRole, cleanTitle, cleanBody, true);
+  }
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_TIP_UPDATED',
+    targetType: 'tips_and_tricks',
+    targetId: req.params.id,
+  });
+
+  res.json({ updated: true, notifiedCount, pinnedPriorityUntil: nextPinnedPriorityUntil });
+});
+
+workspaceRouter.patch('/admin/tips/:id/toggle', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+  const db = getDb();
+  const existing = db.prepare('SELECT id, active FROM tips_and_tricks WHERE id = ?').get(req.params.id) as
+    | { id: string; active: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Astuce introuvable.' });
+    return;
+  }
+  const nextActive = existing.active ? 0 : 1;
+  const now = new Date().toISOString();
+  db.prepare('UPDATE tips_and_tricks SET active = ?, updated_at = ? WHERE id = ?').run(nextActive, now, req.params.id);
+
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_TIP_TOGGLED',
+    targetType: 'tips_and_tricks',
+    targetId: req.params.id,
+  });
+
+  res.json({ id: req.params.id, active: Boolean(nextActive) });
 });
 
 workspaceRouter.delete('/admin/tips/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
   const db = getDb();
   db.prepare('DELETE FROM tips_and_tricks WHERE id = ?').run(req.params.id);
   void deleteRemotePostgresRow('tips_and_tricks', req.params.id);
+  logAudit({
+    actorUserId: req.user!.id,
+    actorRole: req.user!.role,
+    action: 'ADMIN_TIP_DELETED',
+    targetType: 'tips_and_tricks',
+    targetId: req.params.id,
+  });
   res.json({ deleted: true });
 });
 

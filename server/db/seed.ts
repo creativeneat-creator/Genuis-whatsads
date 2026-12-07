@@ -348,41 +348,641 @@ export function seedReferenceData(): void {
   if (existingTips.cnt === 0) {
     const tips = [
       {
-        role: 'publisher',
-        title: 'Maximisez l’engagement de vos statuts WhatsApp',
-        type: 'text',
-        url: '',
-        body: 'Publiez vos campagnes de statuts aux heures de forte affluence (12h-14h et 18h-21h) pour capter un maximum d’audience et augmenter votre score de confiance.',
-      },
-      {
         role: 'advertiser',
+        category: 'general',
+        badge: 'Création 3 min',
         title: 'Créez des campagnes performantes en 3 minutes',
         type: 'text',
         url: '',
         body: 'Définissez un ciblage précis par ville et un budget adapté. Testez toujours plusieurs accroches publicitaires pour identifier celle qui convertit le mieux.',
+        copyTemplate: null,
       },
       {
         role: 'agency',
+        category: 'general',
+        badge: 'Multi-clients',
         title: 'Gérez vos clients avec transparence',
         type: 'text',
         url: '',
         body: 'Configurez votre commission d’agence (bps) dans vos paramètres d’organisation pour automatiser la refacturation et le suivi de vos portefeuilles clients.',
+        copyTemplate: null,
       },
       {
         role: 'all',
+        category: 'toolkit_payments',
+        badge: 'Sécurité',
         title: 'Sécurité et double authentification (MFA)',
         type: 'text',
         url: '',
         body: 'Activez la double authentification (MFA) dans votre profil pour sécuriser l’ensemble de vos transactions et retraits de fonds.',
+        copyTemplate: null,
       },
     ];
     const insertTip = db.prepare(`
-      INSERT INTO tips_and_tricks (id, target_role, title, content_type, media_url, body_text, active, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+      INSERT INTO tips_and_tricks (id, target_role, category, title, badge_label, content_type, media_url, body_text, copy_template, active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `);
     for (const t of tips) {
-      insertTip.run(randomUUID(), t.role, t.title, t.type, t.url, t.body, now);
+      insertTip.run(randomUUID(), t.role, t.category, t.title, t.badge, t.type, t.url, t.body, t.copyTemplate, now, now);
     }
+  }
+
+  // Seed complet du Guide des bonnes pratiques Éditeurs (PDF officiel + ajouts conformes procédures WhatsAds)
+  const guideSeedApplied = db
+    .prepare("SELECT version FROM schema_migrations WHERE version = 'v4_seed_publisher_guide_tips_pdf'")
+    .get() as { version: string } | undefined;
+
+  if (!guideSeedApplied) {
+    const publisherGuideTips: Array<{
+      id: string;
+      role: string;
+      category: string;
+      badge: string | null;
+      title: string;
+      body: string;
+      copyTemplate: string | null;
+    }> = [
+      // 1. Croissance d'audience propre
+      {
+        id: 'tip_pub_guide_rappel_groupes',
+        role: 'publisher',
+        category: 'audience_growth',
+        badge: '1x / semaine · Sans spam',
+        title: 'La « liste de rappel » dans vos groupes WhatsApp',
+        body: 'Chaque semaine, publiez un message court et courtois dans 2 ou 3 groupes où vous êtes réellement actif. Rappel essentiel : sur WhatsApp, l’enregistrement mutuel des numéros est indispensable pour que vos contacts puissent voir vos statuts.',
+        copyTemplate:
+          'Salut la famille, je partage souvent des bons plans, infos utiles et astuces sur mon statut WhatsApp. Si vous voulez voir mes statuts, enregistrez mon numéro et dites-moi "OK" en privé, je vous enregistre en retour !',
+      },
+      {
+        id: 'tip_pub_guide_lien_wa_partout',
+        role: 'publisher',
+        category: 'audience_growth',
+        badge: 'Bio & QR Code',
+        title: 'Placez votre lien WhatsApp (wa.me) et QR Code partout',
+        body: 'Intégrez votre lien wa.me/... ou votre QR code dans vos biographies TikTok, Instagram et Facebook, ainsi qu’en signature de vos messages importants. Lorsqu’on vous demande votre contact, envoyez directement le lien cliquable plutôt que de dicter le numéro.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_pub_guide_entraide_propre',
+        role: 'publisher',
+        category: 'audience_growth',
+        badge: 'Zéro fausse vue',
+        title: 'L’entraide propre entre éditeurs actifs',
+        body: 'Ajoutez-vous mutuellement entre éditeurs actifs d’une même ville ou partageant les mêmes centres d’intérêt. Consigne stricte : ajoutez uniquement de vrais contacts actifs, jamais de systèmes artificiels ni de fausses vues.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_pub_guide_reponse_auto_wa_business',
+        role: 'publisher',
+        category: 'audience_growth',
+        badge: 'WhatsApp Business',
+        title: 'Configurez un message automatique d’accueil ou d’absence malin',
+        body: 'Sur WhatsApp Business (ou via votre réponse automatique), configurez un message d’accueil discret. Conseil d’utilisation : idéal en message d’absence ou en premier accueil lors d’un nouveau contact, sans jamais l’activer à répétition au milieu d’une conversation déjà en cours.',
+        copyTemplate: 'Merci de regarder mes statuts pour découvrir plus d’opportunités !',
+      },
+      {
+        id: 'tip_pub_whatsads_sonde_quartier',
+        role: 'publisher',
+        category: 'audience_growth',
+        badge: 'Passeport Geo-Matrix',
+        title: 'Certifiez vos quartiers avec la Sonde /c/... (Mes Audiences)',
+        body: 'Activez votre Sonde Quartier /c/... dans l’onglet « Mes Audiences » et partagez-la ponctuellement à vos vrais contacts locaux. WhatsAds génère des badges quartiers certifiés (sous K-anonymat) qui vous rendent prioritaire sur les campagnes géolocalisées.',
+        copyTemplate: null,
+      },
+
+      // 2. Engagement & Visibilité des statuts
+      {
+        id: 'tip_pub_guide_regle_3_pour_1',
+        role: 'publisher',
+        category: 'engagement',
+        badge: 'Règle du 3 pour 1',
+        title: 'Évitez le « mur de publicités » : appliquez la règle du 3 pour 1',
+        body: 'Si vous ne publiez que des campagnes sponsorisées, vos contacts finiront par ignorer ou masquer vos statuts. Gardez un statut vivant avec la règle du 3 pour 1 : 3 statuts naturels (vie quotidienne, humour, astuce, question) pour 1 statut sponsorisé.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_pub_guide_heures_forte_audience',
+        role: 'publisher',
+        category: 'engagement',
+        badge: '7h30–9h · 12h30–14h · 19h30–22h',
+        title: 'Publiez aux heures de forte audience',
+        body: 'Pour maximiser vos vues réelles dès la première heure, privilégiez les créneaux 7h30–9h (réveil et trajets), 12h30–14h (pause de midi) et 19h30–22h (détente en soirée).',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_pub_guide_creer_interaction',
+        role: 'publisher',
+        category: 'engagement',
+        badge: 'Algorithme Statuts',
+        title: 'Créez de l’interaction avec des questions et sondages',
+        body: 'Ajoutez régulièrement une question simple ou un mini-sondage sur vos statuts personnels (« Team matin ou team nuit ? », « Quel est le meilleur spot de la ville ? »). Plus vos contacts répondent, plus WhatsApp place vos statuts en tête de leur liste.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_pub_guide_introduire_contexte',
+        role: 'publisher',
+        category: 'engagement',
+        badge: 'Enchaînement naturel',
+        title: 'Introduisez l’annonce avec un statut de contexte',
+        body: 'Publiez un statut naturel ou une accroche utile juste avant une campagne sponsorisée ; les contacts qui ouvrent votre premier statut enchaînent naturellement sur la publicité suivante.',
+        copyTemplate: null,
+      },
+
+      // 3. Validation, Preuves & Règles d'or
+      {
+        id: 'tip_pub_guide_captures_non_retouchees',
+        role: 'publisher',
+        category: 'validation_rules',
+        badge: 'Anti-fraude & OCR',
+        title: 'Ne retouchez jamais vos captures d’écran',
+        body: 'Envoyez toujours une capture nette et originale : sans filtre, sans recadrage sur le compteur de vues et sans modification du visuel officiel. Des preuves intactes garantissent une validation rapide par l’OCR et l’équipe de contrôle.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_pub_guide_statut_jusqu_au_bout',
+        role: 'publisher',
+        category: 'validation_rules',
+        badge: 'Cycle 20h–24h',
+        title: 'Laissez le statut actif jusqu’au bout du cycle (20h–24h)',
+        body: 'Ne supprimez pas et ne masquez pas une campagne en cours avant la fin de sa durée prévue (20h à 24h pour un Statut WhatsApp) : laissez-la suivre son cycle complet pour que les vues et les clics /t/... s’accumulent normalement.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_pub_whatsads_anti_vpn_authenticite',
+        role: 'publisher',
+        category: 'validation_rules',
+        badge: 'Bouclier Anti-VPN',
+        title: 'Zéro VPN, zéro proxy et zéro auto-clic sur vos liens /t/...',
+        body: 'Ne testez jamais vos liens de suivi en cliquant en boucle et n’utilisez pas de VPN/proxy pendant vos diffusions. WhatsAds filtre automatiquement tout trafic artificiel à 0 F et protège votre Trust Score lorsque votre audience est 100 % authentique.',
+        copyTemplate: null,
+      },
+
+      // 4. Maîtrise Multi-Canaux (TikTok & YouTube)
+      {
+        id: 'tip_pub_whatsads_tiktok_checklist',
+        role: 'publisher',
+        category: 'multichannel',
+        badge: 'TikTok Relais & UGC',
+        title: 'TikTok sans oubli : lien /t/... en Bio + 1er commentaire épinglé',
+        body: 'Les liens n’étant pas cliquables dans les légendes TikTok, placez le lien /t/... dans votre Bio TikTok, ajoutez le Sticker PNG si demandé et épinglez manuellement votre code unique en 1er commentaire (Appui long → Épingler). En mode Brief UGC avec pré-validation, soumettez votre Brouillon 24h avant de publier.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_pub_whatsads_youtube_regles',
+        role: 'publisher',
+        category: 'multichannel',
+        badge: 'YouTube ≥ 30s & Verrou 30j',
+        title: 'YouTube Power-Boost : règle des 30 secondes et maintien 30 jours',
+        body: 'Chaque vue YouTube exige au moins 30 secondes de visionnage réel. De plus, un verrou anti-désabonnement de 30 jours s’applique : tout désabonnement ou retrait de like avant 30 jours entraîne une reprise du gain et un malus de -15 pts sur le score de confiance.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_pub_whatsads_canaux_actifs',
+        role: 'publisher',
+        category: 'multichannel',
+        badge: 'Multi-Canaux',
+        title: 'Connectez tous vos canaux réels pour recevoir plus de campagnes',
+        body: 'Règle WhatsAds : 0 canal activé = 0 annonce reçue sur ce canal. Ajoutez vos canaux vérifiés (Statut WhatsApp, Chaîne WhatsApp, TikTok, Instagram, Facebook, Telegram, YouTube) dans l’onglet Canaux pour débloquer toutes les campagnes disponibles.',
+        copyTemplate: null,
+      },
+
+      // 5. Boîte à outils & Paiements Éditeur
+      {
+        id: 'tip_pub_guide_message_express_6_astuces',
+        role: 'publisher',
+        category: 'toolkit_payments',
+        badge: 'Kit Groupe Prêt à Copier',
+        title: 'Message express (6 astuces) prêt à copier-coller pour groupe d’éditeurs',
+        body: 'Partagez ce récapitulatif complet dans votre communauté ou votre groupe d’entraide entre éditeurs pour aider tout le monde à obtenir des vues réelles et des validations rapides.',
+        copyTemplate: `6 astuces express pour booster vos vues WhatsApp (et vos gains WhatsAds) :
+
+1. Enregistrement mutuel : Demandez à vos contacts d'enregistrer votre numéro pour voir vos statuts, et enregistrez les leurs en retour.
+2. 3 statuts naturels pour 1 pub : Gardez votre statut vivant (humour, quotidien, bons plans) pour que vos contacts ne zappent pas vos publications.
+3. Les bons horaires : Publiez de préférence entre 7h30–9h, 12h30–14h et 19h30–22h.
+4. Créez de l'interaction : Posez des questions simples ou lancez des sondages sur vos statuts perso pour rester en haut de la liste.
+5. Message d'absence malin : Configurez en réponse automatique sur WhatsApp Business : « Merci de regarder mes statuts pour découvrir plus d'opportunités ! »
+6. Preuves propres : Envoyez des captures nettes, sans retouche ni montage, et laissez le statut actif pendant toute la durée prévue.
+
+Plus votre statut est vivant et suivi, plus vous cumulez de vues réelles et régulières !`,
+      },
+      {
+        id: 'tip_pub_whatsads_retrait_pin_pioneer',
+        role: 'publisher',
+        category: 'toolkit_payments',
+        badge: 'PIN 4 chiffres · Pioneer',
+        title: 'Retraits rapides : Code PIN financier et seuil Pioneer 500 FCFA',
+        body: 'Configurez votre Code PIN financier à 4 chiffres dans votre profil (sans aucun SMS payant) pour valider vos retraits Mobile Money en toute sécurité, dès 500 FCFA (compte Pioneer) ou 2 500 FCFA (Standard).',
+        copyTemplate: null,
+      },
+    ];
+
+    const upsertGuideTip = db.prepare(`
+      INSERT INTO tips_and_tricks (
+        id, target_role, category, title, badge_label, content_type, media_url, body_text, copy_template, active, pinned_priority_until, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, 'text', NULL, ?, ?, 1, NULL, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `);
+    for (const tip of publisherGuideTips) {
+      upsertGuideTip.run(
+        tip.id,
+        tip.role,
+        tip.category,
+        tip.title,
+        tip.badge,
+        tip.body,
+        tip.copyTemplate,
+        now,
+        now
+      );
+    }
+
+    // Classer l'éventuelle ancienne astuce générique éditeur si elle existe encore
+    db.prepare(
+      "UPDATE tips_and_tricks SET category = 'engagement', badge_label = COALESCE(badge_label, 'Heures clés') WHERE target_role = 'publisher' AND category = 'general'"
+    ).run();
+
+    db.prepare(
+      "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('v4_seed_publisher_guide_tips_pdf', ?)"
+    ).run(now);
+  }
+
+  // Seed complet du Guide des bonnes pratiques Annonceurs (PDF officiel + ajouts conformes procédures WhatsAds)
+  const advertiserGuideSeedApplied = db
+    .prepare("SELECT version FROM schema_migrations WHERE version = 'v5_seed_advertiser_guide_tips_pdf'")
+    .get() as { version: string } | undefined;
+
+  if (!advertiserGuideSeedApplied) {
+    const advertiserGuideTips: Array<{
+      id: string;
+      role: string;
+      category: string;
+      badge: string | null;
+      title: string;
+      body: string;
+      copyTemplate: string | null;
+    }> = [
+      // 1. Offre & Création Visuelle 9:16
+      {
+        id: 'tip_adv_guide_prix_avantage_clair',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: 'Accroche concrète',
+        title: 'Affichez un prix ou un avantage clair dès la 1re seconde',
+        body: 'Sur un statut WhatsApp qui ne reste que quelques secondes à l’écran, les messages vagues (« Découvrez nos nouveaux arrivages ») convertissent peu. Privilégiez une offre immédiate et chiffrée : « -20 % aujourd’hui uniquement », « Livraison gratuite à Cotonou/Calavi » ou « Pack complet à 5 000 FCFA ».',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_guide_un_message_une_action',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: '1 Message = 1 Action',
+        title: 'Un seul message, une seule action sur votre visuel',
+        body: 'Ne surchargez jamais votre affiche de texte. Mettez en avant le bénéfice principal en gros caractères, le prix exact, et un appel à l’action direct (« Cliquez sur le lien pour commander sur WhatsApp »).',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_guide_visuel_vertical_9_16',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: 'Format 9:16 Mobile',
+        title: 'Utilisez un visuel net et vertical (format 9:16)',
+        body: 'Évitez les flyers trop chargés conçus pour l’impression papier : un visuel vertical 9:16, lumineux, aéré et pensé pour l’écran de téléphone retient beaucoup mieux l’attention et augmente votre taux de clic.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_whatsads_brief_ugc_brouillon_24h',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: 'Brief UGC · Brouillon 24h',
+        title: 'Pas de vidéo montée ? Lancez un Brief Créateur (UGC) avec pré-validation 24h',
+        body: 'En mode TikTok Brief Créateur, envoyez simplement vos photos produit et votre Storyboard en 3 scènes. Activez le sas « Pré-validation Brouillon 24h » pour approuver la vidéo privée du créateur avant qu’elle ne soit publiée publiquement.',
+        copyTemplate: null,
+      },
+
+      // 2. Conversion WhatsApp & Suivi Prospects
+      {
+        id: 'tip_adv_guide_message_prerempli_wa',
+        role: 'advertiser',
+        category: 'whatsapp_conversion',
+        badge: 'Pont WhatsApp Pré-rempli',
+        title: 'Configurez un message pré-rempli WhatsApp malin',
+        body: 'Configurez votre lien WhatsApp de destination avec un texte d’accueil déjà prêt pour que le prospect n’ait plus qu’à appuyer sur Envoyer. Sur WhatsAds, le Pont WhatsApp inclut automatiquement le code créateur pour tracer d’où vient chaque client.',
+        copyTemplate: 'Bonjour, j’ai vu votre offre sur statut WhatsApp et je suis intéressé(e) par...',
+      },
+      {
+        id: 'tip_adv_guide_repondre_moins_5_min',
+        role: 'advertiser',
+        category: 'whatsapp_conversion',
+        badge: 'Réactivité < 5 min',
+        title: 'Répondez aux prospects en moins de 5 minutes',
+        body: 'Un prospect qui clique depuis le statut d’un proche est « chaud » à l’instant T. S’il attend 2 heures une réponse sur WhatsApp, il passe à autre chose : organisez votre accueil pour répondre dès les 5 premières minutes.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_guide_reponses_rapides_catalogue',
+        role: 'advertiser',
+        category: 'whatsapp_conversion',
+        badge: 'Conclure en 3 messages',
+        title: 'Préparez vos réponses rapides et votre catalogue WhatsApp Business',
+        body: 'Préparez à l’avance vos photos produits, tarifs, zones et délais de livraison ainsi que vos moyens de paiement Mobile Money pour conclure la vente en 3 messages maximum.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_whatsads_plus_un_client_tiktok',
+        role: 'advertiser',
+        category: 'whatsapp_conversion',
+        badge: 'Attribution +1 client',
+        title: 'Attribuez vos ventes TikTok en 1 clic via « +1 client »',
+        body: 'Lorsqu’un acheteur vous contacte en citant le code épinglé en 1er commentaire TikTok (ex. WA-7K2M), cliquez sur « +1 client » sur ce code dans votre campagne pour enregistrer la conversion réelle et suivre vos créateurs les plus rentables.',
+        copyTemplate: null,
+      },
+
+      // 3. Paramétrage Campagne, A/B Testing & Ciblage
+      {
+        id: 'tip_adv_guide_ab_testing_80_20',
+        role: 'advertiser',
+        category: 'campaign_setup',
+        badge: 'A/B Testing 80/20',
+        title: 'Testez 2 visuels différents (A/B Testing automatique 80 %)',
+        body: 'Lancez deux variantes d’accroche ou de visuel sur une même campagne : WhatsAds évalue les signaux positifs et bascule automatiquement jusqu’à 80 % du trafic/budget sur la variante la plus performante.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_guide_adapter_modele_facturation',
+        role: 'advertiser',
+        category: 'campaign_setup',
+        badge: 'CPV / Forfait vs CPC / CPA',
+        title: 'Adaptez le modèle de facturation à votre objectif commercial',
+        body: 'Choisissez CPV ou Forfait 24h pour faire connaître votre marque, un événement ou une boutique locale dans un quartier précis. Choisissez CPC (au clic) ou CPL/CPA (prospect ou vente) si vous avez un site web, un catalogue ou un tunnel WhatsApp et souhaitez payer uniquement au résultat vérifié.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_guide_fin_semaine_paie',
+        role: 'advertiser',
+        category: 'campaign_setup',
+        badge: 'Ven–Dim & Jours de paie',
+        title: 'Diffusez en fin de semaine ou en début de mois',
+        body: 'Les jours de paie et les week-ends (vendredi–dimanche) génèrent généralement un taux d’achat nettement plus élevé sur les produits du quotidien (mode, beauté, restauration, high-tech).',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_whatsads_geomatrix_pays_xy',
+        role: 'advertiser',
+        category: 'campaign_setup',
+        badge: 'Geo-Matrix · Pays X/Y',
+        title: 'Ciblez par quartiers certifiés ou diffusez à l’international dans votre devise',
+        body: 'Utilisez le ciblage Geo-Matrix pour toucher les quartiers clés autour de votre boutique (ou rayon drive-to-store), ou ciblez un autre pays (Pays Y) tout en réglant vos campagnes dans votre devise locale habituelle (Pays X).',
+        copyTemplate: null,
+      },
+
+      // 4. Séquestre, Preuves & Kit Express
+      {
+        id: 'tip_adv_whatsads_sequestre_arret_1_clic',
+        role: 'advertiser',
+        category: 'budget_protection',
+        badge: 'Séquestre #ESC · 0 F frais',
+        title: 'Budget protégé sous séquestre #ESC & Arrêt en 1 clic sans frais',
+        body: 'Votre budget est sécurisé sous séquestre pendant toute la diffusion. Si vous stoppez une campagne active en 1 clic, la part non engagée revient immédiatement sur votre solde disponible sans aucun frais d’annulation.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_whatsads_bouclier_antivpn_p1_p4',
+        role: 'advertiser',
+        category: 'budget_protection',
+        badge: 'Anti-VPN 0 F · Mesure P1–P4',
+        title: 'Zéro franc facturé sur les bots/VPN et transparence P1–P4',
+        body: 'Chaque clic VPN, bot ou doublon est filtré avant facturation (0 F CFA débité) et archivé dans votre suivi. De plus, en TikTok CPV/CPM, aucune facturation aux vues ne se déclenche sous 1 000 vues documentées, et vos mesures P1 à P4 restent strictement séparées.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_guide_kit_express_5_astuces',
+        role: 'advertiser',
+        category: 'budget_protection',
+        badge: 'Kit Express 5 Astuces',
+        title: 'Mémo express Annonceur (5 astuces pour multiplier vos clients)',
+        body: 'Retrouvez ou partagez à votre équipe commerciale les 5 réflexes essentiels avant chaque lancement de campagne sur WhatsAds.',
+        copyTemplate: `5 astuces simples pour multiplier vos clients avec vos campagnes WhatsAds :
+
+1. Soyez direct sur le visuel : Mettez en avant un prix clair, une promo ou un avantage immédiat (évitez les affiches trop chargées de texte).
+2. Un appel à l'action précis : Indiquez clairement quoi faire (« Cliquez sur le lien pour commander maintenant »).
+3. Message pré-rempli WhatsApp : Utilisez un lien avec texte d'accueil automatique pour que le client n'ait plus qu'à envoyer son message.
+4. Réactivité express : Répondez dans les 5 premières minutes aux messages entrants pour conclure un maximum de ventes.
+5. Testez 2 visuels : Comparez deux accroches sur votre campagne pour laisser l'algorithme WhatsAds privilégier celle qui attire le plus de vrais prospects.
+
+Sur WhatsAds, vos vues et clics sont vérifiés : plus votre offre est claire et réactive, plus votre retour sur investissement explose !`,
+      },
+    ];
+
+    const upsertAdvTip = db.prepare(`
+      INSERT INTO tips_and_tricks (
+        id, target_role, category, title, badge_label, content_type, media_url, body_text, copy_template, active, pinned_priority_until, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, 'text', NULL, ?, ?, 1, NULL, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `);
+    for (const tip of advertiserGuideTips) {
+      upsertAdvTip.run(
+        tip.id,
+        tip.role,
+        tip.category,
+        tip.title,
+        tip.badge,
+        tip.body,
+        tip.copyTemplate,
+        now,
+        now
+      );
+    }
+
+    // Classer l'éventuelle ancienne astuce générique annonceur si elle est encore en 'general'
+    db.prepare(
+      "UPDATE tips_and_tricks SET category = 'campaign_setup', badge_label = COALESCE(badge_label, 'Création 3 min') WHERE target_role = 'advertiser' AND category = 'general'"
+    ).run();
+
+    db.prepare(
+      "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('v5_seed_advertiser_guide_tips_pdf', ?)"
+    ).run(now);
+  }
+
+  // Seed complet du Guide des bonnes pratiques Agences & CM (PDF officiel + ajouts conformes procédures WhatsAds)
+  const agencyGuideSeedApplied = db
+    .prepare("SELECT version FROM schema_migrations WHERE version = 'v6_seed_agency_guide_tips_pdf'")
+    .get() as { version: string } | undefined;
+
+  if (!agencyGuideSeedApplied) {
+    const agencyGuideTips: Array<{
+      id: string;
+      role: string;
+      category: string;
+      badge: string | null;
+      title: string;
+      body: string;
+      copyTemplate: string | null;
+    }> = [
+      // 1. Preuve, Anti-Fraude & ROI Client
+      {
+        id: 'tip_ag_guide_rapports_antifraude_roi',
+        role: 'agency',
+        category: 'agency_roi',
+        badge: 'Argument ROI · Preuves',
+        title: 'Vendez de la preuve et du ROI avec les rapports anti-fraude',
+        body: 'Lors de vos bilans clients, mettez en avant les clics bots/VPN bloqués, les preuves vérifiées P1–P4 et le séquestre #ESC : c’est l’argument le plus fort pour rassurer les entreprises exigeantes sur la publicité locale.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_ag_guide_offre_test_montee_puissance',
+        role: 'agency',
+        category: 'agency_roi',
+        badge: 'Test → Forfait mensuel',
+        title: 'Proposez une offre « Test + Montée en puissance » aux clients frileux',
+        body: 'Faites démarrer un nouveau client avec un petit budget test ciblé sur un quartier ou un objectif découverte, puis basculez vers un budget mensuel récurrent dès l’arrivée des premiers leads/messages WhatsApp.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_ag_guide_tunnel_whatsapp_prerempli',
+        role: 'agency',
+        category: 'agency_roi',
+        badge: 'Tunnel & Capture',
+        title: 'Couplez les statuts WhatsApp avec un tunnel ou message pré-rempli',
+        body: 'Envoyez le trafic de vos clients vers une page de capture, un catalogue WhatsApp ou un lien avec message pré-rempli plutôt que vers une page d’accueil générique, afin de mesurer précisément ce qui génère des contacts.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_ag_whatsads_cockpit_spectateurs_sans_marge',
+        role: 'agency',
+        category: 'agency_roi',
+        badge: 'Cockpit Spectateurs · 0 F fraude',
+        title: 'Prouvez « 100 % fraude bloquée à 0 F » via le Cockpit Spectateurs & Rapports publics',
+        body: 'Ouvrez l’onglet Spectateurs & Trafic ou isolez la Carte des Visites pour un client donné : vous démontrez chaque interaction bloquée (VPN/bot/doublon) à 0 F CFA, tout en partageant un rapport public certifié qui n’expose jamais vos honoraires.',
+        copyTemplate: null,
+      },
+
+      // 2. Gestion Multi-Clients & Performance
+      {
+        id: 'tip_ag_guide_plafond_budget_sous_client',
+        role: 'agency',
+        category: 'agency_ops',
+        badge: 'Plafond budget_cap_minor',
+        title: 'Fixez un plafond budgétaire par sous-client pour éviter tout dépassement',
+        body: 'Définissez un plafond mensuel (budget_cap_minor) sur chaque dossier client : WhatsAds cloisonne les budgets entre marques gérées en parallèle et déclenche automatiquement une alerte à 80 % et 100 % du seuil.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_ag_guide_ab_testing_systematique',
+        role: 'agency',
+        category: 'agency_ops',
+        badge: 'A/B Testing 80/20',
+        title: 'Lancez systématiquement 2 variantes (A/B Testing) sur les campagnes clés',
+        body: 'Testez deux accroches ou deux visuels (par exemple promotion chiffrée vs bénéfice/urgence) et laissez WhatsAds orienter automatiquement la majorité du budget vers la variante la plus performante.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_ag_guide_capi_postback_s2s',
+        role: 'agency',
+        category: 'agency_ops',
+        badge: 'CAPI Server-to-Server',
+        title: 'Branchez le suivi CAPI / Postback dès que le client a un site ou un tunnel',
+        body: 'Activez le postback Server-to-Server (CAPI) pour remonter de manière fiable chaque lead et conversion vérifiée sans dépendre uniquement des approximations de navigation.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_ag_whatsads_oauth_cloisonne_ugc_24h',
+        role: 'agency',
+        category: 'agency_ops',
+        badge: 'OAuth cloisonné · UGC 24h',
+        title: 'Cloisonnez vos mandats OAuth par client et sécurisez les Briefs UGC (Brouillon 24h)',
+        body: 'Connectez séparément les comptes TikTok, YouTube ou Instagram de chaque client sans jamais mélanger jetons ni statistiques. En Brief Créateur UGC, activez la Pré-validation Brouillon 24h et validez les ventes via « +1 client ».',
+        copyTemplate: null,
+      },
+
+      // 3. Marge Agence, Marque Blanche & Facturation
+      {
+        id: 'tip_ag_guide_pack_mensuel_cm',
+        role: 'agency',
+        category: 'agency_margin',
+        badge: 'Pack Récurrent CM',
+        title: 'Intégrez WhatsAds dans vos packs mensuels de Community Management',
+        body: 'Au lieu de facturer uniquement la création de visuels et la publication sur les pages sociales, proposez un pack « Visibilité locale & prospection directe » incluant des campagnes statuts/créateurs gérées via WhatsAds.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_ag_guide_portail_marque_blanche',
+        role: 'agency',
+        category: 'agency_margin',
+        badge: 'Marque Blanche & PDF',
+        title: 'Utilisez les bilans et le portail en marque blanche pour valoriser l’agence',
+        body: 'Présentez le suivi et les rapports PDF sous l’identité de votre agence pour renforcer votre positionnement professionnel auprès de vos clients (écoles, restaurants, boutiques, immobilier, événements).',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_ag_guide_synchroniser_temps_forts',
+        role: 'agency',
+        category: 'agency_margin',
+        badge: 'Temps forts clients',
+        title: 'Synchronisez les campagnes avec les temps forts commerciaux des clients',
+        body: 'Lancements de collection, promotions de fin de mois, portes ouvertes, billetteries ou inscriptions : concentrez l’effort publicitaire exactement au moment où le client est prêt à encaisser.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_ag_whatsads_honoraires_bps_factures',
+        role: 'agency',
+        category: 'agency_margin',
+        badge: 'Honoraires bps & Factures',
+        title: 'Automatisez vos honoraires (bps) et factures Proforma / Mensuelles groupées',
+        body: 'Configurez votre commission d’agence (bps) dans vos paramètres organisation ou par client pour générer automatiquement des factures proforma et mensuelles groupées sans passer des heures sur des tableaux manuels.',
+        copyTemplate: null,
+      },
+
+      // 4. Kit Prospection Agence & CM
+      {
+        id: 'tip_ag_guide_kit_prospection_5_astuces',
+        role: 'agency',
+        category: 'agency_kit',
+        badge: 'Kit Prospection Prêt à Copier',
+        title: 'Message prêt à copier-coller : 5 astuces pour les agences & Community Managers',
+        body: 'Utilisez ce message synthétique pour former vos équipes ou présenter votre offre d’accompagnement visibilité locale à des agences partenaires et Community Managers.',
+        copyTemplate: `5 astuces pour les agences & Community Managers sur WhatsAds :
+
+1. Portail en marque blanche : Suivez et présentez les campagnes de vos clients sous votre propre identité, avec des bilans clairs et un plafond budgétaire par client.
+2. A/B testing systématique : Testez 2 visuels ou accroches sur une même campagne pour concentrer l'allocation sur ce qui performe le mieux.
+3. Preuve & anti-fraude : Rassurez vos clients exigeants grâce au séquestre, au suivi des clics/vues et aux rapports détaillés.
+4. Lien d'action direct : Envoyez vos prospects vers un WhatsApp avec message pré-rempli ou vers un suivi CAPI pour mesurer les vrais contacts et conversions.
+5. Pack mensuel rentable : Ajoutez la diffusion locale vérifiée à vos offres de gestion de réseaux sociaux pour augmenter votre valeur perçue et votre récurrence.
+
+Idéal pour les agences et CM qui veulent des résultats traçables sans passer des heures sur des tableaux manuels.`,
+      },
+    ];
+
+    const upsertAgencyTip = db.prepare(`
+      INSERT INTO tips_and_tricks (
+        id, target_role, category, title, badge_label, content_type, media_url, body_text, copy_template, active, pinned_priority_until, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, 'text', NULL, ?, ?, 1, NULL, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `);
+    for (const tip of agencyGuideTips) {
+      upsertAgencyTip.run(
+        tip.id,
+        tip.role,
+        tip.category,
+        tip.title,
+        tip.badge,
+        tip.body,
+        tip.copyTemplate,
+        now,
+        now
+      );
+    }
+
+    // Classer l'éventuelle ancienne astuce générique agence si elle est encore en 'general'
+    db.prepare(
+      "UPDATE tips_and_tricks SET category = 'agency_margin', badge_label = COALESCE(badge_label, 'Multi-clients') WHERE target_role = 'agency' AND category = 'general'"
+    ).run();
+
+    db.prepare(
+      "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('v6_seed_agency_guide_tips_pdf', ?)"
+    ).run(now);
   }
 
   // 6. Seed & Consolidate Advertiser Payment Methods configurable by Admin

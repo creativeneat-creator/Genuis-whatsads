@@ -5950,6 +5950,8 @@ export function PublisherWorkspace({
             setActiveTab('profile');
           } else if (hint.includes('community') || hint.includes('certification')) {
             setActiveTab('community');
+          } else if (hint.includes('tip') || hint.includes('astuce')) {
+            setActiveTab('tips');
           } else if (hint.includes('traffic_map') || hint.includes('visite')) {
             setActiveTab('traffic_map');
           } else {

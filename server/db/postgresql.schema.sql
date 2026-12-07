@@ -654,12 +654,17 @@ CREATE TABLE IF NOT EXISTS pricing_rules (
 CREATE TABLE IF NOT EXISTS tips_and_tricks (
   id TEXT PRIMARY KEY,
   target_role TEXT NOT NULL DEFAULT 'all',
+  category TEXT NOT NULL DEFAULT 'general',
   title TEXT NOT NULL,
+  badge_label TEXT,
   content_type TEXT NOT NULL DEFAULT 'text',
   media_url TEXT,
   body_text TEXT NOT NULL,
+  copy_template TEXT,
   active BOOLEAN NOT NULL DEFAULT TRUE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  pinned_priority_until TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS data_sync_runs (

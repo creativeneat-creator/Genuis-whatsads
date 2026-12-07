@@ -136,16 +136,27 @@ const DEFAULT_ADVERTISER_PROFILE: AdvertiserProfile = {
 export function AdvertiserWorkspace({
   onCreateCampaign,
   initialTab = 'campaigns',
+  requestedTab,
+  requestedTabNonce,
   onUserFullNameChange,
 }: {
   onCreateCampaign?: () => void;
   initialTab?: 'campaigns' | 'guide' | 'community' | 'profile' | 'tips';
+  requestedTab?: 'campaigns' | 'guide' | 'community' | 'profile' | 'tips';
+  requestedTabNonce?: number;
   onUserFullNameChange?: (fullName: string) => void;
 }) {
-  const [activeTab, setActiveTab] = useState<'campaigns' | 'guide' | 'community' | 'profile' | 'tips'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'campaigns' | 'guide' | 'community' | 'profile' | 'tips'>(
+    requestedTab || initialTab
+  );
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+  useEffect(() => {
+    if (requestedTab && requestedTabNonce && requestedTabNonce > 0) {
+      setActiveTab(requestedTab);
+    }
+  }, [requestedTab, requestedTabNonce]);
 
   const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
   const [filteredCampaigns, setFilteredCampaigns] = useState<CampaignItem[]>([]);
@@ -2010,7 +2021,7 @@ export function AdvertiserWorkspace({
       )}
 
       {/* TAB 3: ASTUCES & GUIDES */}
-      {activeTab === 'tips' && <TipsPanel />}
+      {activeTab === 'tips' && <TipsPanel onCreateCampaign={onCreateCampaign} />}
 
       {/* TAB 3: PROFIL ANNONCEUR & INFOS PERSONNELLES */}
       {activeTab === 'profile' && (

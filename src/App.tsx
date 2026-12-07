@@ -336,6 +336,8 @@ export default function App() {
   });
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [agencyClientsNonce, setAgencyClientsNonce] = useState(0);
+  const [agencyTabIntent, setAgencyTabIntent] = useState<'clients' | 'tips' | undefined>(undefined);
+  const [advertiserTipsNonce, setAdvertiserTipsNonce] = useState(0);
   const [notifications, setNotifications] = useState<AppNotificationItem[]>([]);
   const [liveTrackingEvent, setLiveTrackingEvent] = useState<WorldTrafficEvent | null>(null);
   const [mapPreset, setMapPreset] = useState<{ clientId?: string; campaignId?: string }>({});
@@ -1323,15 +1325,27 @@ export default function App() {
         setAdminSection('moderation');
       } else if (textHint.includes('fraude') || textHint.includes('sanction') || textHint.includes('kyc')) {
         setAdminSection('compliance');
+      } else if (viewHint === 'tips' || textHint.includes('astuce')) {
+        setAdminSection('tips');
       } else if (viewHint === 'wallet') {
         setActiveTab(isFinancier ? 'admin' : 'wallet');
       }
       return;
     }
 
-    if (viewHint === 'wallet' || textHint.includes('paiement') || textHint.includes('solde') || textHint.includes('dépôt')) {
+    if (viewHint === 'tips' || textHint.includes('astuce')) {
+      if (user.role === 'agency') {
+        setAgencyTabIntent('tips');
+        setAgencyClientsNonce((n) => n + 1);
+        setActiveTab('agency');
+      } else {
+        setAdvertiserTipsNonce((n) => n + 1);
+        setActiveTab('overview');
+      }
+    } else if (viewHint === 'wallet' || textHint.includes('paiement') || textHint.includes('solde') || textHint.includes('dépôt')) {
       setActiveTab('wallet');
     } else if (viewHint === 'agency' || (user.role === 'agency' && textHint.includes('agence'))) {
+      setAgencyTabIntent(undefined);
       setActiveTab('agency');
     } else if (viewHint === 'traffic_map') {
       setActiveTab('traffic_map');
@@ -1497,6 +1511,8 @@ export default function App() {
                         onClick={() => {
                           if (item.id === 'traffic_map') setMapPreset({});
                           if (item.id === 'agency_clients') setAgencyClientsNonce((n) => n + 1);
+                          if (item.id === 'agency') setAgencyTabIntent(undefined);
+                          if (item.id === 'overview') setAdvertiserTipsNonce(0);
                           setActiveTab(item.id);
                         }}
                         className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
@@ -1651,6 +1667,8 @@ export default function App() {
         <main className="flex-1 px-4 sm:px-6 pt-4 pb-24 md:py-6 max-w-7xl w-full mx-auto">
           {activeTab === 'overview' && (
             <AdvertiserWorkspace
+              requestedTab={advertiserTipsNonce > 0 ? 'tips' : undefined}
+              requestedTabNonce={advertiserTipsNonce}
               onCreateCampaign={() => setActiveTab('builder')}
               onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
             />
@@ -1675,7 +1693,7 @@ export default function App() {
           )}
           {(activeTab === 'agency' || activeTab === 'agency_clients') && (
             <AgencyWorkspace
-              requestedTab={activeTab === 'agency_clients' ? 'clients' : undefined}
+              requestedTab={activeTab === 'agency_clients' ? 'clients' : agencyTabIntent}
               requestedTabNonce={agencyClientsNonce}
               liveIncomingEvent={liveTrackingEvent}
               onInspectMap={(opts) => {
@@ -2015,6 +2033,8 @@ export default function App() {
               type="button"
               onClick={() => {
                 if (item.id === 'agency_clients') setAgencyClientsNonce((n) => n + 1);
+                if (item.id === 'agency') setAgencyTabIntent(undefined);
+                if (item.id === 'overview') setAdvertiserTipsNonce(0);
                 setActiveTab(item.id);
                 setShowMobileMenuDrawer(false);
               }}
@@ -2078,6 +2098,8 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       if (item.id === 'agency_clients') setAgencyClientsNonce((n) => n + 1);
+                      if (item.id === 'agency') setAgencyTabIntent(undefined);
+                      if (item.id === 'overview') setAdvertiserTipsNonce(0);
                       setActiveTab(item.id);
                       setShowMobileMenuDrawer(false);
                     }}

@@ -629,12 +629,17 @@ export function runMigrations(): void {
     CREATE TABLE IF NOT EXISTS tips_and_tricks (
       id TEXT PRIMARY KEY,
       target_role TEXT NOT NULL DEFAULT 'all',
+      category TEXT NOT NULL DEFAULT 'general',
       title TEXT NOT NULL,
+      badge_label TEXT,
       content_type TEXT NOT NULL DEFAULT 'text',
       media_url TEXT,
       body_text TEXT NOT NULL,
+      copy_template TEXT,
       active INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL
+      pinned_priority_until TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS data_sync_runs (
@@ -1757,5 +1762,12 @@ export function runMigrations(): void {
   try { db.exec("ALTER TABLE users ADD COLUMN geo_matrix_prefs_json TEXT DEFAULT '{}'"); } catch {}
   try { db.exec("ALTER TABLE publisher_profiles ADD COLUMN measured_districts_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
   try { db.exec("ALTER TABLE publisher_profiles ADD COLUMN certified_district_badges_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
+
+  // Idempotent column extensions for categorized Tips & Tricks, Copy Templates & 24h Priority Pinning
+  try { db.exec("ALTER TABLE tips_and_tricks ADD COLUMN category TEXT NOT NULL DEFAULT 'general'"); } catch {}
+  try { db.exec('ALTER TABLE tips_and_tricks ADD COLUMN badge_label TEXT'); } catch {}
+  try { db.exec('ALTER TABLE tips_and_tricks ADD COLUMN copy_template TEXT'); } catch {}
+  try { db.exec('ALTER TABLE tips_and_tricks ADD COLUMN pinned_priority_until TEXT'); } catch {}
+  try { db.exec('ALTER TABLE tips_and_tricks ADD COLUMN updated_at TEXT'); } catch {}
 }
 

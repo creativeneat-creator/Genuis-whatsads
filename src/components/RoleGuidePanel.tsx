@@ -25,6 +25,9 @@ import {
   Users,
   StopCircle,
   RotateCcw,
+  MapPin,
+  Scale,
+  Radio,
 } from 'lucide-react';
 
 export type GuideRole = 'advertiser' | 'agency' | 'publisher' | 'admin';
@@ -301,10 +304,10 @@ export function RoleGuidePanel({
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
                 <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  <span>2. Control Room &amp; Anti-Fraude</span>
+                  <span>2. Control Room, Carte Temps Réel &amp; Juridique</span>
                 </div>
                 <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Supervisez les captures WhatsApp (détection OCR / retouche), les brouillons UGC &amp; seuils 1 000 vues TikTok, et les verrous YouTube 30 jours depuis <strong>WhatsAds Control Room</strong>.
+                  Supervisez les captures WhatsApp, filtrez la <strong>Carte des Visites en Direct</strong> par éditeur ou campagne sans plafond pour localiser chaque abonné en temps réel, et exploitez les preuves SHA-256 dans le <strong>Service Juridique</strong>.
                 </p>
               </div>
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
@@ -646,6 +649,71 @@ export function RoleGuidePanel({
               <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
                 <strong>Payez chez vous (Pays X), diffusez partout (Pays Y) :</strong> Votre devise de paiement et vos moyens de rechargement locaux restent inchangés même lorsque vous ciblez un ou plusieurs autres pays. Les planchers du marché ciblé sont convertis de façon transparente dans votre devise, et WhatsAds lutte activement contre les VPN et proxys pour protéger votre budget et garantir la justesse des diffusions.
               </p>
+            )}
+          </div>
+
+          {/* Carte des Visites Temps Réel & WhatsAds Geo-Matrix Pro */}
+          <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/30 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-extrabold text-emerald-950 dark:text-emerald-200 flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Carte des Visites en Direct &amp; Moteur WhatsAds Geo-Matrix Pro</span>
+              </div>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white font-mono text-[10px] font-bold">
+                <Radio className="w-3 h-3" />
+                TEMPS RÉEL · LOUPE HD QUARTIERS
+              </span>
+            </div>
+            <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+              La <strong>Carte des Visites en Direct</strong> associe un planisphère interactif en temps réel et une <strong>Loupe Hyper-Locale OpenStreetMap/CARTO</strong> pour zoomer jusqu’aux rues, carrefours et polygones de quartiers phares selon 4 combinaisons métier :
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-slate-700 dark:text-slate-300">
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 space-y-1">
+                <div className="font-bold text-slate-900 dark:text-white">4 Modes Geo-Matrix Pro selon l’activité</div>
+                <ul className="space-y-1 leading-relaxed">
+                  <li>• <strong>Boutique Locale :</strong> Loupe HD + Anneaux Isochrones Drive-to-Store (5, 15, 30 min) + Carrefours d’influence.</li>
+                  <li>• <strong>Restaurant &amp; Livraison :</strong> Zones de chalandise et pics horaires autour des quartiers couverts.</li>
+                  <li>• <strong>Micro-Créateur Local :</strong> Polygones de chaleur des quartiers + Passeport d’Audience Vivant certifié par sonde <code>/c/...</code>.</li>
+                  <li>• <strong>E-Commerce &amp; International :</strong> Répartition multi-pays en direct + K-anonymat protecteur.</li>
+                </ul>
+              </div>
+              <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 space-y-1">
+                <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Scale className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>
+                    {role === 'admin'
+                      ? 'Supervision Admin & Service Juridique (Tous Spectateurs)'
+                      : role === 'agency'
+                      ? 'Supervision Agence Multi-Clients & Cockpit Spectateurs Dédié'
+                      : 'Passeport d’Audience, K-Anonymat & Service Juridique'}
+                  </span>
+                </div>
+                <p className="leading-relaxed">
+                  {role === 'admin'
+                    ? 'En Admin, vous sélectionnez n’importe quel éditeur ou n’importe quelle campagne (sans plafond) pour voir en direct où se trouve chaque abonné/spectateur. Chaque interaction (validée ou bloquée pour VPN/bot/replay) est enregistrée avec ville, quartier, coordonnées GPS, appareil, FAI et scellée en SHA-256 dans le Service Juridique afin de justifier toute fraude.'
+                    : role === 'agency'
+                    ? 'En tant qu’Agence, vous disposez d’une parité d’analyse totale avec le Cockpit « Spectateurs & Trafic » et la Carte des Visites. Vous suivez chaque spectateur individuel (SUB-...) pour chacun de vos clients : ville, quartier, GPS, appareil, FAI, latence et historique des actions. Vous prouvez à vos clients que 100 % des fraudes sont bloquées à 0 F tout en préservant vos marges et le secret d’affaires.'
+                    : role === 'publisher'
+                    ? 'Activez votre Sonde Quartier /c/... dans « Mes Audiences » pour bâtir votre Passeport d’Audience Vivant et afficher vos badges quartiers certifiés. Seuls des agrégats anonymisés (K-anonymat) sont montrés aux annonceurs, tandis que chaque clic douteux/VPN est filtré avant paiement et consigné pour protéger votre Trust Score.'
+                    : 'Visualisez en direct la provenance réelle de vos vues et clics jusqu’au niveau quartier sous K-anonymat (zéro donnée personnelle exposée). En parallèle, chaque événement spectateur est archivé en SHA-256 par le Service Juridique WhatsAds pour garantir qu’aucun clic VPN, bot ou doublon ne vous est facturé.'}
+                </p>
+              </div>
+            </div>
+
+            {role === 'agency' && (
+              <div className="rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/40 p-3.5 text-xs text-indigo-950 dark:text-indigo-200 space-y-1.5">
+                <div className="font-extrabold flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Cockpit Agence : Comment utiliser le suivi des Spectateurs pour fidéliser vos clients</span>
+                </div>
+                <p className="leading-relaxed">
+                  1) <strong>Onglet « Spectateurs &amp; Trafic » &amp; « Carte en direct » :</strong> Basculez d’un client à l’autre et d’une campagne à l’autre en un clic grâce aux sélecteurs et pilules interactives. Isolez les données cartographiques d’un client ou d’une campagne précise pour analyser sa pénétration quartier par quartier.
+                  <br />
+                  2) <strong>Transparence Anti-Fraude opposable :</strong> Affichez le nombre exact d’interactions frauduleuses (bots, VPN, clics doublons) écartées par l’algorithme avec le macaron certifié « Facturé 0 F CFA ». C’est l’argument de crédibilité suprême lors des bilans de vos campagnes.
+                  <br />
+                  3) <strong>Rapports Publics &amp; Exports PDF :</strong> Générez en 1 clic un rapport client sécurisé (sans mention de vos commissions ni de vos marges) que votre client peut consulter en direct pour suivre la progression de ses campagnes.
+                </p>
+              </div>
             )}
           </div>
         </section>

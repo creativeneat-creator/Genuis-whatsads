@@ -237,7 +237,89 @@ app.get('/api/v1/health', (_req, res) => {
     mediaProvider: 'cloudflare_r2',
     trackingModule: 'Tracking WhatsAds',
     persistentDatabaseConfigured: Boolean(process.env.DATABASE_URL?.trim()),
+    cartoTilesConfigured: Boolean((process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || '').trim()),
   });
+});
+
+// Geo-Matrix CARTO / OSM Map Tiles Proxy (keeps CARTO_API_KEY strictly server-side)
+const mapTileCache = new Map<string, { buf: Buffer; contentType: string; expiresAt: number }>();
+
+app.get('/api/v1/public/map-tiles/status', (_req, res) => {
+  const hasKey = Boolean((process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || '').trim());
+  res.json({ cartoProxyEnabled: hasKey });
+});
+
+app.get('/api/v1/public/map-tiles/:style/:z/:x/:y.png', async (req, res) => {
+  const style = req.params.style === 'dark_all' ? 'dark_all' : req.params.style === 'voyager' ? 'voyager' : null;
+  const z = Number(req.params.z);
+  const x = Number(req.params.x);
+  const y = Number(req.params.y);
+
+  if (
+    !style ||
+    !Number.isInteger(z) ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    z < 0 ||
+    z > 20 ||
+    x < 0 ||
+    y < 0 ||
+    x >= Math.pow(2, z) ||
+    y >= Math.pow(2, z)
+  ) {
+    res.status(400).end();
+    return;
+  }
+
+  const cartoKey = (process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || '').trim();
+  const cacheKey = `${style}:${z}:${x}:${y}:${cartoKey ? 'keyed' : 'anon'}`;
+  const now = Date.now();
+  const cached = mapTileCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(cached.buf);
+    return;
+  }
+
+  const upstreamUrl = cartoKey
+    ? `https://basemaps.cartocdn.com/${
+        style === 'voyager' ? 'rastertiles/voyager' : 'dark_all'
+      }/${z}/${x}/${y}.png?key=${encodeURIComponent(cartoKey)}`
+    : style === 'voyager'
+    ? `https://tile.openstreetmap.org/${z}/${x}/${y}.png`
+    : `https://basemaps.cartocdn.com/dark_all/${z}/${x}/${y}.png`;
+
+  try {
+    const upstream = await fetch(upstreamUrl, {
+      headers: {
+        'User-Agent': 'WhatsAds-GeoMatrix/1.0 (+https://whatsads.com)',
+        Accept: 'image/png,image/*,*/*;q=0.8',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!upstream.ok) {
+      res.status(502).end();
+      return;
+    }
+
+    const arrayBuf = await upstream.arrayBuffer();
+    const buf = Buffer.from(arrayBuf);
+    const contentType = upstream.headers.get('content-type') || 'image/png';
+
+    if (mapTileCache.size >= 400) {
+      const oldestKey = mapTileCache.keys().next().value;
+      if (oldestKey) mapTileCache.delete(oldestKey);
+    }
+    mapTileCache.set(cacheKey, { buf, contentType, expiresAt: now + 15 * 60 * 1000 });
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buf);
+  } catch {
+    res.status(502).end();
+  }
 });
 
 // 3. Tracking WhatsAds Redirect Endpoint (/t/:code)

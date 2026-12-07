@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authenticateSession, type AuthRequest } from '../modules/identity/auth.middleware.ts';
-import { getWorldTrafficAnalytics } from '../modules/tracking/telemetry.service.ts';
+import { getWorldTrafficAnalytics, saveUserGeoMatrixPrefs } from '../modules/tracking/telemetry.service.ts';
 import { recordTrackingEvent, verifyPostbackSignature, verifyTrackingSharedSecret } from '../modules/tracking/tracking.service.ts';
 import { recordForensicIncident } from '../modules/security/forensicDossier.service.ts';
 
@@ -47,7 +47,7 @@ trackingAndDocsRouter.get('/ping', (_req, res) => {
 
 // Real-Time World Traffic Map & Multi-Dimensional Telemetry (Scoped by user role)
 trackingAndDocsRouter.get('/world-traffic', authenticateSession, (req: AuthRequest, res) => {
-  const { windowMinutes, eventType, status, countryCode, campaignId, clientId } = req.query;
+  const { windowMinutes, eventType, status, countryCode, campaignId, clientId, trafficSource, publisherId } = req.query;
   const data = getWorldTrafficAnalytics({
     userId: req.user!.id,
     role: req.user!.role,
@@ -57,8 +57,20 @@ trackingAndDocsRouter.get('/world-traffic', authenticateSession, (req: AuthReque
     countryCode: countryCode ? String(countryCode) : undefined,
     campaignId: campaignId ? String(campaignId) : undefined,
     clientId: clientId ? String(clientId) : undefined,
+    trafficSource: trafficSource ? String(trafficSource) : undefined,
+    publisherId: publisherId ? String(publisherId) : undefined,
   });
   res.json(data);
+});
+
+// Save Geo-Matrix Pro profile mode, active layers, and physical store/delivery anchor
+trackingAndDocsRouter.put('/geo-matrix-prefs', authenticateSession, (req: AuthRequest, res) => {
+  try {
+    const saved = saveUserGeoMatrixPrefs(req.user!.id, req.user!.role, req.body ?? {});
+    res.json({ ok: true, geoMatrixPrefs: saved });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur sauvegarde Geo-Matrix.' });
+  }
 });
 
 // Record Impression via Tracking WhatsAds (Web Partners, Blogs, Channels, API)

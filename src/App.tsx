@@ -1668,6 +1668,7 @@ export default function App() {
           )}
           {activeTab === 'agency' && (
             <AgencyWorkspace
+              liveIncomingEvent={liveTrackingEvent}
               onInspectMap={(opts) => {
                 setMapPreset(opts);
                 setActiveTab('traffic_map');
@@ -2343,7 +2344,8 @@ function MarketplaceView({
       ...p.languages.map(resolveLangLabel),
       ...p.categories.map(resolveTopicLabel),
       ...p.interests.map(resolveTopicLabel),
-      ...p.channels.map((c) => `${c.channel_type} ${c.handle_or_name}`)
+      ...p.channels.map((c) => `${c.channel_type} ${c.handle_or_name}`),
+      ...(p.certifiedDistrictBadges || []).map((b) => `${b.badgeLabel} ${b.district} ${b.city}`)
     );
   });
 

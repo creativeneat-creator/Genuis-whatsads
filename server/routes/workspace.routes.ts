@@ -31,7 +31,11 @@ import {
   removePushSubscription,
   savePushSubscription,
 } from '../modules/notifications/webPush.service.ts';
-import { getAdminPublishersContacts, WORLD_COUNTRY_META } from '../modules/tracking/telemetry.service.ts';
+import {
+  getAdminPublishersContacts,
+  getAgencySpectatorsAnalytics,
+  WORLD_COUNTRY_META,
+} from '../modules/tracking/telemetry.service.ts';
 import { getUserPayoutPreference, parsePaymentMethodRow, upsertUserPayoutPreference } from '../modules/finance/payments.service.ts';
 import { computePublisherTrustScore } from '../modules/reputation/reputation.service.ts';
 import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
@@ -666,6 +670,23 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
   });
 });
 
+// Agency Per-Client & Per-Spectator Real-Time Analytics (strictly scoped to agency clients/campaigns)
+workspaceRouter.get('/agency/spectators-analytics', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+  const { clientId, campaignId, publisherId, countryCode, status, windowMinutes } = req.query;
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+  const data = getAgencySpectatorsAnalytics({
+    agencyUserId: req.user!.id,
+    isAdmin,
+    clientId: clientId ? String(clientId) : undefined,
+    campaignId: campaignId ? String(campaignId) : undefined,
+    publisherId: publisherId ? String(publisherId) : undefined,
+    countryCode: countryCode ? String(countryCode) : undefined,
+    status: status ? String(status) : undefined,
+    windowMinutes: windowMinutes ? Number(windowMinutes) : undefined,
+  });
+  res.json(data);
+});
+
 // Agency Proforma & Grouped Monthly Invoices
 workspaceRouter.get('/agency/invoices', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
   const db = getDb();
@@ -1056,12 +1077,14 @@ workspaceRouter.get('/public/client-report/:shareToken', (req, res) => {
 
   const campaignIds = campaigns.map((c) => String(c.id));
   let events: Array<Record<string, unknown>> = [];
+  let blockedEventsCount = 0;
   if (campaignIds.length > 0) {
     const placeholders = campaignIds.map(() => '?').join(',');
     events = db
       .prepare(`
-        SELECT te.id, te.campaign_id, te.event_type, te.status, te.continent, te.country_code, te.city,
-               te.device_type, te.os_name, te.connection_type, te.traffic_source, te.created_at,
+        SELECT te.id, te.campaign_id, te.event_type, te.status, te.ip_hash, te.continent, te.country_code,
+               te.city, te.district, te.device_type, te.os_name, te.browser_name, te.connection_type,
+               te.traffic_source, te.created_at,
                c.title as campaign_title
         FROM tracking_events te
         JOIN campaigns c ON c.id = te.campaign_id
@@ -1070,24 +1093,38 @@ workspaceRouter.get('/public/client-report/:shareToken', (req, res) => {
         LIMIT 200
       `)
       .all(...campaignIds) as Array<Record<string, unknown>>;
+    const blockedRow = db
+      .prepare(`SELECT COUNT(*) as cnt FROM tracking_events WHERE campaign_id IN (${placeholders}) AND (status = 'rejected' OR is_bot_flagged = 1)`)
+      .get(...campaignIds) as { cnt: number };
+    blockedEventsCount = Number(blockedRow?.cnt || 0);
   }
 
   const byCountry = new Map<string, number>();
   const byCity = new Map<string, number>();
+  const byDistrict = new Map<string, number>();
   const byDevice = new Map<string, number>();
   const bySource = new Map<string, number>();
 
-  for (const ev of events) {
+  const enrichedEvents = events.map((ev) => {
     const cc = String(ev.country_code || 'BJ').toUpperCase();
     const cname = WORLD_COUNTRY_META[cc]?.countryName || cc;
     byCountry.set(`${cname} (${cc})`, (byCountry.get(`${cname} (${cc})`) || 0) + 1);
     const ct = String(ev.city || WORLD_COUNTRY_META[cc]?.defaultCity || 'Non précisée');
     byCity.set(`${ct}, ${cc}`, (byCity.get(`${ct}, ${cc}`) || 0) + 1);
+    if (ev.district) {
+      const dst = `${String(ev.district)} (${ct})`;
+      byDistrict.set(dst, (byDistrict.get(dst) || 0) + 1);
+    }
     const dv = String(ev.device_type || 'mobile');
     byDevice.set(dv, (byDevice.get(dv) || 0) + 1);
     const sr = String(ev.traffic_source || 'whatsapp_status');
     bySource.set(sr, (bySource.get(sr) || 0) + 1);
-  }
+    const ipHash = ev.ip_hash ? String(ev.ip_hash) : '';
+    return {
+      ...ev,
+      subscriber_ref: ipHash ? `SUB-${ipHash.slice(0, 10)}` : `SUB-${String(ev.id).slice(0, 8)}`,
+    };
+  });
 
   const toTop = (m: Map<string, number>) =>
     Array.from(m.entries())
@@ -1118,14 +1155,16 @@ workspaceRouter.get('/public/client-report/:shareToken', (req, res) => {
       reportedViews: campaigns.reduce((s, c) => s + Number(c.reported_views || 0), 0),
       verifiedViews: campaigns.reduce((s, c) => s + Number(c.verified_views || 0), 0),
       estimatedViews: campaigns.reduce((s, c) => s + Number(c.estimated_views || 0), 0),
+      blockedEvents: blockedEventsCount,
     },
     campaigns,
     geoAndTech: {
       byCountry: toTop(byCountry),
       byCity: toTop(byCity),
+      byDistrict: toTop(byDistrict),
       byDevice: toTop(byDevice),
       bySource: toTop(bySource),
-      recentEvents: events.slice(0, 25),
+      recentEvents: enrichedEvents.slice(0, 60),
     },
     generatedAt: new Date().toISOString(),
   });
@@ -4562,6 +4601,9 @@ workspaceRouter.get(
       methodCode: typeof req.query.methodCode === 'string' ? req.query.methodCode : undefined,
       severity: typeof req.query.severity === 'string' ? req.query.severity : undefined,
       legalStatus: typeof req.query.legalStatus === 'string' ? req.query.legalStatus : undefined,
+      campaignId: typeof req.query.campaignId === 'string' ? req.query.campaignId : undefined,
+      publisherId: typeof req.query.publisherId === 'string' ? req.query.publisherId : undefined,
+      spectatorStatus: typeof req.query.spectatorStatus === 'string' ? req.query.spectatorStatus : undefined,
     });
     res.json(overview);
   }

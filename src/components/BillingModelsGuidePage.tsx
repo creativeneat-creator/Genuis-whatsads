@@ -18,6 +18,7 @@ import {
   Users,
   Clock,
   RefreshCw,
+  MapPin,
 } from 'lucide-react';
 import { useTheme } from '../lib/theme.ts';
 import { useSiteConfig } from '../lib/siteConfig.ts';
@@ -1220,6 +1221,39 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
               {perspective === 'admin'
                 ? 'Administration : La triangulation Geo-Truth et le verrouillage de facturation Pays X protègent la cohérence tarifaire tout en rejetant les clics/vues VPN/proxy avant crédit. Le règlement cross-border utilise une compensation à 2 jambes équilibrée dans le Grand Livre.'
                 : 'WhatsAds lutte activement contre l’usage de VPN, de proxys et de trafic artificiel afin de protéger la tarification locale, les budgets annonceurs et les paiements des créateurs légitimes. Tout trafic non authentique est automatiquement rejeté.'}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Section 5: Geo-Matrix Pro Real-Time Cartography & Legal Spectator Traceability */}
+      <div className={`${cardClass} p-5 sm:p-6 space-y-3`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <MapPin className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Cartographie Temps Réel (Geo-Matrix Pro) &amp; Traçabilité Juridique par Spectateur</span>
+          </h3>
+          <span className="font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+            Loupe HD · K-Anonymat · Preuve SHA-256
+          </span>
+        </div>
+        <div className={`grid grid-cols-1 md:grid-cols-2 gap-4 text-xs ${mutedText}`}>
+          <div className="space-y-1.5 leading-relaxed">
+            <div className="font-bold text-slate-900 dark:text-white">
+              Suivi hyper-local en direct sur tous les modèles (CPC, CPL, CPA, CPV, CPM, CPD, Forfait)
+            </div>
+            <p>
+              Quel que soit le modèle choisi, la <strong>Carte des Visites en Direct</strong> suit chaque clic, vue ou scan QR en temps réel grâce au moteur adaptatif <strong>Geo-Matrix Pro</strong> : zoom haute résolution jusqu’aux avenues et quartiers phares, polygones de chaleur, anneaux d’isochrones (5–30 min) pour les commerces locaux et Passeport d’Audience certifié des éditeurs.
+            </p>
+          </div>
+          <div className="space-y-1.5 leading-relaxed">
+            <div className="font-bold text-slate-900 dark:text-white">
+              Confidentialité K-anonymat &amp; journal forensique du Service Juridique
+            </div>
+            <p>
+              {perspective === 'admin'
+                ? 'Administration : La Carte des Visites permet de filtrer n’importe quel éditeur ou n’importe quelle campagne sans limite de liste. Chaque spectateur (validé ou rejeté) est automatiquement consigné avec ville, quartier, GPS, appareil et empreinte SHA-256 dans le Service Juridique pour justifier toute fraude.'
+                : 'Les tableaux de bord protègent la vie privée des spectateurs par K-anonymat, tandis que le Service Juridique interne archive cryptographiquement (SHA-256) chaque événement et chaque tentative bloquée (VPN, proxy, bot, doublon) pour garantir une facturation à 0 F sur tout trafic invalide.'}
             </p>
           </div>
         </div>

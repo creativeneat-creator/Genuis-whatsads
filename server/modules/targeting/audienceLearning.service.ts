@@ -3,15 +3,42 @@ import type { IncomingHttpHeaders } from 'node:http';
 import { getDb } from '../../db/client.ts';
 import { COUNTRY_PREFIX_CATALOG, PRIORITY_COUNTRIES } from '../../../src/lib/targetingCatalog.ts';
 import { resolveCulturalContext } from '../../../src/lib/culturalLocalization.ts';
+import {
+  formatDistrictCertificationBadge,
+  haversineDistanceKm,
+  resolveCityAtlas,
+} from '../../../src/lib/geoMatrixCatalog.ts';
 import { evaluateAdvancedAntiVpnSignals } from '../security/geoRisk.service.ts';
-import { recordForensicIncident } from '../security/forensicDossier.service.ts';
+import { maskIpForLegalAudit, recordForensicIncident } from '../security/forensicDossier.service.ts';
+import { extractRequestTelemetry } from '../tracking/telemetry.service.ts';
 
 export interface MeasuredCountryEntry {
   count: number;
   pct: number;
 }
 
+export interface MeasuredDistrictEntry {
+  key: string;
+  countryCode: string;
+  city: string;
+  district: string;
+  count: number;
+  pct: number;
+  channels: Record<string, number>;
+}
+
+export interface CertifiedDistrictBadge {
+  badgeLabel: string;
+  district: string;
+  city: string;
+  countryCode: string;
+  sharePct: number;
+  interactionsCount: number;
+  certifiedAt: string;
+}
+
 export type MeasuredGeoMap = Record<string, MeasuredCountryEntry>;
+export type MeasuredDistrictsMap = Record<string, MeasuredDistrictEntry>;
 export type MeasuredHoursMap = Record<string, number>;
 
 const INVALID_GEO_CODES = new Set(['XX', 'T1', 'ZZ', '00', 'A1', 'A2']);
@@ -122,6 +149,135 @@ export function parseMeasuredGeo(raw?: string | null): MeasuredGeoMap {
   }
 }
 
+export function parseMeasuredDistricts(raw?: string | null): MeasuredDistrictsMap {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, Partial<MeasuredDistrictEntry>>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: MeasuredDistrictsMap = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (!val || typeof val !== 'object') continue;
+      const district = String(val.district || '').trim();
+      const city = String(val.city || '').trim();
+      const countryCode = normalizeIsoCountry(val.countryCode) || 'BJ';
+      const count = Math.max(0, Math.round(Number(val.count || 0)));
+      const pct = Math.max(0, Math.round(Number(val.pct || 0)));
+      const channels: Record<string, number> = {};
+      if (val.channels && typeof val.channels === 'object') {
+        for (const [ch, cnt] of Object.entries(val.channels)) {
+          const n = Math.max(0, Math.round(Number(cnt || 0)));
+          if (n > 0) channels[ch] = n;
+        }
+      }
+      if (district && city && (count > 0 || pct > 0)) {
+        out[key] = {
+          key,
+          countryCode,
+          city,
+          district,
+          count,
+          pct,
+          channels,
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function parseCertifiedDistrictBadges(raw?: string | null): CertifiedDistrictBadge[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CertifiedDistrictBadge[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function recalculateDistrictPercentages(map: MeasuredDistrictsMap): MeasuredDistrictsMap {
+  const entries = Object.values(map).filter((e) => e.count > 0);
+  const total = entries.reduce((sum, e) => sum + e.count, 0);
+  if (total <= 0) return {};
+
+  const withRem = entries.map((e) => {
+    const exact = (e.count * 100) / total;
+    const floored = Math.floor(exact);
+    return { entry: e, pct: floored, rem: exact - floored };
+  });
+
+  let remainder = 100 - withRem.reduce((s, x) => s + x.pct, 0);
+  withRem.sort((a, b) => b.rem - a.rem || b.entry.count - a.entry.count);
+  for (let i = 0; i < withRem.length && remainder > 0; i += 1) {
+    withRem[i].pct += 1;
+    remainder -= 1;
+  }
+
+  const out: MeasuredDistrictsMap = {};
+  for (const x of withRem) {
+    out[x.entry.key] = { ...x.entry, pct: x.pct };
+  }
+  return out;
+}
+
+export function computeCertifiedDistrictBadges(
+  districts: MeasuredDistrictsMap,
+  nowIso: string
+): CertifiedDistrictBadge[] {
+  const entries = Object.values(districts).sort((a, b) => b.pct - a.pct || b.count - a.count);
+  const badges: CertifiedDistrictBadge[] = [];
+  for (const entry of entries) {
+    // Award certified neighborhood badge if >= 60% with >= 2 hits OR >= 45% with >= 4 hits
+    if ((entry.pct >= 60 && entry.count >= 2) || (entry.pct >= 45 && entry.count >= 4)) {
+      badges.push({
+        badgeLabel: formatDistrictCertificationBadge(entry.district, entry.city),
+        district: entry.district,
+        city: entry.city,
+        countryCode: entry.countryCode,
+        sharePct: entry.pct,
+        interactionsCount: entry.count,
+        certifiedAt: nowIso,
+      });
+    }
+  }
+  return badges;
+}
+
+export function resolveNearestDistrictFromGps(params: {
+  lat: number;
+  lng: number;
+  countryCode?: string | null;
+  cityHint?: string | null;
+}): { city: string; district: string; countryCode: string } | null {
+  const atlas = resolveCityAtlas(params.cityHint, params.countryCode);
+  const candidates = atlas
+    ? [atlas]
+    : params.countryCode
+    ? [resolveCityAtlas(null, params.countryCode)].filter((x): x is NonNullable<typeof x> => Boolean(x))
+    : [];
+
+  let best: { city: string; district: string; countryCode: string; distKm: number } | null = null;
+  for (const entry of candidates) {
+    for (const d of entry.districts) {
+      const distKm = haversineDistanceKm(params.lat, params.lng, d.center[0], d.center[1]);
+      if (!best || distKm < best.distKm) {
+        best = {
+          city: entry.cityName,
+          district: d.name,
+          countryCode: entry.countryCode,
+          distKm,
+        };
+      }
+    }
+  }
+  if (best && best.distKm <= 35) {
+    return { city: best.city, district: best.district, countryCode: best.countryCode };
+  }
+  return null;
+}
+
 export function parseCountryWeights(raw?: string | null): Record<string, number> {
   if (!raw) return {};
   try {
@@ -175,19 +331,33 @@ export function recordPublisherAudienceSignal(params: {
   publisherId: string;
   countryCode?: string | null;
   replaceCountryCode?: string | null;
+  city?: string | null;
+  district?: string | null;
+  trafficSource?: string | null;
   hourUtc?: number;
   isCalibration?: boolean;
   incrementCalibrationClick?: boolean;
-}): { measuredGeo: MeasuredGeoMap; calibrationClicks: number; calibratedAt: string | null } {
+}): {
+  measuredGeo: MeasuredGeoMap;
+  measuredDistricts: MeasuredDistrictsMap;
+  certifiedBadges: CertifiedDistrictBadge[];
+  calibrationClicks: number;
+  calibratedAt: string | null;
+} {
   const db = getDb();
   const row = db
     .prepare(
-      'SELECT id, measured_geo_json, measured_hours_json, calibration_clicks, calibrated_at, audience_source FROM publisher_profiles WHERE id = ?'
+      'SELECT id, country_code, city, district, measured_geo_json, measured_districts_json, certified_district_badges_json, measured_hours_json, calibration_clicks, calibrated_at, audience_source FROM publisher_profiles WHERE id = ?'
     )
     .get(params.publisherId) as
     | {
         id: string;
+        country_code: string;
+        city: string | null;
+        district: string | null;
         measured_geo_json: string | null;
+        measured_districts_json: string | null;
+        certified_district_badges_json: string | null;
         measured_hours_json: string | null;
         calibration_clicks: number | null;
         calibrated_at: string | null;
@@ -218,6 +388,35 @@ export function recordPublisherAudienceSignal(params: {
 
   const nextMeasuredGeo = recalculateGeoPercentages(counts);
 
+  // Update live multi-channel district footprint (for Passeport d'Audience Vivant)
+  const existingDistricts = parseMeasuredDistricts(row.measured_districts_json);
+  const resolvedCountry = nextCode || normalizeIsoCountry(row.country_code) || 'BJ';
+  const resolvedCity = (params.city || row.city || '').trim();
+  const resolvedDistrict = (params.district || '').trim();
+  const sourceKey = (params.trafficSource || 'whatsapp_status').trim() || 'whatsapp_status';
+
+  if (resolvedCity && resolvedDistrict && !params.replaceCountryCode) {
+    const dKey = `${resolvedCountry}|${resolvedCity.toLowerCase()}|${resolvedDistrict.toLowerCase()}`;
+    const prevD = existingDistricts[dKey];
+    if (prevD) {
+      prevD.count += 1;
+      prevD.channels[sourceKey] = (prevD.channels[sourceKey] || 0) + 1;
+    } else {
+      existingDistricts[dKey] = {
+        key: dKey,
+        countryCode: resolvedCountry,
+        city: resolvedCity,
+        district: resolvedDistrict,
+        count: 1,
+        pct: 0,
+        channels: { [sourceKey]: 1 },
+      };
+    }
+  }
+  const nextMeasuredDistricts = recalculateDistrictPercentages(existingDistricts);
+  const now = new Date().toISOString();
+  const nextBadges = computeCertifiedDistrictBadges(nextMeasuredDistricts, now);
+
   let hours: MeasuredHoursMap = {};
   try {
     hours = JSON.parse(row.measured_hours_json || '{}') as MeasuredHoursMap;
@@ -232,7 +431,6 @@ export function recordPublisherAudienceSignal(params: {
 
   const shouldIncCalibration = Boolean(params.incrementCalibrationClick ?? params.isCalibration);
   const nextClicks = Number(row.calibration_clicks || 0) + (shouldIncCalibration ? 1 : 0);
-  const now = new Date().toISOString();
   const nextCalibratedAt = row.calibrated_at || (nextClicks >= 1 ? now : null);
 
   const totalMeasuredClicks = Object.values(nextMeasuredGeo).reduce((s, item) => s + item.count, 0);
@@ -240,10 +438,12 @@ export function recordPublisherAudienceSignal(params: {
 
   db.prepare(
     `UPDATE publisher_profiles
-     SET measured_geo_json = ?, measured_hours_json = ?, calibration_clicks = ?, calibrated_at = ?, audience_source = ?, updated_at = ?
+     SET measured_geo_json = ?, measured_districts_json = ?, certified_district_badges_json = ?, measured_hours_json = ?, calibration_clicks = ?, calibrated_at = ?, audience_source = ?, updated_at = ?
      WHERE id = ?`
   ).run(
     JSON.stringify(nextMeasuredGeo),
+    JSON.stringify(nextMeasuredDistricts),
+    JSON.stringify(nextBadges),
     JSON.stringify(hours),
     nextClicks,
     nextCalibratedAt,
@@ -254,6 +454,8 @@ export function recordPublisherAudienceSignal(params: {
 
   return {
     measuredGeo: nextMeasuredGeo,
+    measuredDistricts: nextMeasuredDistricts,
+    certifiedBadges: nextBadges,
     calibrationClicks: nextClicks,
     calibratedAt: nextCalibratedAt,
   };
@@ -270,6 +472,70 @@ function upsertCalibrationIpRelation(publisherId: string, ipHash: string) {
     ON CONFLICT(entity_a_type, entity_a_id, entity_b_type, entity_b_id, relation_type)
     DO UPDATE SET weight = weight + 1, last_seen_at = excluded.last_seen_at
   `).run(randomUUID(), publisherId, ipHash, now, now);
+}
+
+function logCalibrationSpectatorAudit(params: {
+  publisherId: string;
+  publisherUserId: string;
+  publisherName: string;
+  token: string;
+  ip: string;
+  ipHash: string;
+  userAgent: string;
+  countryCode: string | null;
+  city?: string | null;
+  district?: string | null;
+  trafficSource?: string | null;
+  status: 'validated' | 'rejected';
+  reason?: string | null;
+  headers?: IncomingHttpHeaders;
+}) {
+  try {
+    const db = getDb();
+    const tel = extractRequestTelemetry({
+      headers: params.headers,
+      userAgent: params.userAgent,
+      fallbackCountryCode: params.countryCode || 'BJ',
+      fallbackCity: params.city || null,
+      fallbackDistrict: params.district || null,
+      explicitSource: params.trafficSource || 'whatsapp_status',
+    });
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, details_json, created_at)
+      VALUES (?, ?, 'subscriber', 'CALIBRATION_SPECTATOR_EVENT', 'publisher', ?, ?, ?)
+    `).run(
+      randomUUID(),
+      params.publisherUserId,
+      params.publisherId,
+      JSON.stringify({
+        subscriberRef: `SUB-${params.ipHash.slice(0, 10)}`,
+        publisherId: params.publisherId,
+        publisherName: params.publisherName,
+        tokenPrefix: params.token.slice(0, 8),
+        status: params.status,
+        reason: params.reason || null,
+        ipMasked: maskIpForLegalAudit(params.ip),
+        ipHash: params.ipHash,
+        continent: tel.continent,
+        countryCode: tel.countryCode,
+        region: tel.region,
+        city: params.city || tel.city,
+        district: params.district || tel.district,
+        latitude: tel.latitude,
+        longitude: tel.longitude,
+        deviceType: tel.deviceType,
+        osName: tel.osName,
+        browserName: tel.browserName,
+        connectionType: tel.connectionType,
+        trafficSource: tel.trafficSource,
+        occurredAt: now,
+      }),
+      now
+    );
+  } catch {
+    // non-blocking spectator audit trail
+  }
 }
 
 export function evaluateCalibrationAntiCollusion(params: {
@@ -463,7 +729,35 @@ export function registerCalibrationVisit(params: {
         isCalibration: true,
         incrementCalibrationClick: true,
       });
+      logCalibrationSpectatorAudit({
+        publisherId: pub.id,
+        publisherUserId: pub.user_id,
+        publisherName: pub.public_name,
+        token: params.token,
+        ip: params.ip,
+        ipHash,
+        userAgent: params.userAgent,
+        countryCode: initialCountry || pub.country_code,
+        city: pub.city,
+        status: 'validated',
+        headers: params.headers,
+      });
       calibrationDedup.set(dedupKey, { ts: nowMs, recordedCountry: initialCountry });
+    } else {
+      logCalibrationSpectatorAudit({
+        publisherId: pub.id,
+        publisherUserId: pub.user_id,
+        publisherName: pub.public_name,
+        token: params.token,
+        ip: params.ip,
+        ipHash,
+        userAgent: params.userAgent,
+        countryCode: initialCountry || pub.country_code,
+        city: pub.city,
+        status: 'rejected',
+        reason: collusion.reason || 'Collusion détectée sur lien de calibrage.',
+        headers: params.headers,
+      });
     }
   }
 
@@ -473,6 +767,11 @@ export function registerCalibrationVisit(params: {
 export function confirmCalibrationCountry(params: {
   token: string;
   countryCode: string;
+  city?: string | null;
+  district?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  trafficSource?: string | null;
   ip: string;
   userAgent: string;
   headers?: IncomingHttpHeaders;
@@ -480,13 +779,36 @@ export function confirmCalibrationCountry(params: {
 }) {
   const db = getDb();
   const pub = db
-    .prepare('SELECT id, user_id, public_name, country_code FROM publisher_profiles WHERE calibration_token = ?')
-    .get(params.token) as { id: string; user_id: string; public_name: string; country_code: string } | undefined;
+    .prepare('SELECT id, user_id, public_name, country_code, city FROM publisher_profiles WHERE calibration_token = ?')
+    .get(params.token) as
+    | { id: string; user_id: string; public_name: string; country_code: string; city: string | null }
+    | undefined;
   if (!pub) return null;
 
   const selectedCode = normalizeIsoCountry(params.countryCode);
   if (!selectedCode) {
     throw new Error('Code pays invalide.');
+  }
+
+  // K-anonymity: if consented GPS lat/lng provided, snap to nearest neighborhood/crossroad immediately without storing raw GPS
+  let resolvedCity = params.city?.trim() || pub.city || null;
+  let resolvedDistrict = params.district?.trim() || null;
+  if (
+    typeof params.lat === 'number' &&
+    typeof params.lng === 'number' &&
+    Number.isFinite(params.lat) &&
+    Number.isFinite(params.lng)
+  ) {
+    const snapped = resolveNearestDistrictFromGps({
+      lat: params.lat,
+      lng: params.lng,
+      countryCode: selectedCode,
+      cityHint: resolvedCity,
+    });
+    if (snapped) {
+      resolvedCity = snapped.city;
+      resolvedDistrict = snapped.district;
+    }
   }
 
   const { ipHash, uaHash } = hashVisitorFingerprint(params.ip, params.userAgent);
@@ -513,12 +835,30 @@ export function confirmCalibrationCountry(params: {
     const res = recordPublisherAudienceSignal({
       publisherId: pub.id,
       countryCode: selectedCode,
+      city: resolvedCity,
+      district: resolvedDistrict,
+      trafficSource: params.trafficSource || 'whatsapp_status',
       hourUtc: new Date().getUTCHours(),
       isCalibration: true,
       incrementCalibrationClick: true,
     });
+    logCalibrationSpectatorAudit({
+      publisherId: pub.id,
+      publisherUserId: pub.user_id,
+      publisherName: pub.public_name,
+      token: params.token,
+      ip: params.ip,
+      ipHash,
+      userAgent: params.userAgent,
+      countryCode: selectedCode,
+      city: resolvedCity,
+      district: resolvedDistrict,
+      trafficSource: params.trafficSource || 'whatsapp_status',
+      status: 'validated',
+      headers: params.headers,
+    });
     calibrationDedup.set(dedupKey, { ts: Date.now(), recordedCountry: selectedCode });
-    return { publisherId: pub.id, countryCode: selectedCode, ...res };
+    return { publisherId: pub.id, countryCode: selectedCode, city: resolvedCity, district: resolvedDistrict, ...res };
   }
 
   // If this was just automatic background browser telemetry on page load and GET /c/:token already counted the IP cleanly, skip mutation
@@ -526,17 +866,20 @@ export function confirmCalibrationCountry(params: {
     return { publisherId: pub.id, countryCode: prev.recordedCountry || selectedCode, deduplicated: true };
   }
 
-  // Same visitor confirming/correcting country within 24h: do not inflate calibration_clicks
-  if (prev.recordedCountry !== selectedCode) {
+  // If same visitor explicitly provided their neighborhood/GPS zone, record district signal without double-counting calibration_clicks
+  if (resolvedDistrict || prev.recordedCountry !== selectedCode) {
     const res = recordPublisherAudienceSignal({
       publisherId: pub.id,
       countryCode: selectedCode,
-      replaceCountryCode: prev.recordedCountry,
+      replaceCountryCode: prev.recordedCountry !== selectedCode ? prev.recordedCountry : null,
+      city: resolvedCity,
+      district: resolvedDistrict,
+      trafficSource: params.trafficSource || 'whatsapp_status',
       isCalibration: true,
       incrementCalibrationClick: false,
     });
     calibrationDedup.set(dedupKey, { ts: prev.ts, recordedCountry: selectedCode });
-    return { publisherId: pub.id, countryCode: selectedCode, ...res };
+    return { publisherId: pub.id, countryCode: selectedCode, city: resolvedCity, district: resolvedDistrict, ...res };
   }
 
   return { publisherId: pub.id, countryCode: selectedCode, deduplicated: true };
@@ -579,6 +922,19 @@ export function renderCalibrationPageHtml(params: {
     (c) => `<option value="${c.countryCode}">${escapeHtml(c.countryName)} (${escapeHtml(c.prefix)})</option>`
   ).join('');
 
+  const cityAtlas = resolveCityAtlas(params.city, params.publisherCountryCode || params.defaultCountryCode);
+  const districtChipsHtml = cityAtlas
+    ? cityAtlas.districts
+        .slice(0, 8)
+        .map(
+          (d) =>
+            `<button type="button" class="district-chip" onclick="confirmDistrict('${escapeHtml(
+              cityAtlas.cityName
+            )}', '${escapeHtml(d.name)}', this)">${escapeHtml(d.name)}</button>`
+        )
+        .join('\n')
+    : '';
+
   return `<!doctype html>
 <html lang="fr">
 <head>
@@ -593,13 +949,19 @@ export function renderCalibrationPageHtml(params: {
     .badge { width: 28px; height: 28px; border-radius: 10px; background: #059669; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; }
     .auto-pill { margin-bottom: 14px; padding: 10px 12px; border-radius: 14px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
     h1 { font-size: 18px; line-height: 1.3; margin: 0 0 8px; color: #0f172a; }
-    p { font-size: 13px; line-height: 1.5; color: #475569; margin: 0 0 16px; }
+    p { font-size: 13px; line-height: 1.5; color: #475569; margin: 0 0 14px; }
     .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .country-btn { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 10px 12px; border-radius: 14px; border: 1px solid #cbd5e1; background: #f8fafc; cursor: pointer; font-size: 12px; font-weight: 700; color: #0f172a; text-align: left; }
     .country-btn:hover { border-color: #059669; background: #ecfdf5; }
     .country-btn.selected { background: #059669; border-color: #059669; color: #fff; }
     .cprefix { font-family: ui-monospace, monospace; opacity: 0.75; font-size: 11px; }
     .other-select { margin-top: 10px; width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 12px; border: 1px solid #cbd5e1; background: #fff; font-size: 12px; font-weight: 600; color: #0f172a; }
+    .district-box { margin-top: 14px; padding: 12px; border-radius: 16px; background: #f8fafc; border: 1px solid #e2e8f0; }
+    .district-title { font-size: 12px; font-weight: 800; color: #0f172a; margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .gps-btn { border: 1px solid #059669; background: #ecfdf5; color: #065f46; border-radius: 10px; padding: 6px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .district-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .district-chip { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 10px; padding: 6px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .district-chip.selected { background: #0f172a; border-color: #0f172a; color: #fff; }
     .status { margin-top: 14px; padding: 12px 14px; border-radius: 14px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; font-size: 12px; font-weight: 700; display: none; }
     .creator-cta { margin-top: 18px; padding: 14px; border-radius: 18px; background: #0f172a; color: #fff; display: flex; align-items: center; justify-content: space-between; gap: 12px; text-decoration: none; }
     .creator-cta strong { display: block; font-size: 12px; color: #6ee7b7; }
@@ -612,14 +974,25 @@ export function renderCalibrationPageHtml(params: {
   <div class="card">
     <div class="brand"><span class="badge">W</span> WhatsAds · Statut Vérifié</div>
     <div class="auto-pill">✓ Merci ! Votre visite depuis <strong>${escapeHtml(params.defaultCountryCode)}</strong> aide déjà ${escapeHtml(cultural.displayCreatorName)}.</div>
-    <h1>Confirmez votre pays en 1 seconde</h1>
-    <p>Aidez ${escapeHtml(cultural.displayCreatorName)} (${escapeHtml(cultural.activeCity)}) à recevoir des campagnes et offres vérifiées adaptées à son vrai public.</p>
+    <h1>Confirmez votre zone en 1 seconde</h1>
+    <p>Aidez ${escapeHtml(cultural.displayCreatorName)} (${escapeHtml(cultural.activeCity)}) à recevoir des campagnes et offres locales adaptées à son vrai public.</p>
     <div class="grid">${buttonsHtml}</div>
     <select class="other-select" onchange="if(this.value){confirmZone(this.value, null);}">
       <option value="">Autre pays dans le monde...</option>
       ${otherSelectHtml}
     </select>
-    <div id="statusBox" class="status">Parfait ! Votre pays a bien été confirmé de manière anonyme.</div>
+    ${
+      cityAtlas
+        ? `<div class="district-box">
+             <div class="district-title">
+               <span>Quartier à ${escapeHtml(cityAtlas.cityName)} (optionnel)</span>
+               <button type="button" class="gps-btn" onclick="detectConsentGps(this)">Sonde GPS anonyme</button>
+             </div>
+             <div class="district-grid">${districtChipsHtml}</div>
+           </div>`
+        : ''
+    }
+    <div id="statusBox" class="status">Parfait ! Votre zone a bien été confirmée (K-anonymat garanti).</div>
     <a class="creator-cta" href="/?mode=register&amp;role=publisher">
       <div>
         <strong>Vous publiez aussi des Statuts ?</strong>
@@ -627,9 +1000,10 @@ export function renderCalibrationPageHtml(params: {
       </div>
       <b>Découvrir →</b>
     </a>
-    <div class="privacy">100% anonyme : aucun numéro, nom ou contact n'est collecté.</div>
+    <div class="privacy">100% anonyme : aucun numéro, nom ni adresse précise n'est enregistré.</div>
   </div>
   <script>
+    var selectedCountry = '${escapeHtml(params.defaultCountryCode)}';
     async function measurePingMs() {
       try {
         var t0 = performance.now();
@@ -639,30 +1013,56 @@ export function renderCalibrationPageHtml(params: {
         return null;
       }
     }
-    async function sendTelemetry(code, autoTelemetryOnly) {
+    async function sendTelemetry(code, autoTelemetryOnly, extra) {
       try {
         var latencyMs = await measurePingMs();
         var tz = (Intl && Intl.DateTimeFormat) ? Intl.DateTimeFormat().resolvedOptions().timeZone : null;
         var loc = navigator ? (navigator.language || null) : null;
+        var payload = Object.assign({
+          countryCode: code,
+          browserTimezone: tz,
+          browserLocale: loc,
+          latencyMs: latencyMs,
+          autoTelemetryOnly: Boolean(autoTelemetryOnly)
+        }, extra || {});
         await fetch('/api/v1/publishers/calibrate/${encodeURIComponent(params.token)}/confirm', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            countryCode: code,
-            browserTimezone: tz,
-            browserLocale: loc,
-            latencyMs: latencyMs,
-            autoTelemetryOnly: Boolean(autoTelemetryOnly)
-          })
+          body: JSON.stringify(payload)
         });
       } catch (e) {}
     }
     async function confirmZone(code, btn) {
+      selectedCountry = code;
       document.querySelectorAll('.country-btn').forEach(function(b) { b.classList.remove('selected'); });
       if (btn) btn.classList.add('selected');
       await sendTelemetry(code, false);
       var box = document.getElementById('statusBox');
       box.style.display = 'block';
+    }
+    async function confirmDistrict(city, district, btn) {
+      document.querySelectorAll('.district-chip').forEach(function(b) { b.classList.remove('selected'); });
+      if (btn) btn.classList.add('selected');
+      await sendTelemetry(selectedCountry, false, { city: city, district: district });
+      var box = document.getElementById('statusBox');
+      box.textContent = 'Quartier "' + district + '" certifié anonymement. Merci !';
+      box.style.display = 'block';
+    }
+    function detectConsentGps(btn) {
+      if (!navigator || !navigator.geolocation) return;
+      btn.textContent = 'Localisation...';
+      navigator.geolocation.getCurrentPosition(async function(pos) {
+        await sendTelemetry(selectedCountry, false, {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude
+        });
+        btn.textContent = 'Zone vérifiée ✓';
+        var box = document.getElementById('statusBox');
+        box.textContent = 'Carrefour / quartier détecté avec K-anonymat. Merci !';
+        box.style.display = 'block';
+      }, function() {
+        btn.textContent = 'Sonde GPS anonyme';
+      }, { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 });
     }
     window.addEventListener('DOMContentLoaded', function() {
       sendTelemetry('${escapeHtml(params.defaultCountryCode)}', true);

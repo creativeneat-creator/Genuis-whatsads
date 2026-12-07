@@ -297,6 +297,7 @@ export function recordTrackingEvent(params: {
 
   const ipHash = createHash('sha256').update(params.ip || 'unknown').digest('hex').slice(0, 24);
   const uaHash = createHash('sha256').update(params.userAgent || 'unknown').digest('hex').slice(0, 24);
+  const subscriberRef = `SUB-${ipHash.slice(0, 10)}`;
   const hourBucket = new Date().toISOString().slice(0, 13);
   const idemKey =
     params.idempotencyKey ||
@@ -306,10 +307,65 @@ export function recordTrackingEvent(params: {
       ? `imp_${link.id}_${ipHash}_${uaHash}_${hourBucket}`
       : `${params.eventType}_${link.id}_${randomUUID()}`);
 
+  const metaTz = typeof params.metadata?.browserTimezone === 'string' ? params.metadata.browserTimezone : null;
+  const metaLocale = typeof params.metadata?.browserLocale === 'string' ? params.metadata.browserLocale : null;
+  const metaLatency = typeof params.metadata?.latencyMs === 'number' ? params.metadata.latencyMs : null;
+  const metaWebrtc = Boolean(params.metadata?.webrtcLeak);
+
   const existing = db.prepare('SELECT id, status FROM tracking_events WHERE idempotency_key = ?').get(idemKey) as
     | { id: string; status: string }
     | undefined;
   if (existing) {
+    recordForensicIncident({
+      userId: publisherRow?.user_id || null,
+      userRole: publisherRow ? 'publisher' : 'visitor',
+      actorType: 'subscriber',
+      subscriberRef,
+      campaignId: campaign.id,
+      campaignTitle: campaign.title,
+      reservationId: link.reservation_id,
+      channelType: campaign.channel_type,
+      sourceModule: 'tracking_shield',
+      incidentCategory: 'duplicate_replay',
+      methodCode: 'DUPLICATE_REPLAY_IGNORED',
+      severity: 'low',
+      actionTaken: 'deduplicated_zero_charge',
+      cause: `Interaction ${params.eventType} répétée dans la même heure (spectateur ${subscriberRef})`,
+      reason: 'Événement dédupliqué automatiquement sans double facturation, consigné pour audit spectateur.',
+      financialImpactMinor: 0,
+      currency: campaign.currency,
+      ipAddress: params.ip,
+      ipHash,
+      countryClaimed: params.countryCode || null,
+      countryDetected: telemetry.countryCode,
+      browserTimezone: metaTz,
+      browserLocale: metaLocale,
+      latencyMs: metaLatency,
+      webrtcLeak: metaWebrtc,
+      userAgent: params.userAgent,
+      deviceFingerprint: uaHash,
+      referrerHost: telemetry.referrerHost,
+      requestPath: `/t/${params.trackingCode}`,
+      httpStatus: 200,
+      headers: params.headers,
+      rawEvidence: {
+        originalEventId: existing.id,
+        eventType: params.eventType,
+        continent: telemetry.continent,
+        region: telemetry.region,
+        city: telemetry.city,
+        district: telemetry.district,
+        latitude: telemetry.latitude,
+        longitude: telemetry.longitude,
+        deviceType: telemetry.deviceType,
+        osName: telemetry.osName,
+        browserName: telemetry.browserName,
+        connectionType: telemetry.connectionType,
+        trafficSource: telemetry.trafficSource,
+        publisherId: link.publisher_id || null,
+        publisherName: publisherRow?.public_name || null,
+      },
+    });
     return {
       eventId: existing.id,
       status: existing.status,
@@ -320,10 +376,6 @@ export function recordTrackingEvent(params: {
 
   const isBot = BOT_UA_REGEX.test(params.userAgent || '');
   const antiVpnSettings = getAntiVpnSettings();
-  const metaTz = typeof params.metadata?.browserTimezone === 'string' ? params.metadata.browserTimezone : null;
-  const metaLocale = typeof params.metadata?.browserLocale === 'string' ? params.metadata.browserLocale : null;
-  const metaLatency = typeof params.metadata?.latencyMs === 'number' ? params.metadata.latencyMs : null;
-  const metaWebrtc = Boolean(params.metadata?.webrtcLeak);
   const vpnCheck = evaluateAdvancedAntiVpnSignals({
     ipAddress: params.ip || '',
     headers: params.headers,
@@ -524,7 +576,19 @@ export function recordTrackingEvent(params: {
         params.conversionValueMinor ?? 0,
         publisherNetMinor,
         commissionMinor,
-        params.metadata ? JSON.stringify(params.metadata) : null,
+        JSON.stringify({
+          ...(params.metadata || {}),
+          subscriberRef,
+          publisherId: link.publisher_id || null,
+          publisherName: publisherRow?.public_name || null,
+          ispOrAsn: vpnCheck.ispOrOrg,
+          latencyMs: vpnCheck.latencyMs ?? metaLatency,
+          webrtcLeak: vpnCheck.webrtcLeak,
+          browserTimezone: metaTz,
+          browserLocale: metaLocale,
+          vpnRiskScore: vpnCheck.riskScore,
+          vpnReasons: vpnCheck.reasons,
+        }),
         now,
         status === 'validated' ? now : null
       );
@@ -601,7 +665,7 @@ export function recordTrackingEvent(params: {
       userId: publisherRow?.user_id || null,
       userRole: publisherRow ? 'publisher' : 'visitor',
       actorType: 'subscriber',
-      subscriberRef: `SUB-${ipHash.slice(0, 10)}`,
+      subscriberRef,
       campaignId: campaign.id,
       campaignTitle: campaign.title,
       reservationId: link.reservation_id,
@@ -633,6 +697,19 @@ export function recordTrackingEvent(params: {
       rawEvidence: {
         eventId,
         eventType: params.eventType,
+        continent: telemetry.continent,
+        region: telemetry.region,
+        city: telemetry.city,
+        district: telemetry.district,
+        latitude: telemetry.latitude,
+        longitude: telemetry.longitude,
+        deviceType: telemetry.deviceType,
+        osName: telemetry.osName,
+        browserName: telemetry.browserName,
+        connectionType: telemetry.connectionType,
+        trafficSource: telemetry.trafficSource,
+        publisherId: link.publisher_id || null,
+        publisherName: publisherRow?.public_name || null,
         vpnSignals: vpnCheck.reasons,
         vpnRiskScore: vpnCheck.riskScore,
         tzCountryCode: vpnCheck.tzCountryCode,
@@ -642,11 +719,14 @@ export function recordTrackingEvent(params: {
   }
 
   if (link.publisher_id && status === 'validated') {
-    if (params.eventType === 'click') {
+    if (params.eventType === 'click' || params.eventType === 'lead' || params.eventType === 'conversion') {
       try {
         recordPublisherAudienceSignal({
           publisherId: link.publisher_id,
           countryCode: telemetry.countryCode ?? params.countryCode ?? null,
+          city: telemetry.city ?? null,
+          district: telemetry.district ?? null,
+          trafficSource: telemetry.trafficSource ?? null,
           hourUtc: new Date().getUTCHours(),
           isCalibration: false,
         });
@@ -746,27 +826,39 @@ export function recordTrackingEvent(params: {
     } catch {}
   }
 
-  // Real-time WebSocket stream to advertiser, publisher & connected admins
+  // Real-time WebSocket stream to advertiser, agency client owner, publisher & connected admins
   try {
     const adminUsers = db
       .prepare("SELECT id FROM users WHERE status = 'active' AND (role LIKE '%admin%' OR role IN ('moderator', 'analyst', 'support', 'compliance_officer'))")
       .all() as Array<{ id: string }>;
+    let agencyOwnerId: string | null = null;
+    if (campaign.client_id) {
+      const ownerRow = db
+        .prepare('SELECT owner_user_id FROM agency_clients WHERE id = ?')
+        .get(campaign.client_id) as { owner_user_id?: string } | undefined;
+      agencyOwnerId = ownerRow?.owner_user_id || null;
+    }
     const recipientIds = [
       campaign.advertiser_user_id,
+      ...(agencyOwnerId ? [agencyOwnerId] : []),
       ...(publisherRow ? [publisherRow.user_id] : []),
       ...adminUsers.map((a) => a.id),
     ];
     const countryName = WORLD_COUNTRY_META[telemetry.countryCode]?.countryName || telemetry.countryCode;
     broadcastToUsers(recipientIds, 'tracking:live_event', {
       id: eventId,
+      subscriberRef,
+      ipHash,
       campaignId: campaign.id,
       campaignTitle: campaign.title,
       clientId: campaign.client_id || null,
       clientName: campaign.resolved_client_name || campaign.client_name || null,
+      publisherId: link.publisher_id || null,
       publisherName: publisherRow?.public_name || null,
       eventType: params.eventType,
       status,
       rejectionReason,
+      isBotFlagged: isBot,
       continent: telemetry.continent,
       countryCode: telemetry.countryCode,
       countryName,
@@ -781,6 +873,12 @@ export function recordTrackingEvent(params: {
       connectionType: telemetry.connectionType,
       trafficSource: telemetry.trafficSource,
       referrerHost: telemetry.referrerHost,
+      ispOrAsn: vpnCheck.ispOrOrg || null,
+      latencyMs: vpnCheck.latencyMs ?? metaLatency ?? null,
+      webrtcLeak: vpnCheck.webrtcLeak,
+      browserTimezone: metaTz,
+      browserLocale: metaLocale,
+      vpnRiskScore: vpnCheck.riskScore,
       createdAt: now,
     });
   } catch {

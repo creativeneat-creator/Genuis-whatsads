@@ -1296,6 +1296,104 @@ function ensureDefaultFaqsSeeded(): void {
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }
+
+  const faqV17Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v17_geo_matrix_and_legal_telemetry'")
+    .get() as { value: string } | undefined;
+
+  if (faqV17Flag?.value !== 'true') {
+    const v17Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'general',
+        question: 'Comment fonctionne la Carte des Visites en Direct et la Loupe HD Quartiers (WhatsAds Geo-Matrix Pro) ?',
+        answer:
+          'La Carte des Visites en Direct utilise le moteur adaptatif **WhatsAds Geo-Matrix Pro** : elle affiche en temps réel les interactions mondiales par continent et pays sur une carte vectorielle rapide, puis permet d’ouvrir en 1 clic une **Loupe HD OpenStreetMap / CARTO** pour zoomer jusqu’aux rues, carrefours d’influence et polygones de chaleur des quartiers (Haie Vive, Cocody, Almadies, Deido, etc.).\n\nSelon le profil de la campagne (Boutique Locale, Restaurant, Micro-Créateur Local ou E-Commerce), la carte active automatiquement la combinaison la plus utile : anneaux d’isochrones (5, 15, 30 min autour d’une boutique), heatmap polygonale de quartiers ou répartition internationale multi-pays.',
+        tags: 'carte visites direct geo-matrix pro loupe hd openstreetmap quartiers isochrones carrefours temps reel map',
+        sortOrder: 4,
+      },
+      {
+        category: 'advertiser',
+        question: 'Comment la carte garantit-elle la précision géographique et comment le Service Juridique trace-t-il chaque spectateur ?',
+        answer:
+          'Chaque clic sur vos liens `/t/...`, scan QR Code ou interaction Pont WhatsApp est géolocalisé et contrôlé en temps réel (IP, ville, quartier, appareil, fuseau, latence et détection VPN/WebRTC/bot). Pour protéger la vie privée tout en restant ultra-précis, vos graphiques appliquent le **K-anonymat** (aucun numéro ou donnée personnelle exposée).\n\nEn parallèle, **chaque événement spectateur** (validé ou bloqué pour fraude/doublon/VPN) est enregistré avec ville, quartier, coordonnées techniques et scellé en **SHA-256** dans le Service Juridique {{site_name}} : aucun clic frauduleux n’est facturé et chaque rejet est techniquement prouvé.',
+        tags: 'carte geo precision k-anonymat service juridique spectateur fraude sha-256 anti-vpn quartier localisation',
+        sortOrder: 6,
+      },
+      {
+        category: 'publisher',
+        question: 'À quoi sert le Passeport d’Audience Vivant et la Sonde Quartier /c/... sur la carte ?',
+        answer:
+          'Votre **Passeport d’Audience Vivant** permet de prouver concrètement à quels quartiers et villes appartiennent vos abonnés WhatsApp, TikTok ou Telegram. En partageant votre lien de Sonde Quartier (`/c/...`) à votre audience consentante ou lors de vos campagnes, {{site_name}} mesure de façon anonyme les zones réelles de votre communauté et débloque des **badges de quartiers certifiés** visibles sur votre profil éditeur — ce qui augmente vos sélections sur les campagnes locales et commerces de proximité.',
+        tags: 'passeport audience vivant sonde quartier lien c calibrage editeur badges certifies carte visites',
+        sortOrder: 6,
+      },
+      {
+        category: 'agency',
+        question: 'Comment les agences suivent-elles la carte géographique par client et la traçabilité anti-fraude ?',
+        answer:
+          'Depuis la **Carte des Visites en Direct**, votre espace Agence peut filtrer instantanément les visites en temps réel par **client annonceur** et par **campagne** (sur l’ensemble des campagnes du portefeuille, sans limitation). Vous visualisez les quartiers les plus réactifs en mode Loupe HD ou Isochrones Drive-to-Store pour vos clients physiques, et vos rapports partagés intègrent des métriques certifiées garanties zéro fraude grâce au journal cryptographique du Service Juridique.',
+        tags: 'agence client carte visites filtrage campagne rapport geographique geo-matrix pro anti-fraude',
+        sortOrder: 5,
+      },
+    ];
+
+    const existingRowsV17 = db
+      .prepare('SELECT id, question FROM faq_items')
+      .all() as Array<{ id: string; question: string }>;
+    const existingByKeyV17 = new Map<string, string>();
+    for (const er of existingRowsV17) {
+      const k = normalizeFaqQuestionKey(er.question);
+      if (k && !existingByKeyV17.has(k)) {
+        existingByKeyV17.set(k, er.id);
+      }
+    }
+
+    const updateV17 = db.prepare(
+      'UPDATE faq_items SET category = ?, question = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?'
+    );
+    const insertV17 = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v17Seeds) {
+      const targetKey = normalizeFaqQuestionKey(item.question);
+      const existingId = existingByKeyV17.get(targetKey);
+      if (existingId) {
+        updateV17.run(item.category, item.question, item.answer, item.tags, item.sortOrder, now, existingId);
+      } else {
+        const newId = randomUUID();
+        insertV17.run(newId, item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+        existingByKeyV17.set(targetKey, newId);
+      }
+    }
+
+    const postV17Rows = db
+      .prepare('SELECT rowid, id, question, active, updated_at FROM faq_items ORDER BY active DESC, updated_at DESC, rowid DESC')
+      .all() as Array<{ rowid: number; id: string; question: string; active: number; updated_at: string }>;
+    const delStmtV17 = db.prepare('DELETE FROM faq_items WHERE id = ?');
+    const seenV17 = new Set<string>();
+    for (const r of postV17Rows) {
+      const k = normalizeFaqQuestionKey(r.question);
+      if (!k || seenV17.has(k)) {
+        delStmtV17.run(r.id);
+      } else {
+        seenV17.add(k);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v17_geo_matrix_and_legal_telemetry', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
 }
 
 function applyDynamicSiteTokens(

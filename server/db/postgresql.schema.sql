@@ -1660,3 +1660,7 @@ CREATE INDEX IF NOT EXISTS idx_legal_forensics_campaign ON legal_forensic_incide
 CREATE INDEX IF NOT EXISTS idx_legal_forensics_method ON legal_forensic_incidents(method_code, severity);
 CREATE INDEX IF NOT EXISTS idx_legal_forensics_channel ON legal_forensic_incidents(channel_type, actor_type);
 CREATE INDEX IF NOT EXISTS idx_legal_forensics_status ON legal_forensic_incidents(legal_status, severity);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS geo_matrix_prefs_json TEXT DEFAULT '{}';
+ALTER TABLE publisher_profiles ADD COLUMN IF NOT EXISTS measured_districts_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE publisher_profiles ADD COLUMN IF NOT EXISTS certified_district_badges_json TEXT NOT NULL DEFAULT '[]';

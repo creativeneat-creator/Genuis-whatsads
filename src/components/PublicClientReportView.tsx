@@ -43,6 +43,7 @@ interface PublicClientReportPayload {
     reportedViews?: number;
     verifiedViews?: number;
     estimatedViews?: number;
+    blockedEvents?: number;
   };
   campaigns: Array<{
     id: string;
@@ -67,16 +68,20 @@ interface PublicClientReportPayload {
   geoAndTech: {
     byCountry: Array<{ label: string; count: number }>;
     byCity: Array<{ label: string; count: number }>;
+    byDistrict?: Array<{ label: string; count: number }>;
     byDevice: Array<{ label: string; count: number }>;
     bySource: Array<{ label: string; count: number }>;
     recentEvents: Array<{
       id: string;
+      subscriber_ref?: string | null;
       campaign_title: string;
       event_type: string;
       country_code: string;
       city: string;
+      district?: string | null;
       device_type: string;
       os_name: string;
+      browser_name?: string | null;
       connection_type: string;
       traffic_source: string;
       created_at: string;
@@ -352,6 +357,19 @@ export function PublicClientReportView({
               </div>
             </div>
           </div>
+
+          {/* Anti-Fraud Transparency Guarantee Badge */}
+          <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-emerald-100">
+            <div className="flex items-start sm:items-center gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                <strong>Garantie Transparence WhatsAds :</strong> {data.summary.blockedEvents || 0} tentative(s) de clics frauduleux (robots, doublons, fermes de clics) ont été détectées, neutralisées et <strong>strictement facturées à 0 F CFA</strong>.
+              </span>
+            </div>
+            <span className="font-mono text-[11px] font-bold text-emerald-300 bg-emerald-900/60 px-2.5 py-1 rounded-lg shrink-0">
+              100% Trafic Humain Facturé
+            </span>
+          </div>
         </div>
 
         {/* Campaigns List */}
@@ -466,6 +484,18 @@ export function PublicClientReportView({
                   {data.geoAndTech.byCity.length === 0 && <span className="text-slate-400">En attente de trafic validé.</span>}
                 </div>
               </div>
+              {data.geoAndTech.byDistrict && data.geoAndTech.byDistrict.length > 0 && (
+                <div>
+                  <div className="font-bold text-slate-500 uppercase text-[10px] mb-1.5">Quartiers identifiés</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {data.geoAndTech.byDistrict.map((d) => (
+                      <span key={d.label} className="px-2.5 py-1 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 font-semibold">
+                        {d.label} ({d.count})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div>
                 <div className="font-bold text-slate-500 uppercase text-[10px] mb-1.5">Appareils & Canaux</div>
                 <div className="flex flex-wrap gap-1.5">
@@ -490,10 +520,13 @@ export function PublicClientReportView({
                 eventQuery,
                 ev.event_type,
                 ev.campaign_title,
+                ev.subscriber_ref,
                 ev.city,
+                ev.district,
                 ev.country_code,
                 ev.device_type,
                 ev.os_name,
+                ev.browser_name,
                 ev.traffic_source
               )
             );
@@ -505,7 +538,7 @@ export function PublicClientReportView({
                 <SmartFilterBar
                   query={eventQuery}
                   onQueryChange={setEventQuery}
-                  placeholder="Filtrer interactions (ville, pays, appareil, campagne)..."
+                  placeholder="Filtrer interactions (ville, quartier, réf spectateur, campagne)..."
                   totalCount={data.geoAndTech.recentEvents.length}
                   filteredCount={filteredEvents.length}
                   unitLabel="interaction(s)"
@@ -518,11 +551,16 @@ export function PublicClientReportView({
                     {filteredEvents.map((ev) => (
                       <div key={ev.id} className="py-2.5 flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="font-bold text-slate-900 truncate">
-                            {ev.event_type.toUpperCase()} · {ev.campaign_title}
+                          <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                            <span>{ev.event_type.toUpperCase()} · {ev.campaign_title}</span>
+                            {ev.subscriber_ref && (
+                              <span className="font-mono text-[10px] font-bold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded">
+                                {ev.subscriber_ref}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500">
-                            {ev.city || ev.country_code} ({ev.country_code}) · {ev.device_type} ({ev.os_name}) · {ev.connection_type}
+                            {ev.city || ev.country_code}{ev.district ? ` (${ev.district})` : ''} ({ev.country_code}) · {ev.device_type} ({ev.browser_name || ev.os_name}) · {ev.connection_type}
                           </div>
                         </div>
                         <div className="text-[10px] font-mono text-slate-400 shrink-0">{formatDateTime(ev.created_at)}</div>

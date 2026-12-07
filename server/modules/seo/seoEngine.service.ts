@@ -12,7 +12,7 @@ import {
   saveAdminSiteSettings,
 } from '../site/siteConfig.service.ts';
 import { WORLD_COUNTRY_META, parseUserAgentInfo } from '../tracking/telemetry.service.ts';
-import { detectCountryFromHeaders } from '../targeting/audienceLearning.service.ts';
+import { detectCountryFromHeaders, parseCertifiedDistrictBadges } from '../targeting/audienceLearning.service.ts';
 import { fetchFromCloudflareR2, uploadBufferToCloudflareR2 } from '../media/cloudflare.service.ts';
 import { compressImageBuffer, compressVideoBuffer } from '../media/mediaOptimizer.service.ts';
 import { getGscAdminConfig } from './googleSearchConsole.service.ts';
@@ -2506,12 +2506,13 @@ export function getPublicCreatorBySlug(slugOrId: string, incrementView = true) {
   const db = getDb();
   const row = db
     .prepare(`
-      SELECT id, public_name, avatar_url, bio, country_code, region, city,
+      SELECT id, public_name, avatar_url, bio, country_code, region, city, district,
              languages_json, categories_json, declared_audience_size,
              verification_status, trust_score, COALESCE(publisher_tier, 'standard') as publisher_tier,
              public_slug, COALESCE(public_showcase_enabled, 1) as public_showcase_enabled,
              COALESCE(showcase_views, 0) as showcase_views,
-             COALESCE(badge_embed_count, 0) as badge_embed_count
+             COALESCE(badge_embed_count, 0) as badge_embed_count,
+             COALESCE(certified_district_badges_json, '[]') as certified_district_badges_json
       FROM publisher_profiles
       WHERE public_slug = ? OR id = ?
       LIMIT 1
@@ -2537,6 +2538,7 @@ export function getPublicCreatorBySlug(slugOrId: string, incrementView = true) {
     countryCode: String(row.country_code || 'BJ'),
     region: row.region ? String(row.region) : null,
     city: row.city ? String(row.city) : null,
+    district: row.district ? String(row.district) : null,
     languages: JSON.parse(String(row.languages_json || '[]')) as string[],
     categories: JSON.parse(String(row.categories_json || '[]')) as string[],
     declaredAudienceSize: Number(row.declared_audience_size || 0),
@@ -2545,6 +2547,7 @@ export function getPublicCreatorBySlug(slugOrId: string, incrementView = true) {
     publisherTier: String(row.publisher_tier || 'standard'),
     showcaseViews: Number(row.showcase_views || 0) + (incrementView ? 1 : 0),
     badgeEmbedCount: Number(row.badge_embed_count || 0),
+    certifiedDistrictBadges: parseCertifiedDistrictBadges(String(row.certified_district_badges_json || '[]')),
     channels,
   };
 }

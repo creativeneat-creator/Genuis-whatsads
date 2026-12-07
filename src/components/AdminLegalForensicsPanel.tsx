@@ -17,6 +17,8 @@ import {
   X,
   Users,
   Fingerprint,
+  MapPin,
+  Radio,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
@@ -76,6 +78,52 @@ interface LegalForensicIncidentView {
   judgedBy: string | null;
   judgedAt: string | null;
   isLegacyHydrated?: boolean;
+  city?: string | null;
+  district?: string | null;
+  region?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  deviceType?: string | null;
+  osName?: string | null;
+  browserName?: string | null;
+  connectionType?: string | null;
+  publisherId?: string | null;
+  publisherName?: string | null;
+}
+
+interface SpectatorGeoTraceItem {
+  id: string;
+  sourceKind: 'tracking_event' | 'calibration_probe';
+  occurredAt: string;
+  exactTimeHms: string;
+  subscriberRef: string;
+  eventType: string;
+  status: string;
+  rejectionReason: string | null;
+  campaignId: string | null;
+  campaignTitle: string | null;
+  publisherId: string | null;
+  publisherName: string | null;
+  channelType: string;
+  continent: string | null;
+  countryCode: string | null;
+  region: string | null;
+  city: string | null;
+  district: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  deviceType: string | null;
+  osName: string | null;
+  browserName: string | null;
+  connectionType: string | null;
+  ipHash: string | null;
+  ipMasked: string | null;
+  ispOrAsn: string | null;
+  browserTimezone: string | null;
+  browserLocale: string | null;
+  latencyMs: number | null;
+  webrtcLeak: boolean;
+  evidenceSha256: string;
 }
 
 interface CompiledUserLegalDossier {
@@ -115,13 +163,18 @@ interface LegalForensicsOverviewPayload {
     affectedCampaignsCount: number;
     budgetProtectedMinor: number;
     confirmedOffensesCount: number;
+    totalSpectatorEvents?: number;
+    rejectedSpectatorEvents?: number;
   };
   facets: {
     channels: Array<{ channel: string; count: number }>;
     methods: Array<{ method: string; count: number }>;
+    campaigns?: Array<{ id: string; title: string }>;
+    publishers?: Array<{ id: string; publicName: string; city: string | null; countryCode: string }>;
   };
   incidents: LegalForensicIncidentView[];
   dossiers: CompiledUserLegalDossier[];
+  spectatorEvents?: SpectatorGeoTraceItem[];
 }
 
 interface UserLegalDossierDetailPayload {
@@ -154,6 +207,7 @@ interface UserLegalDossierDetailPayload {
     dossierSha256: string;
   };
   chronologicalTimeline: LegalForensicIncidentView[];
+  spectatorTimeline?: SpectatorGeoTraceItem[];
 }
 
 export interface AdminLegalForensicsPanelProps {
@@ -190,7 +244,7 @@ const SEVERITY_BADGES: Record<string, string> = {
 export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForensicsPanelProps) {
   const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState<LegalForensicsOverviewPayload | null>(null);
-  const [viewMode, setViewMode] = useState<'dossiers' | 'timeline'>('dossiers');
+  const [viewMode, setViewMode] = useState<'dossiers' | 'timeline' | 'spectators'>('dossiers');
 
   // Filters
   const [searchQ, setSearchQ] = useState('');
@@ -199,6 +253,9 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
   const [methodFilter, setMethodFilter] = useState('ALL');
   const [severityFilter, setSeverityFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [campaignFilter, setCampaignFilter] = useState('ALL');
+  const [publisherFilter, setPublisherFilter] = useState('ALL');
+  const [spectatorStatusFilter, setSpectatorStatusFilter] = useState('ALL');
 
   // Selected Detail States
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
@@ -223,6 +280,9 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
       if (methodFilter !== 'ALL') params.set('methodCode', methodFilter);
       if (severityFilter !== 'ALL') params.set('severity', severityFilter);
       if (statusFilter !== 'ALL') params.set('legalStatus', statusFilter);
+      if (campaignFilter !== 'ALL') params.set('campaignId', campaignFilter);
+      if (publisherFilter !== 'ALL') params.set('publisherId', publisherFilter);
+      if (spectatorStatusFilter !== 'ALL') params.set('spectatorStatus', spectatorStatusFilter);
       const data = await apiRequest<LegalForensicsOverviewPayload>(
         `/api/v1/admin/legal-forensics${params.toString() ? `?${params.toString()}` : ''}`
       );
@@ -232,7 +292,18 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
     } finally {
       setLoading(false);
     }
-  }, [searchQ, channelFilter, actorFilter, methodFilter, severityFilter, statusFilter, onError]);
+  }, [
+    searchQ,
+    channelFilter,
+    actorFilter,
+    methodFilter,
+    severityFilter,
+    statusFilter,
+    campaignFilter,
+    publisherFilter,
+    spectatorStatusFilter,
+    onError,
+  ]);
 
   useEffect(() => {
     void fetchOverview();
@@ -293,13 +364,14 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
         (inc) => `
       <tr>
         <td style="white-space:nowrap;font-family:monospace;">${escapeHtml(inc.exactTimeHms)}</td>
-        <td>${escapeHtml(inc.actorType)}${inc.subscriberRef ? `<br/><small>Abonné: ${escapeHtml(inc.subscriberRef)}</small>` : ''}</td>
+        <td>${escapeHtml(inc.actorType)}${inc.subscriberRef ? `<br/><small>Spectateur: ${escapeHtml(inc.subscriberRef)}</small>` : ''}${inc.publisherName ? `<br/><small>Éditeur: ${escapeHtml(inc.publisherName)}</small>` : ''}</td>
         <td>${escapeHtml(inc.channelType)}<br/><small>${escapeHtml(inc.campaignTitle || '-')}</small></td>
         <td><strong>${escapeHtml(inc.methodCode)}</strong><br/><small>${escapeHtml(inc.severity.toUpperCase())}</small></td>
         <td><strong>${escapeHtml(inc.cause)}</strong><br/>${escapeHtml(inc.reason)}</td>
         <td style="font-family:monospace;font-size:10px;">
           IP: ${escapeHtml(inc.ipMasked || '-')} (${escapeHtml(inc.ipHash || '-')})<br/>
-          Pays: ${escapeHtml(inc.countryClaimed || '?')} -> ${escapeHtml(inc.countryDetected || '?')}<br/>
+          Pays: ${escapeHtml(inc.countryClaimed || '?')} -> ${escapeHtml(inc.countryDetected || '?')} · Ville/Quartier: ${escapeHtml(inc.city || '-')} / ${escapeHtml(inc.district || '-')}<br/>
+          ${inc.latitude != null && inc.longitude != null ? `GPS: ${inc.latitude.toFixed(4)}, ${inc.longitude.toFixed(4)}<br/>` : ''}
           TZ: ${escapeHtml(inc.browserTimezone || '-')} · RTT: ${inc.latencyMs !== null ? `${inc.latencyMs}ms` : '-'}<br/>
           WebRTC: ${inc.webrtcLeak ? 'FUITE' : 'Non'} · SHA: ${escapeHtml(inc.evidenceSha256.slice(0, 14))}
         </td>
@@ -361,10 +433,10 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
             Service Juridique &amp; Cellule Forensique Anti-Fraude
           </div>
           <h3 className="text-lg font-extrabold">
-            Registre Judiciaire Seconde par Seconde &amp; Dossiers Compilés (Utilisateurs &amp; Abonnés)
+            Registre Judiciaire Seconde par Seconde, Carte des Visites &amp; Traçabilité Spectateurs
           </h3>
           <p className="text-xs text-slate-300 leading-relaxed">
-            Consignation automatique et scellée en SHA-256 de chaque tentative (VPN/Proxy, latence anormale, fuite WebRTC, fuseau contradictoire, bots, rafales, captures retouchées IA, numéros VoIP, désabonnements YouTube 30j) sur l’ensemble des canaux WhatsApp, TikTok, YouTube, CAPI &amp; Auth.
+            Consignation automatique et scellée en SHA-256 de chaque spectateur et chaque tentative (liens <code>/t/...</code>, sondes quartier <code>/c/...</code>, VPN/Proxy, latence anormale, fuite WebRTC, fuseau contradictoire, bots, rafales, captures retouchées IA, numéros VoIP, désabonnements YouTube 30j) avec ville, quartier, coordonnées GPS et appareil sur WhatsApp, TikTok, YouTube, CAPI &amp; Auth.
           </p>
         </div>
         <button
@@ -379,11 +451,18 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
       </div>
 
       {/* KPI Row */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-1">
           <div className="text-[11px] font-semibold text-slate-500">Incidents Consignés</div>
           <div className="text-2xl font-extrabold text-slate-900">{kpis?.totalIncidents ?? 0}</div>
           <div className="text-[10px] text-slate-500">{kpis?.affectedCampaignsCount ?? 0} campagne(s) concernée(s)</div>
+        </div>
+        <div className="bg-white border border-sky-200 rounded-2xl p-4 space-y-1">
+          <div className="text-[11px] font-semibold text-sky-800">Spectateurs Tracés</div>
+          <div className="text-2xl font-extrabold text-sky-900">{kpis?.totalSpectatorEvents ?? 0}</div>
+          <div className="text-[10px] text-rose-600 font-semibold">
+            {kpis?.rejectedSpectatorEvents ?? 0} rejeté(s) · Geo &amp; SHA-256
+          </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-1">
           <div className="text-[11px] font-semibold text-slate-500">Dossiers Utilisateurs</div>
@@ -419,7 +498,7 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
       {/* Filters & View Mode Switcher */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200">
+          <div className="inline-flex flex-wrap p-1 rounded-xl bg-slate-100 border border-slate-200 gap-1">
             <button
               type="button"
               onClick={() => setViewMode('dossiers')}
@@ -440,6 +519,16 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
               <Clock className="w-3.5 h-3.5" />
               Journal Seconde par Seconde ({overview?.incidents.length ?? 0})
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('spectators')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
+                viewMode === 'spectators' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              Suivi Spectateurs &amp; Télémétrie Géo ({overview?.spectatorEvents?.length ?? 0})
+            </button>
           </div>
 
           <div className="relative flex-1 min-w-[240px] max-w-md">
@@ -454,7 +543,7 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
           <select
             value={channelFilter}
             onChange={(e) => setChannelFilter(e.target.value)}
@@ -464,6 +553,32 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
             {(overview?.facets.channels || []).map((c) => (
               <option key={c.channel} value={c.channel}>
                 {c.channel} ({c.count})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={publisherFilter}
+            onChange={(e) => setPublisherFilter(e.target.value)}
+            className="text-xs border border-slate-300 rounded-xl px-2.5 py-2 bg-white"
+          >
+            <option value="ALL">Tous éditeurs</option>
+            {(overview?.facets.publishers || []).map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.publicName}{p.city ? ` (${p.city})` : ''}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={campaignFilter}
+            onChange={(e) => setCampaignFilter(e.target.value)}
+            className="text-xs border border-slate-300 rounded-xl px-2.5 py-2 bg-white"
+          >
+            <option value="ALL">Toutes campagnes</option>
+            {(overview?.facets.campaigns || []).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title}
               </option>
             ))}
           </select>
@@ -487,7 +602,7 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
             onChange={(e) => setMethodFilter(e.target.value)}
             className="text-xs border border-slate-300 rounded-xl px-2.5 py-2 bg-white"
           >
-            <option value="ALL">Toutes tactiques / méthodes</option>
+            <option value="ALL">Toutes tactiques</option>
             {(overview?.facets.methods || []).map((m) => (
               <option key={m.method} value={m.method}>
                 {m.method} ({m.count})
@@ -504,7 +619,7 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
             <option value="critical">Critique</option>
             <option value="high">Élevée</option>
             <option value="medium">Moyenne</option>
-            <option value="low">Faible (signal mineur)</option>
+            <option value="low">Faible (mineur)</option>
           </select>
 
           <select
@@ -518,6 +633,16 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
             <option value="confirmed_offense">Infraction Confirmée</option>
             <option value="escalated_legal">Contentieux / Poursuites</option>
             <option value="dismissed">Classé sans suite</option>
+          </select>
+
+          <select
+            value={spectatorStatusFilter}
+            onChange={(e) => setSpectatorStatusFilter(e.target.value)}
+            className="text-xs border border-slate-300 rounded-xl px-2.5 py-2 bg-white"
+          >
+            <option value="ALL">Verdict spectateur (Tous)</option>
+            <option value="validated">Validés uniquement</option>
+            <option value="rejected">Rejetés / Fraude</option>
           </select>
         </div>
       </div>
@@ -710,6 +835,17 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
                           Geo: {inc.countryClaimed || '?'} → {inc.countryDetected || '?'}
                           {inc.latencyMs !== null ? ` · ${inc.latencyMs}ms` : ''}
                         </div>
+                        {(inc.city || inc.district) && (
+                          <div className="text-emerald-700 font-semibold">
+                            {[inc.city, inc.district].filter(Boolean).join(' · ')}
+                            {inc.latitude != null && inc.longitude != null
+                              ? ` (${inc.latitude.toFixed(3)}, ${inc.longitude.toFixed(3)})`
+                              : ''}
+                          </div>
+                        )}
+                        {inc.publisherName && (
+                          <div className="text-slate-500">Éditeur : {inc.publisherName}</div>
+                        )}
                         {inc.webrtcLeak && (
                           <span className="text-rose-700 font-bold">FUITE WEBRTC</span>
                         )}
@@ -734,6 +870,115 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VIEW 3: ALL SPECTATORS GEO-TELEMETRY & ANTI-FRAUD LEDGER */}
+      {viewMode === 'spectators' && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <div className="px-4 py-3 bg-emerald-50/70 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-bold text-emerald-950">
+              <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                Journal exhaustif des spectateurs &amp; abonnés (validés + rejets anti-fraude) synchronisé avec la Carte des Visites
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-emerald-800">
+              {overview?.spectatorEvents?.length ?? 0} événement(s) tracé(s)
+            </span>
+          </div>
+          {!overview?.spectatorEvents || overview.spectatorEvents.length === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-500">
+              Aucun événement spectateur enregistré pour ces critères.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] font-bold border-b border-slate-200">
+                  <tr>
+                    <th className="px-3 py-3">Horodatage UTC</th>
+                    <th className="px-3 py-3">Spectateur / Abonné</th>
+                    <th className="px-3 py-3">Éditeur &amp; Campagne</th>
+                    <th className="px-3 py-3">Localisation GPS &amp; Quartier</th>
+                    <th className="px-3 py-3">Appareil &amp; Réseau</th>
+                    <th className="px-3 py-3">Verdict &amp; Preuve SHA-256</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {overview.spectatorEvents.map((ev) => {
+                    const isRejected = ev.status !== 'validated';
+                    return (
+                      <tr key={ev.id} className={isRejected ? 'bg-rose-50/40 hover:bg-rose-50/70' : 'hover:bg-slate-50/80'}>
+                        <td className="px-3 py-2.5 font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                          <div>{ev.exactTimeHms}</div>
+                          <div className="text-[10px] text-slate-500">
+                            {ev.sourceKind === 'calibration_probe' ? 'Sonde /c/...' : `Event ${ev.eventType}`}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-mono font-bold text-indigo-800">{ev.subscriberRef}</div>
+                          {ev.ipHash && (
+                            <div className="text-[10px] font-mono text-slate-500">IP Hash: {ev.ipHash.slice(0, 14)}</div>
+                          )}
+                          {ev.ipMasked && (
+                            <div className="text-[10px] font-mono text-slate-500">IP: {ev.ipMasked}</div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-bold text-slate-900">{ev.publisherName || ev.publisherId || 'Direct'}</div>
+                          <div className="text-[11px] text-slate-600 truncate max-w-[180px]" title={ev.campaignTitle || ''}>
+                            {ev.campaignTitle || '-'}
+                          </div>
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
+                            {ev.channelType}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-semibold text-slate-900">
+                            {[ev.countryCode, ev.city, ev.district].filter(Boolean).join(' · ') || 'Non résolu'}
+                          </div>
+                          {ev.region && <div className="text-[10px] text-slate-500">{ev.region}</div>}
+                          {ev.latitude !== null && ev.longitude !== null && (
+                            <div className="text-[10px] font-mono text-emerald-700">
+                              GPS {ev.latitude.toFixed(4)}, {ev.longitude.toFixed(4)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-[11px] text-slate-600">
+                          <div>{[ev.deviceType, ev.osName, ev.browserName].filter(Boolean).join(' · ') || '-'}</div>
+                          <div className="font-mono text-[10px] text-slate-500">
+                            {ev.connectionType || '-'}
+                            {ev.ispOrAsn ? ` · ${ev.ispOrAsn}` : ''}
+                            {ev.latencyMs !== null ? ` · ${ev.latencyMs}ms` : ''}
+                          </div>
+                          {ev.webrtcLeak && <span className="text-[10px] font-bold text-rose-700">FUITE WEBRTC</span>}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                              isRejected
+                                ? 'bg-rose-100 text-rose-900 border border-rose-300'
+                                : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                            }`}
+                          >
+                            {isRejected ? 'REJETÉ (0 F)' : 'VALIDÉ'}
+                          </span>
+                          {ev.rejectionReason && (
+                            <div className="text-[10px] text-rose-700 font-semibold mt-0.5 max-w-[200px]">
+                              {ev.rejectionReason}
+                            </div>
+                          )}
+                          <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                            SHA {ev.evidenceSha256.slice(0, 14)}...
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -767,14 +1012,26 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
               <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
                 <div className="font-bold text-slate-900">Identité &amp; Campagne</div>
                 <div>Utilisateur : {inspectedIncident.userName || 'Visiteur anonyme'} ({inspectedIncident.userEmail || '-'})</div>
-                <div>Acteur : {inspectedIncident.actorType} {inspectedIncident.subscriberRef ? `· Abonné: ${inspectedIncident.subscriberRef}` : ''}</div>
+                <div>Acteur : {inspectedIncident.actorType} {inspectedIncident.subscriberRef ? `· Spectateur: ${inspectedIncident.subscriberRef}` : ''}</div>
+                {inspectedIncident.publisherName && <div>Éditeur : {inspectedIncident.publisherName}</div>}
                 <div>Canal : {inspectedIncident.channelType} · Module : {inspectedIncident.sourceModule}</div>
                 <div>Campagne : {inspectedIncident.campaignTitle || '-'}</div>
               </div>
               <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1 font-mono text-[11px]">
-                <div className="font-sans font-bold text-slate-900 text-xs">Télémétrie Réseau &amp; Empreinte</div>
+                <div className="font-sans font-bold text-slate-900 text-xs">Télémétrie Réseau &amp; Empreinte Géo</div>
                 <div>IP Masquée : {inspectedIncident.ipMasked || '-'} (Hash: {inspectedIncident.ipHash || '-'})</div>
                 <div>Pays : {inspectedIncident.countryClaimed || '?'} vs IP {inspectedIncident.countryDetected || '?'}</div>
+                {(inspectedIncident.city || inspectedIncident.district) && (
+                  <div>
+                    Ville / Quartier : {inspectedIncident.city || '-'} / {inspectedIncident.district || '-'}
+                    {inspectedIncident.latitude != null && inspectedIncident.longitude != null
+                      ? ` (${inspectedIncident.latitude.toFixed(4)}, ${inspectedIncident.longitude.toFixed(4)})`
+                      : ''}
+                  </div>
+                )}
+                {(inspectedIncident.deviceType || inspectedIncident.osName) && (
+                  <div>Appareil : {[inspectedIncident.deviceType, inspectedIncident.osName, inspectedIncident.browserName].filter(Boolean).join(' · ')}</div>
+                )}
                 <div>FAI/ASN : {inspectedIncident.ispOrAsn || '-'}</div>
                 <div>Fuseau / Langue : {inspectedIncident.browserTimezone || '-'} / {inspectedIncident.browserLocale || '-'}</div>
                 <div>Latence RTT : {inspectedIncident.latencyMs !== null ? `${inspectedIncident.latencyMs} ms` : '-'} · WebRTC : {inspectedIncident.webrtcLeak ? 'OUI (FUITE)' : 'Non'}</div>
@@ -1048,6 +1305,7 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
                               <div className="text-[10px] text-slate-600">{inc.reason}</div>
                               <div className="text-[10px] font-mono text-slate-500 mt-0.5">
                                 IP {inc.ipMasked || '-'} · {inc.countryClaimed || '?'}→{inc.countryDetected || '?'}
+                                {(inc.city || inc.district) ? ` · ${[inc.city, inc.district].filter(Boolean).join(' / ')}` : ''}
                                 {inc.latencyMs !== null ? ` · ${inc.latencyMs}ms` : ''}
                                 {inc.webrtcLeak ? ' · WEBRTC LEAK' : ''}
                               </div>
@@ -1067,6 +1325,54 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
                     </table>
                   </div>
                 </div>
+
+                {dossierDetail.spectatorTimeline && dossierDetail.spectatorTimeline.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                      <MapPin className="w-4 h-4 text-emerald-600" />
+                      Spectateurs &amp; Abonnés Géolocalisés de cet éditeur ({dossierDetail.spectatorTimeline.length})
+                    </div>
+                    <div className="border border-slate-200 rounded-2xl overflow-hidden max-h-64 overflow-y-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-50 text-slate-600 text-[10px] uppercase font-bold border-b border-slate-200">
+                          <tr>
+                            <th className="px-3 py-2">Heure UTC</th>
+                            <th className="px-3 py-2">Spectateur</th>
+                            <th className="px-3 py-2">Campagne</th>
+                            <th className="px-3 py-2">Ville / Quartier / GPS</th>
+                            <th className="px-3 py-2">Verdict</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {dossierDetail.spectatorTimeline.map((sp) => (
+                            <tr key={sp.id}>
+                              <td className="px-3 py-1.5 font-mono text-[10px] whitespace-nowrap">{sp.exactTimeHms}</td>
+                              <td className="px-3 py-1.5 font-mono text-[10px] text-indigo-700">{sp.subscriberRef}</td>
+                              <td className="px-3 py-1.5 text-[10px]">{sp.campaignTitle || sp.channelType}</td>
+                              <td className="px-3 py-1.5 text-[10px]">
+                                {[sp.countryCode, sp.city, sp.district].filter(Boolean).join(' · ') || '-'}
+                                {sp.latitude != null && sp.longitude != null
+                                  ? ` (${sp.latitude.toFixed(3)}, ${sp.longitude.toFixed(3)})`
+                                  : ''}
+                              </td>
+                              <td className="px-3 py-1.5 text-[10px]">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold ${
+                                    sp.status === 'validated'
+                                      ? 'bg-emerald-50 text-emerald-800'
+                                      : 'bg-rose-50 text-rose-800'
+                                  }`}
+                                >
+                                  {sp.status === 'validated' ? 'VALIDÉ' : sp.rejectionReason || 'REJETÉ'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>

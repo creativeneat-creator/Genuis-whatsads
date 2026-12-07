@@ -28,6 +28,7 @@ import {
   AlertTriangle,
   BookOpen,
   Square,
+  Activity,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
@@ -41,6 +42,8 @@ import { SmartFilterBar, matchesSmartQuery } from './SmartFilterBar.tsx';
 import { TikTokConnectPanel } from './TikTokConnectPanel.tsx';
 import { CommunityWorkspacePanel } from './CommunityWorkspacePanel.tsx';
 import { RoleGuidePanel } from './RoleGuidePanel.tsx';
+import { AgencySpectatorsPanel } from './AgencySpectatorsPanel.tsx';
+import { WorldTrafficMap, type WorldTrafficEvent } from './WorldTrafficMap.tsx';
 
 export interface AgencyClientItem {
   id: string;
@@ -171,11 +174,14 @@ interface AgencyData {
 
 export function AgencyWorkspace({
   onInspectMap,
+  liveIncomingEvent,
 }: {
   onInspectMap?: (opts: { clientId?: string; campaignId?: string }) => void;
+  liveIncomingEvent?: WorldTrafficEvent | null;
 } = {}) {
-  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile'>('clients');
+  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile'>('clients');
   const [selectedWorkspaceClientId, setSelectedWorkspaceClientId] = useState<string>('ALL');
+  const [selectedWorkspaceCampaignId, setSelectedWorkspaceCampaignId] = useState<string>('ALL');
   const [selectedTikTokClientId, setSelectedTikTokClientId] = useState<string>('');
   const [data, setData] = useState<AgencyData | null>(null);
   const [invoicesList, setInvoicesList] = useState<AgencyInvoiceItem[]>([]);
@@ -800,6 +806,28 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('spectators')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
+              activeTab === 'spectators'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5 text-emerald-600" /> Spectateurs &amp; Trafic
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('map')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
+              activeTab === 'map'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5 text-indigo-600" /> Carte en direct
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('invoices')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'invoices'
@@ -1012,17 +1040,31 @@ export function AgencyWorkspace({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        {onInspectMap && (
-                          <button
-                            type="button"
-                            onClick={() => onInspectMap({ clientId: client.id })}
-                            title="Voir ce client sur la Carte Trafic Monde"
-                            className="px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold inline-flex items-center gap-1"
-                          >
-                            <Globe className="w-3.5 h-3.5" /> Carte
-                          </button>
-                        )}
+                      <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedWorkspaceClientId(client.id);
+                            setCampaignClientFilter(client.id);
+                            setActiveTab('spectators');
+                          }}
+                          title="Inspecter tous les spectateurs de ce client"
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Users className="w-3.5 h-3.5" /> Spectateurs
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedWorkspaceClientId(client.id);
+                            setSelectedWorkspaceCampaignId('ALL');
+                            setActiveTab('map');
+                          }}
+                          title="Voir ce client sur la Carte Trafic Monde"
+                          className="px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Globe className="w-3.5 h-3.5" /> Carte
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditClientModal(client)}
@@ -1285,12 +1327,41 @@ export function AgencyWorkspace({
         </div>
       )}
 
+      {/* TAB: SPECTATEURS & TRAFIC TEMPS RÉEL PAR CLIENT */}
+      {activeTab === 'spectators' && (
+        <AgencySpectatorsPanel
+          selectedClientId={selectedWorkspaceClientId}
+          onSelectClientId={(cid) => {
+            setSelectedWorkspaceClientId(cid);
+            setCampaignClientFilter(cid);
+          }}
+          onInspectMap={(opts) => {
+            if (opts.clientId) setSelectedWorkspaceClientId(opts.clientId);
+            if (opts.campaignId) setSelectedWorkspaceCampaignId(opts.campaignId);
+            setActiveTab('map');
+          }}
+          liveIncomingEvent={liveIncomingEvent}
+        />
+      )}
+
+      {/* TAB: CARTE DES VISITES EN DIRECT PAR CLIENT & CAMPAGNE */}
+      {activeTab === 'map' && (
+        <div className="space-y-4">
+          <WorldTrafficMap
+            compactMobile
+            initialClientId={selectedWorkspaceClientId !== 'ALL' ? selectedWorkspaceClientId : undefined}
+            initialCampaignId={selectedWorkspaceCampaignId !== 'ALL' ? selectedWorkspaceCampaignId : undefined}
+            liveIncomingEvent={liveIncomingEvent}
+          />
+        </div>
+      )}
+
       {/* TAB: GUIDE AGENCE */}
       {activeTab === 'guide' && (
         <RoleGuidePanel
           role="agency"
           onNavigateTab={(t) => {
-            if (t === 'clients' || t === 'overview' || t === 'invoices' || t === 'guide' || t === 'community' || t === 'tips' || t === 'profile') {
+            if (t === 'clients' || t === 'overview' || t === 'spectators' || t === 'map' || t === 'invoices' || t === 'guide' || t === 'community' || t === 'tips' || t === 'profile') {
               setActiveTab(t);
             }
           }}
@@ -1909,15 +1980,33 @@ export function AgencyWorkspace({
                                   <Square className="w-3 h-3" /> Arrêter
                                 </button>
                               )}
-                              {onInspectMap && (
-                                <button
-                                  type="button"
-                                  onClick={() => onInspectMap({ campaignId: c.id, clientId: c.client_id || undefined })}
-                                  className="px-2.5 py-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold inline-flex items-center gap-1"
-                                >
-                                  <Globe className="w-3 h-3" /> Map
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (c.client_id) {
+                                    setSelectedWorkspaceClientId(c.client_id);
+                                  }
+                                  setSelectedWorkspaceCampaignId(c.id);
+                                  setActiveTab('map');
+                                }}
+                                title="Voir cette campagne sur la Carte Trafic Monde"
+                                className="px-2.5 py-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <Globe className="w-3 h-3" /> Carte
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (c.client_id) {
+                                    setSelectedWorkspaceClientId(c.client_id);
+                                    setCampaignClientFilter(c.client_id);
+                                  }
+                                  setActiveTab('spectators');
+                                }}
+                                className="px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <Activity className="w-3 h-3" /> Spectateurs
+                              </button>
                             </div>
                           </td>
                         </tr>

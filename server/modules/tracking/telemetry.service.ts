@@ -1,8 +1,24 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import { getDb } from '../../db/client.ts';
-import { detectCountryFromHeaders, parseCountryWeights, parseMeasuredGeo } from '../targeting/audienceLearning.service.ts';
+import {
+  detectCountryFromHeaders,
+  parseCertifiedDistrictBadges,
+  parseCountryWeights,
+  parseMeasuredDistricts,
+  parseMeasuredGeo,
+} from '../targeting/audienceLearning.service.ts';
 import { getEffectiveCountryWeights } from '../targeting/targeting.service.ts';
 import { COUNTRY_PREFIX_CATALOG, getDefaultPrefixForCountry, prefixToCountryCode } from '../../../src/lib/targetingCatalog.ts';
+import {
+  applyKAnonymityJitter,
+  findDistrictInAtlas,
+  formatDistrictCertificationBadge,
+  GEO_MATRIX_PROFILES,
+  resolveCityAtlas,
+  type GeoMatrixProfileMode,
+  type GeoMatrixUserPrefs,
+  type StoreAnchorConfig,
+} from '../../../src/lib/geoMatrixCatalog.ts';
 
 export interface TelemetryGeoSeed {
   countryCode: string;
@@ -210,9 +226,24 @@ export function extractRequestTelemetry(params: {
       latitude = la;
       longitude = ln;
     }
-  } else if (city && CITY_COORDS[city.toLowerCase()]) {
-    latitude = CITY_COORDS[city.toLowerCase()].lat;
-    longitude = CITY_COORDS[city.toLowerCase()].lng;
+  } else {
+    const atlas = resolveCityAtlas(city, detectedCountry);
+    const districtMatch = atlas && district ? findDistrictInAtlas(atlas, district) : null;
+    if (districtMatch) {
+      const jittered = applyKAnonymityJitter(
+        districtMatch.center[0],
+        districtMatch.center[1],
+        `${detectedCountry}|${city}|${district}|${Date.now()}`
+      );
+      latitude = jittered.lat;
+      longitude = jittered.lng;
+    } else if (city && CITY_COORDS[city.toLowerCase()]) {
+      latitude = CITY_COORDS[city.toLowerCase()].lat;
+      longitude = CITY_COORDS[city.toLowerCase()].lng;
+    } else if (atlas) {
+      latitude = atlas.center[0];
+      longitude = atlas.center[1];
+    }
   }
 
   const ua = params.userAgent || readHeader(headers, 'user-agent') || '';
@@ -293,6 +324,130 @@ export function extractRequestTelemetry(params: {
   };
 }
 
+function detectDefaultModeFromSectorAndRole(role: string, sector?: string | null, hasAddress?: boolean): GeoMatrixProfileMode {
+  const s = String(sector || '').toLowerCase();
+  if (role === 'publisher') return 'local_creator';
+  if (/restaur|food|traiteur|fast|caf[eé]|pizz|livraison|boulanger/i.test(s)) return 'restaurant_delivery';
+  if (/boutique|magasin|mode|cosmet|pr[eê]t|salon|coiff|commerce|friperie|artisan/i.test(s) || hasAddress) {
+    return 'retail_store';
+  }
+  return 'ecommerce_brand';
+}
+
+export function getUserGeoMatrixPrefs(userId: string, role: string): GeoMatrixUserPrefs {
+  const db = getDb();
+  const userRow = db
+    .prepare('SELECT country_code, geo_matrix_prefs_json FROM users WHERE id = ?')
+    .get(userId) as { country_code: string; geo_matrix_prefs_json?: string | null } | undefined;
+
+  let saved: Partial<GeoMatrixUserPrefs> | null = null;
+  if (userRow?.geo_matrix_prefs_json) {
+    try {
+      const parsed = JSON.parse(userRow.geo_matrix_prefs_json) as Partial<GeoMatrixUserPrefs>;
+      if (parsed && typeof parsed === 'object' && parsed.preferredMode) {
+        saved = parsed;
+      }
+    } catch {}
+  }
+
+  let defaultAnchor: StoreAnchorConfig | null = null;
+  let inferredSector: string | null = null;
+  let hasPhysicalAddr = false;
+
+  if (role === 'publisher') {
+    const pub = db
+      .prepare('SELECT public_name, country_code, city, district FROM publisher_profiles WHERE user_id = ?')
+      .get(userId) as { public_name: string; country_code: string; city: string | null; district: string | null } | undefined;
+    const atlas = resolveCityAtlas(pub?.city, pub?.country_code || userRow?.country_code || 'BJ');
+    const dist = atlas && pub?.district ? findDistrictInAtlas(atlas, pub.district) : null;
+    if (atlas) {
+      defaultAnchor = {
+        name: pub?.public_name || 'Ma Zone Influence',
+        address: pub?.district ? `${pub.district}, ${atlas.cityName}` : atlas.cityName,
+        city: atlas.cityName,
+        countryCode: atlas.countryCode,
+        lat: dist ? dist.center[0] : atlas.center[0],
+        lng: dist ? dist.center[1] : atlas.center[1],
+        radiusMinutes: 15,
+      };
+    }
+  } else {
+    const adv = db
+      .prepare('SELECT company_name, sector, country_code, city, billing_address FROM advertiser_profiles WHERE user_id = ?')
+      .get(userId) as
+      | { company_name: string; sector: string; country_code: string; city: string | null; billing_address: string | null }
+      | undefined;
+    inferredSector = adv?.sector || null;
+    hasPhysicalAddr = Boolean(adv?.billing_address && adv.billing_address.trim().length > 3);
+    const atlas = resolveCityAtlas(adv?.city, adv?.country_code || userRow?.country_code || 'BJ');
+    if (atlas) {
+      defaultAnchor = {
+        name: adv?.company_name || 'Ma Boutique',
+        address: adv?.billing_address || atlas.cityName,
+        city: atlas.cityName,
+        countryCode: atlas.countryCode,
+        lat: atlas.center[0],
+        lng: atlas.center[1],
+        radiusMinutes: 15,
+      };
+    }
+  }
+
+  const mode: GeoMatrixProfileMode =
+    saved?.preferredMode && GEO_MATRIX_PROFILES[saved.preferredMode]
+      ? saved.preferredMode
+      : detectDefaultModeFromSectorAndRole(role, inferredSector, hasPhysicalAddr);
+
+  const pack = GEO_MATRIX_PROFILES[mode];
+  return {
+    preferredMode: mode,
+    layers: {
+      isochrones: saved?.layers?.isochrones ?? pack.defaultLayers.isochrones,
+      districtPolygons: saved?.layers?.districtPolygons ?? pack.defaultLayers.districtPolygons,
+      influenceHubs: saved?.layers?.influenceHubs ?? pack.defaultLayers.influenceHubs,
+      streetHdZoom: saved?.layers?.streetHdZoom ?? pack.defaultLayers.streetHdZoom,
+    },
+    storeAnchor: saved?.storeAnchor ?? defaultAnchor,
+    selectedChannels: Array.isArray(saved?.selectedChannels) ? saved.selectedChannels : undefined,
+    updatedAt: saved?.updatedAt,
+  };
+}
+
+export function saveUserGeoMatrixPrefs(userId: string, role: string, incoming: Partial<GeoMatrixUserPrefs>): GeoMatrixUserPrefs {
+  const current = getUserGeoMatrixPrefs(userId, role);
+  const nextMode: GeoMatrixProfileMode =
+    incoming.preferredMode && GEO_MATRIX_PROFILES[incoming.preferredMode]
+      ? incoming.preferredMode
+      : current.preferredMode;
+
+  const nextAnchor =
+    incoming.storeAnchor !== undefined
+      ? incoming.storeAnchor
+      : current.storeAnchor;
+
+  const merged: GeoMatrixUserPrefs = {
+    preferredMode: nextMode,
+    layers: {
+      isochrones: incoming.layers?.isochrones ?? current.layers.isochrones,
+      districtPolygons: incoming.layers?.districtPolygons ?? current.layers.districtPolygons,
+      influenceHubs: incoming.layers?.influenceHubs ?? current.layers.influenceHubs,
+      streetHdZoom: incoming.layers?.streetHdZoom ?? current.layers.streetHdZoom,
+    },
+    storeAnchor: nextAnchor,
+    selectedChannels: Array.isArray(incoming.selectedChannels) ? incoming.selectedChannels : current.selectedChannels,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const db = getDb();
+  db.prepare('UPDATE users SET geo_matrix_prefs_json = ?, updated_at = ? WHERE id = ?').run(
+    JSON.stringify(merged),
+    merged.updatedAt!,
+    userId
+  );
+
+  return merged;
+}
+
 export function getWorldTrafficAnalytics(params: {
   userId: string;
   role: string;
@@ -302,11 +457,14 @@ export function getWorldTrafficAnalytics(params: {
   countryCode?: string;
   campaignId?: string;
   clientId?: string;
+  trafficSource?: string;
+  publisherId?: string;
 }) {
   const db = getDb();
   const isAdmin =
     params.role.includes('admin') ||
     ['moderator', 'support', 'analyst', 'compliance_officer'].includes(params.role);
+  const isAgency = params.role === 'agency';
 
   let pubId: string | null = null;
   if (params.role === 'publisher') {
@@ -321,15 +479,18 @@ export function getWorldTrafficAnalytics(params: {
 
   let sql = `
     SELECT te.id, te.campaign_id, te.publisher_id, te.event_type, te.status, te.rejection_reason,
+           te.ip_hash, te.ua_hash, te.metadata_json,
            te.is_bot_flagged, te.continent, te.country_code, te.region, te.city, te.district,
            te.latitude, te.longitude, te.device_type, te.os_name, te.browser_name,
            te.connection_type, te.traffic_source, te.referrer_host, te.created_at,
            c.title as campaign_title, c.channel_type as campaign_channel, c.country_code as campaign_country,
-           c.client_id as campaign_client_id, COALESCE(ac.name, c.client_name) as campaign_client_name,
+           COALESCE(c.client_id, ac_name.id) as campaign_client_id,
+           COALESCE(ac.name, ac_name.name, c.client_name) as campaign_client_name,
            pp.public_name as publisher_name, pp.city as publisher_city, pp.region as publisher_region, pp.district as publisher_district
     FROM tracking_events te
     JOIN campaigns c ON c.id = te.campaign_id
     LEFT JOIN agency_clients ac ON ac.id = c.client_id
+    LEFT JOIN agency_clients ac_name ON c.client_id IS NULL AND c.client_name IS NOT NULL AND LOWER(ac_name.name) = LOWER(c.client_name) AND ac_name.owner_user_id = c.advertiser_user_id
     LEFT JOIN publisher_profiles pp ON pp.id = te.publisher_id
     WHERE 1=1
   `;
@@ -339,6 +500,9 @@ export function getWorldTrafficAnalytics(params: {
     if (params.role === 'publisher') {
       sql += ' AND te.publisher_id = ?';
       sqlParams.push(pubId!);
+    } else if (isAgency) {
+      sql += ' AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))';
+      sqlParams.push(params.userId, params.userId);
     } else {
       sql += ' AND c.advertiser_user_id = ?';
       sqlParams.push(params.userId);
@@ -366,11 +530,27 @@ export function getWorldTrafficAnalytics(params: {
     sqlParams.push(params.campaignId);
   }
   if (params.clientId && params.clientId !== 'ALL') {
-    sql += ' AND (c.client_id = ? OR LOWER(COALESCE(c.client_name, \'\')) = LOWER(?))';
-    sqlParams.push(params.clientId, params.clientId);
+    const matchedClient = db
+      .prepare('SELECT id, name FROM agency_clients WHERE id = ?')
+      .get(params.clientId) as { id: string; name: string } | undefined;
+    if (matchedClient) {
+      sql += " AND (c.client_id = ? OR (c.client_id IS NULL AND LOWER(COALESCE(c.client_name, '')) = LOWER(?)))";
+      sqlParams.push(matchedClient.id, matchedClient.name);
+    } else {
+      sql += " AND (c.client_id = ? OR LOWER(COALESCE(c.client_name, '')) = LOWER(?))";
+      sqlParams.push(params.clientId, params.clientId);
+    }
+  }
+  if (params.trafficSource && params.trafficSource !== 'ALL') {
+    sql += ' AND LOWER(COALESCE(te.traffic_source, c.channel_type)) = LOWER(?)';
+    sqlParams.push(params.trafficSource);
+  }
+  if (params.publisherId && params.publisherId !== 'ALL' && params.role !== 'publisher') {
+    sql += ' AND te.publisher_id = ?';
+    sqlParams.push(params.publisherId);
   }
 
-  sql += ' ORDER BY te.created_at DESC LIMIT 600';
+  sql += ' ORDER BY te.created_at DESC LIMIT 3000';
 
   const rows = db.prepare(sql).all(...sqlParams) as Array<Record<string, unknown>>;
 
@@ -424,6 +604,90 @@ export function getWorldTrafficAnalytics(params: {
   const bySource = new Map<string, number>();
   const minuteSeries = new Map<string, number>();
 
+  const byClientMap = new Map<
+    string,
+    {
+      clientId: string;
+      clientName: string;
+      totalEvents: number;
+      spectators: Set<string>;
+      validatedImpressions: number;
+      validatedClicks: number;
+      validatedLeads: number;
+      validatedConversions: number;
+      blockedEvents: number;
+      cityCounts: Map<string, number>;
+      lastSeenAt: string;
+    }
+  >();
+
+  const spectatorMap = new Map<
+    string,
+    {
+      spectatorId: string;
+      subscriberRef: string;
+      ipHash: string | null;
+      countryCode: string;
+      countryName: string;
+      region: string;
+      city: string;
+      district: string | null;
+      lat: number;
+      lng: number;
+      deviceType: string;
+      osName: string;
+      browserName: string;
+      connectionType: string;
+      ispOrAsn: string | null;
+      browserTimezone: string | null;
+      browserLocale: string | null;
+      latencyMs: number | null;
+      webrtcLeak: boolean;
+      totalEvents: number;
+      validatedImpressions: number;
+      validatedClicks: number;
+      validatedLeads: number;
+      validatedConversions: number;
+      blockedEvents: number;
+      clientsMap: Map<string, { clientId: string | null; clientName: string; count: number }>;
+      campaignsMap: Map<string, { campaignId: string; campaignTitle: string; count: number }>;
+      publishersMap: Map<string, { publisherId: string; publisherName: string; count: number }>;
+      firstSeenAt: string;
+      lastSeenAt: string;
+      recentActions: Array<{
+        id: string;
+        eventType: string;
+        status: string;
+        rejectionReason: string | null;
+        campaignTitle: string;
+        clientName: string | null;
+        publisherName: string | null;
+        city: string;
+        district: string | null;
+        createdAt: string;
+      }>;
+    }
+  >();
+
+  const districtZoneMap = new Map<
+    string,
+    {
+      key: string;
+      countryCode: string;
+      city: string;
+      district: string;
+      totalCount: number;
+      validatedCount: number;
+      blockedCount: number;
+      recentCount: number;
+      lat: number;
+      lng: number;
+      channels: Record<string, number>;
+    }
+  >();
+
+  let spectatorCounter = 0;
+
   const liveEvents = rows.map((r) => {
     const cc = String(r.country_code || r.campaign_country || 'BJ').toUpperCase();
     const meta = WORLD_COUNTRY_META[cc] || WORLD_COUNTRY_META.BJ;
@@ -431,8 +695,16 @@ export function getWorldTrafficAnalytics(params: {
     const region = String(r.region || r.publisher_region || meta.defaultRegion);
     const city = String(r.city || r.publisher_city || meta.defaultCity);
     const district = r.district ? String(r.district) : r.publisher_district ? String(r.publisher_district) : null;
-    const lat = Number.isFinite(Number(r.latitude)) && Number(r.latitude) !== 0 ? Number(r.latitude) : meta.lat;
-    const lng = Number.isFinite(Number(r.longitude)) && Number(r.longitude) !== 0 ? Number(r.longitude) : meta.lng;
+    const atlas = resolveCityAtlas(city, cc);
+    const districtDef = atlas && district ? findDistrictInAtlas(atlas, district) : null;
+    let lat = Number.isFinite(Number(r.latitude)) && Number(r.latitude) !== 0 ? Number(r.latitude) : meta.lat;
+    let lng = Number.isFinite(Number(r.longitude)) && Number(r.longitude) !== 0 ? Number(r.longitude) : meta.lng;
+    // If stored coordinates are identical to the generic city/country centroid, project inside the neighborhood polygon with K-anonymity
+    if (districtDef && Math.abs(lat - meta.lat) < 0.01 && Math.abs(lng - meta.lng) < 0.01) {
+      const kJitter = applyKAnonymityJitter(districtDef.center[0], districtDef.center[1], String(r.id));
+      lat = kJitter.lat;
+      lng = kJitter.lng;
+    }
     const deviceType = String(r.device_type || 'mobile');
     const osName = String(r.os_name || 'Android');
     const browserName = String(r.browser_name || 'WhatsApp In-App');
@@ -444,6 +716,7 @@ export function getWorldTrafficAnalytics(params: {
     const isRecent60s = Number.isFinite(ts) && ts >= sixtySecAgoMs;
     const status = String(r.status);
     const eventType = String(r.event_type);
+    const isBotFlagged = Number(r.is_bot_flagged || 0) === 1;
 
     if (isRecent5m) activeLast5Min += 1;
     if (isRecent60s) activeLast60Sec += 1;
@@ -452,7 +725,7 @@ export function getWorldTrafficAnalytics(params: {
       if (eventType === 'click') validatedClicks += 1;
       if (eventType === 'lead') validatedLeads += 1;
       if (eventType === 'conversion') validatedConversions += 1;
-    } else if (status === 'rejected' || Number(r.is_bot_flagged) === 1) {
+    } else if (status === 'rejected' || isBotFlagged) {
       blockedEvents += 1;
     }
 
@@ -468,13 +741,39 @@ export function getWorldTrafficAnalytics(params: {
     const minKey = createdAt.slice(11, 16); // HH:MM
     incBucket(minuteSeries, minKey);
 
+    if (district) {
+      const dzKey = `${cc}|${city.toLowerCase()}|${district.toLowerCase()}`;
+      const prevDz = districtZoneMap.get(dzKey);
+      if (prevDz) {
+        prevDz.totalCount += 1;
+        if (isRecent5m) prevDz.recentCount += 1;
+        if (status === 'validated') prevDz.validatedCount += 1;
+        if (status === 'rejected' || isBotFlagged) prevDz.blockedCount += 1;
+        prevDz.channels[trafficSource] = (prevDz.channels[trafficSource] || 0) + 1;
+      } else {
+        districtZoneMap.set(dzKey, {
+          key: dzKey,
+          countryCode: cc,
+          city,
+          district,
+          totalCount: 1,
+          recentCount: isRecent5m ? 1 : 0,
+          validatedCount: status === 'validated' ? 1 : 0,
+          blockedCount: status === 'rejected' || isBotFlagged ? 1 : 0,
+          lat: districtDef ? districtDef.center[0] : lat,
+          lng: districtDef ? districtDef.center[1] : lng,
+          channels: { [trafficSource]: 1 },
+        });
+      }
+    }
+
     const hotspotKey = `${cc}|${city.toLowerCase()}`;
     const existing = hotspotMap.get(hotspotKey);
     if (existing) {
       existing.totalCount += 1;
       if (isRecent5m) existing.recentCount += 1;
       if (status === 'validated') existing.validatedCount += 1;
-      if (status === 'rejected' || Number(r.is_bot_flagged) === 1) existing.blockedCount += 1;
+      if (status === 'rejected' || isBotFlagged) existing.blockedCount += 1;
       existing.sources[trafficSource] = (existing.sources[trafficSource] || 0) + 1;
       existing.devices[deviceType] = (existing.devices[deviceType] || 0) + 1;
     } else {
@@ -486,28 +785,189 @@ export function getWorldTrafficAnalytics(params: {
         region,
         city,
         district,
-        lat,
-        lng,
+        lat: atlas ? atlas.center[0] : lat,
+        lng: atlas ? atlas.center[1] : lng,
         totalCount: 1,
         recentCount: isRecent5m ? 1 : 0,
         validatedCount: status === 'validated' ? 1 : 0,
-        blockedCount: status === 'rejected' || Number(r.is_bot_flagged) === 1 ? 1 : 0,
+        blockedCount: status === 'rejected' || isBotFlagged ? 1 : 0,
         lastSeenAt: createdAt,
         sources: { [trafficSource]: 1 },
         devices: { [deviceType]: 1 },
       });
     }
 
+    let metaObj: Record<string, unknown> = {};
+    if (typeof r.metadata_json === 'string' && r.metadata_json.trim().startsWith('{')) {
+      try {
+        metaObj = JSON.parse(r.metadata_json) as Record<string, unknown>;
+      } catch {
+        metaObj = {};
+      }
+    }
+    const ipHashStr = r.ip_hash ? String(r.ip_hash) : '';
+    const uaHashStr = r.ua_hash ? String(r.ua_hash) : '';
+    const subscriberRef =
+      typeof metaObj.subscriberRef === 'string' && metaObj.subscriberRef
+        ? metaObj.subscriberRef
+        : ipHashStr
+        ? `SUB-${ipHashStr.slice(0, 10)}`
+        : `SUB-${String(r.id).slice(0, 8)}`;
+
+    const ispOrAsn = typeof metaObj.ispOrAsn === 'string' && metaObj.ispOrAsn ? metaObj.ispOrAsn : null;
+    const latencyMs = typeof metaObj.latencyMs === 'number' && Number.isFinite(metaObj.latencyMs) ? metaObj.latencyMs : null;
+    const webrtcLeak = Boolean(metaObj.webrtcLeak);
+    const browserTimezone =
+      typeof metaObj.browserTimezone === 'string' && metaObj.browserTimezone ? metaObj.browserTimezone : null;
+    const browserLocale =
+      typeof metaObj.browserLocale === 'string' && metaObj.browserLocale ? metaObj.browserLocale : null;
+    const vpnRiskScore = typeof metaObj.vpnRiskScore === 'number' ? metaObj.vpnRiskScore : null;
+
+    const clientIdVal = r.campaign_client_id ? String(r.campaign_client_id) : null;
+    const clientNameVal = r.campaign_client_name ? String(r.campaign_client_name) : null;
+    const campaignTitleVal = String(r.campaign_title || 'Campagne');
+    const publisherIdVal = r.publisher_id ? String(r.publisher_id) : null;
+    const publisherNameVal = r.publisher_name ? String(r.publisher_name) : null;
+    const rejectionReasonVal = r.rejection_reason ? String(r.rejection_reason) : null;
+
+    // Client-level summary aggregation (for Agencies & Admin)
+    const clientBucketKey = clientIdVal || (clientNameVal ? `name:${clientNameVal.toLowerCase()}` : 'DIRECT');
+    const clientBucketLabel = clientNameVal || 'Compte propre';
+    const prevClient = byClientMap.get(clientBucketKey) || {
+      clientId: clientIdVal || 'DIRECT',
+      clientName: clientBucketLabel,
+      totalEvents: 0,
+      spectators: new Set<string>(),
+      validatedImpressions: 0,
+      validatedClicks: 0,
+      validatedLeads: 0,
+      validatedConversions: 0,
+      blockedEvents: 0,
+      cityCounts: new Map<string, number>(),
+      lastSeenAt: createdAt,
+    };
+    prevClient.totalEvents += 1;
+    prevClient.spectators.add(`${subscriberRef}|${uaHashStr}`);
+    if (createdAt > prevClient.lastSeenAt) prevClient.lastSeenAt = createdAt;
+    if (status === 'validated') {
+      if (eventType === 'impression') prevClient.validatedImpressions += 1;
+      else if (eventType === 'click') prevClient.validatedClicks += 1;
+      else if (eventType === 'lead') prevClient.validatedLeads += 1;
+      else if (eventType === 'conversion') prevClient.validatedConversions += 1;
+    } else if (status === 'rejected' || isBotFlagged) {
+      prevClient.blockedEvents += 1;
+    }
+    prevClient.cityCounts.set(`${city}, ${cc}`, (prevClient.cityCounts.get(`${city}, ${cc}`) || 0) + 1);
+    byClientMap.set(clientBucketKey, prevClient);
+
+    // Individual spectator profile aggregation
+    const specKey = `${subscriberRef}|${uaHashStr || deviceType}|${cc}`;
+    let spec = spectatorMap.get(specKey);
+    if (!spec) {
+      spectatorCounter += 1;
+      spec = {
+        spectatorId: `SPEC-${String(spectatorCounter).padStart(3, '0')}`,
+        subscriberRef,
+        ipHash: ipHashStr || null,
+        countryCode: cc,
+        countryName: meta.countryName,
+        region,
+        city,
+        district,
+        lat,
+        lng,
+        deviceType,
+        osName,
+        browserName,
+        connectionType,
+        ispOrAsn,
+        browserTimezone,
+        browserLocale,
+        latencyMs,
+        webrtcLeak,
+        totalEvents: 0,
+        validatedImpressions: 0,
+        validatedClicks: 0,
+        validatedLeads: 0,
+        validatedConversions: 0,
+        blockedEvents: 0,
+        clientsMap: new Map(),
+        campaignsMap: new Map(),
+        publishersMap: new Map(),
+        firstSeenAt: createdAt,
+        lastSeenAt: createdAt,
+        recentActions: [],
+      };
+      spectatorMap.set(specKey, spec);
+    }
+    spec.totalEvents += 1;
+    if (!spec.ispOrAsn && ispOrAsn) spec.ispOrAsn = ispOrAsn;
+    if (spec.latencyMs === null && latencyMs !== null) spec.latencyMs = latencyMs;
+    if (webrtcLeak) spec.webrtcLeak = true;
+    if (!spec.browserTimezone && browserTimezone) spec.browserTimezone = browserTimezone;
+    if (!spec.browserLocale && browserLocale) spec.browserLocale = browserLocale;
+    if (createdAt < spec.firstSeenAt) spec.firstSeenAt = createdAt;
+    if (createdAt > spec.lastSeenAt) spec.lastSeenAt = createdAt;
+    if (status === 'validated') {
+      if (eventType === 'impression') spec.validatedImpressions += 1;
+      else if (eventType === 'click') spec.validatedClicks += 1;
+      else if (eventType === 'lead') spec.validatedLeads += 1;
+      else if (eventType === 'conversion') spec.validatedConversions += 1;
+    } else {
+      spec.blockedEvents += 1;
+    }
+    if (clientNameVal || clientIdVal) {
+      const cKey = clientIdVal || clientNameVal!;
+      const cPrev = spec.clientsMap.get(cKey) || { clientId: clientIdVal, clientName: clientBucketLabel, count: 0 };
+      cPrev.count += 1;
+      spec.clientsMap.set(cKey, cPrev);
+    }
+    const campKey = String(r.campaign_id);
+    const campPrev = spec.campaignsMap.get(campKey) || {
+      campaignId: campKey,
+      campaignTitle: campaignTitleVal,
+      count: 0,
+    };
+    campPrev.count += 1;
+    spec.campaignsMap.set(campKey, campPrev);
+    if (publisherIdVal) {
+      const pubPrev = spec.publishersMap.get(publisherIdVal) || {
+        publisherId: publisherIdVal,
+        publisherName: publisherNameVal || 'Éditeur',
+        count: 0,
+      };
+      pubPrev.count += 1;
+      spec.publishersMap.set(publisherIdVal, pubPrev);
+    }
+    if (spec.recentActions.length < 10) {
+      spec.recentActions.push({
+        id: String(r.id),
+        eventType,
+        status,
+        rejectionReason: rejectionReasonVal,
+        campaignTitle: campaignTitleVal,
+        clientName: clientNameVal,
+        publisherName: publisherNameVal,
+        city,
+        district,
+        createdAt,
+      });
+    }
+
     return {
       id: String(r.id),
+      subscriberRef,
+      ipHash: ipHashStr || null,
       campaignId: String(r.campaign_id),
-      campaignTitle: String(r.campaign_title || 'Campagne'),
-      clientId: r.campaign_client_id ? String(r.campaign_client_id) : null,
-      clientName: r.campaign_client_name ? String(r.campaign_client_name) : null,
-      publisherName: r.publisher_name ? String(r.publisher_name) : null,
+      campaignTitle: campaignTitleVal,
+      clientId: clientIdVal,
+      clientName: clientNameVal,
+      publisherId: publisherIdVal,
+      publisherName: publisherNameVal,
       eventType,
       status,
-      rejectionReason: r.rejection_reason ? String(r.rejection_reason) : null,
+      rejectionReason: rejectionReasonVal,
+      isBotFlagged,
       continent,
       countryCode: cc,
       countryName: meta.countryName,
@@ -522,6 +982,12 @@ export function getWorldTrafficAnalytics(params: {
       connectionType,
       trafficSource,
       referrerHost: r.referrer_host ? String(r.referrer_host) : null,
+      ispOrAsn,
+      latencyMs,
+      webrtcLeak,
+      browserTimezone,
+      browserLocale,
+      vpnRiskScore,
       createdAt,
     };
   });
@@ -532,34 +998,375 @@ export function getWorldTrafficAnalytics(params: {
       .sort((a, b) => b.count - a.count)
       .slice(0, 12);
 
-  // Available scoped campaigns & agency clients for cascade filtering
+  // Available scoped campaigns, agency clients & publishers (no arbitrary cap so every campaign is selectable)
   const scopedCampaigns = isAdmin
-    ? db.prepare('SELECT id, title, client_id, client_name FROM campaigns ORDER BY created_at DESC LIMIT 80').all()
-    : params.role === 'publisher'
-    ? db
+    ? (db
         .prepare(
-          `SELECT DISTINCT c.id, c.title, c.client_id, c.client_name FROM campaigns c
-           JOIN reservations r ON r.campaign_id = c.id
-           WHERE r.publisher_id = ? ORDER BY c.created_at DESC LIMIT 50`
+          `SELECT c.id, c.title,
+                  COALESCE(c.client_id, ac.id, c.client_name) as client_id,
+                  COALESCE(ac.name, c.client_name) as client_name,
+                  c.status, c.channel_type
+           FROM campaigns c
+           LEFT JOIN agency_clients ac ON ac.id = c.client_id OR (c.client_id IS NULL AND c.client_name IS NOT NULL AND LOWER(ac.name) = LOWER(c.client_name))
+           ORDER BY c.created_at DESC`
         )
-        .all(pubId!)
-    : db
-        .prepare('SELECT id, title, client_id, client_name FROM campaigns WHERE advertiser_user_id = ? ORDER BY created_at DESC LIMIT 50')
-        .all(params.userId);
+        .all() as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
+    : params.role === 'publisher'
+    ? (db
+        .prepare(
+          `SELECT DISTINCT c.id, c.title, c.client_id, c.client_name, c.status, c.channel_type
+           FROM campaigns c
+           JOIN reservations r ON r.campaign_id = c.id
+           WHERE r.publisher_id = ? ORDER BY c.created_at DESC`
+        )
+        .all(pubId!) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
+    : isAgency
+    ? (db
+        .prepare(
+          `SELECT c.id, c.title,
+                  COALESCE(c.client_id, ac.id, ac_name.id, c.client_name) as client_id,
+                  COALESCE(ac.name, ac_name.name, c.client_name) as client_name,
+                  c.status, c.channel_type
+           FROM campaigns c
+           LEFT JOIN agency_clients ac ON ac.id = c.client_id
+           LEFT JOIN agency_clients ac_name ON c.client_id IS NULL AND c.client_name IS NOT NULL AND LOWER(ac_name.name) = LOWER(c.client_name) AND ac_name.owner_user_id = ?
+           WHERE c.advertiser_user_id = ?
+              OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+              OR c.client_name IN (SELECT name FROM agency_clients WHERE owner_user_id = ?)
+           ORDER BY c.created_at DESC`
+        )
+        .all(params.userId, params.userId, params.userId, params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
+    : (db
+        .prepare('SELECT id, title, client_id, client_name, status, channel_type FROM campaigns WHERE advertiser_user_id = ? ORDER BY created_at DESC')
+        .all(params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>);
 
   const scopedClients = isAdmin
-    ? db.prepare('SELECT id, name, company_name FROM agency_clients ORDER BY name ASC LIMIT 100').all()
-    : params.role === 'agency'
-    ? db
-        .prepare('SELECT id, name, company_name FROM agency_clients WHERE owner_user_id = ? ORDER BY name ASC LIMIT 100')
-        .all(params.userId)
+    ? (db.prepare(`
+        SELECT DISTINCT id, name, company_name FROM (
+          SELECT id, name, company_name FROM agency_clients
+          UNION
+          SELECT client_name as id, client_name as name, NULL as company_name
+          FROM campaigns
+          WHERE client_name IS NOT NULL AND TRIM(client_name) != ''
+        )
+        ORDER BY name ASC
+      `).all() as Array<{ id: string; name: string; company_name: string | null }>)
+    : isAgency
+    ? (db.prepare(`
+        SELECT DISTINCT id, name, company_name FROM (
+          SELECT id, name, company_name FROM agency_clients WHERE owner_user_id = ?
+          UNION
+          SELECT client_name as id, client_name as name, NULL as company_name
+          FROM campaigns
+          WHERE advertiser_user_id = ? AND client_name IS NOT NULL AND TRIM(client_name) != ''
+        )
+        ORDER BY name ASC
+      `).all(params.userId, params.userId) as Array<{ id: string; name: string; company_name: string | null }>)
     : [];
+
+  const scopedPublishers = isAdmin
+    ? (
+        db
+          .prepare(`
+            SELECT pp.id, pp.public_name, pp.country_code, pp.city, pp.district, pp.verification_status,
+                   pp.declared_audience_size, pp.calibration_clicks,
+                   (SELECT COUNT(*) FROM tracking_events te WHERE te.publisher_id = pp.id) as events_count
+            FROM publisher_profiles pp
+            ORDER BY events_count DESC, pp.calibration_clicks DESC, pp.public_name ASC
+          `)
+          .all() as Array<Record<string, unknown>>
+      ).map((p) => ({
+        id: String(p.id),
+        publicName: String(p.public_name),
+        countryCode: String(p.country_code || 'BJ').toUpperCase(),
+        city: p.city ? String(p.city) : null,
+        district: p.district ? String(p.district) : null,
+        verificationStatus: String(p.verification_status || 'pending'),
+        declaredAudienceSize: Number(p.declared_audience_size || 0),
+        calibrationClicks: Number(p.calibration_clicks || 0),
+        eventsCount: Number(p.events_count || 0),
+      }))
+    : params.role !== 'publisher'
+    ? (
+        db
+          .prepare(`
+            SELECT pp.id, pp.public_name, pp.country_code, pp.city, pp.district, pp.verification_status,
+                   pp.declared_audience_size, pp.calibration_clicks,
+                   (
+                     SELECT COUNT(*)
+                     FROM tracking_events te
+                     JOIN campaigns c ON c.id = te.campaign_id
+                     WHERE te.publisher_id = pp.id
+                       AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))
+                   ) as events_count
+            FROM publisher_profiles pp
+            WHERE pp.id IN (
+              SELECT DISTINCT te.publisher_id
+              FROM tracking_events te
+              JOIN campaigns c ON c.id = te.campaign_id
+              WHERE te.publisher_id IS NOT NULL
+                AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))
+              UNION
+              SELECT DISTINCT r.publisher_id
+              FROM reservations r
+              JOIN campaigns c ON c.id = r.campaign_id
+              WHERE r.publisher_id IS NOT NULL
+                AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))
+            )
+            ORDER BY events_count DESC, pp.public_name ASC
+          `)
+          .all(params.userId, params.userId, params.userId, params.userId, params.userId, params.userId) as Array<
+          Record<string, unknown>
+        >
+      ).map((p) => ({
+        id: String(p.id),
+        publicName: String(p.public_name),
+        countryCode: String(p.country_code || 'BJ').toUpperCase(),
+        city: p.city ? String(p.city) : null,
+        district: p.district ? String(p.district) : null,
+        verificationStatus: String(p.verification_status || 'pending'),
+        declaredAudienceSize: Number(p.declared_audience_size || 0),
+        calibrationClicks: Number(p.calibration_clicks || 0),
+        eventsCount: Number(p.events_count || 0),
+      }))
+    : [];
+
+  // Build Live Multi-Channel Audience Passport ("Passeport d'Audience Vivant")
+  const geoMatrixPrefs = getUserGeoMatrixPrefs(params.userId, params.role);
+  const districtZones = Array.from(districtZoneMap.values()).sort((a, b) => b.totalCount - a.totalCount);
+
+  const channelSummaryMap = new Map<
+    string,
+    {
+      channel: string;
+      validatedCount: number;
+      blockedCount: number;
+      countries: Set<string>;
+      districts: Map<string, number>;
+    }
+  >();
+  for (const ev of liveEvents) {
+    const ch = ev.trafficSource || 'whatsapp_status';
+    const entry = channelSummaryMap.get(ch) || {
+      channel: ch,
+      validatedCount: 0,
+      blockedCount: 0,
+      countries: new Set<string>(),
+      districts: new Map<string, number>(),
+    };
+    if (ev.status === 'validated') {
+      entry.validatedCount += 1;
+      entry.countries.add(ev.countryCode);
+      const dLabel = ev.district ? `${ev.district} · ${ev.city || ev.countryCode}` : ev.city || ev.countryCode;
+      entry.districts.set(dLabel, (entry.districts.get(dLabel) || 0) + 1);
+    } else {
+      entry.blockedCount += 1;
+    }
+    channelSummaryMap.set(ch, entry);
+  }
+
+  const channelSummary = Array.from(channelSummaryMap.values())
+    .map((c) => {
+      const topDistricts = Array.from(c.districts.entries()).sort((a, b) => b[1] - a[1]);
+      const topSharePct =
+        c.validatedCount > 0 && topDistricts.length > 0
+          ? Math.round((topDistricts[0][1] / c.validatedCount) * 100)
+          : 0;
+      const footprintType =
+        c.countries.size <= 1 && topSharePct >= 50 ? 'Hyper-Local Quartier' : c.countries.size > 1 ? 'Multi-Pays / Diaspora' : 'Urbain Multi-Quartiers';
+      return {
+        channel: c.channel,
+        validatedCount: c.validatedCount,
+        blockedCount: c.blockedCount,
+        countriesCount: c.countries.size,
+        topZoneLabel: topDistricts[0]?.[0] || '-',
+        topZoneSharePct: topSharePct,
+        footprintType,
+      };
+    })
+    .sort((a, b) => b.validatedCount - a.validatedCount);
+
+  let passportBadges: Array<{
+    badgeLabel: string;
+    district: string;
+    city: string;
+    countryCode: string;
+    sharePct: number;
+    interactionsCount: number;
+    certifiedAt: string;
+  }> = [];
+  let passportDistrictShares: Array<{
+    key: string;
+    countryCode: string;
+    city: string;
+    district: string;
+    count: number;
+    pct: number;
+    channels: Record<string, number>;
+  }> = [];
+  let calibrationUrl: string | null = null;
+
+  const passportPubId =
+    params.publisherId && params.publisherId !== 'ALL' && params.role !== 'publisher'
+      ? params.publisherId
+      : pubId && pubId !== '__none__'
+      ? pubId
+      : null;
+
+  if (passportPubId) {
+    const pubRow = db
+      .prepare('SELECT id, country_code, city, district, calibration_token, measured_districts_json, certified_district_badges_json FROM publisher_profiles WHERE id = ?')
+      .get(passportPubId) as
+      | {
+          id: string;
+          country_code: string;
+          city: string | null;
+          district: string | null;
+          calibration_token: string | null;
+          measured_districts_json: string | null;
+          certified_district_badges_json: string | null;
+        }
+      | undefined;
+    if (pubRow) {
+      if (pubRow.calibration_token) {
+        calibrationUrl = `/c/${pubRow.calibration_token}`;
+      }
+      const storedDistricts = parseMeasuredDistricts(pubRow.measured_districts_json);
+      const storedBadges = parseCertifiedDistrictBadges(pubRow.certified_district_badges_json);
+      if (Object.keys(storedDistricts).length > 0) {
+        passportDistrictShares = Object.values(storedDistricts).sort((a, b) => b.pct - a.pct || b.count - a.count);
+        passportBadges = storedBadges;
+      }
+    }
+  }
+
+  // Fallback or live computation from validated districtZones if stored passport is empty
+  if (passportDistrictShares.length === 0 && districtZones.length > 0) {
+    const totalDz = districtZones.reduce((s, d) => s + Math.max(1, d.validatedCount), 0);
+    passportDistrictShares = districtZones.map((d) => ({
+      key: d.key,
+      countryCode: d.countryCode,
+      city: d.city,
+      district: d.district,
+      count: d.validatedCount || d.totalCount,
+      pct: Math.round(((d.validatedCount || d.totalCount) / Math.max(1, totalDz)) * 100),
+      channels: d.channels,
+    }));
+    passportBadges = passportDistrictShares
+      .filter((d) => (d.pct >= 60 && d.count >= 2) || (d.pct >= 45 && d.count >= 4))
+      .map((d) => ({
+        badgeLabel: formatDistrictCertificationBadge(d.district, d.city),
+        district: d.district,
+        city: d.city,
+        countryCode: d.countryCode,
+        sharePct: d.pct,
+        interactionsCount: d.count,
+        certifiedAt: new Date().toISOString(),
+      }));
+  }
+
+  // Top certified local creators matching active country/city for Advertisers & Agencies
+  const localCertifiedCreatorsRows = db
+    .prepare(`
+      SELECT id, public_name, avatar_url, country_code, city, district, trust_score,
+             COALESCE(publisher_tier, 'standard') as publisher_tier,
+             declared_audience_size, calibration_clicks, certified_district_badges_json
+      FROM publisher_profiles
+      WHERE verification_status = 'verified'
+      ORDER BY calibration_clicks DESC, trust_score DESC
+      LIMIT 18
+    `)
+    .all() as Array<Record<string, unknown>>;
+
+  const localCertifiedCreators = localCertifiedCreatorsRows
+    .map((p) => {
+      const badges = parseCertifiedDistrictBadges(
+        p.certified_district_badges_json ? String(p.certified_district_badges_json) : '[]'
+      );
+      const cityStr = p.city ? String(p.city) : null;
+      const distStr = p.district ? String(p.district) : null;
+      const ccStr = String(p.country_code || 'BJ').toUpperCase();
+      return {
+        publisherId: String(p.id),
+        publicName: String(p.public_name),
+        avatarUrl: p.avatar_url ? String(p.avatar_url) : null,
+        countryCode: ccStr,
+        city: cityStr,
+        district: distStr,
+        trustScore: Number(p.trust_score || 50),
+        publisherTier: String(p.publisher_tier || 'standard'),
+        declaredAudienceSize: Number(p.declared_audience_size || 0),
+        calibrationClicks: Number(p.calibration_clicks || 0),
+        badges:
+          badges.length > 0
+            ? badges
+            : distStr && cityStr
+            ? [
+                {
+                  badgeLabel: formatDistrictCertificationBadge(distStr, cityStr),
+                  district: distStr,
+                  city: cityStr,
+                  countryCode: ccStr,
+                  sharePct: 100,
+                  interactionsCount: Number(p.calibration_clicks || 0),
+                  certifiedAt: new Date().toISOString(),
+                },
+              ]
+            : [],
+      };
+    })
+    .filter((c) => {
+      if (params.countryCode && params.countryCode !== 'ALL') {
+        return c.countryCode === params.countryCode.toUpperCase();
+      }
+      return true;
+    })
+    .slice(0, 8);
+
+  const totalVerifiedInteractions = validatedClicks + validatedLeads + validatedConversions + validatedImpressions;
+  const dominantZone = passportDistrictShares[0]
+    ? `${passportDistrictShares[0].district} · ${passportDistrictShares[0].city}`
+    : hotspotMap.size > 0
+    ? `${Array.from(hotspotMap.values())[0].city} (${Array.from(hotspotMap.values())[0].countryCode})`
+    : null;
+  const localAnchorScorePct = passportDistrictShares[0]?.pct ?? (hotspotMap.size > 0 ? 100 : 0);
+
+  const byClient = Array.from(byClientMap.values())
+    .map((c) => {
+      const topCityEntry = Array.from(c.cityCounts.entries()).sort((a, b) => b[1] - a[1])[0];
+      return {
+        clientId: c.clientId,
+        clientName: c.clientName,
+        totalEvents: c.totalEvents,
+        uniqueSpectators: c.spectators.size,
+        validatedImpressions: c.validatedImpressions,
+        validatedClicks: c.validatedClicks,
+        validatedLeads: c.validatedLeads,
+        validatedConversions: c.validatedConversions,
+        blockedEvents: c.blockedEvents,
+        topCity: topCityEntry ? topCityEntry[0] : '-',
+        lastSeenAt: c.lastSeenAt,
+      };
+    })
+    .sort((a, b) => b.totalEvents - a.totalEvents);
+
+  const spectatorProfiles = Array.from(spectatorMap.values())
+    .map(({ clientsMap, campaignsMap, publishersMap, ...rest }) => ({
+      ...rest,
+      clients: Array.from(clientsMap.values()).sort((a, b) => b.count - a.count),
+      campaigns: Array.from(campaignsMap.values()).sort((a, b) => b.count - a.count),
+      publishers: Array.from(publishersMap.values()).sort((a, b) => b.count - a.count),
+    }))
+    .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt) || b.totalEvents - a.totalEvents)
+    .slice(0, 150);
 
   return {
     scope: isAdmin ? 'global_admin' : params.role,
     generatedAt: new Date().toISOString(),
+    geoMatrixPrefs,
     summary: {
       totalEvents: rows.length,
+      uniqueSpectators: spectatorMap.size,
       activeLast5Min,
       activeLast60Sec,
       validatedImpressions,
@@ -571,9 +1378,24 @@ export function getWorldTrafficAnalytics(params: {
       uniqueCities: byCity.size,
     },
     points: Array.from(hotspotMap.values()).sort((a, b) => b.totalCount - a.totalCount),
-    liveEvents: liveEvents.slice(0, 80),
+    districtZones,
+    audiencePassport: {
+      totalVerifiedInteractions,
+      totalBlockedSpoofs: blockedEvents,
+      localAnchorScorePct,
+      dominantZoneLabel: dominantZone,
+      calibrationUrl,
+      certifiedBadges: passportBadges,
+      districtBreakdown: passportDistrictShares,
+      channelSummary,
+      localCertifiedCreators,
+    },
+    liveEvents: liveEvents.slice(0, 300),
+    byClient,
+    spectatorProfiles,
     campaigns: scopedCampaigns,
     clients: scopedClients,
+    publishers: scopedPublishers,
     breakdowns: {
       byContinent: toSortedList(byContinent),
       byCountry: toSortedList(byCountry),
@@ -1337,3 +2159,863 @@ export function getPublisherContactsAnalytics(publisherUserId: string) {
     })),
   };
 }
+
+export function getAgencySpectatorsAnalytics(params: {
+  agencyUserId: string;
+  isAdmin?: boolean;
+  clientId?: string;
+  campaignId?: string;
+  publisherId?: string;
+  countryCode?: string;
+  status?: string;
+  windowMinutes?: number;
+}) {
+  const db = getDb();
+
+  const clientRows = (
+    params.isAdmin
+      ? db.prepare('SELECT * FROM agency_clients ORDER BY name ASC').all()
+      : db.prepare('SELECT * FROM agency_clients WHERE owner_user_id = ? ORDER BY name ASC').all(params.agencyUserId)
+  ) as Array<Record<string, unknown>>;
+
+  const clientById = new Map<string, Record<string, unknown>>();
+  const clientByNameLower = new Map<string, Record<string, unknown>>();
+  for (const cl of clientRows) {
+    clientById.set(String(cl.id), cl);
+    clientByNameLower.set(String(cl.name).toLowerCase(), cl);
+  }
+
+  let matchedFilterClient: { id: string; name: string } | null = null;
+  if (params.clientId && params.clientId !== 'ALL') {
+    const found = clientById.get(params.clientId);
+    if (found) {
+      matchedFilterClient = { id: String(found.id), name: String(found.name) };
+    }
+  }
+
+  let campSql = `
+    SELECT c.id, c.title, c.advertiser_user_id, c.client_id, c.client_name, c.objective,
+           c.billing_model, c.channel_type, c.country_code, c.currency, c.budget_total_minor,
+           c.budget_spent_minor, c.status, c.created_at,
+           COALESCE((SELECT SUM(r.reported_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) as reported_views,
+           COALESCE((SELECT SUM(r.verified_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) as verified_views
+    FROM campaigns c
+    WHERE 1=1
+  `;
+  const campParams: Array<string> = [];
+  if (!params.isAdmin) {
+    campSql += ' AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))';
+    campParams.push(params.agencyUserId, params.agencyUserId);
+  }
+  campSql += ' ORDER BY c.created_at DESC';
+  const allScopedCampaigns = db.prepare(campSql).all(...campParams) as Array<Record<string, unknown>>;
+
+  const filteredCampaignRows = allScopedCampaigns.filter((c) => {
+    if (params.campaignId && params.campaignId !== 'ALL' && String(c.id) !== params.campaignId) return false;
+    if (params.clientId && params.clientId !== 'ALL') {
+      if (params.clientId === 'DIRECT') {
+        if (c.client_id || c.client_name) return false;
+      } else if (matchedFilterClient) {
+        const matchId = String(c.client_id || '') === matchedFilterClient.id;
+        const matchName = !c.client_id && String(c.client_name || '').toLowerCase() === matchedFilterClient.name.toLowerCase();
+        if (!matchId && !matchName) return false;
+      } else if (String(c.client_id || '') !== params.clientId) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const windowMin = Number(params.windowMinutes || 0);
+  const cutoffIso = windowMin > 0 ? new Date(Date.now() - windowMin * 60_000).toISOString() : null;
+
+  let evSql = `
+    SELECT te.*, c.title as campaign_title, c.billing_model, c.channel_type as campaign_channel,
+           c.country_code as campaign_country, c.currency, c.client_id as campaign_client_id,
+           c.client_name as campaign_client_name_raw,
+           pp.public_name as publisher_name, pp.city as publisher_city, pp.district as publisher_district
+    FROM tracking_events te
+    JOIN campaigns c ON c.id = te.campaign_id
+    LEFT JOIN publisher_profiles pp ON pp.id = te.publisher_id
+    WHERE 1=1
+  `;
+  const evParams: Array<string> = [];
+  if (!params.isAdmin) {
+    evSql += ' AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))';
+    evParams.push(params.agencyUserId, params.agencyUserId);
+  }
+  if (cutoffIso) {
+    evSql += ' AND te.created_at >= ?';
+    evParams.push(cutoffIso);
+  }
+  if (params.campaignId && params.campaignId !== 'ALL') {
+    evSql += ' AND te.campaign_id = ?';
+    evParams.push(params.campaignId);
+  }
+  if (params.clientId && params.clientId !== 'ALL') {
+    if (params.clientId === 'DIRECT') {
+      evSql += " AND c.client_id IS NULL AND (c.client_name IS NULL OR c.client_name = '')";
+    } else if (matchedFilterClient) {
+      evSql += " AND (c.client_id = ? OR (c.client_id IS NULL AND LOWER(COALESCE(c.client_name, '')) = LOWER(?)))";
+      evParams.push(matchedFilterClient.id, matchedFilterClient.name);
+    } else {
+      evSql += " AND (c.client_id = ? OR LOWER(COALESCE(c.client_name, '')) = LOWER(?))";
+      evParams.push(params.clientId, params.clientId);
+    }
+  }
+  if (params.publisherId && params.publisherId !== 'ALL') {
+    evSql += ' AND te.publisher_id = ?';
+    evParams.push(params.publisherId);
+  }
+  if (params.countryCode && params.countryCode !== 'ALL') {
+    evSql += ' AND UPPER(COALESCE(te.country_code, c.country_code)) = UPPER(?)';
+    evParams.push(params.countryCode);
+  }
+  if (params.status && params.status !== 'all') {
+    evSql += ' AND te.status = ?';
+    evParams.push(params.status);
+  }
+  evSql += ' ORDER BY te.created_at DESC LIMIT 3000';
+
+  const eventRows = db.prepare(evSql).all(...evParams) as Array<Record<string, unknown>>;
+
+  const resolveClientForRow = (cidRaw: unknown, cnameRaw: unknown): { clientId: string; clientName: string } => {
+    const cid = cidRaw ? String(cidRaw) : '';
+    const cname = cnameRaw ? String(cnameRaw) : '';
+    if (cid && clientById.has(cid)) {
+      return { clientId: cid, clientName: String(clientById.get(cid)!.name) };
+    }
+    if (cname && clientByNameLower.has(cname.toLowerCase())) {
+      const cl = clientByNameLower.get(cname.toLowerCase())!;
+      return { clientId: String(cl.id), clientName: String(cl.name) };
+    }
+    if (cid) return { clientId: cid, clientName: cname || 'Client Agence' };
+    if (cname) return { clientId: `name:${cname.toLowerCase()}`, clientName: cname };
+    return { clientId: 'DIRECT', clientName: 'Compte propre Agence' };
+  };
+
+  let validatedImpressions = 0;
+  let validatedClicks = 0;
+  let validatedLeads = 0;
+  let validatedConversions = 0;
+  let blockedEvents = 0;
+  const hourBuckets = new Array<number>(24).fill(0);
+  const countrySet = new Set<string>();
+  const citySet = new Set<string>();
+
+  const countryBuckets = new Map<
+    string,
+    {
+      countryCode: string;
+      countryName: string;
+      continent: string;
+      prefix: string;
+      totalEvents: number;
+      validatedImpressions: number;
+      validatedClicks: number;
+      validatedLeads: number;
+      validatedConversions: number;
+      blockedEvents: number;
+      spectators: Set<string>;
+    }
+  >();
+  const continentBuckets = new Map<
+    string,
+    { continent: string; totalEvents: number; validatedActions: number; spectators: Set<string> }
+  >();
+
+  type ClientAcc = {
+    id: string;
+    name: string;
+    companyName: string | null;
+    countryCode: string;
+    city: string | null;
+    currency: string;
+    campaignsCount: number;
+    spectators: Set<string>;
+    totalEvents: number;
+    impressions: number;
+    clicks: number;
+    leads: number;
+    conversions: number;
+    blockedEvents: number;
+    reportedViews: number;
+    verifiedViews: number;
+    cities: Map<string, number>;
+    districts: Map<string, number>;
+    devices: Map<string, number>;
+    sources: Map<string, number>;
+    lastSeenAt: string | null;
+  };
+  const clientsAccMap = new Map<string, ClientAcc>();
+  for (const cl of clientRows) {
+    clientsAccMap.set(String(cl.id), {
+      id: String(cl.id),
+      name: String(cl.name),
+      companyName: cl.company_name ? String(cl.company_name) : null,
+      countryCode: String(cl.country_code || 'BJ').toUpperCase(),
+      city: cl.city ? String(cl.city) : null,
+      currency: String(cl.currency || 'XOF'),
+      campaignsCount: 0,
+      spectators: new Set(),
+      totalEvents: 0,
+      impressions: 0,
+      clicks: 0,
+      leads: 0,
+      conversions: 0,
+      blockedEvents: 0,
+      reportedViews: 0,
+      verifiedViews: 0,
+      cities: new Map(),
+      districts: new Map(),
+      devices: new Map(),
+      sources: new Map(),
+      lastSeenAt: null,
+    });
+  }
+
+  for (const c of allScopedCampaigns) {
+    const resolved = resolveClientForRow(c.client_id, c.client_name);
+    let acc = clientsAccMap.get(resolved.clientId);
+    if (!acc) {
+      acc = {
+        id: resolved.clientId,
+        name: resolved.clientName,
+        companyName: null,
+        countryCode: String(c.country_code || 'BJ').toUpperCase(),
+        city: null,
+        currency: String(c.currency || 'XOF'),
+        campaignsCount: 0,
+        spectators: new Set(),
+        totalEvents: 0,
+        impressions: 0,
+        clicks: 0,
+        leads: 0,
+        conversions: 0,
+        blockedEvents: 0,
+        reportedViews: 0,
+        verifiedViews: 0,
+        cities: new Map(),
+        districts: new Map(),
+        devices: new Map(),
+        sources: new Map(),
+        lastSeenAt: null,
+      };
+      clientsAccMap.set(resolved.clientId, acc);
+    }
+    acc.campaignsCount += 1;
+    acc.reportedViews += Number(c.reported_views || 0);
+    acc.verifiedViews += Number(c.verified_views || 0);
+  }
+
+  type CampaignSpectatorInteraction = {
+    spectatorKey: string;
+    subscriberRef: string;
+    contactChannel: 'WhatsApp' | 'Global';
+    countryCode: string;
+    countryName: string;
+    prefix: string;
+    city: string;
+    district: string | null;
+    deviceType: string;
+    osName: string;
+    browserName: string;
+    connectionType: string;
+    ispOrAsn: string | null;
+    trafficSource: string;
+    publisherName: string | null;
+    impressions: number;
+    clicks: number;
+    leads: number;
+    conversions: number;
+    blocked: number;
+    lastActionAt: string;
+  };
+  type CampaignAcc = {
+    campaignId: string;
+    campaignTitle: string;
+    clientId: string;
+    clientName: string;
+    billingModel: string;
+    channelType: string;
+    countryCode: string;
+    status: string;
+    impressions: number;
+    clicks: number;
+    leads: number;
+    conversions: number;
+    blockedEvents: number;
+    reportedViews: number;
+    verifiedViews: number;
+    cities: Map<string, number>;
+    districts: Map<string, number>;
+    devices: Map<string, number>;
+    sources: Map<string, number>;
+    hours: Map<string, number>;
+    spectatorsMap: Map<string, CampaignSpectatorInteraction>;
+  };
+  const campaignsAccMap = new Map<string, CampaignAcc>();
+  for (const c of filteredCampaignRows) {
+    const resolved = resolveClientForRow(c.client_id, c.client_name);
+    campaignsAccMap.set(String(c.id), {
+      campaignId: String(c.id),
+      campaignTitle: String(c.title),
+      clientId: resolved.clientId,
+      clientName: resolved.clientName,
+      billingModel: String(c.billing_model || 'CPC').toUpperCase(),
+      channelType: String(c.channel_type || 'whatsapp_status'),
+      countryCode: String(c.country_code || 'BJ').toUpperCase(),
+      status: String(c.status || 'active'),
+      impressions: 0,
+      clicks: 0,
+      leads: 0,
+      conversions: 0,
+      blockedEvents: 0,
+      reportedViews: Number(c.reported_views || 0),
+      verifiedViews: Number(c.verified_views || 0),
+      cities: new Map(),
+      districts: new Map(),
+      devices: new Map(),
+      sources: new Map(),
+      hours: new Map(),
+      spectatorsMap: new Map(),
+    });
+  }
+
+  const spectatorProfilesMap = new Map<
+    string,
+    {
+      spectatorId: string;
+      subscriberRef: string;
+      ipHash: string | null;
+      contactChannel: 'WhatsApp' | 'Global';
+      countryCode: string;
+      countryName: string;
+      prefix: string;
+      region: string;
+      city: string;
+      district: string | null;
+      lat: number;
+      lng: number;
+      deviceType: string;
+      osName: string;
+      browserName: string;
+      connectionType: string;
+      ispOrAsn: string | null;
+      browserTimezone: string | null;
+      browserLocale: string | null;
+      latencyMs: number | null;
+      webrtcLeak: boolean;
+      trafficSource: string;
+      totalActions: number;
+      impressions: number;
+      clicks: number;
+      leads: number;
+      conversions: number;
+      blocked: number;
+      firstActionAt: string;
+      lastActionAt: string;
+      clientsActionsMap: Map<
+        string,
+        {
+          clientId: string;
+          clientName: string;
+          campaignId: string;
+          campaignTitle: string;
+          billingModel: string;
+          channelType: string;
+          publisherName: string | null;
+          impressions: number;
+          clicks: number;
+          leads: number;
+          conversions: number;
+          blocked: number;
+          lastActionAt: string;
+        }
+      >;
+      publishersSet: Set<string>;
+    }
+  >();
+
+  const publishersSetMap = new Map<string, { id: string; publicName: string; eventsCount: number }>();
+  let specIdx = 0;
+
+  const liveSpectatorFeed = eventRows.map((ev) => {
+    const cid = String(ev.campaign_id);
+    const resolvedClient = resolveClientForRow(ev.campaign_client_id, ev.campaign_client_name_raw);
+    const cc = String(ev.country_code || ev.campaign_country || 'BJ').toUpperCase();
+    const meta = WORLD_COUNTRY_META[cc] || {
+      countryCode: cc,
+      countryName: COUNTRY_PREFIX_CATALOG.find((c) => c.countryCode === cc)?.countryName || cc,
+      continent: 'Afrique / International',
+      defaultRegion: '-',
+      defaultCity: 'Non précisée',
+      lat: 0,
+      lng: 0,
+    };
+    const region = String(ev.region || meta.defaultRegion || '-');
+    const city = String(ev.city || ev.publisher_city || meta.defaultCity || 'Non précisée');
+    const district = ev.district ? String(ev.district) : ev.publisher_district ? String(ev.publisher_district) : null;
+    const atlas = resolveCityAtlas(city, cc);
+    const districtDef = atlas && district ? findDistrictInAtlas(atlas, district) : null;
+    let lat = Number.isFinite(Number(ev.latitude)) && Number(ev.latitude) !== 0 ? Number(ev.latitude) : meta.lat;
+    let lng = Number.isFinite(Number(ev.longitude)) && Number(ev.longitude) !== 0 ? Number(ev.longitude) : meta.lng;
+    if (districtDef && Math.abs(lat - meta.lat) < 0.01 && Math.abs(lng - meta.lng) < 0.01) {
+      const kJitter = applyKAnonymityJitter(districtDef.center[0], districtDef.center[1], String(ev.id));
+      lat = kJitter.lat;
+      lng = kJitter.lng;
+    }
+
+    const dev = String(ev.device_type || 'mobile');
+    const osName = String(ev.os_name || 'Android');
+    const browserName = String(ev.browser_name || 'WhatsApp In-App');
+    const connectionType = String(ev.connection_type || '4G / 5G Mobile');
+    const src = String(ev.traffic_source || ev.campaign_channel || 'whatsapp_status');
+    const isWa = src.toLowerCase().includes('whatsapp');
+    const st = String(ev.status);
+    const et = String(ev.event_type);
+    const isBot = Number(ev.is_bot_flagged || 0) === 1;
+    const ts = String(ev.created_at);
+    const prefix = getDefaultPrefixForCountry(cc);
+
+    let metaObj: Record<string, unknown> = {};
+    if (typeof ev.metadata_json === 'string' && ev.metadata_json.trim().startsWith('{')) {
+      try {
+        metaObj = JSON.parse(ev.metadata_json) as Record<string, unknown>;
+      } catch {
+        metaObj = {};
+      }
+    }
+    const ipHash = ev.ip_hash ? String(ev.ip_hash) : null;
+    const uaHash = ev.ua_hash ? String(ev.ua_hash) : '';
+    const subscriberRef =
+      typeof metaObj.subscriberRef === 'string' && metaObj.subscriberRef
+        ? metaObj.subscriberRef
+        : ipHash
+        ? `SUB-${ipHash.slice(0, 10)}`
+        : `SUB-${String(ev.id).slice(0, 8)}`;
+    const ispOrAsn = typeof metaObj.ispOrAsn === 'string' && metaObj.ispOrAsn ? metaObj.ispOrAsn : null;
+    const latencyMs = typeof metaObj.latencyMs === 'number' && Number.isFinite(metaObj.latencyMs) ? metaObj.latencyMs : null;
+    const webrtcLeak = Boolean(metaObj.webrtcLeak);
+    const browserTimezone = typeof metaObj.browserTimezone === 'string' && metaObj.browserTimezone ? metaObj.browserTimezone : null;
+    const browserLocale = typeof metaObj.browserLocale === 'string' && metaObj.browserLocale ? metaObj.browserLocale : null;
+
+    const pubIdVal = ev.publisher_id ? String(ev.publisher_id) : null;
+    const pubNameVal = ev.publisher_name ? String(ev.publisher_name) : null;
+    if (pubIdVal) {
+      const pEntry = publishersSetMap.get(pubIdVal) || {
+        id: pubIdVal,
+        publicName: pubNameVal || 'Éditeur',
+        eventsCount: 0,
+      };
+      pEntry.eventsCount += 1;
+      publishersSetMap.set(pubIdVal, pEntry);
+    }
+
+    countrySet.add(cc);
+    citySet.add(`${city}, ${cc}`);
+
+    if (st === 'validated') {
+      if (et === 'impression') validatedImpressions += 1;
+      else if (et === 'click') validatedClicks += 1;
+      else if (et === 'lead') validatedLeads += 1;
+      else if (et === 'conversion') validatedConversions += 1;
+      const d = new Date(ts);
+      if (!Number.isNaN(d.getTime())) hourBuckets[d.getHours()] += 1;
+    } else if (st === 'rejected' || isBot) {
+      blockedEvents += 1;
+    }
+
+    const sigKey = `${subscriberRef}|${uaHash || dev}|${cc}`;
+
+    // Country & Continent aggregates
+    const cb = countryBuckets.get(cc) || {
+      countryCode: cc,
+      countryName: meta.countryName,
+      continent: meta.continent,
+      prefix,
+      totalEvents: 0,
+      validatedImpressions: 0,
+      validatedClicks: 0,
+      validatedLeads: 0,
+      validatedConversions: 0,
+      blockedEvents: 0,
+      spectators: new Set<string>(),
+    };
+    cb.totalEvents += 1;
+    cb.spectators.add(sigKey);
+    if (st === 'validated') {
+      if (et === 'impression') cb.validatedImpressions += 1;
+      else if (et === 'click') cb.validatedClicks += 1;
+      else if (et === 'lead') cb.validatedLeads += 1;
+      else if (et === 'conversion') cb.validatedConversions += 1;
+    } else {
+      cb.blockedEvents += 1;
+    }
+    countryBuckets.set(cc, cb);
+
+    const cont = continentBuckets.get(meta.continent) || {
+      continent: meta.continent,
+      totalEvents: 0,
+      validatedActions: 0,
+      spectators: new Set<string>(),
+    };
+    cont.totalEvents += 1;
+    cont.spectators.add(sigKey);
+    if (st === 'validated') cont.validatedActions += 1;
+    continentBuckets.set(meta.continent, cont);
+
+    // Client aggregate
+    const clAcc = clientsAccMap.get(resolvedClient.clientId);
+    if (clAcc) {
+      clAcc.totalEvents += 1;
+      clAcc.spectators.add(sigKey);
+      if (!clAcc.lastSeenAt || ts > clAcc.lastSeenAt) clAcc.lastSeenAt = ts;
+      if (st === 'validated') {
+        if (et === 'impression') {
+          clAcc.impressions += 1;
+          clAcc.verifiedViews += 1;
+        } else if (et === 'click') clAcc.clicks += 1;
+        else if (et === 'lead') clAcc.leads += 1;
+        else if (et === 'conversion') clAcc.conversions += 1;
+      } else {
+        clAcc.blockedEvents += 1;
+      }
+      clAcc.cities.set(city, (clAcc.cities.get(city) || 0) + 1);
+      if (district) clAcc.districts.set(`${district} (${city})`, (clAcc.districts.get(`${district} (${city})`) || 0) + 1);
+      clAcc.devices.set(dev, (clAcc.devices.get(dev) || 0) + 1);
+      clAcc.sources.set(src, (clAcc.sources.get(src) || 0) + 1);
+    }
+
+    // Campaign aggregate
+    const campAcc = campaignsAccMap.get(cid);
+    if (campAcc) {
+      if (st === 'validated') {
+        if (et === 'impression') {
+          campAcc.impressions += 1;
+          campAcc.verifiedViews += 1;
+        } else if (et === 'click') campAcc.clicks += 1;
+        else if (et === 'lead') campAcc.leads += 1;
+        else if (et === 'conversion') campAcc.conversions += 1;
+        const hr = `${String(new Date(ts).getHours()).padStart(2, '0')}h`;
+        campAcc.hours.set(hr, (campAcc.hours.get(hr) || 0) + 1);
+      } else {
+        campAcc.blockedEvents += 1;
+      }
+      campAcc.cities.set(`${city}, ${cc}`, (campAcc.cities.get(`${city}, ${cc}`) || 0) + 1);
+      if (district) campAcc.districts.set(district, (campAcc.districts.get(district) || 0) + 1);
+      campAcc.devices.set(dev, (campAcc.devices.get(dev) || 0) + 1);
+      campAcc.sources.set(src, (campAcc.sources.get(src) || 0) + 1);
+
+      const csInt = campAcc.spectatorsMap.get(sigKey) || {
+        spectatorKey: sigKey,
+        subscriberRef,
+        contactChannel: isWa ? 'WhatsApp' : 'Global',
+        countryCode: cc,
+        countryName: meta.countryName,
+        prefix,
+        city,
+        district,
+        deviceType: dev,
+        osName,
+        browserName,
+        connectionType,
+        ispOrAsn,
+        trafficSource: src,
+        publisherName: pubNameVal,
+        impressions: 0,
+        clicks: 0,
+        leads: 0,
+        conversions: 0,
+        blocked: 0,
+        lastActionAt: ts,
+      };
+      if (ts > csInt.lastActionAt) csInt.lastActionAt = ts;
+      if (st === 'validated') {
+        if (et === 'impression') csInt.impressions += 1;
+        else if (et === 'click') csInt.clicks += 1;
+        else if (et === 'lead') csInt.leads += 1;
+        else if (et === 'conversion') csInt.conversions += 1;
+      } else {
+        csInt.blocked += 1;
+      }
+      campAcc.spectatorsMap.set(sigKey, csInt);
+    }
+
+    // Individual Spectator Profile
+    let sp = spectatorProfilesMap.get(sigKey);
+    if (!sp) {
+      specIdx += 1;
+      sp = {
+        spectatorId: `SPEC-${String(specIdx).padStart(3, '0')}`,
+        subscriberRef,
+        ipHash,
+        contactChannel: isWa ? 'WhatsApp' : 'Global',
+        countryCode: cc,
+        countryName: meta.countryName,
+        prefix,
+        region,
+        city,
+        district,
+        lat,
+        lng,
+        deviceType: dev,
+        osName,
+        browserName,
+        connectionType,
+        ispOrAsn,
+        browserTimezone,
+        browserLocale,
+        latencyMs,
+        webrtcLeak,
+        trafficSource: src,
+        totalActions: 0,
+        impressions: 0,
+        clicks: 0,
+        leads: 0,
+        conversions: 0,
+        blocked: 0,
+        firstActionAt: ts,
+        lastActionAt: ts,
+        clientsActionsMap: new Map(),
+        publishersSet: new Set(),
+      };
+      spectatorProfilesMap.set(sigKey, sp);
+    }
+    if (isWa) sp.contactChannel = 'WhatsApp';
+    if (!sp.ispOrAsn && ispOrAsn) sp.ispOrAsn = ispOrAsn;
+    if (sp.latencyMs === null && latencyMs !== null) sp.latencyMs = latencyMs;
+    if (webrtcLeak) sp.webrtcLeak = true;
+    if (!sp.browserTimezone && browserTimezone) sp.browserTimezone = browserTimezone;
+    if (!sp.browserLocale && browserLocale) sp.browserLocale = browserLocale;
+    if (ts < sp.firstActionAt) sp.firstActionAt = ts;
+    if (ts > sp.lastActionAt) sp.lastActionAt = ts;
+    if (pubNameVal) sp.publishersSet.add(pubNameVal);
+
+    if (st === 'validated') {
+      sp.totalActions += 1;
+      if (et === 'impression') sp.impressions += 1;
+      else if (et === 'click') sp.clicks += 1;
+      else if (et === 'lead') sp.leads += 1;
+      else if (et === 'conversion') sp.conversions += 1;
+    } else {
+      sp.blocked += 1;
+    }
+
+    const caKey = `${resolvedClient.clientId}|${cid}`;
+    const caPrev = sp.clientsActionsMap.get(caKey) || {
+      clientId: resolvedClient.clientId,
+      clientName: resolvedClient.clientName,
+      campaignId: cid,
+      campaignTitle: String(ev.campaign_title || 'Campagne'),
+      billingModel: String(ev.billing_model || 'CPC').toUpperCase(),
+      channelType: src,
+      publisherName: pubNameVal,
+      impressions: 0,
+      clicks: 0,
+      leads: 0,
+      conversions: 0,
+      blocked: 0,
+      lastActionAt: ts,
+    };
+    if (ts > caPrev.lastActionAt) caPrev.lastActionAt = ts;
+    if (st === 'validated') {
+      if (et === 'impression') caPrev.impressions += 1;
+      else if (et === 'click') caPrev.clicks += 1;
+      else if (et === 'lead') caPrev.leads += 1;
+      else if (et === 'conversion') caPrev.conversions += 1;
+    } else {
+      caPrev.blocked += 1;
+    }
+    sp.clientsActionsMap.set(caKey, caPrev);
+
+    return {
+      id: String(ev.id),
+      subscriberRef,
+      ipHash,
+      clientId: resolvedClient.clientId,
+      clientName: resolvedClient.clientName,
+      campaignId: cid,
+      campaignTitle: String(ev.campaign_title || 'Campagne'),
+      publisherId: pubIdVal,
+      publisherName: pubNameVal,
+      eventType: et,
+      status: st,
+      rejectionReason: ev.rejection_reason ? String(ev.rejection_reason) : null,
+      isBotFlagged: isBot,
+      continent: meta.continent,
+      countryCode: cc,
+      countryName: meta.countryName,
+      prefix,
+      region,
+      city,
+      district,
+      lat,
+      lng,
+      deviceType: dev,
+      osName,
+      browserName,
+      connectionType,
+      ispOrAsn,
+      latencyMs,
+      webrtcLeak,
+      browserTimezone,
+      browserLocale,
+      trafficSource: src,
+      referrerHost: ev.referrer_host ? String(ev.referrer_host) : null,
+      createdAt: ts,
+    };
+  });
+
+  const topSort = (m: Map<string, number>, limit = 5) =>
+    Array.from(m.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, limit);
+
+  const totalEventsCount = eventRows.length;
+  const contactsByCountry = Array.from(countryBuckets.values())
+    .map((c) => ({
+      countryCode: c.countryCode,
+      countryName: c.countryName,
+      continent: c.continent,
+      prefix: c.prefix,
+      pct: totalEventsCount > 0 ? Math.round((c.totalEvents / totalEventsCount) * 100) : 0,
+      uniqueSpectators: c.spectators.size,
+      validatedImpressions: c.validatedImpressions,
+      measuredClicks: c.validatedClicks,
+      validatedLeads: c.validatedLeads,
+      validatedConversions: c.validatedConversions,
+      blockedEvents: c.blockedEvents,
+    }))
+    .sort((a, b) => b.uniqueSpectators - a.uniqueSpectators || b.measuredClicks - a.measuredClicks);
+
+  const contactsByContinent = Array.from(continentBuckets.values())
+    .map((c) => ({
+      continent: c.continent,
+      pct: totalEventsCount > 0 ? Math.round((c.totalEvents / totalEventsCount) * 100) : 0,
+      uniqueSpectators: c.spectators.size,
+      validatedActions: c.validatedActions,
+    }))
+    .sort((a, b) => b.pct - a.pct);
+
+  const clientsBreakdown = Array.from(clientsAccMap.values())
+    .filter((cl) => !params.clientId || params.clientId === 'ALL' || cl.id === params.clientId)
+    .map((cl) => ({
+      id: cl.id,
+      name: cl.name,
+      companyName: cl.companyName,
+      countryCode: cl.countryCode,
+      city: cl.city,
+      currency: cl.currency,
+      campaignsCount: cl.campaignsCount,
+      totalSpectators: cl.spectators.size,
+      totalEvents: cl.totalEvents,
+      impressions: cl.impressions,
+      clicks: cl.clicks,
+      leads: cl.leads,
+      conversions: cl.conversions,
+      blockedEvents: cl.blockedEvents,
+      reportedViews: cl.reportedViews,
+      verifiedViews: cl.verifiedViews,
+      topCities: topSort(cl.cities, 4),
+      topDistricts: topSort(cl.districts, 4),
+      topDevices: topSort(cl.devices, 4),
+      topSources: topSort(cl.sources, 4),
+      lastSeenAt: cl.lastSeenAt,
+    }))
+    .sort((a, b) => b.totalEvents - a.totalEvents || b.campaignsCount - a.campaignsCount);
+
+  const campaignsBreakdown = Array.from(campaignsAccMap.values()).map((cp) => ({
+    campaignId: cp.campaignId,
+    campaignTitle: cp.campaignTitle,
+    clientId: cp.clientId,
+    clientName: cp.clientName,
+    billingModel: cp.billingModel,
+    channelType: cp.channelType,
+    countryCode: cp.countryCode,
+    status: cp.status,
+    impressions: cp.impressions,
+    clicks: cp.clicks,
+    leads: cp.leads,
+    conversions: cp.conversions,
+    blockedEvents: cp.blockedEvents,
+    reportedViews: cp.reportedViews,
+    verifiedViews: cp.verifiedViews,
+    spectatorsCount: cp.spectatorsMap.size,
+    topCities: topSort(cp.cities, 4),
+    topDistricts: topSort(cp.districts, 4),
+    topDevices: topSort(cp.devices, 4),
+    topSources: topSort(cp.sources, 4),
+    peakHours: topSort(cp.hours, 4),
+    spectatorInteractions: Array.from(cp.spectatorsMap.values())
+      .sort((a, b) => b.lastActionAt.localeCompare(a.lastActionAt))
+      .slice(0, 40),
+  }));
+
+  const spectatorProfiles = Array.from(spectatorProfilesMap.values())
+    .map(({ clientsActionsMap, publishersSet, ...rest }) => {
+      const actionsList = Array.from(clientsActionsMap.values()).sort((a, b) =>
+        b.lastActionAt.localeCompare(a.lastActionAt)
+      );
+      const uniqueClients = new Set(actionsList.map((a) => a.clientId));
+      return {
+        ...rest,
+        clientsCount: uniqueClients.size,
+        campaignsCount: actionsList.length,
+        publishers: Array.from(publishersSet),
+        clientsActions: actionsList,
+      };
+    })
+    .sort((a, b) => b.lastActionAt.localeCompare(a.lastActionAt) || b.totalActions - a.totalActions)
+    .slice(0, 200);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    summary: {
+      clientsCount: clientRows.length,
+      campaignsCount: filteredCampaignRows.length,
+      totalSpectators: spectatorProfilesMap.size,
+      totalEvents: totalEventsCount,
+      validatedImpressions,
+      validatedClicks,
+      validatedLeads,
+      validatedConversions,
+      blockedEvents,
+      reportedViews: filteredCampaignRows.reduce((s, c) => s + Number(c.reported_views || 0), 0),
+      verifiedViews: filteredCampaignRows.reduce((s, c) => s + Number(c.verified_views || 0), 0) + validatedImpressions,
+      uniqueCountries: countrySet.size,
+      uniqueCities: citySet.size,
+    },
+    clientsBreakdown,
+    campaignsBreakdown,
+    spectatorProfiles,
+    contactsByCountry,
+    contactsByContinent,
+    peakHoursDistribution: hourBuckets.map((count, hour) => ({
+      hour: `${String(hour).padStart(2, '0')}h`,
+      count,
+    })),
+    liveSpectatorFeed: liveSpectatorFeed.slice(0, 300),
+    filterOptions: {
+      clients: clientRows.map((c) => ({
+        id: String(c.id),
+        name: String(c.name),
+        companyName: c.company_name ? String(c.company_name) : null,
+      })),
+      campaigns: allScopedCampaigns.map((c) => ({
+        id: String(c.id),
+        title: String(c.title),
+        clientId: c.client_id ? String(c.client_id) : null,
+        clientName: c.client_name ? String(c.client_name) : null,
+      })),
+      publishers: Array.from(publishersSetMap.values()).sort((a, b) => b.eventsCount - a.eventsCount),
+      countries: contactsByCountry.map((c) => ({
+        countryCode: c.countryCode,
+        countryName: c.countryName,
+        prefix: c.prefix,
+      })),
+    },
+  };
+}
+

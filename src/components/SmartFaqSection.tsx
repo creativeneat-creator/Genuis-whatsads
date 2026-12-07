@@ -53,7 +53,7 @@ const CATEGORY_META: Record<
   },
 };
 
-const QUICK_TOPICS = ['WhatsApp', 'YouTube', 'TikTok', 'Retrait & PIN', '195+ Pays', 'Mobile Money', 'Anti-fraude', 'Agence'];
+const QUICK_TOPICS = ['WhatsApp', 'YouTube', 'TikTok', 'Carte & Geo-Matrix', 'Retrait & PIN', '195+ Pays', 'Mobile Money', 'Anti-fraude', 'Agence'];
 
 function normalizeSearchText(str: string): string {
   return (str || '')

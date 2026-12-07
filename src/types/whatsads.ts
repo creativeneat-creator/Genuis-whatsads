@@ -359,6 +359,15 @@ export interface MarketplacePublisher {
   publisherTierLabel: string;
   tierPricePercent: number;
   influencerStatus: InfluencerStatus;
+  certifiedDistrictBadges?: Array<{
+    badgeLabel: string;
+    district: string;
+    city: string;
+    countryCode: string;
+    sharePct: number;
+    interactionsCount: number;
+    certifiedAt: string;
+  }>;
   channels: MarketplacePublisherChannel[];
 }
 

@@ -1752,5 +1752,10 @@ export function runMigrations(): void {
     CREATE INDEX IF NOT EXISTS idx_legal_forensics_channel ON legal_forensic_incidents(channel_type, actor_type);
     CREATE INDEX IF NOT EXISTS idx_legal_forensics_status ON legal_forensic_incidents(legal_status, severity);
   `);
+
+  // Idempotent column extensions for Geo-Matrix Pro & Live Multi-Channel Audience Passport
+  try { db.exec("ALTER TABLE users ADD COLUMN geo_matrix_prefs_json TEXT DEFAULT '{}'"); } catch {}
+  try { db.exec("ALTER TABLE publisher_profiles ADD COLUMN measured_districts_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
+  try { db.exec("ALTER TABLE publisher_profiles ADD COLUMN certified_district_badges_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
 }
 

@@ -2537,6 +2537,22 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
       {/* TAB 2: MONITORING & CONVERSION FUNNEL */}
       {tab === 'monitoring' && (
         <div className="space-y-6">
+          {/* Explication Admin : Carte des Visites Temps Réel & Liaison Service Juridique */}
+          <div className="bg-slate-900 text-white border border-emerald-500/40 rounded-3xl p-5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2 text-xs font-extrabold text-emerald-400 uppercase tracking-wider">
+                <Globe className="w-4 h-4" />
+                Supervision Géo Temps Réel &amp; Liaison Service Juridique
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono text-[10px] font-bold">
+                100 % Éditeurs &amp; Campagnes · SHA-256
+              </span>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Depuis l’onglet <strong>Carte des Visites en Direct</strong>, sélectionnez n’importe quel <strong>éditeur</strong> ou n’importe quelle <strong>campagne</strong> (sans plafond de liste) pour localiser en temps réel chaque abonné et spectateur (ville, quartier, Loupe HD OpenStreetMap, Passeport d’Audience). Chaque événement (validé, dédupliqué ou bloqué pour VPN/Proxy/WebRTC/bot) est simultanément archivé dans l’onglet <strong>Service Juridique → Suivi Spectateurs &amp; Télémétrie Géo</strong> avec empreinte SHA-256 pour justifier toute fraude.
+            </p>
+          </div>
+
           <FunnelChart
             metrics={
               timeSeriesData?.funnel || {

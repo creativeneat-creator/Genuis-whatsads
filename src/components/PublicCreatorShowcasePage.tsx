@@ -24,6 +24,7 @@ interface PublicCreatorPayload {
   countryCode: string;
   region: string | null;
   city: string | null;
+  district?: string | null;
   languages: string[];
   categories: string[];
   declaredAudienceSize: number;
@@ -32,6 +33,15 @@ interface PublicCreatorPayload {
   publisherTier: string;
   showcaseViews: number;
   badgeEmbedCount: number;
+  certifiedDistrictBadges?: Array<{
+    badgeLabel: string;
+    district: string;
+    city: string;
+    countryCode: string;
+    sharePct: number;
+    interactionsCount: number;
+    certifiedAt: string;
+  }>;
   channels: Array<{
     channel_type: string;
     handle_or_name: string;
@@ -151,6 +161,7 @@ export function PublicCreatorShowcasePage({
                     <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="inline-flex items-center gap-1">
                         <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                        {creator.district ? `${creator.district}, ` : ''}
                         {creator.city ? `${creator.city}, ` : ''}
                         {creator.countryCode}
                       </span>
@@ -169,6 +180,22 @@ export function PublicCreatorShowcasePage({
                         </>
                       )}
                     </div>
+
+                    {creator.certifiedDistrictBadges && creator.certifiedDistrictBadges.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {creator.certifiedDistrictBadges.map((badge) => (
+                          <span
+                            key={badge.badgeLabel}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-[11px] font-bold"
+                          >
+                            <Award className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>
+                              {badge.badgeLabel} · {badge.sharePct}% ({badge.interactionsCount} clics)
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
                     <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl pt-1">
                       {creator.bio}

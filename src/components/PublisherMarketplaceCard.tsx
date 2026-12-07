@@ -182,6 +182,21 @@ export function PublisherCard({ publisher, locale = 'fr-FR', onSelect }: Publish
             <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <span className="truncate">{locationParts.join(' · ') || publisher.countryCode}</span>
           </div>
+          {publisher.certifiedDistrictBadges && publisher.certifiedDistrictBadges.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {publisher.certifiedDistrictBadges.slice(0, 2).map((badge) => (
+                <span
+                  key={badge.badgeLabel}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-bold max-w-full truncate"
+                >
+                  <Award className="w-3 h-3 text-amber-600 shrink-0" />
+                  <span className="truncate">
+                    {badge.badgeLabel} · {badge.sharePct}%
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
           {publisher.bio && (
             <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed">{publisher.bio}</p>
           )}
@@ -448,6 +463,30 @@ export function PublisherDetailModal({ publisher, onClose, ctaLabel, onAction }:
               </div>
             </div>
           </div>
+
+          {/* Certified District Passport */}
+          {publisher.certifiedDistrictBadges && publisher.certifiedDistrictBadges.length > 0 && (
+            <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2">
+              <div className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                <Award className="w-4 h-4 text-amber-600" />
+                Passeport d&apos;Audience Vivant — Quartiers Certifiés
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {publisher.certifiedDistrictBadges.map((b) => (
+                  <span
+                    key={b.badgeLabel}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-amber-200 text-amber-900 text-[11px] font-bold"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>{b.badgeLabel}</span>
+                    <span className="font-mono text-emerald-700">
+                      {b.sharePct}% ({b.interactionsCount} clics)
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Transparent Pricing Grid */}
           <div className="space-y-2.5">

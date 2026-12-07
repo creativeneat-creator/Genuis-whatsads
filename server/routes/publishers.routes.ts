@@ -20,6 +20,7 @@ import {
   confirmCalibrationCountry,
   ensurePublisherCalibrationToken,
   normalizeCountryWeights,
+  parseCertifiedDistrictBadges,
   parseCountryWeights,
   parseMeasuredGeo,
 } from '../modules/targeting/audienceLearning.service.ts';
@@ -71,10 +72,22 @@ publishersRouter.get('/tiers', (_req, res) => {
   res.json({ tiers: listPublisherTierConfigs(true) });
 });
 
-// Public 1-tap country confirmation from WhatsApp Calibration Status landing page
+// Public 1-tap country & district confirmation from WhatsApp Calibration Status landing page
 publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
   try {
-    const { countryCode, browserTimezone, browserLocale, latencyMs, webrtcLeak, autoTelemetryOnly } = req.body ?? {};
+    const {
+      countryCode,
+      city,
+      district,
+      lat,
+      lng,
+      trafficSource,
+      browserTimezone,
+      browserLocale,
+      latencyMs,
+      webrtcLeak,
+      autoTelemetryOnly,
+    } = req.body ?? {};
     if (!countryCode || typeof countryCode !== 'string') {
       res.status(400).json({ error: 'Code pays requis.' });
       return;
@@ -93,14 +106,16 @@ publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
     if (vpnCheck.isVpnOrProxy) {
       const db = getDb();
       const pubRow = db
-        .prepare('SELECT id, user_id FROM publisher_profiles WHERE calibration_token = ?')
-        .get(req.params.token) as { id: string; user_id: string } | undefined;
+        .prepare('SELECT id, user_id, public_name, city, district FROM publisher_profiles WHERE calibration_token = ?')
+        .get(req.params.token) as
+        | { id: string; user_id: string; public_name: string; city: string | null; district: string | null }
+        | undefined;
       recordForensicIncident({
         userId: pubRow?.user_id || null,
         userRole: 'publisher',
         actorType: 'subscriber',
         subscriberRef: `CAL-${req.params.token.slice(0, 8)}`,
-        channelType: 'whatsapp_status',
+        channelType: typeof trafficSource === 'string' && trafficSource ? trafficSource : 'whatsapp_status',
         sourceModule: 'calibration_geo_shield',
         incidentCategory: 'anti_vpn_shield',
         methodCode: vpnCheck.primaryMethodCode || 'CALIBRATION_VPN_SPOOF',
@@ -120,6 +135,15 @@ publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
         requestPath: `/api/v1/publishers/calibrate/${req.params.token}/confirm`,
         httpStatus: 200,
         headers: req.headers,
+        rawEvidence: {
+          publisherId: pubRow?.id || null,
+          publisherName: pubRow?.public_name || null,
+          city: typeof city === 'string' && city ? city : pubRow?.city || null,
+          district: typeof district === 'string' && district ? district : pubRow?.district || null,
+          trafficSource: typeof trafficSource === 'string' && trafficSource ? trafficSource : 'whatsapp_status',
+          vpnSignals: vpnCheck.reasons,
+          vpnRiskScore: vpnCheck.riskScore,
+        },
       });
       res.json({ ok: true, calibrated: false });
       return;
@@ -128,6 +152,11 @@ publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
     const result = confirmCalibrationCountry({
       token: req.params.token,
       countryCode,
+      city: typeof city === 'string' ? city : null,
+      district: typeof district === 'string' ? district : null,
+      lat: typeof lat === 'number' ? lat : null,
+      lng: typeof lng === 'number' ? lng : null,
+      trafficSource: typeof trafficSource === 'string' ? trafficSource : null,
       ip: req.ip || '0.0.0.0',
       userAgent: req.headers['user-agent'] || '',
       headers: req.headers,
@@ -161,6 +190,7 @@ publishersRouter.get('/marketplace', (req, res) => {
            education_levels_json, professions_json, accepted_formats_json,
            availability_slots_per_day, availability_hours,
            declared_audience_size, audience_source, calibration_clicks,
+           certified_district_badges_json,
            base_rate_cpc_minor, base_rate_cpl_minor, base_rate_cpa_minor, base_rate_forfait_minor,
            currency, verification_status, is_premium, trust_score,
            COALESCE(publisher_tier, 'standard') as publisher_tier,
@@ -249,6 +279,9 @@ publishersRouter.get('/marketplace', (req, res) => {
         publisherTierLabel: tierCfg.label,
         tierPricePercent: tierCfg.pricePercent,
         influencerStatus: normalizeInfluencerStatus(r.influencer_status),
+        certifiedDistrictBadges: parseCertifiedDistrictBadges(
+          r.certified_district_badges_json ? String(r.certified_district_badges_json) : '[]'
+        ),
         channels,
       };
     })

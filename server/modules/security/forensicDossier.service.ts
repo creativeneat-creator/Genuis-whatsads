@@ -350,6 +350,52 @@ export interface LegalForensicIncidentView {
   judgedBy: string | null;
   judgedAt: string | null;
   isLegacyHydrated?: boolean;
+  city?: string | null;
+  district?: string | null;
+  region?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  deviceType?: string | null;
+  osName?: string | null;
+  browserName?: string | null;
+  connectionType?: string | null;
+  publisherId?: string | null;
+  publisherName?: string | null;
+}
+
+export interface SpectatorGeoTraceItem {
+  id: string;
+  sourceKind: 'tracking_event' | 'calibration_probe';
+  occurredAt: string;
+  exactTimeHms: string;
+  subscriberRef: string;
+  eventType: string;
+  status: string;
+  rejectionReason: string | null;
+  campaignId: string | null;
+  campaignTitle: string | null;
+  publisherId: string | null;
+  publisherName: string | null;
+  channelType: string;
+  continent: string | null;
+  countryCode: string | null;
+  region: string | null;
+  city: string | null;
+  district: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  deviceType: string | null;
+  osName: string | null;
+  browserName: string | null;
+  connectionType: string | null;
+  ipHash: string | null;
+  ipMasked: string | null;
+  ispOrAsn: string | null;
+  browserTimezone: string | null;
+  browserLocale: string | null;
+  latencyMs: number | null;
+  webrtcLeak: boolean;
+  evidenceSha256: string;
 }
 
 function safeParseJsonObj(raw?: string | null): Record<string, unknown> {
@@ -443,6 +489,17 @@ function loadUnifiedIncidents(): LegalForensicIncidentView[] {
       legalNote: r.legal_note ? String(r.legal_note) : null,
       judgedBy: r.judged_by ? String(r.judged_by) : null,
       judgedAt: r.judged_at ? String(r.judged_at) : null,
+      city: typeof rawEv.city === 'string' ? rawEv.city : null,
+      district: typeof rawEv.district === 'string' ? rawEv.district : null,
+      region: typeof rawEv.region === 'string' ? rawEv.region : null,
+      latitude: typeof rawEv.latitude === 'number' ? rawEv.latitude : null,
+      longitude: typeof rawEv.longitude === 'number' ? rawEv.longitude : null,
+      deviceType: typeof rawEv.deviceType === 'string' ? rawEv.deviceType : null,
+      osName: typeof rawEv.osName === 'string' ? rawEv.osName : null,
+      browserName: typeof rawEv.browserName === 'string' ? rawEv.browserName : null,
+      connectionType: typeof rawEv.connectionType === 'string' ? rawEv.connectionType : null,
+      publisherId: typeof rawEv.publisherId === 'string' ? rawEv.publisherId : null,
+      publisherName: typeof rawEv.publisherName === 'string' ? rawEv.publisherName : null,
     });
   }
 
@@ -613,6 +670,187 @@ export interface CompiledUserLegalDossier {
   judgedAt: string | null;
 }
 
+function loadSpectatorGeoEvents(filters?: {
+  q?: string;
+  channelType?: string;
+  campaignId?: string;
+  publisherId?: string;
+  spectatorStatus?: string;
+}): SpectatorGeoTraceItem[] {
+  const db = getDb();
+  const trackRows = db
+    .prepare(`
+      SELECT te.id, te.campaign_id, te.publisher_id, te.event_type, te.status, te.rejection_reason,
+             te.ip_hash, te.ua_hash, te.continent, te.country_code, te.region, te.city, te.district,
+             te.latitude, te.longitude, te.device_type, te.os_name, te.browser_name,
+             te.connection_type, te.traffic_source, te.metadata_json, te.created_at,
+             c.title as campaign_title, c.channel_type as campaign_channel,
+             pp.public_name as publisher_name
+      FROM tracking_events te
+      LEFT JOIN campaigns c ON c.id = te.campaign_id
+      LEFT JOIN publisher_profiles pp ON pp.id = te.publisher_id
+      ORDER BY te.created_at DESC
+      LIMIT 450
+    `)
+    .all() as Array<Record<string, unknown>>;
+
+  const items: SpectatorGeoTraceItem[] = [];
+  for (const r of trackRows) {
+    const meta = safeParseJsonObj(r.metadata_json as string | null);
+    const ipHash = r.ip_hash ? String(r.ip_hash) : null;
+    const subscriberRef =
+      typeof meta.subscriberRef === 'string' && meta.subscriberRef
+        ? meta.subscriberRef
+        : ipHash
+        ? `SUB-${ipHash.slice(0, 10)}`
+        : `SUB-${String(r.id).slice(0, 8)}`;
+    const occurredAt = String(r.created_at || new Date().toISOString());
+    items.push({
+      id: `te_${String(r.id)}`,
+      sourceKind: 'tracking_event',
+      occurredAt,
+      exactTimeHms: toExactHms(occurredAt),
+      subscriberRef,
+      eventType: String(r.event_type || 'click'),
+      status: String(r.status || 'validated'),
+      rejectionReason: r.rejection_reason ? String(r.rejection_reason) : null,
+      campaignId: r.campaign_id ? String(r.campaign_id) : null,
+      campaignTitle: r.campaign_title ? String(r.campaign_title) : null,
+      publisherId: r.publisher_id ? String(r.publisher_id) : null,
+      publisherName:
+        r.publisher_name
+          ? String(r.publisher_name)
+          : typeof meta.publisherName === 'string'
+          ? meta.publisherName
+          : null,
+      channelType: String(r.traffic_source || r.campaign_channel || 'whatsapp_status'),
+      continent: r.continent ? String(r.continent) : null,
+      countryCode: r.country_code ? String(r.country_code) : null,
+      region: r.region ? String(r.region) : null,
+      city: r.city ? String(r.city) : null,
+      district: r.district ? String(r.district) : null,
+      latitude: r.latitude !== null && r.latitude !== undefined ? Number(r.latitude) : null,
+      longitude: r.longitude !== null && r.longitude !== undefined ? Number(r.longitude) : null,
+      deviceType: r.device_type ? String(r.device_type) : null,
+      osName: r.os_name ? String(r.os_name) : null,
+      browserName: r.browser_name ? String(r.browser_name) : null,
+      connectionType: r.connection_type ? String(r.connection_type) : null,
+      ipHash,
+      ipMasked: null,
+      ispOrAsn: typeof meta.ispOrAsn === 'string' ? meta.ispOrAsn : null,
+      browserTimezone: typeof meta.browserTimezone === 'string' ? meta.browserTimezone : null,
+      browserLocale: typeof meta.browserLocale === 'string' ? meta.browserLocale : null,
+      latencyMs: typeof meta.latencyMs === 'number' ? meta.latencyMs : null,
+      webrtcLeak: Boolean(meta.webrtcLeak),
+      evidenceSha256: computeEvidenceSha256({
+        id: r.id,
+        occurredAt,
+        subscriberRef,
+        ipHash,
+        city: r.city,
+        district: r.district,
+        status: r.status,
+      }),
+    });
+  }
+
+  const calRows = db
+    .prepare(`
+      SELECT id, actor_user_id, target_id, details_json, created_at
+      FROM audit_logs
+      WHERE action = 'CALIBRATION_SPECTATOR_EVENT'
+      ORDER BY created_at DESC
+      LIMIT 150
+    `)
+    .all() as Array<Record<string, unknown>>;
+
+  for (const cr of calRows) {
+    const det = safeParseJsonObj(cr.details_json as string | null);
+    const occurredAt = String(det.occurredAt || cr.created_at || new Date().toISOString());
+    const subscriberRef =
+      typeof det.subscriberRef === 'string' && det.subscriberRef
+        ? det.subscriberRef
+        : `SUB-${String(cr.id).slice(0, 8)}`;
+    items.push({
+      id: `cal_${String(cr.id)}`,
+      sourceKind: 'calibration_probe',
+      occurredAt,
+      exactTimeHms: toExactHms(occurredAt),
+      subscriberRef,
+      eventType: 'calibration',
+      status: String(det.status || 'validated'),
+      rejectionReason: typeof det.reason === 'string' ? det.reason : null,
+      campaignId: null,
+      campaignTitle: 'Sonde Quartier / Calibrage Éditeur',
+      publisherId: typeof det.publisherId === 'string' ? det.publisherId : cr.target_id ? String(cr.target_id) : null,
+      publisherName: typeof det.publisherName === 'string' ? det.publisherName : null,
+      channelType: typeof det.trafficSource === 'string' ? det.trafficSource : 'whatsapp_status',
+      continent: typeof det.continent === 'string' ? det.continent : null,
+      countryCode: typeof det.countryCode === 'string' ? det.countryCode : null,
+      region: typeof det.region === 'string' ? det.region : null,
+      city: typeof det.city === 'string' ? det.city : null,
+      district: typeof det.district === 'string' ? det.district : null,
+      latitude: typeof det.latitude === 'number' ? det.latitude : null,
+      longitude: typeof det.longitude === 'number' ? det.longitude : null,
+      deviceType: typeof det.deviceType === 'string' ? det.deviceType : null,
+      osName: typeof det.osName === 'string' ? det.osName : null,
+      browserName: typeof det.browserName === 'string' ? det.browserName : null,
+      connectionType: typeof det.connectionType === 'string' ? det.connectionType : null,
+      ipHash: typeof det.ipHash === 'string' ? det.ipHash : null,
+      ipMasked: typeof det.ipMasked === 'string' ? det.ipMasked : null,
+      ispOrAsn: null,
+      browserTimezone: null,
+      browserLocale: null,
+      latencyMs: null,
+      webrtcLeak: false,
+      evidenceSha256: computeEvidenceSha256({
+        id: cr.id,
+        occurredAt,
+        subscriberRef,
+        city: det.city,
+        district: det.district,
+        status: det.status,
+      }),
+    });
+  }
+
+  items.sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
+
+  const q = String(filters?.q || '').trim().toLowerCase();
+  const channelFilter = String(filters?.channelType || 'ALL').trim().toLowerCase();
+  const campaignFilter = String(filters?.campaignId || 'ALL').trim();
+  const publisherFilter = String(filters?.publisherId || 'ALL').trim();
+  const spectatorStatus = String(filters?.spectatorStatus || 'ALL').trim().toLowerCase();
+
+  return items.filter((ev) => {
+    if (channelFilter !== 'all' && ev.channelType.toLowerCase() !== channelFilter) return false;
+    if (campaignFilter !== 'ALL' && ev.campaignId !== campaignFilter) return false;
+    if (publisherFilter !== 'ALL' && ev.publisherId !== publisherFilter) return false;
+    if (spectatorStatus !== 'all' && ev.status.toLowerCase() !== spectatorStatus) return false;
+    if (q) {
+      const hay = [
+        ev.subscriberRef,
+        ev.publisherName,
+        ev.campaignTitle,
+        ev.countryCode,
+        ev.city,
+        ev.district,
+        ev.region,
+        ev.deviceType,
+        ev.osName,
+        ev.browserName,
+        ev.ipHash,
+        ev.rejectionReason,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
 export function listLegalForensicOverview(filters?: {
   q?: string;
   channelType?: string;
@@ -620,6 +858,9 @@ export function listLegalForensicOverview(filters?: {
   methodCode?: string;
   severity?: string;
   legalStatus?: string;
+  campaignId?: string;
+  publisherId?: string;
+  spectatorStatus?: string;
 }) {
   const db = getDb();
   const allIncidents = loadUnifiedIncidents();
@@ -630,6 +871,8 @@ export function listLegalForensicOverview(filters?: {
   const methodFilter = String(filters?.methodCode || 'ALL').trim().toUpperCase();
   const severityFilter = String(filters?.severity || 'ALL').trim().toLowerCase();
   const statusFilter = String(filters?.legalStatus || 'ALL').trim().toLowerCase();
+  const campaignFilter = String(filters?.campaignId || 'ALL').trim();
+  const publisherFilter = String(filters?.publisherId || 'ALL').trim();
 
   const filteredIncidents = allIncidents.filter((inc) => {
     if (channelFilter !== 'all' && inc.channelType.toLowerCase() !== channelFilter) return false;
@@ -637,12 +880,15 @@ export function listLegalForensicOverview(filters?: {
     if (methodFilter !== 'ALL' && inc.methodCode.toUpperCase() !== methodFilter) return false;
     if (severityFilter !== 'all' && inc.severity.toLowerCase() !== severityFilter) return false;
     if (statusFilter !== 'all' && inc.legalStatus.toLowerCase() !== statusFilter) return false;
+    if (campaignFilter !== 'ALL' && inc.campaignId !== campaignFilter) return false;
+    if (publisherFilter !== 'ALL' && inc.publisherId !== publisherFilter) return false;
     if (q) {
       const hay = [
         inc.userName,
         inc.userEmail,
         inc.userId,
         inc.subscriberRef,
+        inc.publisherName,
         inc.campaignTitle,
         inc.campaignId,
         inc.channelType,
@@ -653,6 +899,8 @@ export function listLegalForensicOverview(filters?: {
         inc.ipMasked,
         inc.countryDetected,
         inc.countryClaimed,
+        inc.city,
+        inc.district,
         inc.browserTimezone,
         inc.browserLocale,
         inc.ispOrAsn,
@@ -822,6 +1070,21 @@ export function listLegalForensicOverview(filters?: {
     if (/TAMPER|AI_SYNTH|EDITING|REPLAY|HASH|OCR|UNSUBSCRIBE|DISPOSABLE/i.test(inc.methodCode)) tamperAndFakeCount += 1;
   }
 
+  const spectatorEvents = loadSpectatorGeoEvents({
+    q: filters?.q,
+    channelType: filters?.channelType,
+    campaignId: filters?.campaignId,
+    publisherId: filters?.publisherId,
+    spectatorStatus: filters?.spectatorStatus,
+  });
+
+  const allCampaignFacets = db
+    .prepare('SELECT id, title FROM campaigns ORDER BY created_at DESC')
+    .all() as Array<{ id: string; title: string }>;
+  const allPublisherFacets = db
+    .prepare('SELECT id, public_name, city, country_code FROM publisher_profiles ORDER BY public_name ASC')
+    .all() as Array<{ id: string; public_name: string; city: string | null; country_code: string }>;
+
   return {
     kpis: {
       totalIncidents: allIncidents.length,
@@ -835,6 +1098,8 @@ export function listLegalForensicOverview(filters?: {
       confirmedOffensesCount: compiledDossiers.filter(
         (d) => d.legalStatus === 'confirmed_offense' || d.legalStatus === 'escalated_legal'
       ).length,
+      totalSpectatorEvents: spectatorEvents.length,
+      rejectedSpectatorEvents: spectatorEvents.filter((s) => s.status !== 'validated').length,
     },
     facets: {
       channels: Object.entries(byChannel)
@@ -843,9 +1108,17 @@ export function listLegalForensicOverview(filters?: {
       methods: Object.entries(byMethod)
         .map(([method, count]) => ({ method, count }))
         .sort((a, b) => b.count - a.count),
+      campaigns: allCampaignFacets,
+      publishers: allPublisherFacets.map((p) => ({
+        id: p.id,
+        publicName: p.public_name,
+        city: p.city,
+        countryCode: p.country_code,
+      })),
     },
     incidents: filteredIncidents.slice(0, 250),
     dossiers: compiledDossiers,
+    spectatorEvents: spectatorEvents.slice(0, 300),
   };
 }
 
@@ -910,6 +1183,11 @@ export function getUserLegalDossierDetail(userId: string) {
     incidentsDigests: userIncidents.map((i) => ({ id: i.id, occurredAt: i.occurredAt, sha256: i.evidenceSha256 })),
   });
 
+  const userPubId = user.publisher_id ? String(user.publisher_id) : null;
+  const userSpectatorTimeline = userPubId
+    ? loadSpectatorGeoEvents({ publisherId: userPubId }).slice(0, 120)
+    : [];
+
   return {
     user: {
       id: String(user.id),
@@ -921,7 +1199,7 @@ export function getUserLegalDossierDetail(userId: string) {
       kycStatus: String(user.kyc_status || 'none'),
       status: String(user.status || 'active'),
       createdAt: String(user.created_at || ''),
-      publisherId: user.publisher_id ? String(user.publisher_id) : null,
+      publisherId: userPubId,
       publicName: user.public_name ? String(user.public_name) : null,
       trustScore: user.trust_score !== null && user.trust_score !== undefined ? Number(user.trust_score) : null,
     },
@@ -941,6 +1219,7 @@ export function getUserLegalDossierDetail(userId: string) {
       dossierSha256,
     },
     chronologicalTimeline: userIncidents,
+    spectatorTimeline: userSpectatorTimeline,
   };
 }
 

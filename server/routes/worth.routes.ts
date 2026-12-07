@@ -29,7 +29,7 @@ import { getPublicSiteConfig, saveAdminSiteSettings } from '../modules/site/site
 export const worthRouter = Router();
 
 const WORTH_CONSENT_POLICY_TYPE = 'worth_views_validation_policy';
-const WORTH_CONSENT_VERSION = '2026.2';
+const WORTH_CONSENT_VERSION = 'V1.0';
 
 // 0. Publisher explicit consent for WORTH Views Validation Policy (10 contractual clauses)
 worthRouter.get('/consent/status', authenticateSession, (req: AuthRequest, res) => {

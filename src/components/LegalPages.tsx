@@ -253,8 +253,8 @@ const ADVERTISER_RULES = [
 const WHATSADS_POLICY_TEN_CLAUSES = [
   {
     num: '01',
-    title: 'Acceptation explicite, multi-canaux (8 réseaux) & 8 modèles de facturation',
-    body: 'L’accès aux campagnes WhatsAds en CPV, CPM, CPC, CPL, CPA, Forfait, Hybride ou CPD sur l’ensemble des réseaux (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web) est subordonné à l’acceptation expresse de la présente Politique de Validation (Version 2026.5).',
+    title: 'Acceptation explicite (V1.0) & Enregistrement du numéro officiel WhatsApp WhatsAds',
+    body: 'L’accès aux campagnes WhatsAds en CPV, CPM, CPC, CPL, CPA, Forfait, Hybride ou CPD sur l’ensemble des réseaux (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web) est subordonné à l’acceptation expresse de la présente Politique de Validation (V1.0) et, pour le Statut WhatsApp, à l’enregistrement préalable du numéro WhatsApp officiel WhatsAds Sentinelle dans les contacts du téléphone pour activer les liens cliquables et valider la présence 24h.',
   },
   {
     num: '02',
@@ -978,7 +978,7 @@ export function LegalPages({
                 <div className="space-y-1.5">
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-[11px] font-bold">
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    Politique Officielle de Validation des Vues · Protocole WhatsAds Multi-Canaux (Version 2026.4)
+                    Politique Officielle de Validation des Vues · Protocole WhatsAds Multi-Canaux (V1.0)
                   </div>
                   <h2 className="font-display text-xl sm:text-2xl font-bold">
                     Les 10 clauses de preuve multi-canaux &amp; modèles de facturation WhatsAds

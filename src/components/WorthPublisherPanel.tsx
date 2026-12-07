@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
+import { useSiteConfig } from '../lib/siteConfig.ts';
 import {
   analyzeImageFileEdge,
   computeFileSha256,
@@ -56,18 +57,21 @@ interface WorthProofItem {
   currency: string;
 }
 
-const TEN_CLAUSES_SUMMARY = [
-  '01 · Acceptation contractuelle version 2026.2 pour toute campagne CPV/CPM Statut WhatsApp.',
-  '02 · Publication obligatoire du visuel officiel WhatsAds sans recadrage ni altération du visuel tatoué.',
-  '03 · Maintien en ligne 24h obligatoire : le statut doit rester public et actif pendant 24h entières sans suppression précoce.',
-  '04 · Jalons de pointage cadencés (T+0h mise en ligne, pointage intermédiaire, T+18h/T+24h clôture) avec code session éphémère.',
-  '05 · Fraîcheur immédiate (< 20 min) : la capture d’écran doit être prise et envoyée dans les 20 minutes suivant la génération du code session (horodatage PNG/EXIF certifié).',
-  '06 · Barre d’état et heure visibles : l’heure de votre smartphone en haut de l’écran doit rester visible (capture complète non rognée au ras du texte).',
-  '07 · Contact officiel Sentinelle : enregistrez le numéro officiel WhatsAds pour activer les liens cliquables et permettre les audits aléatoires de présence.',
-  '08 · Rémunération incrémentale & Objectif collectif : seules les vues nettes réelles sont rémunérées dans la limite de l’objectif (rattrapage au pointage suivant si créneau raté).',
-  '09 · Décisions transparentes & Recours en 1 clic : A/B = paiement immédiat, C = revue assistée, D = gel ciblé sur ce seul pointage avec contestation en 1 clic, E = rejet motivé pour falsification ou suppression.',
-  '10 · Confidentialité absolue : aucun message privé, aucun contact ni carnet d’adresses WhatsApp n’est lu ; seuls l’heure et le compteur de vues sont analysés.',
-];
+function getTenClausesSummary(officialNumber: string): string[] {
+  const numText = officialNumber ? ` (${officialNumber})` : '';
+  return [
+    `01 · Enregistrement obligatoire du numéro WhatsApp officiel WhatsAds${numText} & Acceptation V1.0 : avant toute publication, enregistrez impérativement ce numéro officiel dans les contacts de votre téléphone pour activer les liens cliquables de vos statuts, recevoir les alertes campagnes et permettre le contrôle de présence 24h.`,
+    '02 · Publication obligatoire du visuel officiel WhatsAds sans recadrage ni altération du visuel tatoué.',
+    '03 · Maintien en ligne 24h obligatoire : le statut doit rester public et actif pendant 24h entières sans suppression précoce.',
+    '04 · Jalons de pointage cadencés (T+0h mise en ligne, pointage intermédiaire, T+18h/T+24h clôture) avec code session éphémère.',
+    '05 · Fraîcheur immédiate (< 20 min) : la capture d’écran doit être prise et envoyée dans les 20 minutes suivant la génération du code session (horodatage PNG/EXIF certifié).',
+    '06 · Barre d’état et heure visibles : l’heure de votre smartphone en haut de l’écran doit rester visible (capture complète non rognée au ras du texte).',
+    '07 · Audit de présence Sentinelle & Sonde de trafic : WhatsAds vérifie le maintien réel sur 24h grâce au numéro officiel enregistré dans vos contacts et à la régularité des clics, sans aucun robot automatique.',
+    '08 · Rémunération incrémentale & Objectif collectif : seules les vues nettes réelles sont rémunérées dans la limite de l’objectif (rattrapage au pointage suivant si créneau raté).',
+    '09 · Décisions transparentes & Recours en 1 clic : A/B = paiement immédiat, C = revue assistée, D = gel ciblé sur ce seul pointage avec contestation en 1 clic, E = rejet motivé pour falsification ou suppression.',
+    '10 · Confidentialité absolue : aucun message privé, aucun contact ni carnet d’adresses WhatsApp n’est lu ; seuls l’heure et le compteur de vues sont analysés.',
+  ];
+}
 
 interface WorthPublisherPanelProps {
   reservationId: string;
@@ -137,9 +141,12 @@ export function WorthPublisherPanel({
   const [appealReason, setAppealReason] = useState('');
   const [appealing, setAppealing] = useState(false);
 
+  const { config: siteConfig } = useSiteConfig();
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [statusErr, setStatusErr] = useState<string | null>(null);
   const [officialWhatsappNumber, setOfficialWhatsappNumber] = useState<string>('');
+  const effectiveWhatsappNumber = officialWhatsappNumber || siteConfig.contactWhatsapp || '';
+  const tenClausesSummary = getTenClausesSummary(effectiveWhatsappNumber);
   const [policyPersistence, setPolicyPersistence] = useState<{
     enforceSessionScheduleWindow: boolean;
     minimumFinalWindowHours: number;
@@ -210,7 +217,7 @@ export function WorthPublisherPanel({
       });
       setConsentAccepted(true);
       setShowConsentModal(false);
-      setStatusMsg('Politique WhatsAds (10 clauses · v2026.2) acceptée. Vous pouvez soumettre vos preuves.');
+      setStatusMsg('Politique WhatsAds (10 clauses · V1.0) acceptée. Vous pouvez soumettre vos preuves.');
     } catch (e: unknown) {
       setStatusErr(e instanceof Error ? e.message : 'Erreur d’enregistrement du consentement.');
     } finally {
@@ -621,20 +628,20 @@ export function WorthPublisherPanel({
       )}
 
       {/* Official WhatsAds Sentinelle & Alerts Contact */}
-      {officialWhatsappNumber && (
+      {effectiveWhatsappNumber && (
         <div className="rounded-xl bg-emerald-950/50 border border-emerald-500/35 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div className="space-y-0.5 min-w-0">
             <div className="font-bold text-emerald-300">
               Numéro Officiel WhatsAds Alertes &amp; Sentinelle :{' '}
-              <span className="font-mono text-white">{officialWhatsappNumber}</span>
+              <span className="font-mono text-white">{effectiveWhatsappNumber}</span>
             </div>
             <p className="text-slate-300">
               Enregistrez ce numéro dans vos contacts pour activer les liens cliquables de vos statuts, recevoir les alertes campagnes et valider les contrôles de présence 24h.
             </p>
           </div>
-          {officialWhatsappNumber.replace(/[^\d]/g, '') && (
+          {effectiveWhatsappNumber.replace(/[^\d]/g, '') && (
             <a
-              href={`https://wa.me/${officialWhatsappNumber.replace(/[^\d]/g, '')}?text=${encodeURIComponent('Bonjour WhatsAds, je souhaite enregistrer le canal officiel Alertes & Sentinelle.')}`}
+              href={`https://wa.me/${effectiveWhatsappNumber.replace(/[^\d]/g, '')}?text=${encodeURIComponent('Bonjour WhatsAds, je souhaite enregistrer le canal officiel Alertes & Sentinelle.')}`}
               target="_blank"
               rel="noopener noreferrer"
               className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0"
@@ -852,7 +859,7 @@ export function WorthPublisherPanel({
               <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 text-emerald-700 font-extrabold text-sm">
                   <FileCheck2 className="w-5 h-5 shrink-0" />
-                  <span>Politique de Validation des Vues WhatsAds (v2026.2 · 10 clauses)</span>
+                  <span>Politique de Validation des Vues WhatsAds (V1.0 · 10 clauses)</span>
                 </div>
                 <button
                   type="button"
@@ -864,12 +871,37 @@ export function WorthPublisherPanel({
                 </button>
               </div>
               <div className="p-6 overflow-y-auto space-y-4">
+                {effectiveWhatsappNumber && (
+                  <div className="rounded-2xl bg-emerald-50 border border-emerald-300 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="font-extrabold text-emerald-900">
+                        Étape préalable indispensable · Enregistrez le numéro WhatsApp WhatsAds :{' '}
+                        <span className="font-mono text-emerald-700 bg-white px-2 py-0.5 rounded border border-emerald-200">
+                          {effectiveWhatsappNumber}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-950/80 leading-relaxed">
+                        Ajoutez ce numéro officiel dans les contacts de votre téléphone avant de publier votre statut afin d’activer vos liens cliquables, recevoir nos alertes et valider la présence 24h (Sentinelle).
+                      </p>
+                    </div>
+                    {effectiveWhatsappNumber.replace(/[^\d]/g, '') && (
+                      <a
+                        href={`https://wa.me/${effectiveWhatsappNumber.replace(/[^\d]/g, '')}?text=${encodeURIComponent('Bonjour WhatsAds, je souhaite enregistrer le numéro officiel Alertes & Sentinelle.')}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shrink-0"
+                      >
+                        Ajouter sur WhatsApp
+                      </a>
+                    )}
+                  </div>
+                )}
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Pour protéger l’équité entre annonceurs et éditeurs honnêtes sur Statut WhatsApp, veuillez lire
-                  attentivement ces 10 engagements contractuels :
+                  attentivement ces 10 engagements contractuels (V1.0) :
                 </p>
                 <ul className="space-y-2.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                  {TEN_CLAUSES_SUMMARY.map((line) => (
+                  {tenClausesSummary.map((line) => (
                     <li key={line} className="flex items-start gap-2.5 leading-relaxed">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                       <span>{line}</span>

@@ -18,6 +18,9 @@ export interface PublicSiteConfig {
   companyLegalName: string;
   supportSlaResponseTime: string;
   directLineResponseTime: string;
+  withdrawalSlaLabel: string;
+  withdrawalFeeGracePct: string;
+  developerCreditName: string;
   copyrightText: string;
   contactAddress: string;
   contactHours: string;
@@ -108,7 +111,10 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   companyLegalName: 'GROUPE GENUIS BOX SARL',
   supportSlaResponseTime: '< 2h ouvrées',
   directLineResponseTime: 'Instantané',
-  copyrightText: 'Copyright {year} WhatsAds / Genuis Box.',
+  withdrawalSlaLabel: '24h',
+  withdrawalFeeGracePct: '0 %',
+  developerCreditName: 'Genuis Box',
+  copyrightText: 'Copyright {year} {siteName} / {companyLegalName}.',
   contactAddress: 'Cotonou (BÉNIN)',
   contactHours: 'Lun – Sam · 08h00 – 20h00 (WAT)',
   seoTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Médias | Genuis Box',
@@ -155,6 +161,9 @@ const PUBLIC_SETTING_KEY_MAP: Record<keyof PublicSiteConfig, string> = {
   companyLegalName: 'site_company_legal_name',
   supportSlaResponseTime: 'site_support_sla_response_time',
   directLineResponseTime: 'site_direct_line_response_time',
+  withdrawalSlaLabel: 'site_withdrawal_sla_label',
+  withdrawalFeeGracePct: 'site_withdrawal_fee_grace_pct',
+  developerCreditName: 'site_developer_credit_name',
   copyrightText: 'site_copyright_text',
   contactAddress: 'site_contact_address',
   contactHours: 'site_contact_hours',
@@ -406,6 +415,9 @@ export function rewriteAssistedSharePayloadBaseUrl(
 export function getPublicSiteConfig(): PublicSiteConfig {
   const map = loadSystemSettingsMap();
   const d = DEFAULT_PUBLIC_SITE_CONFIG;
+  const resolvedContactEmail = (map[PUBLIC_SETTING_KEY_MAP.contactEmail] ?? d.contactEmail).trim() || d.contactEmail;
+  const rawPrivacyEmail = map[PUBLIC_SETTING_KEY_MAP.contactPrivacyEmail];
+  const rawLegalEmail = map[PUBLIC_SETTING_KEY_MAP.contactLegalEmail];
   return {
     siteName: (map[PUBLIC_SETTING_KEY_MAP.siteName] || d.siteName).trim(),
     siteTagline: (map[PUBLIC_SETTING_KEY_MAP.siteTagline] || d.siteTagline).trim(),
@@ -414,13 +426,16 @@ export function getPublicSiteConfig(): PublicSiteConfig {
     siteFaviconUrl: sanitizeSafeUrlOrPath(map[PUBLIC_SETTING_KEY_MAP.siteFaviconUrl] || '', d.siteFaviconUrl),
     contactPhonePrimary: (map[PUBLIC_SETTING_KEY_MAP.contactPhonePrimary] || d.contactPhonePrimary).trim(),
     contactPhoneSecondary: (map[PUBLIC_SETTING_KEY_MAP.contactPhoneSecondary] ?? d.contactPhoneSecondary).trim(),
-    contactWhatsapp: (map[PUBLIC_SETTING_KEY_MAP.contactWhatsapp] || d.contactWhatsapp).trim(),
-    contactEmail: (map[PUBLIC_SETTING_KEY_MAP.contactEmail] || d.contactEmail).trim(),
-    contactPrivacyEmail: (map[PUBLIC_SETTING_KEY_MAP.contactPrivacyEmail] || d.contactPrivacyEmail).trim(),
-    contactLegalEmail: (map[PUBLIC_SETTING_KEY_MAP.contactLegalEmail] || d.contactLegalEmail).trim(),
+    contactWhatsapp: (map[PUBLIC_SETTING_KEY_MAP.contactWhatsapp] ?? d.contactWhatsapp).trim(),
+    contactEmail: resolvedContactEmail,
+    contactPrivacyEmail: rawPrivacyEmail !== undefined ? (rawPrivacyEmail.trim() || resolvedContactEmail) : d.contactPrivacyEmail,
+    contactLegalEmail: rawLegalEmail !== undefined ? (rawLegalEmail.trim() || resolvedContactEmail) : d.contactLegalEmail,
     companyLegalName: (map[PUBLIC_SETTING_KEY_MAP.companyLegalName] || d.companyLegalName).trim(),
     supportSlaResponseTime: (map[PUBLIC_SETTING_KEY_MAP.supportSlaResponseTime] || d.supportSlaResponseTime).trim(),
     directLineResponseTime: (map[PUBLIC_SETTING_KEY_MAP.directLineResponseTime] || d.directLineResponseTime).trim(),
+    withdrawalSlaLabel: (map[PUBLIC_SETTING_KEY_MAP.withdrawalSlaLabel] || d.withdrawalSlaLabel).trim(),
+    withdrawalFeeGracePct: (map[PUBLIC_SETTING_KEY_MAP.withdrawalFeeGracePct] || d.withdrawalFeeGracePct).trim(),
+    developerCreditName: (map[PUBLIC_SETTING_KEY_MAP.developerCreditName] || d.developerCreditName).trim(),
     copyrightText: (map[PUBLIC_SETTING_KEY_MAP.copyrightText] || d.copyrightText).trim(),
     contactAddress: (map[PUBLIC_SETTING_KEY_MAP.contactAddress] || d.contactAddress).trim(),
     contactHours: (map[PUBLIC_SETTING_KEY_MAP.contactHours] || d.contactHours).trim(),
@@ -783,6 +798,56 @@ export interface SupportedChannelItem {
   detail: string;
 }
 
+export interface PrivacyStepItem {
+  id: string;
+  indexLabel: string;
+  title: string;
+  text: string;
+}
+
+export interface UniversalRuleItem {
+  id: string;
+  title: string;
+  text: string;
+}
+
+export interface AntiMonopolyItem {
+  id: string;
+  title: string;
+  body: string;
+}
+
+export interface AntiMonopolyContent {
+  badge: string;
+  title: string;
+  subtitle: string;
+  summaryTag: string;
+  items: AntiMonopolyItem[];
+  exampleTitle: string;
+  exampleBody: string;
+}
+
+export interface DynamicPageCopies {
+  contactHeroTitle: string;
+  contactHeroSubtitle: string;
+  contactPhonesSubtitle: string;
+  contactHoursSubtitle: string;
+  contactFormSubtitle: string;
+  aboutHeroBadge: string;
+  aboutHeroTitle: string;
+  aboutHeroLead1: string;
+  aboutHeroLead2: string;
+  aboutSlaTitle: string;
+  aboutSlaBody: string;
+  privacyHeroTitle: string;
+  privacyHeroSubtitle: string;
+  privacyBadges: string[];
+  termsHeroBadge: string;
+  termsHeroVersionTag: string;
+  termsHeroTitle: string;
+  termsHeroSubtitle: string;
+}
+
 export interface DynamicLegalContent {
   privacyArticles: PrivacyArticle[];
   publisherRules: LegalRuleItem[];
@@ -792,6 +857,10 @@ export interface DynamicLegalContent {
   aboutPlatforms: AboutPlatformItem[];
   architecturePillars: ArchitecturePillarItem[];
   supportedChannels: SupportedChannelItem[];
+  privacySteps: PrivacyStepItem[];
+  universalRules: UniversalRuleItem[];
+  antiMonopoly: AntiMonopolyContent;
+  pageCopies: DynamicPageCopies;
 }
 
 export const DEFAULT_PRIVACY_ARTICLES: PrivacyArticle[] = [
@@ -799,7 +868,7 @@ export const DEFAULT_PRIVACY_ARTICLES: PrivacyArticle[] = [
     id: 'responsable',
     num: '01',
     title: 'Responsable de traitement & champ d’application',
-    summary: '{siteName} est opéré par le Groupe Genuis Box pour les annonceurs, éditeurs et agences.',
+    summary: '{siteName} est opéré par {companyLegalName} pour les annonceurs, éditeurs et agences.',
     bullets: [
       'La présente Politique de Confidentialité décrit la manière dont {siteName} (une plateforme de {companyLegalName}) collecte, utilise, protège et conserve vos données personnelles sur le site web, les tableaux de bord professionnels et les applications mobiles associées.',
       'Elle s’applique à l’ensemble des utilisateurs : Annonceurs, Éditeurs & Influenceurs, Agences partenaires, Visiteurs de liens de suivi publicitaire et destinataires de rapports clients partagés.',
@@ -812,7 +881,7 @@ export const DEFAULT_PRIVACY_ARTICLES: PrivacyArticle[] = [
     title: 'Données personnelles collectées par profil',
     summary: 'Seules les informations strictement nécessaires à la diffusion, aux paiements et à la sécurité sont collectées.',
     bullets: [
-      'Données d’identité et de compte : nom complet, adresse e-mail personnelle ou professionnelle, numéro de téléphone mobile, pays parmi plus de 195 États et indicatifs internationaux, devise principale et raison sociale ou nom public de canal.',
+      'Données d’identité et de compte : nom complet, adresse e-mail personnelle ou professionnelle, numéro de téléphone mobile, pays parmi plus de {countriesCount} États et indicatifs internationaux, devise principale et raison sociale ou nom public de canal.',
       'Données Éditeurs & Influenceurs : type de canal (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Web), catégorie de contenu, langue d’audience, créneaux horaires de publication, preuves de statut ou Proof-of-Watch YouTube et coordonnées de versement.',
       'Données Annonceurs & Agences : créations publicitaires (visuels, vidéos, URL YouTube/TikTok, textes, liens de destination), budgets engagés, coordonnées des clients gérés par une agence (nom, contact, plafond budgétaire et mode de facturation).',
       'Données financières & sécurité des comptes : historique complet des mouvements du Grand Livre à double entrée (dépôts, séquestres, gains validés, récupérations anti-triche 30j, litiges ciblés, demandes de retrait), ainsi que les éléments de sécurisation de vos accès, sans jamais stocker en clair vos mots de passe, numéros complets de carte bancaire ou codes secrets Mobile Money.',
@@ -837,7 +906,7 @@ export const DEFAULT_PRIVACY_ARTICLES: PrivacyArticle[] = [
     title: 'Finalités du traitement & bases légales',
     summary: 'Chaque traitement repose sur l’exécution du service, la sécurité anti-fraude ou votre consentement.',
     bullets: [
-      'Exécution contractuelle : création de votre espace, mise en relation entre Annonceurs, Agences et Éditeurs, suivi des campagnes, calcul des commissions et exécution des paiements multi-devises (XOF, XAF, EUR, USD, CAD, GBP, MAD, NGN, GHS).',
+      'Exécution contractuelle : création de votre espace, mise en relation entre Annonceurs, Agences et Éditeurs, suivi des campagnes, calcul des commissions et exécution des paiements multi-devises ({supportedCurrencies}).',
       'Intérêt légitime & lutte contre la fraude : détection en temps réel des clics automatisés, bots, rafales suspectes, fermes à clics et tentatives d’usurpation afin de protéger les budgets des Annonceurs et la rémunération honnête des Éditeurs.',
       'Obligations légales & comptables : conservation des écritures financières auditables (Grand Livre), prévention du blanchiment et gestion des réclamations ou litiges ciblés.',
       'Notifications temps réel : envoi d’alertes opérationnelles (validations de campagne, dépôts, retraits, modération) dans votre espace applicatif sans dépendance publicitaire intrusive.',
@@ -902,8 +971,8 @@ export const DEFAULT_PRIVACY_ARTICLES: PrivacyArticle[] = [
 
 export const DEFAULT_PUBLISHER_RULES: LegalRuleItem[] = [
   {
-    title: '1. Éligibilité internationale (195+ pays) & création du canal Éditeur',
-    body: 'Toute personne physique majeure ou média résidant dans l’un des 195+ pays pris en charge et disposant d’une audience réelle sur WhatsApp (Statuts/Chaînes), Telegram, Facebook, Instagram, TikTok, YouTube ou Web peut s’inscrire via e-mail vérifié ou numéro mobile SIM réel. Un éditeur garantit être l’administrateur légitime des canaux connectés et fournir des informations exactes sur son pays, son indicatif et ses thématiques.',
+    title: '1. Éligibilité internationale ({countriesCount}+ pays) & création du canal Éditeur',
+    body: 'Toute personne physique majeure ou média résidant dans l’un des {countriesCount}+ pays pris en charge et disposant d’une audience réelle sur WhatsApp (Statuts/Chaînes), Telegram, Facebook, Instagram, TikTok, YouTube ou Web peut s’inscrire via e-mail vérifié ou numéro mobile SIM réel. Un éditeur garantit être l’administrateur légitime des canaux connectés et fournir des informations exactes sur son pays, son indicatif et ses thématiques.',
   },
   {
     title: '2. Paliers Particulier Simple (100%) vs Statut Influenceur',
@@ -922,8 +991,8 @@ export const DEFAULT_PUBLISHER_RULES: LegalRuleItem[] = [
     body: 'Pour les campagnes CPV, CPM, CPC, CPL, CPA, Hybride, Forfait ou CPD sur Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram ou Web, l’éditeur accepte explicitement la Politique Officielle {siteName} (10 clauses ci-dessous) : traçage automatisé officiel, publication du visuel certifié, Proof-of-Watch ≥ 30s sur YouTube et non-rémunération en cas d’anomalie frauduleuse.',
   },
   {
-    title: '6. Rémunération, sécurité des retraits, délai SLA {slaResponseTime} & politique de frais',
-    body: 'Les paiements et le déblocage des gains vers le solde disponible s’effectuent uniquement pour les campagnes intégralement terminées et validées après vérification de conformité des preuves (CPV, CPM, CPC, CPL, CPA, Forfait ou CPD). Pour protéger vos fonds, chaque retrait fait l’objet d’une confirmation sécurisée directe. Les demandes sont traitées sous 24 heures ouvrées maximum (Fast-Track pour score ≥ 75 ou 3 vagues quotidiennes). Ce délai peut excéder 24h si un audit de sécurité approfondi est requis (suspicions de fraude, captures altérées, activité non conforme). L’annulation des frais à 0 % s’applique exclusivement lorsque le retard au-delà de 24h résulte d’une faute interne directe de {siteName} (hors panne opérateur Mobile Money/bancaire ou coordonnées erronées).',
+    title: '6. Rémunération, sécurité des retraits, délai SLA {withdrawalSla} & politique de frais',
+    body: 'Les paiements et le déblocage des gains vers le solde disponible s’effectuent uniquement pour les campagnes intégralement terminées et validées après vérification de conformité des preuves (CPV, CPM, CPC, CPL, CPA, Forfait ou CPD). Pour protéger vos fonds, chaque retrait fait l’objet d’une confirmation sécurisée directe. Les demandes sont traitées sous {withdrawalSla} ouvrées maximum (Fast-Track pour score ≥ 75 ou 3 vagues quotidiennes). Ce délai peut excéder {withdrawalSla} si un audit de sécurité approfondi est requis (suspicions de fraude, captures altérées, activité non conforme). L’annulation des frais à {withdrawalFeeGracePct} s’applique exclusivement lorsque le retard au-delà de {withdrawalSla} résulte d’une faute interne directe de {siteName} (hors panne opérateur Mobile Money/bancaire ou coordonnées erronées).',
   },
   {
     title: '7. Respect des audiences & contenus refusés',
@@ -938,8 +1007,8 @@ export const DEFAULT_PUBLISHER_RULES: LegalRuleItem[] = [
     body: 'Sur le canal YouTube, le CPV rémunère exclusivement les vues réelles sur la vidéo YouTube (minimum 30 secondes de lecture validée) et n’est jamais lié aux vues sur le Statut WhatsApp. Clause Anti-Triche & Pénalité de désabonnement : si un utilisateur s’abonne pour toucher une rémunération puis se désabonne dans les 30 jours, son Score de Confiance {siteName} est automatiquement rétrogradé (-15 pts) et l’intégralité des gains correspondants est récupérée via le Grand Livre à double entrée.',
   },
   {
-    title: '10. Politique Anti-Monopole, Fenêtre Adaptative & Clôture Automatique (8 canaux)',
-    body: 'Sur l’ensemble des 8 canaux (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram, Web), l’objectif d’une campagne (ex. 5 000 vues ou budget total) est collectif et sans quota individuel garanti. Lorsqu’au moins 2 éditeurs participent, un partage solidaire temporaire (65 % à 2 éditeurs ou 60 % à 3+) s’applique selon le modèle et la durée (6h–12h au clic/action, 12h–18h en CPV/CPM API/Web, 18h–24h sur Statut WhatsApp, 0h en Forfait/CPD où l’allocation est déjà dédiée), puis se lève automatiquement après ce délai ou dès leur participation. En cas de créneau de capture raté, aucune vue non documentée n’est payée (0 capture = 0 {currency}), mais l’envoi au créneau suivant avant la clôture collective rattrape les vues cumulées dans la limite du solde restant. Dès que l’objectif collectif atteint 100 %, la campagne est automatiquement clôturée et vous percevez les gains exacts jusqu’à la clôture.',
+    title: '10. Politique Anti-Monopole, Fenêtre Adaptative & Clôture Automatique ({channelsCount} canaux)',
+    body: 'Sur l’ensemble des {channelsCount} canaux (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram, Web), l’objectif d’une campagne (ex. {sampleBudgetViews} vues ou budget {sampleBudget}) est collectif et sans quota individuel garanti. Lorsqu’au moins 2 éditeurs participent, un partage solidaire temporaire (65 % à 2 éditeurs ou 60 % à 3+) s’applique selon le modèle et la durée (6h–12h au clic/action, 12h–18h en CPV/CPM API/Web, 18h–24h sur Statut WhatsApp, 0h en Forfait/CPD où l’allocation est déjà dédiée), puis se lève automatiquement après ce délai ou dès leur participation. En cas de créneau de capture raté, aucune vue non documentée n’est payée (0 capture = 0 {currency}), mais l’envoi au créneau suivant avant la clôture collective rattrape les vues cumulées dans la limite du solde restant. Dès que l’objectif collectif atteint 100 %, la campagne est automatiquement clôturée et vous percevez les gains exacts jusqu’à la clôture.',
   },
 ];
 
@@ -950,15 +1019,15 @@ export const DEFAULT_ADVERTISER_RULES: LegalRuleItem[] = [
   },
   {
     title: '2. Contenus autorisés & interdictions strictes',
-    body: 'Sont formellement interdits sur {siteName} : les produits illicites ou contrefaits, les promesses financières mensongères ou schémas pyramidaux, les médicaments non autorisés, les contenus haineux, violents, sexuellement explicites ou usurpant l’identité d’une marque ou d’une administration. Toute campagne non conforme est bloquée par la modération.',
+    body: 'Sont formlement interdits sur {siteName} : les produits illicites ou contrefaits, les promesses financières mensongères ou schémas pyramidaux, les médicaments non autorisés, les contenus haineux, violents, sexuellement explicites ou usurpant l’identité d’une marque ou d’une administration. Toute campagne non conforme est bloquée par la modération.',
   },
   {
     title: '3. Financement préalable dans votre devise (Pays X), ciblage international (Pays Y) & séquestre',
     body: 'Votre devise de facturation et vos moyens de paiement locaux (Mobile Money, virement ou carte) restent ancrés à votre pays d’établissement (Pays X), même lorsque votre campagne cible un ou plusieurs autres pays (Pays Y). Les planchers et tarifs conseillés des marchés ciblés sont convertis de manière transparente dans votre devise de paiement, tandis que chaque éditeur perçoit ses gains dans sa propre devise locale. Le budget alloué est réservé en compartiment séquestre au sein du Grand Livre à double entrée. {siteName} lutte activement contre l’usage de VPN et de proxys afin de garantir l’équité de la facturation locale.',
   },
   {
-    title: '4. Modèles de facturation (8 modèles) & simulation basée sur données réelles',
-    body: 'WhatsAds prend en charge 8 modèles officiels sur l’ensemble des 8 canaux : CPV (Coût par Vue documentée dès {minCpv}), CPM (Coût par 1 000 vues), CPC (Coût par Clic), CPL (Coût par Prospect), CPA (Coût par Vente), HYBRIDE (Clic + Vente), FORFAIT Publication et CPD (Coût par Jour). Les simulations sur le site reposent sur les barèmes réels configurés par l’administration, la garantie de rémunération nette et les portées réelles des créateurs actifs.',
+    title: '4. Modèles de facturation ({billingModelsCount} modèles) & simulation basée sur données réelles',
+    body: '{siteName} prend en charge {billingModelsCount} modèles officiels sur l’ensemble des {channelsCount} canaux : CPV (Coût par Vue documentée dès {minCpv}), CPM (Coût par 1 000 vues), CPC (Coût par Clic), CPL (Coût par Prospect), CPA (Coût par Vente), HYBRIDE (Clic + Vente), FORFAIT Publication et CPD (Coût par Jour). Les simulations sur le site reposent sur les barèmes réels configurés par l’administration, la garantie de rémunération nette et les portées réelles des créateurs actifs.',
   },
   {
     title: '5. Zéro Frais sur Fraude & protection intégrale du budget',
@@ -966,7 +1035,7 @@ export const DEFAULT_ADVERTISER_RULES: LegalRuleItem[] = [
   },
   {
     title: '6. Gestion des litiges & blocage ciblé protecteur',
-    body: 'En cas de contestation documentée sur une diffusion ou une conversion, {siteName} applique un principe de blocage ciblé : seul le montant précisément lié au litige est temporairement isolé pour vérification, sans jamais bloquer l’intégralité de votre portefeuille ni vos autres campagnes actives.',
+    body: 'En cas de contestation documentée sur une diffusion ou une conversion, {siteName} applique un principe de blocage ciblé : seul le montant précisément lié au litige est temporairement isolé pour vérification, sans jamais bloquer l’intégralité de votre portefeuille ni vos autres campagnes actives. Pour toute réclamation : {legalEmail}.',
   },
   {
     title: '7. Relation commerciale finale & SAV',
@@ -1041,7 +1110,7 @@ export const DEFAULT_TEN_CLAUSES: TenClauseItem[] = [
   {
     num: '05',
     title: 'Facturation incrémentale, Solidarité Adaptative & Clôture Automatique',
-    body: 'Seule l’augmentation nette des vues, clics ou prospects observée pendant la mission est rémunérée dans la limite de l’objectif collectif de campagne (8 canaux). 0 capture validée = 0 {currency} ; en cas de créneau raté, le pointage suivant avant clôture rattrape les vues cumulées sur le solde restant. En présence d’au moins 2 éditeurs, une réserve solidaire temporaire (65 % à 2 éditeurs ; 60 % à 3+) adaptée au modèle et à la durée (6h–12h en CPC/CPL/CPA/Hybride, 12h–18h en CPV/CPM API/Web, 18h–24h en Statut WhatsApp, 0h en Forfait/CPD) empêche le monopole puis se lève automatiquement à expiration ou participation des confrères. Dès 100 % atteints, l’annonce se clôture automatiquement.',
+    body: 'Seule l’augmentation nette des vues, clics ou prospects observée pendant la mission est rémunérée dans la limite de l’objectif collectif de campagne ({channelsCount} canaux). 0 capture validée = 0 {currency} ; en cas de créneau raté, le pointage suivant avant clôture rattrape les vues cumulées sur le solde restant. En présence d’au moins 2 éditeurs, une réserve solidaire temporaire (65 % à 2 éditeurs ; 60 % à 3+) adaptée au modèle et à la durée (6h–12h en CPC/CPL/CPA/Hybride, 12h–18h en CPV/CPM API/Web, 18h–24h en Statut WhatsApp, 0h en Forfait/CPD) empêche le monopole puis se lève automatiquement à expiration ou participation des confrères. Dès 100 % atteints, l’annonce se clôture automatiquement.',
   },
   {
     num: '06',
@@ -1108,16 +1177,16 @@ export const DEFAULT_ABOUT_PLATFORMS: AboutPlatformItem[] = [
   {
     id: 'whatsads',
     index: '03',
-    name: 'WhatsAds',
+    name: '{siteName}',
     shortLabel: 'Régie & Séquestre V1',
-    role: 'Régie Publicitaire Multi-Canaux & Séquestre #ESC (WhatsAds V1)',
+    role: 'Régie Publicitaire Multi-Canaux & Séquestre #ESC ({siteName} V1)',
     audience: 'Commerçants, agences & éditeurs vérifiés',
     synergyStep: 'Monétisation vérifiée P1–P4 & paiement sous séquestre',
     highlight: true,
     description:
       'La plateforme publicitaire opérée et détenue par {companyLegalName} pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web.',
     capabilities: [
-      '8 canaux de diffusion (dont YouTube Power-Boost) et 8 modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
+      '{channelsCount} canaux de diffusion (dont YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
       'Séquestre #ESC bloqué avant publication et Grand Livre comptable à double entrée',
       'Validation des preuves P1–P4 anti-fraude, verrou YouTube 30 jours et zéro export des contacts WhatsApp',
     ],
@@ -1138,12 +1207,12 @@ export const DEFAULT_ARCHITECTURE_PILLARS: ArchitecturePillarItem[] = [
   {
     index: '03.',
     title: 'Preuves P1–P4 & Comptes Réels',
-    text: 'Facturation sur preuves contrôlées (P3/P4) dans 195+ pays et filtrage des faux comptes pour garantir des créateurs et audiences authentiques.',
+    text: 'Facturation sur preuves contrôlées (P3/P4) dans {countriesCount}+ pays et filtrage des faux comptes pour garantir des créateurs et audiences authentiques.',
   },
   {
     index: '04.',
     title: 'Confidentialité & Retraits Sécurisés',
-    text: 'Aucun contact WhatsApp n’est exporté. Côté trésorerie, vos retraits sont validés rapidement et en toute sécurité avec une protection renforcée de vos fonds.',
+    text: 'Aucun contact WhatsApp n’est exporté. Côté trésorerie, vos retraits sont validés sous {withdrawalSla} en toute sécurité avec une protection renforcée de vos fonds.',
   },
 ];
 
@@ -1186,6 +1255,107 @@ export const DEFAULT_SUPPORTED_CHANNELS: SupportedChannelItem[] = [
   },
 ];
 
+export const DEFAULT_PRIVACY_STEPS: PrivacyStepItem[] = [
+  {
+    id: 'isolation',
+    indexLabel: '01 · ISOLATION LOCALE',
+    title: 'Calibrage sans export de numéros',
+    text: 'L’analyse d’audience des éditeurs traite uniquement les préfixes pays et volumes agrégés. Aucun numéro de téléphone privé n’est extrait ni stocké sur nos serveurs.',
+  },
+  {
+    id: 'escrow',
+    indexLabel: '02 · SÉQUESTRE & AUDIT',
+    title: 'Cloisonnement & Anti-Fraude',
+    text: 'Les IP de télémétrie sont anonymisées pour filtrer les bots, les mots de passe sont hachés et les données des clients d’agence restent isolées par mandat.',
+  },
+  {
+    id: 'sovereignty',
+    indexLabel: '03 · SOUVERAINETÉ',
+    title: 'Contrôle, export JSON & effacement',
+    text: 'Téléchargez vos données à tout moment en 1 clic depuis votre profil ou demandez la clôture de votre compte via notre délégué à la protection des données ({privacyEmail}).',
+  },
+];
+
+export const DEFAULT_UNIVERSAL_RULES: UniversalRuleItem[] = [
+  {
+    id: 'scope',
+    title: '1. Objet, portée mondiale ({countriesCount}+ pays) & inscription Bi-Canal',
+    text: '{siteName} fournit une infrastructure technologique de mise en relation publicitaire, d’attribution temps réel et de gestion comptable multi-devises dans plus de {countriesCount} pays exploitée par {companyLegalName}. L’inscription s’effectue par e-mail vérifié (protégé contre les adresses jetables) ou par numéro mobile SIM réel (vérifié par SMS OTP unique avec filtrage anti-VoIP) et est réservée aux personnes majeures ou entités légalement constituées.',
+  },
+  {
+    id: 'ledger',
+    title: '2. Portefeuille séquestre & Grand Livre double entrée',
+    text: 'Chaque flux financier (dépôt, réservation de campagne, gain éditeur, commission agence, blocage de litige ou retrait) est enregistré dans un Grand Livre immuable à double entrée garantissant la traçabilité exacte des sommes en {supportedCurrencies}.',
+  },
+  {
+    id: 'security',
+    title: '3. Sécurité des opérations & protection de l’audience',
+    text: 'Toutes les opérations financières et retraits sont sécurisés avec une confirmation dédiée pour protéger vos avoirs. Tout contournement technique, multi-comptes frauduleux ou tentative d’altération entraîne la suspension conservatoire immédiate.',
+  },
+  {
+    id: 'ip',
+    title: '4. Propriété intellectuelle & médiation',
+    text: 'Les marques, logos, algorithmes et interfaces {siteName} demeurent la propriété exclusive de {companyLegalName}. En cas de différend entre utilisateurs, une procédure de médiation interne documentée ({legalEmail}) précède toute action devant les juridictions compétentes.',
+  },
+];
+
+export const DEFAULT_ANTI_MONOPOLY: AntiMonopolyContent = {
+  badge: 'Politique Anti-Monopole & Équité Multi-Éditeurs · {channelsCount} Canaux',
+  title: 'Politique Anti-Monopole, Objectif Collectif & Clôture Automatique',
+  subtitle: 'Comment {siteName} empêche qu’un seul gros éditeur consomme 100 % d’une campagne multi-éditeurs tout en garantissant à l’annonceur d’atteindre son objectif et à chaque éditeur d’être réglé au prorata exact jusqu’à la clôture.',
+  summaryTag: '{channelsCount} Canaux · 65 % / 60 % (Adaptatif 6h–24h) · 100 % Auto-Close',
+  items: [
+    {
+      id: 'collective-goal',
+      title: '1. Objectif collectif & durée maximale',
+      body: 'L’objectif porte sur l’ensemble de la campagne sans quota individuel bloquant. La durée choisie (ex. 7 jours pour {sampleBudget}) constitue une limite maximale : si 100 % du budget/objectif est atteint avant l’échéance, l’annonce se clôture automatiquement (pour répartir chaque jour, utilisez le CPD).',
+    },
+    {
+      id: 'adaptive-solidarity',
+      title: '2. Solidarité adaptative (65 % à 2 / 60 % à 3+ éditeurs)',
+      body: 'Dès 2 éditeurs, le plus rapide reste temporairement plafonné à 65 % (à 2) ou 60 % (à 3+) selon le modèle et la durée : 6h–12h (CPC/CPL/CPA/Hybride), 12h–18h (CPV/CPM API/Web), 18h–24h (Statut WhatsApp T+6h/T+18h/T+24h) et 0h en Forfait/CPD (allocation déjà dédiée). Un rappel prévient les éditeurs inactifs avant la levée automatique du verrou.',
+    },
+    {
+      id: 'wave-2',
+      title: '3. Remplacement Vague 2 & Créneau de capture raté',
+      body: 'Si un éditeur refuse une mission, un remplaçant compatible est invité automatiquement (Vague 2). Sur Statut WhatsApp, 0 capture = 0 {currency} : si un éditeur rate un pointage puis envoie une capture nette au créneau suivant avant clôture, ses vues cumulées sont rattrapées par différentiel dans la limite du solde restant.',
+    },
+    {
+      id: 'auto-close',
+      title: '4. Clôture automatique à 100 % sur les {channelsCount} canaux & paiement exact',
+      body: 'Dès que la somme des vues documentées/API (ou actions/budget validés) des participants atteint 100 % de l’objectif sur Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram ou Web, la campagne passe automatiquement en statut Terminée : zéro surplus impayé, chacun touche exactement ses gains validés jusqu’à la clôture.',
+    },
+  ],
+  exampleTitle: 'Exemple concret ({sampleBudgetViews} vues sur 3 éditeurs · Statut WhatsApp) :',
+  exampleBody: 'L’annonce vise {sampleBudgetViews} vues collectives (budget exemple {sampleBudget}). Pendant la fenêtre solidaire adaptative (18h pour 1–3j ; 24h pour 4+j), tant que l’Éditeur B ou C n’a pas encore soumis, l’Éditeur A reste temporairement limité à 60 % de l’objectif, laissant 40 % accessibles à B et C. Dès que les preuves cumulées de A + B + C atteignent 100 % de vues validées, l’annonce se clôture automatiquement et chacun reçoit le paiement exact de ses vues validées jusqu’à cet instant.',
+};
+
+export const DEFAULT_PAGE_COPIES: DynamicPageCopies = {
+  contactHeroTitle: 'Une équipe humaine à votre écoute pour chaque campagne, retrait ou partenariat.',
+  contactHeroSubtitle: 'Besoin d’aide pour lancer votre première campagne, calibrer votre audience ou configurer un compte Agence ? Contactez directement nos bureaux de {contactAddress} par téléphone, email ({contactEmail}) ou via le formulaire ci-dessous.',
+  contactPhonesSubtitle: 'Appels directs et support commercial ({contactAddress}) & International',
+  contactHoursSubtitle: 'Surveillance anti-fraude et suivi des liens actifs 24h/24, 7j/7',
+  contactFormSubtitle: 'Votre demande est enregistrée et transmise en temps réel au service d’assistance ({contactEmail}).',
+  aboutHeroBadge: 'À propos · {companyLegalName} · {siteName} V1',
+  aboutHeroTitle: '{siteName} est la régie publicitaire multi-canaux développée et détenue par {companyLegalName}.',
+  aboutHeroLead1: '{siteName} est la propriété intégrale de {companyLegalName}, groupe technologique qui conçoit et opère un écosystème complet de croissance digitale.',
+  aboutHeroLead2: 'Notre mission avec {siteName} V1 est de permettre aux commerces locaux, aux marques et aux agences de diffuser leurs offres dans un cadre transparent, tout en offrant aux créateurs et éditeurs une monétisation juste, traçable et protégée par séquestre comptable.',
+  aboutSlaTitle: 'Politique claire de traitement des retraits (SLA {withdrawalSla}) & Conditions de déblocage',
+  aboutSlaBody: 'Les paiements s’effectuent uniquement pour les campagnes intégralement terminées et validées. {siteName} vise le versement de chaque retrait sous {withdrawalSla} ouvrées via Fast-Track ou 3 vagues quotidiennes. Ce délai peut excéder {withdrawalSla} si des suspicions de fraude ou des constats d’activité illégale déclenchent un contrôle approfondi. La gratuité ({withdrawalFeeGracePct} frais de retrait) s’applique exclusivement si le dépassement des {withdrawalSla} est la faute directe du traitement interne {siteName} — et jamais en cas de panne opérateur Mobile Money/bancaire, coordonnées erronées ou audit anti-fraude.',
+  privacyHeroTitle: 'Politique de Confidentialité & Protection de la Vie Privée {siteName}',
+  privacyHeroSubtitle: 'Votre confiance est le socle de notre réseau international. Découvrez exactement quelles données sont traitées, comment votre répertoire WhatsApp reste strictement privé sur votre appareil et comment exercer vos droits d’accès, d’export et de suppression ({privacyEmail}).',
+  privacyBadges: [
+    'Zéro revente de données',
+    '{countriesCount}+ pays & indicatifs',
+    'Comptes & retraits sécurisés',
+    'Export JSON instantané',
+  ],
+  termsHeroBadge: '{companyLegalName} · Règles d’Écosystème',
+  termsHeroVersionTag: 'Conditions V1.1 ({siteName} P3) · Éditeurs, Annonceurs & Agences',
+  termsHeroTitle: 'Politique d’Utilisation & Conditions Générales {siteName}',
+  termsHeroSubtitle: 'Un cadre contractuel clair, équilibré et transparent régissant l’utilisation de {siteName} par les Éditeurs & Influenceurs, les Annonceurs & Marques et les Agences Partenaires.',
+};
+
 function safeParseJson<T>(raw: string | undefined, fallback: T): T {
   if (!raw) return fallback;
   try {
@@ -1198,6 +1368,8 @@ function safeParseJson<T>(raw: string | undefined, fallback: T): T {
 
 export function getDynamicLegalContent(): DynamicLegalContent {
   const map = loadSystemSettingsMap();
+  const rawAntiMonopoly = safeParseJson<Partial<AntiMonopolyContent>>(map.legal_anti_monopoly, {});
+  const rawPageCopies = safeParseJson<Partial<DynamicPageCopies>>(map.legal_page_copies, {});
   return {
     privacyArticles: safeParseJson<PrivacyArticle[]>(map.legal_privacy_articles, DEFAULT_PRIVACY_ARTICLES),
     publisherRules: safeParseJson<LegalRuleItem[]>(map.legal_publisher_rules, DEFAULT_PUBLISHER_RULES),
@@ -1207,6 +1379,22 @@ export function getDynamicLegalContent(): DynamicLegalContent {
     aboutPlatforms: safeParseJson<AboutPlatformItem[]>(map.about_platforms, DEFAULT_ABOUT_PLATFORMS),
     architecturePillars: safeParseJson<ArchitecturePillarItem[]>(map.about_architecture_pillars, DEFAULT_ARCHITECTURE_PILLARS),
     supportedChannels: safeParseJson<SupportedChannelItem[]>(map.about_supported_channels, DEFAULT_SUPPORTED_CHANNELS),
+    privacySteps: safeParseJson<PrivacyStepItem[]>(map.legal_privacy_steps, DEFAULT_PRIVACY_STEPS),
+    universalRules: safeParseJson<UniversalRuleItem[]>(map.legal_universal_rules, DEFAULT_UNIVERSAL_RULES),
+    antiMonopoly: {
+      ...DEFAULT_ANTI_MONOPOLY,
+      ...rawAntiMonopoly,
+      items: Array.isArray(rawAntiMonopoly.items) && rawAntiMonopoly.items.length > 0
+        ? rawAntiMonopoly.items
+        : DEFAULT_ANTI_MONOPOLY.items,
+    },
+    pageCopies: {
+      ...DEFAULT_PAGE_COPIES,
+      ...rawPageCopies,
+      privacyBadges: Array.isArray(rawPageCopies.privacyBadges) && rawPageCopies.privacyBadges.length > 0
+        ? rawPageCopies.privacyBadges
+        : DEFAULT_PAGE_COPIES.privacyBadges,
+    },
   };
 }
 
@@ -1255,6 +1443,18 @@ export function saveDynamicLegalContent(
   }
   if (Array.isArray(payload.supportedChannels)) {
     setKey('about_supported_channels', JSON.stringify(payload.supportedChannels));
+  }
+  if (Array.isArray(payload.privacySteps)) {
+    setKey('legal_privacy_steps', JSON.stringify(payload.privacySteps));
+  }
+  if (Array.isArray(payload.universalRules)) {
+    setKey('legal_universal_rules', JSON.stringify(payload.universalRules));
+  }
+  if (payload.antiMonopoly && typeof payload.antiMonopoly === 'object') {
+    setKey('legal_anti_monopoly', JSON.stringify(payload.antiMonopoly));
+  }
+  if (payload.pageCopies && typeof payload.pageCopies === 'object') {
+    setKey('legal_page_copies', JSON.stringify(payload.pageCopies));
   }
 
   if (shouldLock && modifiedKeys.length > 0) {

@@ -79,6 +79,8 @@ import {
   updateAdminFxRates,
   updateCurrencyPricingPolicy,
 } from '../modules/finance/currencyPricing.service.ts';
+import { COUNTRY_PREFIX_CATALOG } from '../../src/lib/targetingCatalog.ts';
+import { SUPPORTED_CURRENCIES } from '../../src/lib/formatters.ts';
 import {
   extractClientIp,
   getAdminGeoTruthTelemetry,
@@ -3669,6 +3671,8 @@ workspaceRouter.get('/public/site-config', async (req, res) => {
   ).cnt;
   const campaignsTotal = (db.prepare('SELECT COUNT(*) as cnt FROM campaigns').get() as { cnt: number }).cnt;
 
+  const legalContent = getDynamicLegalContent();
+
   res.json({
     config,
     pricing,
@@ -3677,7 +3681,7 @@ workspaceRouter.get('/public/site-config', async (req, res) => {
       billingCurrency: normalizeCurrencyCode(pricing.currency),
     },
     faqs: getPublicFaqItems(pricing),
-    legalContent: getDynamicLegalContent(),
+    legalContent,
     trust: {
       ledgerBalanced: ledger.balanced,
       ledgerTransactionsCount: ledger.transactionCount,
@@ -3685,6 +3689,10 @@ workspaceRouter.get('/public/site-config', async (req, res) => {
       activeChannelsCount: Number(activeChannels || 0),
       campaignsTotal: Number(campaignsTotal || 0),
       zeroContactExport: true,
+      supportedCountriesCount: COUNTRY_PREFIX_CATALOG.length,
+      supportedCurrenciesList: SUPPORTED_CURRENCIES.map((c) => c.code).join(', '),
+      billingModelsCount: 8,
+      supportedChannelsCount: legalContent.supportedChannels.length,
     },
   });
 });

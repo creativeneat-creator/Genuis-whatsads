@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { apiRequest } from './api.ts';
 import { initDefaultThemeIfUnset } from './theme.ts';
+import { COUNTRY_PREFIX_CATALOG } from './targetingCatalog.ts';
+import { SUPPORTED_CURRENCIES } from './formatters.ts';
 
 export interface PublicSiteConfig {
   siteName: string;
@@ -17,6 +19,9 @@ export interface PublicSiteConfig {
   companyLegalName: string;
   supportSlaResponseTime: string;
   directLineResponseTime: string;
+  withdrawalSlaLabel: string;
+  withdrawalFeeGracePct: string;
+  developerCreditName: string;
   copyrightText: string;
   contactAddress: string;
   contactHours: string;
@@ -91,6 +96,56 @@ export interface SupportedChannelItem {
   detail: string;
 }
 
+export interface PrivacyStepItem {
+  id: string;
+  indexLabel: string;
+  title: string;
+  text: string;
+}
+
+export interface UniversalRuleItem {
+  id: string;
+  title: string;
+  text: string;
+}
+
+export interface AntiMonopolyItem {
+  id: string;
+  title: string;
+  body: string;
+}
+
+export interface AntiMonopolyContent {
+  badge: string;
+  title: string;
+  subtitle: string;
+  summaryTag: string;
+  items: AntiMonopolyItem[];
+  exampleTitle: string;
+  exampleBody: string;
+}
+
+export interface DynamicPageCopies {
+  contactHeroTitle: string;
+  contactHeroSubtitle: string;
+  contactPhonesSubtitle: string;
+  contactHoursSubtitle: string;
+  contactFormSubtitle: string;
+  aboutHeroBadge: string;
+  aboutHeroTitle: string;
+  aboutHeroLead1: string;
+  aboutHeroLead2: string;
+  aboutSlaTitle: string;
+  aboutSlaBody: string;
+  privacyHeroTitle: string;
+  privacyHeroSubtitle: string;
+  privacyBadges: string[];
+  termsHeroBadge: string;
+  termsHeroVersionTag: string;
+  termsHeroTitle: string;
+  termsHeroSubtitle: string;
+}
+
 export interface DynamicLegalContent {
   privacyArticles: PrivacyArticle[];
   publisherRules: LegalRuleItem[];
@@ -100,6 +155,10 @@ export interface DynamicLegalContent {
   aboutPlatforms: AboutPlatformItem[];
   architecturePillars: ArchitecturePillarItem[];
   supportedChannels: SupportedChannelItem[];
+  privacySteps?: PrivacyStepItem[];
+  universalRules?: UniversalRuleItem[];
+  antiMonopoly?: AntiMonopolyContent;
+  pageCopies?: DynamicPageCopies;
 }
 
 export interface PublicTrustMetrics {
@@ -109,6 +168,10 @@ export interface PublicTrustMetrics {
   activeChannelsCount: number;
   campaignsTotal: number;
   zeroContactExport: boolean;
+  supportedCountriesCount?: number;
+  supportedCurrenciesList?: string;
+  billingModelsCount?: number;
+  supportedChannelsCount?: number;
 }
 
 export type FaqCategory = 'general' | 'advertiser' | 'publisher' | 'agency';
@@ -169,7 +232,10 @@ export const DEFAULT_SITE_CONFIG: PublicSiteConfig = {
   companyLegalName: 'GROUPE GENUIS BOX SARL',
   supportSlaResponseTime: '< 2h ouvrées',
   directLineResponseTime: 'Instantané',
-  copyrightText: 'Copyright {year} WhatsAds / Genuis Box.',
+  withdrawalSlaLabel: '24h',
+  withdrawalFeeGracePct: '0 %',
+  developerCreditName: 'Genuis Box',
+  copyrightText: 'Copyright {year} {siteName} / {companyLegalName}.',
   contactAddress: 'Cotonou (BÉNIN)',
   contactHours: 'Lun – Sam · 08h00 – 20h00 (WAT)',
   seoTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Médias | Genuis Box',
@@ -208,6 +274,10 @@ const DEFAULT_TRUST_METRICS: PublicTrustMetrics = {
   activeChannelsCount: 0,
   campaignsTotal: 0,
   zeroContactExport: true,
+  supportedCountriesCount: COUNTRY_PREFIX_CATALOG.length,
+  supportedCurrenciesList: SUPPORTED_CURRENCIES.map((c) => c.code).join(', '),
+  billingModelsCount: 8,
+  supportedChannelsCount: 8,
 };
 
 const DEFAULT_PRICING_SNAPSHOT: ResolvedPublicPricingSnapshot = {
@@ -343,7 +413,7 @@ export function applySiteConfigToDocument(cfg: PublicSiteConfig, faqs: PublicFaq
 
   upsertMeta('name', 'description', cfg.seoDescription || cfg.siteDescription);
   upsertMeta('name', 'keywords', cfg.seoKeywords);
-  upsertMeta('name', 'author', cfg.seoAuthor || 'Groupe Genuis Box');
+  upsertMeta('name', 'author', cfg.seoAuthor || cfg.companyLegalName || cfg.siteName);
   upsertMeta('name', 'robots', cfg.seoRobotsMeta || 'index, follow');
 
   if (canonical) {
@@ -391,7 +461,7 @@ export function applySiteConfigToDocument(cfg: PublicSiteConfig, faqs: PublicFaq
       },
       parentOrganization: {
         '@type': 'Organization',
-        name: 'Groupe Genuis Box',
+        name: cfg.companyLegalName || cfg.siteName,
       },
     });
     if (!existingLd) {
@@ -572,6 +642,55 @@ export function interpolateLegalTokens(
     }
   }
   return result;
+}
+
+export function buildLegalTokens(
+  config: PublicSiteConfig,
+  pricing: ResolvedPublicPricingSnapshot,
+  trust?: PublicTrustMetrics | null,
+  legalContent?: DynamicLegalContent | null
+): Record<string, string | number> {
+  const siteName = config.siteName;
+  const companyLegalName = config.companyLegalName || config.siteName;
+  const contactEmail = config.contactEmail;
+  const privacyEmail = config.contactPrivacyEmail || config.contactEmail;
+  const legalEmail = config.contactLegalEmail || config.contactEmail;
+  const countriesCount = trust?.supportedCountriesCount || COUNTRY_PREFIX_CATALOG.length;
+  const supportedCurrencies =
+    trust?.supportedCurrenciesList || SUPPORTED_CURRENCIES.map((c) => c.code).join(', ');
+  const channelsCount =
+    trust?.supportedChannelsCount || legalContent?.supportedChannels?.length || 8;
+  const billingModelsCount = trust?.billingModelsCount || 8;
+
+  return {
+    siteName,
+    companyLegalName,
+    developerCreditName: config.developerCreditName || companyLegalName,
+    contactAddress: config.contactAddress,
+    contactEmail,
+    contactPhone: config.contactPhonePrimary,
+    contactPhoneSecondary: config.contactPhoneSecondary,
+    contactWhatsapp: config.contactWhatsapp || config.contactPhonePrimary,
+    contactHours: config.contactHours,
+    privacyEmail,
+    legalEmail,
+    slaResponseTime: config.supportSlaResponseTime,
+    directLineResponseTime: config.directLineResponseTime,
+    withdrawalSla: config.withdrawalSlaLabel || '24h',
+    withdrawalFeeGracePct: config.withdrawalFeeGracePct || '0 %',
+    minCpv: pricing.formatted.minCpv,
+    minCpm: pricing.formatted.minCpm,
+    minCpc: pricing.formatted.minCpc,
+    minCpd: pricing.formatted.minCpd,
+    sampleBudget: pricing.formatted.sampleBudget,
+    sampleBudgetViews: Number(pricing.sampleBudgetViews || 10000).toLocaleString('fr-FR'),
+    currency: pricing.currencySymbol || pricing.currency,
+    countriesCount,
+    supportedCurrencies,
+    channelsCount,
+    billingModelsCount,
+    year: new Date().getFullYear(),
+  };
 }
 
 export function useSiteConfig(): {

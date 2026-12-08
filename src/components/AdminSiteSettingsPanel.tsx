@@ -15,6 +15,7 @@ import {
   Phone,
   RefreshCw,
   Save,
+  Scale,
   Search,
   Send,
   ShieldCheck,
@@ -31,6 +32,7 @@ import {
   type PublicSiteConfig,
 } from '../lib/siteConfig.ts';
 import { AdminFaqManager } from './AdminFaqManager.tsx';
+import { AdminLegalContentManager } from './AdminLegalContentManager.tsx';
 import { AdminSeoWarRoom } from './AdminSeoWarRoom.tsx';
 
 interface AdminSiteSettingsState extends PublicSiteConfig {
@@ -77,7 +79,7 @@ interface GenuisAnalyticsSummary {
   }>;
 }
 
-export type AdminSiteSubTab = 'identity' | 'seo' | 'war_room' | 'analytics' | 'smtp_otp' | 'faq';
+export type AdminSiteSubTab = 'identity' | 'seo' | 'war_room' | 'analytics' | 'smtp_otp' | 'faq' | 'legal';
 
 interface AdminSiteSettingsPanelProps {
   onMessage: (msg: string | null) => void;
@@ -457,6 +459,7 @@ export function AdminSiteSettingsPanel({
           { id: 'analytics', label: 'Google Analytics & Genuis Analytics', icon: BarChart3 },
           { id: 'smtp_otp', label: 'SMTP, Mail & Génération OTP', icon: Mail },
           { id: 'faq', label: 'FAQ Dynamique', icon: HelpCircle },
+          { id: 'legal', label: 'Pages Légales & À Propos', icon: Scale },
         ].map((item) => {
           const Icon = item.icon;
           const active = subTab === item.id;
@@ -479,6 +482,7 @@ export function AdminSiteSettingsPanel({
       </div>
 
       {subTab === 'faq' && <AdminFaqManager onMessage={onMessage} onError={onError} />}
+      {subTab === 'legal' && <AdminLegalContentManager onMessage={onMessage} onError={onError} />}
       {subTab === 'war_room' && (
         <AdminSeoWarRoom
           onMessage={onMessage}
@@ -489,7 +493,7 @@ export function AdminSiteSettingsPanel({
       )}
 
       {/* Main Form Wrapper */}
-      {subTab !== 'faq' && subTab !== 'war_room' && (
+      {subTab !== 'faq' && subTab !== 'war_room' && subTab !== 'legal' && (
       <form onSubmit={handleSave} className="space-y-6">
         {/* SUB-TAB 1: IDENTITY, LOGO & CONTACT */}
         {subTab === 'identity' && (
@@ -573,6 +577,39 @@ export function AdminSiteSettingsPanel({
                       onChange={(e) => setForm({ ...form, siteTagline: e.target.value })}
                       className="w-full h-10 border border-slate-300 rounded-xl px-3"
                     />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Raison sociale / Entité juridique</label>
+                    <input
+                      type="text"
+                      value={form.companyLegalName}
+                      onChange={(e) => setForm({ ...form, companyLegalName: e.target.value })}
+                      placeholder="GROUPE GENUIS BOX SARL"
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Mention « Développé par » (Footer)</label>
+                    <input
+                      type="text"
+                      value={form.developerCreditName}
+                      onChange={(e) => setForm({ ...form, developerCreditName: e.target.value })}
+                      placeholder="Genuis Box"
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-slate-700 mb-1">Copyright dynamique (Footer &amp; Pages)</label>
+                    <input
+                      type="text"
+                      value={form.copyrightText}
+                      onChange={(e) => setForm({ ...form, copyrightText: e.target.value })}
+                      placeholder="Copyright {year} {siteName} / {companyLegalName}."
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      Tokens : {'{year}'}, {'{siteName}'}, {'{companyLegalName}'}, {'{developerCreditName}'}
+                    </p>
                   </div>
                 </div>
 
@@ -691,6 +728,66 @@ export function AdminSiteSettingsPanel({
                       className="w-full h-10 border border-slate-300 rounded-xl px-3"
                     />
                   </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Email DPO / Confidentialité</label>
+                    <input
+                      type="email"
+                      value={form.contactPrivacyEmail}
+                      onChange={(e) => setForm({ ...form, contactPrivacyEmail: e.target.value })}
+                      placeholder="privacy@whatsads.com"
+                      className="w-full h-10 font-mono border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Email Juridique / Litiges</label>
+                    <input
+                      type="email"
+                      value={form.contactLegalEmail}
+                      onChange={(e) => setForm({ ...form, contactLegalEmail: e.target.value })}
+                      placeholder="legal@whatsads.com"
+                      className="w-full h-10 font-mono border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Délai réponse Support (SLA)</label>
+                    <input
+                      type="text"
+                      value={form.supportSlaResponseTime}
+                      onChange={(e) => setForm({ ...form, supportSlaResponseTime: e.target.value })}
+                      placeholder="< 2h ouvrées"
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Disponibilité Ligne directe / WhatsApp</label>
+                    <input
+                      type="text"
+                      value={form.directLineResponseTime}
+                      onChange={(e) => setForm({ ...form, directLineResponseTime: e.target.value })}
+                      placeholder="Instantané"
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Délai SLA Retraits</label>
+                    <input
+                      type="text"
+                      value={form.withdrawalSlaLabel}
+                      onChange={(e) => setForm({ ...form, withdrawalSlaLabel: e.target.value })}
+                      placeholder="24h"
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Frais retrait si dépassement SLA</label>
+                    <input
+                      type="text"
+                      value={form.withdrawalFeeGracePct}
+                      onChange={(e) => setForm({ ...form, withdrawalFeeGracePct: e.target.value })}
+                      placeholder="0 %"
+                      className="w-full h-10 border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
                 </div>
 
                 <div className="pt-3 border-t border-slate-100 space-y-2.5 text-xs">
@@ -740,10 +837,13 @@ export function AdminSiteSettingsPanel({
                 </div>
 
                 <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-950 space-y-1">
-                  <div className="font-bold">Aperçu direct sur la page Contact :</div>
+                  <div className="font-bold">Aperçu direct sur la page Contact &amp; Fiches Légales :</div>
                   <div className="font-mono text-[11px]">
                     📞 {form.contactPhonePrimary}
                     {form.contactPhoneSecondary ? ` / ${form.contactPhoneSecondary}` : ''} · ✉️ {form.contactEmail} · 📍 {form.contactAddress}
+                  </div>
+                  <div className="font-mono text-[11px] text-emerald-900">
+                    🛡️ DPO : {form.contactPrivacyEmail || form.contactEmail} · ⚖️ Légal : {form.contactLegalEmail || form.contactEmail} · ⏱️ Support : {form.supportSlaResponseTime} · 💸 Retrait : {form.withdrawalSlaLabel} ({form.withdrawalFeeGracePct})
                   </div>
                 </div>
               </div>

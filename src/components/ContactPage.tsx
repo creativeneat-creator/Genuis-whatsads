@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import type { AppLanguage } from '../lib/i18n.ts';
-import { useSiteConfig, interpolateLegalTokens } from '../lib/siteConfig.ts';
+import { buildLegalTokens, interpolateLegalTokens, useSiteConfig } from '../lib/siteConfig.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 import { LanguageSwitcher } from './LanguageSwitcher.tsx';
 import { ThemeSwitcher } from './ThemeSwitcher.tsx';
@@ -41,14 +41,19 @@ export function ContactPage({
   onOpenAbout,
   initialQuestion = '',
 }: ContactPageProps) {
-  const { config } = useSiteConfig();
+  const { config, pricing, trust, legalContent } = useSiteConfig();
+  const tokens = buildLegalTokens(config, pricing, trust, legalContent);
+  const t = (str: string) => interpolateLegalTokens(str, tokens);
+  const pageCopies = legalContent?.pageCopies;
+  const privacyEmail = config.contactPrivacyEmail || config.contactEmail;
+  const legalEmail = config.contactLegalEmail || config.contactEmail;
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [topic, setTopic] = useState(initialQuestion ? 'Question FAQ & Assistance' : 'Support Annonceur & Campagnes');
   const [message, setMessage] = useState(
-    initialQuestion ? `Bonjour l’équipe WhatsAds,\n\nMa question : ${initialQuestion}\n\n` : ''
+    initialQuestion ? `Bonjour l’équipe ${config.siteName},\n\nMa question : ${initialQuestion}\n\n` : ''
   );
   const [submitting, setSubmitting] = useState(false);
   const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
@@ -122,11 +127,13 @@ export function ContactPage({
                 Assistance Officielle {config.siteName} · {config.contactAddress}
               </div>
               <h1 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight leading-tight">
-                Une équipe humaine à votre écoute pour chaque campagne, retrait ou partenariat.
+                {t(pageCopies?.contactHeroTitle || 'Une équipe humaine à votre écoute pour chaque campagne, retrait ou partenariat.')}
               </h1>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl">
-                Besoin d’aide pour lancer votre première campagne, calibrer votre audience ou configurer un compte Agence ?
-                Contactez directement nos bureaux de {config.contactAddress} par téléphone, email ou via le formulaire ci-dessous.
+                {t(
+                  pageCopies?.contactHeroSubtitle ||
+                    'Besoin d’aide pour lancer votre première campagne, calibrer votre audience ou configurer un compte Agence ? Contactez directement nos bureaux de {contactAddress} par téléphone, email ({contactEmail}) ou via le formulaire ci-dessous.'
+                )}
               </p>
             </div>
             <div className="lg:col-span-4 bg-slate-800/80 border border-slate-700 rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
@@ -137,11 +144,11 @@ export function ContactPage({
               <div className="space-y-2 text-slate-200">
                 <div className="flex items-center justify-between border-b border-slate-700/70 pb-1.5">
                   <span>Assistance Email</span>
-                  <span className="font-mono font-bold text-emerald-300">{config.supportSlaResponseTime || '< 2h ouvrées'}</span>
+                  <span className="font-mono font-bold text-emerald-300">{config.supportSlaResponseTime}</span>
                 </div>
                 <div className="flex items-center justify-between border-b border-slate-700/70 pb-1.5">
                   <span>Ligne Directe &amp; WhatsApp</span>
-                  <span className="font-mono font-bold text-emerald-300">{config.directLineResponseTime || 'Instantané'}</span>
+                  <span className="font-mono font-bold text-emerald-300">{config.directLineResponseTime}</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span>Horaires</span>
@@ -188,7 +195,9 @@ export function ContactPage({
                         </>
                       )}
                     </div>
-                    <p className="text-[11px] text-slate-500">Appels directs et support commercial Bénin &amp; International</p>
+                    <p className="text-[11px] text-slate-500">
+                      {t(pageCopies?.contactPhonesSubtitle || 'Appels directs et support commercial ({contactAddress}) & International')}
+                    </p>
                   </div>
                 </div>
 
@@ -211,14 +220,14 @@ export function ContactPage({
                 <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                   <div>
                     <span className="font-bold text-slate-700 block">DPO &amp; Données personnelles :</span>
-                    <a href={`mailto:${config.contactPrivacyEmail || 'privacy@whatsads.com'}`} className="font-mono font-semibold text-emerald-700 hover:underline break-all">
-                      {config.contactPrivacyEmail || 'privacy@whatsads.com'}
+                    <a href={`mailto:${privacyEmail}`} className="font-mono font-semibold text-emerald-700 hover:underline break-all">
+                      {privacyEmail}
                     </a>
                   </div>
                   <div>
                     <span className="font-bold text-slate-700 block">Conformité &amp; Mandats Agence :</span>
-                    <a href={`mailto:${config.contactLegalEmail || 'legal@whatsads.com'}`} className="font-mono font-semibold text-emerald-700 hover:underline break-all">
-                      {config.contactLegalEmail || 'legal@whatsads.com'}
+                    <a href={`mailto:${legalEmail}`} className="font-mono font-semibold text-emerald-700 hover:underline break-all">
+                      {legalEmail}
                     </a>
                   </div>
                 </div>
@@ -243,7 +252,9 @@ export function ContactPage({
                   <div className="min-w-0 space-y-0.5">
                     <div className="font-bold text-slate-900">Heures d’ouverture</div>
                     <div className="font-semibold text-slate-800">{config.contactHours}</div>
-                    <p className="text-[11px] text-slate-500">Surveillance anti-fraude et suivi des liens actifs 24h/24, 7j/7</p>
+                    <p className="text-[11px] text-slate-500">
+                      {t(pageCopies?.contactHoursSubtitle || 'Surveillance anti-fraude et suivi des liens actifs 24h/24, 7j/7')}
+                    </p>
                   </div>
                 </div>
               </div>
@@ -299,7 +310,10 @@ export function ContactPage({
                 Envoyer un message à l’équipe {config.siteName}
               </h2>
               <p className="text-xs text-slate-500">
-                Votre demande est enregistrée et transmise en temps réel au service d’assistance ({config.contactEmail}).
+                {t(
+                  pageCopies?.contactFormSubtitle ||
+                    'Votre demande est enregistrée et transmise en temps réel au service d’assistance ({contactEmail}).'
+                )}
               </p>
             </div>
 
@@ -437,15 +451,11 @@ export function ContactPage({
         <div className="max-w-7xl mx-auto mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-row flex-nowrap items-center justify-between gap-2 text-[9.5px] min-[390px]:text-[10.5px] sm:text-xs text-slate-500 dark:text-slate-400">
           <span className="whitespace-nowrap truncate">
             {config.copyrightText
-              ? interpolateLegalTokens(config.copyrightText, {
-                  year: new Date().getFullYear(),
-                  siteName: config.siteName,
-                  companyLegalName: config.companyLegalName,
-                })
-              : `Copyright ${new Date().getFullYear()} ${config.siteName}/${config.companyLegalName || 'Genuis Box'}.`}
+              ? t(config.copyrightText)
+              : `Copyright ${tokens.year} ${config.siteName} / ${tokens.companyLegalName}.`}
           </span>
           <span className="whitespace-nowrap shrink-0 font-medium text-slate-600 dark:text-slate-300">
-            Développé par <strong className="font-bold text-emerald-700 dark:text-emerald-400">Genuis Box</strong>.
+            Développé par <strong className="font-bold text-emerald-700 dark:text-emerald-400">{tokens.developerCreditName}</strong>.
           </span>
         </div>
       </footer>

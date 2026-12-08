@@ -31,7 +31,13 @@ import {
   type CurrencyCode,
 } from '../lib/formatters.ts';
 import { PUBLIC_COPY, getLanguageMeta, localizePublicCopy, type AppLanguage } from '../lib/i18n.ts';
-import { getBrowserGeoHints, useSiteConfig, type ResolvedPublicPricingSnapshot } from '../lib/siteConfig.ts';
+import {
+  buildLegalTokens,
+  getBrowserGeoHints,
+  interpolateLegalTokens,
+  useSiteConfig,
+  type ResolvedPublicPricingSnapshot,
+} from '../lib/siteConfig.ts';
 import type { MarketplacePublisher, YouTubeAdminPricingConfig, YouTubePackId } from '../types/whatsads.ts';
 import { LanguageSwitcher } from './LanguageSwitcher.tsx';
 import { BrandLogo } from './BrandLogo.tsx';
@@ -416,7 +422,8 @@ export function PublicShowcase({
   onLaunchCampaign,
   onOpenAdvisor,
 }: PublicShowcaseProps) {
-  const { config: siteConfig, trust: trustMetrics, faqs: faqItems, pricing } = useSiteConfig();
+  const { config: siteConfig, trust: trustMetrics, faqs: faqItems, pricing, legalContent } = useSiteConfig();
+  const footerTokens = buildLegalTokens(siteConfig, pricing, trustMetrics, legalContent);
   const t = localizePublicCopy(PUBLIC_COPY[language], pricing);
   const locale = getLanguageMeta(language).locale;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -4080,9 +4087,13 @@ export function PublicShowcase({
           </div>
         </div>
         <div className="max-w-7xl mx-auto mt-5 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span className="truncate">Copyright 2026 WhatsAds/Genuis Box.</span>
+          <span className="truncate">
+            {siteConfig.copyrightText
+              ? interpolateLegalTokens(siteConfig.copyrightText, footerTokens)
+              : `Copyright ${footerTokens.year} ${siteConfig.siteName} / ${footerTokens.companyLegalName}.`}
+          </span>
           <span className="shrink-0 font-medium text-slate-600 dark:text-slate-300">
-            Développé par <strong className="font-bold text-emerald-700 dark:text-emerald-400">Genuis Box</strong>.
+            Développé par <strong className="font-bold text-emerald-700 dark:text-emerald-400">{footerTokens.developerCreditName}</strong>.
           </span>
         </div>
       </footer>

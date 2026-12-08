@@ -37,6 +37,11 @@ import {
   ensureUserSessionFreshFromSupabase,
   invalidateDynamicConfigCache,
 } from '../db/supabaseCache.service.ts';
+import {
+  detectTextLanguage,
+  normalizeLangCode,
+  translateTextFree,
+} from '../modules/i18n/freeTranslator.service.ts';
 import type { UserRole } from '../../src/types/whatsads.ts';
 
 export const advisorRouter = Router();
@@ -59,6 +64,70 @@ interface VisitorChatPayload {
   roleContext: string;
   updatedAt: string;
   visitorMemory?: AdvisorUserMemory;
+  clientLang?: string;
+}
+
+function resolveRequestSiteLanguage(req: Request): string {
+  const bodyLang = (req.body as { siteLanguage?: string } | undefined)?.siteLanguage;
+  const queryLang = typeof req.query?.lang === 'string' ? req.query.lang : '';
+  const headerLang = String(req.headers['x-whatsads-language'] || '').trim();
+  const acceptLang = String(req.headers['accept-language'] || '').split(',')[0]?.trim() || '';
+  const candidate = bodyLang || queryLang || headerLang || acceptLang;
+  return candidate ? normalizeLangCode(candidate) : 'fr';
+}
+
+function resolveConversationClientLang(
+  messages: AdvisorMessage[],
+  fallbackLang?: string | null,
+  userId?: string
+): string {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.senderRole === 'user') {
+      if (m.detectedLang) return normalizeLangCode(m.detectedLang);
+      const det = detectTextLanguage(m.content || '');
+      if (det.confidence >= 0.6) return normalizeLangCode(det.lang);
+    }
+  }
+  if (fallbackLang) return normalizeLangCode(fallbackLang);
+  if (userId && !userId.startsWith('visitor_')) {
+    try {
+      const row = getDb()
+        .prepare('SELECT preferred_language FROM users WHERE id = ?')
+        .get(userId) as { preferred_language?: string | null } | undefined;
+      if (row?.preferred_language) return normalizeLangCode(row.preferred_language);
+    } catch {}
+  }
+  return 'fr';
+}
+
+async function enrichMessagesWithAdminTranslation(
+  messages: AdvisorMessage[]
+): Promise<AdvisorMessage[]> {
+  return Promise.all(
+    messages.map(async (m) => {
+      if (m.senderRole !== 'user' || !m.content) return m;
+      const det = m.detectedLang
+        ? { lang: normalizeLangCode(m.detectedLang), confidence: 0.9 }
+        : detectTextLanguage(m.content);
+      if (det.lang !== 'fr' && det.confidence >= 0.6 && !m.translatedForAdmin) {
+        const translatedRes = await translateTextFree({
+          text: m.content,
+          targetLang: 'fr',
+          sourceLang: det.confidence >= 0.72 ? det.lang : 'auto',
+        });
+        const translated = translatedRes.text;
+        if (translated && translated.trim() && translated.trim() !== m.content.trim()) {
+          return {
+            ...m,
+            detectedLang: det.lang,
+            translatedForAdmin: translated.trim(),
+          };
+        }
+      }
+      return m.detectedLang ? m : { ...m, detectedLang: det.lang };
+    })
+  );
 }
 
 /**
@@ -134,6 +203,7 @@ function parseVisitorMessagePayload(raw: string): VisitorChatPayload {
       roleContext: parsed.roleContext || 'visitor',
       updatedAt: parsed.updatedAt || new Date().toISOString(),
       visitorMemory: parsed.visitorMemory,
+      clientLang: parsed.clientLang,
     };
   } catch {
     return {
@@ -184,12 +254,21 @@ function notifyAdminsForEscalation(params: {
 // 1. Post a new message into the Advisor Live Chat (authenticated users -> support_tickets, guests -> contact_messages)
 advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { message, ticketId } = req.body as { message?: string; ticketId?: string };
+    const { message, ticketId } = req.body as {
+      message?: string;
+      ticketId?: string;
+      siteLanguage?: string;
+    };
     const rawMsg = String(message || '').trim();
     if (!rawMsg) {
       res.status(400).json({ error: 'Message requis.' });
       return;
     }
+
+    const siteLanguage = resolveRequestSiteLanguage(req);
+    const msgDetection = detectTextLanguage(rawMsg);
+    const detectedUserLang =
+      msgDetection.confidence >= 0.6 ? normalizeLangCode(msgDetection.lang) : siteLanguage;
 
     const { userId, isVisitor, role, fullName } = await resolveUserOrVisitor(req);
     await Promise.all([
@@ -208,6 +287,7 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
       senderRole: 'user',
       content: rawMsg,
       createdAt: now,
+      detectedLang: detectedUserLang,
     };
 
     // A. Guest visitor storage path in contact_messages (avoids support_tickets FK on users(id))
@@ -234,11 +314,24 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
             unreadUser: false,
             roleContext: 'visitor',
             updatedAt: now,
+            clientLang: detectedUserLang,
           };
 
-      payload.conversation.push(userMsgObj);
+      payload.clientLang = detectedUserLang;
 
       if (payload.requiresHuman && payload.assignedAgentId) {
+        if (detectedUserLang !== 'fr') {
+          const translatedRes = await translateTextFree({
+            text: rawMsg,
+            targetLang: 'fr',
+            sourceLang: msgDetection.confidence >= 0.72 ? msgDetection.lang : 'auto',
+          });
+          const translatedFr = translatedRes.text;
+          if (translatedFr && translatedFr.trim() !== rawMsg) {
+            userMsgObj.translatedForAdmin = translatedFr.trim();
+          }
+        }
+        payload.conversation.push(userMsgObj);
         payload.unreadAdmin = true;
         payload.updatedAt = now;
         db.prepare('UPDATE contact_messages SET message = ?, status = ? WHERE id = ?').run(
@@ -251,12 +344,16 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
           ticketId: currentId,
           userFullName: fullName,
           message: rawMsg,
+          translatedForAdmin: userMsgObj.translatedForAdmin,
+          detectedLang: detectedUserLang,
           createdAt: now,
         });
         broadcastToAdminSockets('advisor:user_message', {
           ticketId: currentId,
           userFullName: fullName,
           message: rawMsg,
+          translatedForAdmin: userMsgObj.translatedForAdmin,
+          detectedLang: detectedUserLang,
           createdAt: now,
         });
 
@@ -268,9 +365,13 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
           requiresHuman: true,
           assignedAgent: true,
           waitingForHuman: true,
+          detectedLang: detectedUserLang,
+          replyLang: detectedUserLang,
         });
         return;
       }
+
+      payload.conversation.push(userMsgObj);
 
       const evaluation = await evaluateAdvisorMessageIntelligent({
         userMessage: rawMsg,
@@ -279,7 +380,11 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
         userName: fullName,
         userId,
         visitorMemory: payload.visitorMemory,
+        siteLanguage,
       });
+
+      const resolvedReplyLang = evaluation.replyLang || detectedUserLang;
+      payload.clientLang = resolvedReplyLang;
 
       const botMsgObj: AdvisorMessage = {
         id: randomUUID(),
@@ -290,6 +395,7 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
         suggestedQuickActions: evaluation.suggestedQuickActions,
         copyableTemplates: evaluation.copyableTemplates,
         contextualBadges: evaluation.contextualBadges,
+        replyLang: resolvedReplyLang,
       };
       payload.conversation.push(botMsgObj);
       if (evaluation.memoryContext) {
@@ -337,6 +443,8 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
         copyableTemplates: evaluation.copyableTemplates || [],
         contextualBadges: evaluation.contextualBadges || [],
         advisorMemory: evaluation.memoryContext || null,
+        detectedLang: evaluation.detectedLang || detectedUserLang,
+        replyLang: resolvedReplyLang,
       });
       return;
     }
@@ -385,6 +493,18 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
 
     const isHumanActive = Boolean(ticketRow?.requires_human && ticketRow.assigned_agent_id);
     if (isHumanActive) {
+      if (detectedUserLang !== 'fr') {
+        const translatedRes = await translateTextFree({
+          text: rawMsg,
+          targetLang: 'fr',
+          sourceLang: msgDetection.confidence >= 0.72 ? msgDetection.lang : 'auto',
+        });
+        const translatedFr = translatedRes.text;
+        if (translatedFr && translatedFr.trim() !== rawMsg) {
+          userMsgObj.translatedForAdmin = translatedFr.trim();
+        }
+      }
+      // userMsgObj already pushed above? Notice push happens right before isHumanActive check below, let's keep single push cleanly
       db.prepare(`
         UPDATE support_tickets
         SET conversation_json = ?, role_context = ?, unread_admin = 1, updated_at = ?
@@ -395,12 +515,16 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
         ticketId: currentTicketId,
         userFullName: fullName,
         message: rawMsg,
+        translatedForAdmin: userMsgObj.translatedForAdmin,
+        detectedLang: detectedUserLang,
         createdAt: now,
       });
       broadcastToAdminSockets('advisor:user_message', {
         ticketId: currentTicketId,
         userFullName: fullName,
         message: rawMsg,
+        translatedForAdmin: userMsgObj.translatedForAdmin,
+        detectedLang: detectedUserLang,
         createdAt: now,
       });
 
@@ -411,6 +535,8 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
         requiresHuman: true,
         assignedAgent: true,
         waitingForHuman: true,
+        detectedLang: detectedUserLang,
+        replyLang: detectedUserLang,
       });
       return;
     }
@@ -422,7 +548,10 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
       userName: fullName,
       userId,
       currentTicketId,
+      siteLanguage,
     });
+
+    const resolvedReplyLang = evaluation.replyLang || detectedUserLang;
 
     const botMsgObj: AdvisorMessage = {
       id: randomUUID(),
@@ -433,6 +562,7 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
       suggestedQuickActions: evaluation.suggestedQuickActions,
       copyableTemplates: evaluation.copyableTemplates,
       contextualBadges: evaluation.contextualBadges,
+      replyLang: resolvedReplyLang,
     };
     conversation.push(botMsgObj);
 
@@ -467,6 +597,8 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
       copyableTemplates: evaluation.copyableTemplates || [],
       contextualBadges: evaluation.contextualBadges || [],
       advisorMemory: evaluation.memoryContext || null,
+      detectedLang: evaluation.detectedLang || detectedUserLang,
+      replyLang: resolvedReplyLang,
     });
   } catch (err: unknown) {
     res.status(500).json({
@@ -509,6 +641,7 @@ advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<vo
         fullName,
         advisorMemory: vMem,
         memorySummaryText: vMem ? formatMemorySummaryForPrompt(vMem) : '',
+        clientLang: parsed?.clientLang || vMem?.preferredLanguage || 'fr',
       });
       return;
     }
@@ -537,6 +670,7 @@ advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<vo
     }
 
     const memCtx = loadAdvisorUserMemoryContext(userId, row?.id);
+    const clientLang = resolveConversationClientLang(messages, memCtx.memory.preferredLanguage, userId);
 
     res.json({
       ticketId: row?.id || null,
@@ -548,6 +682,7 @@ advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<vo
       advisorMemory: memCtx.memory,
       memorySummaryText: formatMemorySummaryForPrompt(memCtx.memory),
       pastSessionsCount: memCtx.pastSessionsCount,
+      clientLang,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement session.' });
@@ -743,6 +878,9 @@ advisorRouter.get(
           if (row.conversation_json) messages = JSON.parse(row.conversation_json) as AdvisorMessage[];
         } catch {}
 
+        const enrichedMessages = await enrichMessagesWithAdminTranslation(messages);
+        const clientLang = resolveConversationClientLang(enrichedMessages, null, row.user_id);
+
         res.json({
           conversation: {
             id: row.id,
@@ -754,7 +892,8 @@ advisorRouter.get(
             status: row.status,
             requiresHuman: Boolean(row.requires_human),
             assignedAgentId: row.assigned_agent_id,
-            messages,
+            clientLang,
+            messages: enrichedMessages,
             createdAt: row.created_at,
             updatedAt: row.updated_at,
           },
@@ -780,6 +919,9 @@ advisorRouter.get(
         schedulePostgresTablesSync(['contact_messages'], 300);
       }
 
+      const enrichedMessages = await enrichMessagesWithAdminTranslation(parsed.conversation);
+      const clientLang = resolveConversationClientLang(enrichedMessages, parsed.clientLang);
+
       res.json({
         conversation: {
           id: visitorRow.id,
@@ -791,7 +933,8 @@ advisorRouter.get(
           status: parsed.assignedAgentId ? 'in_progress' : visitorRow.status,
           requiresHuman: parsed.requiresHuman,
           assignedAgentId: parsed.assignedAgentId,
-          messages: parsed.conversation,
+          clientLang,
+          messages: enrichedMessages,
           createdAt: visitorRow.created_at,
           updatedAt: parsed.updatedAt || visitorRow.created_at,
         },
@@ -822,13 +965,7 @@ advisorRouter.post(
       );
       const db = getDb();
       const now = new Date().toISOString();
-      const takeoverMsg: AdvisorMessage = {
-        id: randomUUID(),
-        senderRole: 'human_agent',
-        content: `👋 Bonjour, je suis ${req.user!.fullName}, responsable chez WhatsAds. Je prends personnellement le relais pour vous assister. Comment puis-je vous aider ?`,
-        createdAt: now,
-        agentName: req.user!.fullName,
-      };
+      const frenchTakeover = `👋 Bonjour, je suis ${req.user!.fullName}, responsable chez WhatsAds. Je prends personnellement le relais pour vous assister. Comment puis-je vous aider ?`;
 
       const ticket = db.prepare('SELECT id, user_id, conversation_json FROM support_tickets WHERE id = ?').get(ticketId) as
         | { id: string; user_id: string; conversation_json: string | null }
@@ -839,6 +976,27 @@ advisorRouter.post(
         try {
           if (ticket.conversation_json) messages = JSON.parse(ticket.conversation_json) as AdvisorMessage[];
         } catch {}
+
+        const clientLang = resolveConversationClientLang(messages, null, ticket.user_id);
+        let content = frenchTakeover;
+        if (clientLang !== 'fr') {
+          const translatedRes = await translateTextFree({
+            text: frenchTakeover,
+            targetLang: clientLang,
+            sourceLang: 'fr',
+          });
+          content = translatedRes.text || frenchTakeover;
+        }
+        const takeoverMsg: AdvisorMessage = {
+          id: randomUUID(),
+          senderRole: 'human_agent',
+          content,
+          createdAt: now,
+          agentName: req.user!.fullName,
+          originalContent: clientLang !== 'fr' ? frenchTakeover : undefined,
+          targetLang: clientLang,
+          replyLang: clientLang,
+        };
         messages.push(takeoverMsg);
 
         db.prepare(`
@@ -854,7 +1012,7 @@ advisorRouter.post(
           message: takeoverMsg,
         });
         schedulePostgresTablesSync(['support_tickets'], 200);
-        res.json({ ok: true, messages });
+        res.json({ ok: true, messages, clientLang });
         return;
       }
 
@@ -868,6 +1026,27 @@ advisorRouter.post(
       }
 
       const parsed = parseVisitorMessagePayload(visitorRow.message);
+      const clientLang = resolveConversationClientLang(parsed.conversation, parsed.clientLang);
+      let content = frenchTakeover;
+      if (clientLang !== 'fr') {
+        const translatedRes = await translateTextFree({
+          text: frenchTakeover,
+          targetLang: clientLang,
+          sourceLang: 'fr',
+        });
+        content = translatedRes.text || frenchTakeover;
+      }
+      const takeoverMsg: AdvisorMessage = {
+        id: randomUUID(),
+        senderRole: 'human_agent',
+        content,
+        createdAt: now,
+        agentName: req.user!.fullName,
+        originalContent: clientLang !== 'fr' ? frenchTakeover : undefined,
+        targetLang: clientLang,
+        replyLang: clientLang,
+      };
+
       parsed.conversation.push(takeoverMsg);
       parsed.assignedAgentId = req.user!.id;
       parsed.requiresHuman = true;
@@ -889,14 +1068,14 @@ advisorRouter.post(
       });
 
       schedulePostgresTablesSync(['contact_messages'], 200);
-      res.json({ ok: true, messages: parsed.conversation });
+      res.json({ ok: true, messages: parsed.conversation, clientLang });
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur prise de relais.' });
     }
   }
 );
 
-// 6. Admin: Reply to user
+// 6. Admin: Reply to user (automatically translates French admin reply into customer's language!)
 advisorRouter.post(
   '/admin/reply',
   authenticateSession,
@@ -917,13 +1096,6 @@ advisorRouter.post(
       );
       const db = getDb();
       const now = new Date().toISOString();
-      const newMsg: AdvisorMessage = {
-        id: randomUUID(),
-        senderRole: 'human_agent',
-        content: cleanReply,
-        createdAt: now,
-        agentName: req.user!.fullName,
-      };
 
       const ticket = db.prepare('SELECT id, user_id, conversation_json FROM support_tickets WHERE id = ?').get(ticketId) as
         | { id: string; user_id: string; conversation_json: string | null }
@@ -934,6 +1106,28 @@ advisorRouter.post(
         try {
           if (ticket.conversation_json) messages = JSON.parse(ticket.conversation_json) as AdvisorMessage[];
         } catch {}
+
+        const clientLang = resolveConversationClientLang(messages, null, ticket.user_id);
+        let translatedContent = cleanReply;
+        if (clientLang !== 'fr') {
+          const translatedRes = await translateTextFree({
+            text: cleanReply,
+            targetLang: clientLang,
+            sourceLang: 'fr',
+          });
+          translatedContent = translatedRes.text || cleanReply;
+        }
+
+        const newMsg: AdvisorMessage = {
+          id: randomUUID(),
+          senderRole: 'human_agent',
+          content: translatedContent,
+          createdAt: now,
+          agentName: req.user!.fullName,
+          originalContent: clientLang !== 'fr' ? cleanReply : undefined,
+          targetLang: clientLang,
+          replyLang: clientLang,
+        };
         messages.push(newMsg);
 
         db.prepare(`
@@ -949,7 +1143,7 @@ advisorRouter.post(
           createdAt: now,
         });
         schedulePostgresTablesSync(['support_tickets'], 200);
-        res.json({ ok: true, messages });
+        res.json({ ok: true, messages, clientLang });
         return;
       }
 
@@ -963,6 +1157,27 @@ advisorRouter.post(
       }
 
       const parsed = parseVisitorMessagePayload(visitorRow.message);
+      const clientLang = resolveConversationClientLang(parsed.conversation, parsed.clientLang);
+      let translatedContent = cleanReply;
+      if (clientLang !== 'fr') {
+        const translatedRes = await translateTextFree({
+          text: cleanReply,
+          targetLang: clientLang,
+          sourceLang: 'fr',
+        });
+        translatedContent = translatedRes.text || cleanReply;
+      }
+
+      const newMsg: AdvisorMessage = {
+        id: randomUUID(),
+        senderRole: 'human_agent',
+        content: translatedContent,
+        createdAt: now,
+        agentName: req.user!.fullName,
+        originalContent: clientLang !== 'fr' ? cleanReply : undefined,
+        targetLang: clientLang,
+        replyLang: clientLang,
+      };
       parsed.conversation.push(newMsg);
       parsed.unreadAdmin = false;
       parsed.unreadUser = true;
@@ -979,14 +1194,14 @@ advisorRouter.post(
       });
 
       schedulePostgresTablesSync(['contact_messages'], 200);
-      res.json({ ok: true, messages: parsed.conversation });
+      res.json({ ok: true, messages: parsed.conversation, clientLang });
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur envoi réponse.' });
     }
   }
 );
 
-// 7. Admin: Return control back to the AI Advisor
+// 7. Admin: Return control back to the Advisor
 advisorRouter.post(
   '/admin/release-to-bot',
   authenticateSession,
@@ -1001,13 +1216,7 @@ advisorRouter.post(
       );
       const db = getDb();
       const now = new Date().toISOString();
-      const handoffMsg: AdvisorMessage = {
-        id: randomUUID(),
-        senderRole: 'advisor',
-        content: `🤖 Je reprends le relais ! J'espère que l'intervention de notre responsable a répondu à vos attentes. Je reste disponible 24/7 pour toute autre question sur WhatsAds.`,
-        createdAt: now,
-        agentName: 'Conseiller WhatsAds',
-      };
+      const frenchHandoff = `🤖 Je reprends le relais ! J'espère que l'intervention de notre responsable a répondu à vos attentes. Je reste disponible 24/7 pour toute autre question sur WhatsAds.`;
 
       const ticket = db.prepare('SELECT id, user_id, conversation_json FROM support_tickets WHERE id = ?').get(ticketId) as
         | { id: string; user_id: string; conversation_json: string | null }
@@ -1018,6 +1227,27 @@ advisorRouter.post(
         try {
           if (ticket.conversation_json) messages = JSON.parse(ticket.conversation_json) as AdvisorMessage[];
         } catch {}
+
+        const clientLang = resolveConversationClientLang(messages, null, ticket.user_id);
+        let content = frenchHandoff;
+        if (clientLang !== 'fr') {
+          const translatedRes = await translateTextFree({
+            text: frenchHandoff,
+            targetLang: clientLang,
+            sourceLang: 'fr',
+          });
+          content = translatedRes.text || frenchHandoff;
+        }
+        const handoffMsg: AdvisorMessage = {
+          id: randomUUID(),
+          senderRole: 'advisor',
+          content,
+          createdAt: now,
+          agentName: 'Conseiller WhatsAds',
+          originalContent: clientLang !== 'fr' ? frenchHandoff : undefined,
+          targetLang: clientLang,
+          replyLang: clientLang,
+        };
         messages.push(handoffMsg);
 
         db.prepare(`
@@ -1032,7 +1262,7 @@ advisorRouter.post(
           message: handoffMsg,
         });
         schedulePostgresTablesSync(['support_tickets'], 200);
-        res.json({ ok: true, messages });
+        res.json({ ok: true, messages, clientLang });
         return;
       }
 
@@ -1046,6 +1276,26 @@ advisorRouter.post(
       }
 
       const parsed = parseVisitorMessagePayload(visitorRow.message);
+      const clientLang = resolveConversationClientLang(parsed.conversation, parsed.clientLang);
+      let content = frenchHandoff;
+      if (clientLang !== 'fr') {
+        const translatedRes = await translateTextFree({
+          text: frenchHandoff,
+          targetLang: clientLang,
+          sourceLang: 'fr',
+        });
+        content = translatedRes.text || frenchHandoff;
+      }
+      const handoffMsg: AdvisorMessage = {
+        id: randomUUID(),
+        senderRole: 'advisor',
+        content,
+        createdAt: now,
+        agentName: 'Conseiller WhatsAds',
+        originalContent: clientLang !== 'fr' ? frenchHandoff : undefined,
+        targetLang: clientLang,
+        replyLang: clientLang,
+      };
       parsed.conversation.push(handoffMsg);
       parsed.assignedAgentId = null;
       parsed.requiresHuman = false;
@@ -1066,7 +1316,7 @@ advisorRouter.post(
       });
 
       schedulePostgresTablesSync(['contact_messages'], 200);
-      res.json({ ok: true, messages: parsed.conversation });
+      res.json({ ok: true, messages: parsed.conversation, clientLang });
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur retour bot.' });
     }

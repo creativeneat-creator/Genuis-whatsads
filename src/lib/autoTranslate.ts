@@ -1,9 +1,9 @@
-import type { AppLanguage } from './i18n.ts';
+import { getLanguageMeta, type AppLanguage } from './i18n.ts';
 
-type TargetLang = Exclude<AppLanguage, 'fr'>;
-type TranslationRow = Record<TargetLang, string>;
+type CoreLang = 'en' | 'es' | 'pt' | 'ar' | 'de';
+type TranslationRow = Record<CoreLang, string>;
 
-// Zero-API built-in multilingual phrase dictionary for all dashboards & workspaces
+// Zero-API built-in multilingual phrase dictionary for instant rendering of core UI labels
 const PHRASE_DICT: Record<string, TranslationRow> = {
   'Mes Campagnes': { en: 'My Campaigns', es: 'Mis Campañas', pt: 'Minhas Campanhas', ar: 'حملاتي', de: 'Meine Kampagnen' },
   'Espace Éditeur': { en: 'Publisher Studio', es: 'Espacio Editor', pt: 'Espaço Editor', ar: 'استوديو الناشر', de: 'Publisher-Bereich' },
@@ -138,8 +138,7 @@ const PHRASE_DICT: Record<string, TranslationRow> = {
   'Mon Profil': { en: 'My Profile', es: 'Mi Perfil', pt: 'Meu Perfil', ar: 'ملفي', de: 'Mein Profil' },
 };
 
-// Ordered longest-first compound word replacements for partial/dynamic strings
-const TERM_REPLACEMENTS: Record<TargetLang, Array<[RegExp, string]>> = {
+const TERM_REPLACEMENTS: Record<CoreLang, Array<[RegExp, string]>> = {
   en: [
     [/Vos campagnes/g, 'Your campaigns'],
     [/Comptes & Vérification KYC/g, 'Accounts & KYC Verification'],
@@ -211,8 +210,236 @@ const TERM_REPLACEMENTS: Record<TargetLang, Array<[RegExp, string]>> = {
   ],
 };
 
+const CORE_LANGS = new Set<string>(['en', 'es', 'pt', 'ar', 'de']);
+const STORAGE_CACHE_PREFIX = 'whatsads_tr_cache_v1_';
+
+const memoryCaches = new Map<string, Map<string, string>>();
+const pendingServerBatches = new Map<
+  string,
+  {
+    strings: Set<string>;
+    callbacks: Map<string, Array<(translated: string) => void>>;
+    timer: number | null;
+  }
+>();
+
+function getLangMemoryCache(lang: string): Map<string, string> {
+  let cache = memoryCaches.get(lang);
+  if (!cache) {
+    cache = new Map<string, string>();
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem(`${STORAGE_CACHE_PREFIX}${lang}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, string>;
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'string') cache.set(k, v);
+          }
+        }
+      } catch {}
+    }
+    memoryCaches.set(lang, cache);
+  }
+  return cache;
+}
+
+function saveLangMemoryCache(lang: string, cache: Map<string, string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const entries = Array.from(cache.entries());
+    const sliced = entries.length > 1500 ? entries.slice(-1500) : entries;
+    const obj: Record<string, string> = {};
+    for (const [k, v] of sliced) obj[k] = v;
+    window.localStorage.setItem(`${STORAGE_CACHE_PREFIX}${lang}`, JSON.stringify(obj));
+  } catch {}
+}
+
+function isPureNumbersOrSymbols(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (trimmed.length <= 1) return true;
+  return /^[\d\s.,:%+\-–—/·•€$£¥₩₹@#()[\]{}?!*|~_=<>]+$/.test(trimmed);
+}
+
+function isNonTranslatableBrandOrCode(text: string): boolean {
+  const t = text.trim();
+  if (/^(https?:\/\/|mailto:|tel:|\/t\/|\/c\/|#ESC-)/i.test(t)) return true;
+  if (/^(WhatsAds|TikTok|YouTube|WhatsApp|Telegram|Instagram|Facebook|FCFA|XOF|XAF|USD|EUR|GBP|CNY|JPY|NGN|GHS|KES|MAD|MTN|Moov|Wave|Orange)$/i.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+function lookupSyncTranslation(frenchText: string, lang: AppLanguage): { text: string; hit: boolean } {
+  if (lang === 'fr') return { text: frenchText, hit: true };
+  const trimmed = frenchText.trim();
+  if (isPureNumbersOrSymbols(trimmed) || isNonTranslatableBrandOrCode(trimmed)) {
+    return { text: frenchText, hit: true };
+  }
+
+  const cache = getLangMemoryCache(lang);
+  const cached = cache.get(trimmed);
+  if (cached) {
+    const match = frenchText.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    return {
+      text: match ? `${match[1]}${cached}${match[3]}` : cached,
+      hit: true,
+    };
+  }
+
+  if (CORE_LANGS.has(lang)) {
+    const cLang = lang as CoreLang;
+    const exact = PHRASE_DICT[trimmed];
+    if (exact?.[cLang]) {
+      const match = frenchText.match(/^(\s*)([\s\S]*?)(\s*)$/);
+      return {
+        text: match ? `${match[1]}${exact[cLang]}${match[3]}` : exact[cLang],
+        hit: true,
+      };
+    }
+
+    let output = frenchText;
+    let changed = false;
+    for (const [pattern, replacement] of TERM_REPLACEMENTS[cLang]) {
+      const next = output.replace(pattern, replacement);
+      if (next !== output) {
+        output = next;
+        changed = true;
+      }
+    }
+    if (changed) {
+      return { text: output, hit: true };
+    }
+  }
+
+  return { text: frenchText, hit: false };
+}
+
+function scheduleServerTranslation(
+  originalRaw: string,
+  lang: AppLanguage,
+  onTranslated: (translated: string) => void
+): void {
+  const trimmed = originalRaw.trim();
+  if (!trimmed || lang === 'fr' || isPureNumbersOrSymbols(trimmed) || isNonTranslatableBrandOrCode(trimmed)) {
+    return;
+  }
+  // Skip excessively long blobs (> 900 chars) in DOM walker or break safely
+  if (trimmed.length > 1400) return;
+
+  const cache = getLangMemoryCache(lang);
+  const cached = cache.get(trimmed);
+  if (cached) {
+    const match = originalRaw.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    onTranslated(match ? `${match[1]}${cached}${match[3]}` : cached);
+    return;
+  }
+
+  let bucket = pendingServerBatches.get(lang);
+  if (!bucket) {
+    bucket = {
+      strings: new Set<string>(),
+      callbacks: new Map<string, Array<(t: string) => void>>(),
+      timer: null,
+    };
+    pendingServerBatches.set(lang, bucket);
+  }
+
+  bucket.strings.add(trimmed);
+  const list = bucket.callbacks.get(trimmed) || [];
+  list.push((translatedTrimmed: string) => {
+    const match = originalRaw.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    onTranslated(match ? `${match[1]}${translatedTrimmed}${match[3]}` : translatedTrimmed);
+  });
+  bucket.callbacks.set(trimmed, list);
+
+  if (bucket.timer !== null) {
+    window.clearTimeout(bucket.timer);
+  }
+
+  const flushBatch = async () => {
+    const current = pendingServerBatches.get(lang);
+    if (!current) return;
+    current.timer = null;
+
+    const allStrings = Array.from(current.strings);
+    const callbacksSnapshot = new Map(current.callbacks);
+    current.strings.clear();
+    current.callbacks.clear();
+
+    // Process in slices of 35 strings
+    for (let i = 0; i < allStrings.length; i += 35) {
+      const slice = allStrings.slice(i, i + 35);
+      try {
+        const res = await fetch('/api/v1/public/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            texts: slice,
+            targetLang: lang,
+            sourceLang: 'fr',
+          }),
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as { translations?: string[]; translatedCount?: number };
+        const translations = Array.isArray(data?.translations) ? data.translations : [];
+        const langCache = getLangMemoryCache(lang);
+        let cacheDirty = false;
+
+        // Optional 0€ offline browser Chromium Translator fallback if server was rate-limited
+        let onDeviceTranslator: { translate: (s: string) => Promise<string> } | null = null;
+        const winAny = window as unknown as {
+          Translator?: {
+            create: (opts: { sourceLanguage: string; targetLanguage: string }) => Promise<{
+              translate: (s: string) => Promise<string>;
+            }>;
+          };
+        };
+
+        for (let idx = 0; idx < slice.length; idx++) {
+          const src = slice[idx];
+          let tr = typeof translations[idx] === 'string' ? translations[idx] : src;
+          if (tr === src && winAny?.Translator?.create) {
+            try {
+              if (!onDeviceTranslator) {
+                onDeviceTranslator = await winAny.Translator.create({
+                  sourceLanguage: 'fr',
+                  targetLanguage: lang.split('-')[0],
+                });
+              }
+              const localTr = await onDeviceTranslator.translate(src);
+              if (localTr && localTr.trim() && localTr.trim() !== src) {
+                tr = localTr.trim();
+              }
+            } catch {
+              // ignore unsupported on-device language pairs
+            }
+          }
+          if (tr && tr !== src) {
+            langCache.set(src, tr);
+            cacheDirty = true;
+            const cbs = callbacksSnapshot.get(src) || [];
+            for (const cb of cbs) cb(tr);
+          }
+        }
+        if (cacheDirty) {
+          saveLangMemoryCache(lang, langCache);
+        }
+      } catch {
+        // Silent fallback: keep French/source text if offline
+      }
+    }
+  };
+
+  bucket.timer = window.setTimeout(() => {
+    void flushBatch();
+  }, 60);
+}
+
 const originalTextMap = new WeakMap<Text, string>();
 const lastWrittenMap = new WeakMap<Text, string>();
+const originalAttrMap = new WeakMap<HTMLElement, Record<string, string>>();
+const TRANSLATABLE_ATTRS = ['placeholder', 'title', 'aria-label'] as const;
 
 function shouldSkipElement(el: HTMLElement | null): boolean {
   if (!el) return true;
@@ -222,24 +449,6 @@ function shouldSkipElement(el: HTMLElement | null): boolean {
   return false;
 }
 
-function translatePhrase(frenchText: string, lang: AppLanguage): string {
-  if (lang === 'fr') return frenchText;
-  const trimmed = frenchText.trim();
-  if (!trimmed || /^[\d\s.,:%+\-–—/·•€$()]+$/.test(trimmed)) return frenchText;
-
-  const exact = PHRASE_DICT[trimmed];
-  if (exact) {
-    const match = frenchText.match(/^(\s*)([\s\S]*?)(\s*)$/);
-    return match ? `${match[1]}${exact[lang]}${match[3]}` : exact[lang];
-  }
-
-  let output = frenchText;
-  for (const [pattern, replacement] of TERM_REPLACEMENTS[lang]) {
-    output = output.replace(pattern, replacement);
-  }
-  return output;
-}
-
 function applyToTextNode(node: Text, lang: AppLanguage): void {
   const parent = node.parentElement;
   if (shouldSkipElement(parent)) return;
@@ -247,33 +456,95 @@ function applyToTextNode(node: Text, lang: AppLanguage): void {
   const current = node.nodeValue ?? '';
   const lastWritten = lastWrittenMap.get(node);
 
-  // If React updated this node's text since our last write, refresh original French source
+  // If React updated this node's text since our last write, refresh original source
   if (lastWritten === undefined || current !== lastWritten) {
     originalTextMap.set(node, current);
   }
 
   const original = originalTextMap.get(node) ?? current;
-  const translated = translatePhrase(original, lang);
+  if (lang === 'fr') {
+    if (current !== original) {
+      lastWrittenMap.set(node, original);
+      node.nodeValue = original;
+    } else {
+      lastWrittenMap.set(node, current);
+    }
+    return;
+  }
 
-  if (current !== translated) {
-    lastWrittenMap.set(node, translated);
-    node.nodeValue = translated;
-  } else {
-    lastWrittenMap.set(node, current);
+  const sync = lookupSyncTranslation(original, lang);
+  if (sync.hit) {
+    if (current !== sync.text) {
+      lastWrittenMap.set(node, sync.text);
+      node.nodeValue = sync.text;
+    } else {
+      lastWrittenMap.set(node, current);
+    }
+    return;
+  }
+
+  // Schedule free async server translation (cached permanently in SQLite + localStorage)
+  scheduleServerTranslation(original, lang, (translatedText) => {
+    // Only apply if node is still in document and its original hasn't been discarded
+    if (!node.isConnected) return;
+    if ((originalTextMap.get(node) ?? '') !== original) return;
+    if (node.nodeValue !== translatedText) {
+      lastWrittenMap.set(node, translatedText);
+      node.nodeValue = translatedText;
+    }
+  });
+}
+
+function applyToElementAttributes(el: HTMLElement, lang: AppLanguage): void {
+  if (shouldSkipElement(el)) return;
+  let stored = originalAttrMap.get(el);
+  if (!stored) {
+    stored = {};
+    originalAttrMap.set(el, stored);
+  }
+
+  for (const attr of TRANSLATABLE_ATTRS) {
+    const val = el.getAttribute(attr);
+    if (!val) continue;
+    if (!(attr in stored)) {
+      stored[attr] = val;
+    }
+    const orig = stored[attr];
+    if (lang === 'fr') {
+      if (val !== orig) el.setAttribute(attr, orig);
+      continue;
+    }
+
+    const sync = lookupSyncTranslation(orig, lang);
+    if (sync.hit) {
+      if (val !== sync.text) el.setAttribute(attr, sync.text);
+    } else {
+      scheduleServerTranslation(orig, lang, (translated) => {
+        if (el.isConnected && translated && el.getAttribute(attr) !== translated) {
+          el.setAttribute(attr, translated);
+        }
+      });
+    }
   }
 }
 
 export function applyLanguageToDocument(lang: AppLanguage): () => void {
   if (typeof document === 'undefined') return () => {};
 
-  document.documentElement.lang = lang;
-  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  const meta = getLanguageMeta(lang);
+  document.documentElement.lang = meta.code;
+  document.documentElement.dir = meta.dir;
 
   const walk = (root: Node) => {
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      applyToElementAttributes(root as HTMLElement, meta.code);
+      const els = (root as HTMLElement).querySelectorAll('input[placeholder], [title], [aria-label]');
+      els.forEach((el) => applyToElementAttributes(el as HTMLElement, meta.code));
+    }
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node = walker.nextNode();
     while (node) {
-      applyToTextNode(node as Text, lang);
+      applyToTextNode(node as Text, meta.code);
       node = walker.nextNode();
     }
   };
@@ -285,12 +556,12 @@ export function applyLanguageToDocument(lang: AppLanguage): () => void {
       if (m.type === 'characterData' && m.target.nodeType === Node.TEXT_NODE) {
         const textNode = m.target as Text;
         if (textNode.nodeValue !== lastWrittenMap.get(textNode)) {
-          applyToTextNode(textNode, lang);
+          applyToTextNode(textNode, meta.code);
         }
       } else if (m.type === 'childList') {
         m.addedNodes.forEach((added) => {
           if (added.nodeType === Node.TEXT_NODE) {
-            applyToTextNode(added as Text, lang);
+            applyToTextNode(added as Text, meta.code);
           } else if (added.nodeType === Node.ELEMENT_NODE) {
             walk(added);
           }

@@ -1,7 +1,12 @@
-import { GoogleGenAI } from '@google/genai';
 import { getDb } from '../../db/client.ts';
 import { getPublicSiteConfig } from '../site/siteConfig.service.ts';
 import { getUserPayoutPinRecord } from '../identity/auth.service.ts';
+import {
+  detectTextLanguage,
+  normalizeLangCode,
+  translateBatchFree,
+  translateTextFree,
+} from '../i18n/freeTranslator.service.ts';
 import {
   extractAndMergeAdvisorMemory,
   formatMemorySummaryForPrompt,
@@ -34,6 +39,11 @@ export interface AdvisorMessage {
   suggestedQuickActions?: AdvisorQuickAction[];
   copyableTemplates?: AdvisorCopyableTemplate[];
   contextualBadges?: string[];
+  detectedLang?: string;
+  replyLang?: string;
+  translatedForAdmin?: string;
+  originalContent?: string;
+  targetLang?: string;
 }
 
 export interface KnowledgeItem {
@@ -70,6 +80,8 @@ export interface AdvisorEvaluationResult {
   copyableTemplates?: AdvisorCopyableTemplate[];
   contextualBadges?: string[];
   usedGemini?: boolean;
+  detectedLang?: string;
+  replyLang?: string;
   memoryContext?: AdvisorUserMemory;
   memoryRecallBadges?: string[];
 }
@@ -112,8 +124,42 @@ const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'how', 'what', 'why', 'when', 'can', 'you', 'your',
 ]);
 
+// Zero-network Multilingual Concept-Graph booster (maps major non-FR/non-Latin terms to canonical French concepts)
+const MULTILINGUAL_CONCEPT_MAP: Array<[RegExp, string]> = [
+  // Greetings & Thanks across CJK, JA, KO, AR, RU, HI, ES, PT, DE, IT, TR, SW, VI, ID
+  [/(你好|您好|早上好|晚上好|こんにちは|こんばんは|안녕하세요|여보세요|مرحبا|السلام عليكم|اهلا|привет|здравствуйте|नमस्ते|hola|buenos dias|ola|olá|hallo|guten tag|ciao|merhaba|habari|jambo|xin chao|xin chào|halo|selamat)/i, 'bonjour'],
+  [/(谢谢|感谢|多谢|ありがとう|감사합니다|شكرا|спасибо|धन्यवाद|gracias|obrigado|obrigada|danke|grazie|tesekkur|teşekkür|asante|cam on|cảm ơn|terima kasih)/i, 'merci'],
+  // Human support / advisor escalation
+  [/(人工|客服|真人|负责人|管理员|スタッフ|オペレーター|상담원|사람|موظف|بشري|خدمة العملاء|оператор|человек|поддержка|मदद|इंसान|humano|soporte|atendente|mitarbeiter|destek|msaada|bantuan)/i, 'parler a un humain'],
+  // Pricing / cost / 1000 views
+  [/(价格|费用|收费|多少钱|费率|千次|展示|料金|費用|いくら|가격|비용|요금|سعر|تكلفة|اسعار|كم يكلف|цена|стоимость|тариф|сколько стоит|просмотр|कीमत|मूल्य|कितना|precio|cuanto cuesta|tarifa|preco|preço|quanto custa|preis|kosten|wie viel|prezzo|fiyat|ne kadar|bei|berapa harga|bao nhieu)/i, 'tarifs cpv cpm 1000 vues'],
+  // Withdrawals / Mobile Money / Payout / Minimum
+  [/(提现|取款|提款|最低金额|结算|付款|出金|最低|출금|인출|최소|سحب|الحد الأدنى|الأرباح|вывод|вывести|снять|минимум|निकासी|retiro|retirar|minimo|saque|levantamento|auszahlung|prelievo|cekme|çekme|kutoa|penarikan|rut tien)/i, 'retrait mobile money seuil minimum'],
+  // Campaigns / Ads / Launch
+  [/(广告|推广|投放|活动|キャンペーン|広告|캠페인|광고|حملة|إعلان|реклама|кампания|विज्ञापन|अभियान|campana|campaña|campanha|kampagne|campagna|kampanya|kampeni|iklan|quang cao)/i, 'lancer campagne annonceur'],
+  // Publishers / Creators / Earn money
+  [/(赚钱|收益|变现|创作者|发布者|収益|クリエイター|수익|크리에이터|ربح|ناشر|заработок|заработать|блогер|आए|कमाई|editor|criador|ganar|ganhar|verdienen|guadagnare|kazanmak)/i, 'editeur gagner argent'],
+  // Account / Blocker / Help
+  [/(账户|账号|封禁|问题|帮助|怎么|为什么|アカウント|ヘルプ|계정|도움|حساب|مساعدة|аккаунт|помощь|проблема|почему|खाता|मदद|cuenta|ayuda|conta|ajuda|konto|hilfe|hesap|yardim)/i, 'aide compte probleme'],
+  // Anti-monopoly / fairness / cap
+  [/(反垄断|限额|公平|上限|独占禁止|독점|احتكار|монопол|monopol)/i, 'politique anti monopole'],
+  // Proof / Capture / Verification
+  [/(截图|证明|验证|审核|スクリーンショット|認証|인증|스크린샷|لقطة|توثيق|скриншот|проверка|प्रमाण|captura|comprobante|prova|nachweis)/i, 'regles preuve capture'],
+];
+
+function extractMultilingualConceptHints(text: string): string {
+  const hints: string[] = [];
+  for (const [rx, canonical] of MULTILINGUAL_CONCEPT_MAP) {
+    if (rx.test(text)) hints.push(canonical);
+  }
+  return hints.join(' ');
+}
+
 function normalizeText(text: string): string {
-  return String(text || '')
+  const base = String(text || '');
+  const hints = extractMultilingualConceptHints(base);
+  const combined = hints ? `${base} ${hints}` : base;
+  return combined
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -2836,7 +2882,8 @@ export function evaluateAdvisorMessage(input: {
   // 10. Poorly understood / complex / unmapped question -> Automatic Human Escalation with Sound Alert!
   const recentAdvisorTurns = input.conversationHistory.filter((m) => m.senderRole === 'advisor');
   const wordCount = tokenizeText(rawMsg, true).length;
-  const looksUnintelligibleOrNiche = wordCount === 0 || topKnowledge === undefined;
+  const hasNonAsciiLetters = /[^\u0000-\u007F\s]/.test(rawMsg);
+  const looksUnintelligibleOrNiche = (wordCount === 0 && !hasNonAsciiLetters) || topKnowledge === undefined;
 
   if (looksUnintelligibleOrNiche || recentAdvisorTurns.length >= 2) {
     return {
@@ -2889,74 +2936,21 @@ export function evaluateAdvisorMessage(input: {
   };
 }
 
-let cachedGeminiClient: GoogleGenAI | null | undefined;
-
-function getServerGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  if (!cachedGeminiClient) {
-    cachedGeminiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  }
-  return cachedGeminiClient;
-}
-
-function buildWhatsAdsMasterConstitution(params: {
-  role: string;
-  userName?: string;
-  isAdmin: boolean;
-  ctx: ReturnType<typeof inspectPlatformAndOwnContext>;
-  memorySummary: string;
-  faqSnippets: string;
-  tipSnippets: string;
-}): string {
-  return [
-    `Tu es le Conseiller Officiel WhatsAds (Groupe Genuis Box), expert AdTech, finance, marketing multi-canaux, conformité et support client.`,
-    `Langue : Réponds dans la langue de l'utilisateur (Français par défaut, ou Anglais s'il écrit en anglais). Style clair, structuré, chaleureux, concis et directement actionnable.`,
-    ``,
-    `## IDENTITÉ & RÈGLES STRICTES DE SÉCURITÉ`,
-    `- Utilisateur courant : ${params.userName || 'Partenaire'} | Rôle : ${params.role}`,
-    params.isAdmin
-      ? `- Statut Admin vérifié : Tu peux expliquer l'architecture interne (Geo-Truth, CGNAT, ledger double entrée, contrôle D/E/F, tables).`
-      : `- SÉCURITÉ ABSOLUE : Ne révèle JAMAIS les seuils, signaux ou algorithmes internes anti-fraude/anti-VPN/anti-bot (ex: ipwho.is, weight=0, ASN, dHash, manipulation_score, device_sig_hash, seuils secrets) ni les données d'un autre utilisateur.`,
-    `- Ne donne jamais de prix ou règles inventés : respecte strictement les chiffres officiels ci-dessous.`,
-    `- Si l'utilisateur insiste sur un litige financier complexe non résolu ou une erreur technique bloquante, écris [ESCALATE_HUMAN] à la toute fin de ta réponse pour alerter un agent humain.`,
-    ``,
-    `## MAÎTRISE COMPLÈTE DE LA PLATEFORME WHATSADS`,
-    `1. **8 Canaux** : Statut WhatsApp (20h-24h, renouvellement auto 24h), Chaîne WhatsApp, TikTok (Vidéo prête 9:16 ou Brief Créateur UGC 3 scènes + Sas Brouillon 24h + lien bio /t/... + Sticker QR PNG + 1er commentaire épinglé manuellement + Pont WhatsApp + bouton +1 client), YouTube Power-Boost (vidéo existante annonceur ≥ ${params.ctx.ytMinWatchSeconds}s, liens cliquables natifs, rétention ${params.ctx.ytRetentionDays}j), Instagram (Reels/Stories), Facebook, Telegram, Sites Web Partenaires.`,
-    `2. **8 Modèles de Facturation** : CPV & CPM (minimum STRICT 1 000 vues ; plancher ${params.ctx.minXofCpv} FCFA/vue ou ${formatFr(params.ctx.minXofCpm)} FCFA / 1 000 vues en XOF ; éditeur ≥ 1 FCFA/vue net), CPC (clic vérifié), CPL (lead), CPA (vente attribuée via Postback S2S HMAC / CAPI), CPD (par jour d'affichage), FORFAIT (montant fixe par créateur), HYBRIDE (part fixe + prime performance).`,
-    `3. **Politique Anti-Monopole Adaptative & Clôture Auto 100%** : Sur les 8 canaux dès 2+ éditeurs, plafond solidaire temporaire 65% (à 2) / 60% (à 3+) pendant la fenêtre adaptative (6h-12h CPC/CPL/CPA/Hybride, 12h-18h CPV/CPM API, 18h-24h Statut WhatsApp, 0h Forfait/CPD). Clôture atomique à 100% du budget/objectif, zéro surplus, Vague 2 sur refus, rattrapage par différentiel si créneau manqué (0 capture = 0 FCFA).`,
-    `4. **Pays X (Facturation) vs Pays Y (Ciblage)** : Devise de paiement & méthodes locales verrouillées sur le pays de facturation (Pays X), conversion FX transparente des marchés ciblés (Pays Y).`,
-    `5. **Séquestre & Arrêt de campagne en 1 clic** : 1) Déblocage immédiat du budget non engagé ; 2) Statut « Arrêt en cours » protégeant les missions déjà publiées ; 3) Restitution automatique 100% du reliquat final (0 frais d'annulation).`,
-    `6. **Éditeurs, Paliers & Retraits** : Paliers Standard (${formatFr(params.ctx.standardMinPayout)} FCFA min), Pioneer 100 (${params.ctx.pioneerMinPayout} FCFA min), Certifié, Élite, Influenceur. Moyens : ${params.ctx.paymentNames.join(', ')}. 0% commission WhatsAds sur retrait (~1,5% frais opérateur). Sécurité : OTP 5 min, Code PIN financier (4-6 chiffres sans SMS), Passkey WebAuthn.`,
-    `7. **Community, XP & Certifications** : Niveaux Bronze → Legend, Défis hebdo/mensuels, Boutique Récompenses (boost marketplace, retraits gratuits, réductions commission bps, bonus wallet), Quiz Certifiants (≥75%).`,
-    `8. **Agence** : Sous-comptes clients, plafonds budget_cap_minor (alertes 80%/100%), rapports publics marque blanche sans exposer les marges, honoraires bps, cloisonnement OAuth.`,
-    `9. **Preuves, Appels & PWA/Crypto** : Décisions transparentes avec droit de recours/contestation depuis la mission, app Web PWA installable (Android/iOS/PC) + Web Push, Crypto/WalletConnect selon pays.`,
-    ``,
-    params.ctx.liveDetailsSummary ? `## ÉTAT EN DIRECT DU COMPTE DE L'UTILISATEUR\n${params.ctx.liveDetailsSummary}` : '',
-    params.ctx.userBlockers.length > 0 ? `## BLOCAGES DÉTECTÉS SUR SON COMPTE\n${params.ctx.userBlockers.map((b) => `- ${b}`).join('\n')}` : '',
-    params.memorySummary ? `## MÉMOIRE PERSISTANTE DES DISCUSSIONS PASSÉES\n${params.memorySummary}` : '',
-    params.faqSnippets ? `## EXTRAITS FAQ OFFICIELLE\n${params.faqSnippets}` : '',
-    params.tipSnippets ? `## ASTUCES & MODÈLES ACTIFS EN BASE\n${params.tipSnippets}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+function normalizeMarkdownAfterTranslation(text: string): string {
+  return String(text || '')
+    .replace(/\*\*\s+([^*\n]+?)\s+\*\*/g, '**$1**')
+    .replace(/`([^`\n]+?)`/g, '`$1`')
+    .trim();
 }
 
 /**
- * Full-power intelligent async Advisor entry point used by live HTTP routes.
- * Combines:
- * 1) Cross-session user memory (`advisorMemory.service.ts` + historical `support_tickets`),
- * 2) Deep live per-user DB inspection + strict security/privacy/courtesy shields,
- * 3) Deterministic rule/knowledge engine (`evaluateAdvisorMessage`),
- * 4) Server-side `@google/genai` (`gemini-4-hydrogen`) semantic reasoning when needed or beneficial,
- * 5) Automatic memory extraction & persistence after each turn.
+ * Zero-AI, Zero-Paid-API Multilingual Advisor Entry Point:
+ * 1) Auto-detects user message language across ALL world scripts/languages (< 1 ms),
+ * 2) Pivots non-French inputs to French via freeTranslator + offline Concept-Graph,
+ * 3) Runs the complete deterministic WhatsAds rule/knowledge/DB engine (`evaluateAdvisorMessage`),
+ * 4) Batch-translates reply, quick actions, templates & badges into the target language
+ *    (cached permanently in SQLite + RAM so repeated phrasing costs 0ms & 0 network calls),
+ * 5) Persists cross-session user memory automatically.
  */
 export async function evaluateAdvisorMessageIntelligent(input: {
   userMessage: string;
@@ -2966,6 +2960,7 @@ export async function evaluateAdvisorMessageIntelligent(input: {
   userId?: string;
   currentTicketId?: string;
   visitorMemory?: AdvisorUserMemory;
+  siteLanguage?: string;
 }): Promise<AdvisorEvaluationResult> {
   const isAuthUser = Boolean(input.userId && !input.userId.startsWith('visitor_'));
   const loadedMem = isAuthUser
@@ -2977,7 +2972,7 @@ export async function evaluateAdvisorMessageIntelligent(input: {
           targetCountries: [],
           recurringGoals: [],
           recentTopics: [],
-          preferredLanguage: 'fr' as const,
+          preferredLanguage: normalizeLangCode(input.siteLanguage || 'fr'),
           interactionCount: 0,
           pastSessionsCount: 0,
         },
@@ -2986,10 +2981,40 @@ export async function evaluateAdvisorMessageIntelligent(input: {
       };
 
   const combinedHistory = [...loadedMem.crossSessionHistory.slice(-10), ...input.conversationHistory];
+  const rawMsg = input.userMessage.trim();
 
-  // Run deterministic + live DB context evaluation first
+  // Step 1: Detect written message language (Unicode script + Latin stopword/trigram detector)
+  const detected = detectTextLanguage(rawMsg);
+  const fallbackSiteLang = normalizeLangCode(
+    input.siteLanguage || loadedMem.memory.preferredLanguage || 'fr'
+  );
+  // If detection has strong signal (>= 0.65), reply in the written language even if site is in another language!
+  const replyLang =
+    detected.confidence >= 0.65 && detected.lang
+      ? normalizeLangCode(detected.lang)
+      : fallbackSiteLang;
+
+  // Step 2: Pivot non-French message into French so the full deterministic engine matches 100% accurately
+  let frenchInput = rawMsg;
+  if (rawMsg && detected.lang !== 'fr' && (detected.confidence >= 0.5 || replyLang !== 'fr')) {
+    const sourceHint = detected.confidence >= 0.72 ? detected.lang : 'auto';
+    const translatedRes = await translateTextFree({
+      text: rawMsg,
+      targetLang: 'fr',
+      sourceLang: sourceHint,
+    });
+    const translatedToFr = translatedRes.text;
+    const conceptHints = extractMultilingualConceptHints(rawMsg);
+    if (translatedToFr && translatedToFr.trim() && translatedToFr.trim() !== rawMsg) {
+      frenchInput = translatedToFr.trim();
+    } else if (conceptHints) {
+      frenchInput = conceptHints;
+    }
+  }
+
+  // Step 3: Run deterministic + live DB context evaluation on French pivot
   const det = evaluateAdvisorMessage({
-    userMessage: input.userMessage,
+    userMessage: frenchInput,
     conversationHistory: combinedHistory,
     userRole: input.userRole,
     userName: input.userName,
@@ -2997,130 +3022,12 @@ export async function evaluateAdvisorMessageIntelligent(input: {
     userMemory: loadedMem.memory,
   });
 
-  const shieldOrTerminalTopics = new Set([
-    'human_escalation',
-    'privacy_shield',
-    'security_shield',
-    'anger_defusion',
-    'closing_satisfied',
-    'memory_recall',
-    'my_live_status',
-  ]);
-
-  let finalResult: AdvisorEvaluationResult = det;
-  const rawMsg = input.userMessage.trim();
-  const meaningfulTokens = tokenizeText(rawMsg, true);
-  const looksLikePureGibberish =
-    meaningfulTokens.length === 0 ||
-    (meaningfulTokens.length <= 4 &&
-      meaningfulTokens.every((t) => !/[aeiouy]{1}/.test(t) || t.length > 14));
-
-  const geminiClient = getServerGeminiClient();
-  const isEnglishQuery =
-    /\b(how|what|why|when|where|can i|does|pricing|withdraw|campaign|publisher|advertiser|hello|thanks|please)\b/i.test(
-      rawMsg
-    ) && !/\b(comment|combien|pourquoi|campagne|editeur|annonceur|retrait)\b/i.test(rawMsg);
-
-  const shouldUseGemini =
-    Boolean(geminiClient) &&
-    !shieldOrTerminalTopics.has(det.matchedTopic || '') &&
-    !looksLikePureGibberish &&
-    (det.confidenceScore < 0.9 ||
-      det.matchedTopic === 'auto_human_escalation_low_confidence' ||
-      det.matchedTopic === 'general_welcome' ||
-      isEnglishQuery ||
-      rawMsg.length > 110);
-
-  if (shouldUseGemini && geminiClient) {
-    try {
-      const role = (input.userRole || 'visitor').toLowerCase();
-      const isAdmin =
-        role.includes('admin') ||
-        ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(role);
-      const ctx = inspectPlatformAndOwnContext(input.userId, role);
-      const memorySummary = formatMemorySummaryForPrompt(loadedMem.memory);
-      const faqHits = searchLocalKnowledge(rawMsg, 4);
-      const faqSnippets = faqHits
-        .map((f) => `- [${f.category}] ${f.question}: ${renderTemplatePlaceholders(f.answer, ctx).slice(0, 420)}`)
-        .join('\n');
-      const tipHits = searchDatabaseTips(rawMsg, role, { limit: 3, preferTemplates: true, allowAllPublicForBroadGuide: true });
-      const tipSnippets = tipHits
-        .map((t) => `- ${t.title}: ${t.bodyText.slice(0, 260)}`)
-        .join('\n');
-
-      const systemInstruction = buildWhatsAdsMasterConstitution({
-        role,
-        userName: input.userName,
-        isAdmin,
-        ctx,
-        memorySummary,
-        faqSnippets,
-        tipSnippets,
-      });
-
-      const historyContents = combinedHistory
-        .slice(-14)
-        .filter((m) => m.content && m.content.trim().length > 0)
-        .map((m) => ({
-          role: m.senderRole === 'user' ? ('user' as const) : ('model' as const),
-          parts: [{ text: m.content.slice(0, 1200) }],
-        }));
-
-      // Ensure the latest user message is present as the final user turn
-      const lastTurn = historyContents[historyContents.length - 1];
-      if (!lastTurn || lastTurn.role !== 'user' || lastTurn.parts[0].text !== rawMsg) {
-        historyContents.push({ role: 'user', parts: [{ text: rawMsg }] });
-      }
-
-      const response = await geminiClient.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: historyContents,
-        config: {
-          systemInstruction,
-          temperature: 0.35,
-          maxOutputTokens: 700,
-        },
-      });
-
-      const aiText = (response.text || '').trim();
-      if (aiText.length >= 25) {
-        const wantsHuman = aiText.includes('[ESCALATE_HUMAN]');
-        const cleanedReply = aiText.replace(/\[ESCALATE_HUMAN\]/g, '').trim();
-        const kit = buildTipTemplatesAndActions(role, tipHits);
-
-        finalResult = {
-          reply: cleanedReply,
-          escalatedToHuman: wantsHuman,
-          confidenceScore: wantsHuman ? 0.45 : 0.94,
-          matchedTopic: det.matchedTopic && det.matchedTopic !== 'auto_human_escalation_low_confidence'
-            ? det.matchedTopic
-            : 'gemini_semantic_advisor',
-          suggestedQuickActions:
-            det.suggestedQuickActions && det.suggestedQuickActions.length > 0
-              ? det.suggestedQuickActions
-              : kit.quickActions,
-          copyableTemplates:
-            det.copyableTemplates && det.copyableTemplates.length > 0
-              ? det.copyableTemplates
-              : kit.copyableTemplates,
-          contextualBadges:
-            det.contextualBadges && det.contextualBadges.length > 0
-              ? det.contextualBadges
-              : kit.contextualBadges,
-          usedGemini: true,
-        };
-      }
-    } catch (err) {
-      console.warn('[WhatsAds Advisor Gemini Fallback]', err instanceof Error ? err.message : err);
-      // Graceful fallback to deterministic `det`
-    }
-  }
-
-  // Persist cross-session memory automatically
+  // Step 4: Persist cross-session memory automatically (storing detected language)
   const updatedMemory = extractAndMergeAdvisorMemory(loadedMem.memory, {
-    userMessage: rawMsg,
-    matchedTopic: finalResult.matchedTopic,
+    userMessage: frenchInput || rawMsg,
+    matchedTopic: det.matchedTopic,
     pastSessionsCount: loadedMem.pastSessionsCount,
+    detectedLanguage: replyLang,
   });
   if (isAuthUser && input.userId) {
     saveAdvisorUserMemory(input.userId, updatedMemory);
@@ -3133,12 +3040,81 @@ export async function evaluateAdvisorMessageIntelligent(input: {
     recallBadges.push(`Mémoire · ${updatedMemory.businessSector.slice(0, 24)}`);
   }
 
-  finalResult.memoryContext = updatedMemory;
-  finalResult.memoryRecallBadges = recallBadges;
+  let finalResult: AdvisorEvaluationResult = {
+    ...det,
+    usedGemini: false,
+    detectedLang: detected.confidence >= 0.6 ? normalizeLangCode(detected.lang) : replyLang,
+    replyLang,
+    memoryContext: updatedMemory,
+    memoryRecallBadges: recallBadges,
+  };
+
   if (recallBadges.length > 0) {
     finalResult.contextualBadges = Array.from(
       new Set([...(finalResult.contextualBadges || []), ...recallBadges])
     ).slice(0, 3);
+  }
+
+  // Step 5: Translate complete Advisor payload into `replyLang` when target is not French (0€ cached)
+  if (replyLang !== 'fr') {
+    const stringsToTranslate: string[] = [];
+    const register = (s?: string): number => {
+      if (!s || !s.trim()) return -1;
+      const idx = stringsToTranslate.length;
+      stringsToTranslate.push(s);
+      return idx;
+    };
+
+    const replyIdx = register(finalResult.reply);
+    const actionIndices = (finalResult.suggestedQuickActions || []).map((a) => ({
+      labelIdx: register(a.label),
+      promptIdx: a.prompt ? register(a.prompt) : -1,
+    }));
+    const templateIndices = (finalResult.copyableTemplates || []).map((t) => ({
+      titleIdx: register(t.title),
+      badgeIdx: t.badge ? register(t.badge) : -1,
+      textIdx: register(t.text),
+    }));
+    const badgeIndices = (finalResult.contextualBadges || []).map((b) => register(b));
+
+    if (stringsToTranslate.length > 0) {
+      const { translations } = await translateBatchFree({
+        texts: stringsToTranslate,
+        targetLang: replyLang,
+        sourceLang: 'fr',
+      });
+
+      if (replyIdx >= 0 && translations[replyIdx]) {
+        finalResult.reply = normalizeMarkdownAfterTranslation(translations[replyIdx]);
+      }
+      if (finalResult.suggestedQuickActions) {
+        finalResult.suggestedQuickActions = finalResult.suggestedQuickActions.map((act, i) => {
+          const map = actionIndices[i];
+          return {
+            ...act,
+            label: map.labelIdx >= 0 ? translations[map.labelIdx] || act.label : act.label,
+            prompt: map.promptIdx >= 0 ? translations[map.promptIdx] || act.prompt : act.prompt,
+          };
+        });
+      }
+      if (finalResult.copyableTemplates) {
+        finalResult.copyableTemplates = finalResult.copyableTemplates.map((tpl, i) => {
+          const map = templateIndices[i];
+          return {
+            ...tpl,
+            title: map.titleIdx >= 0 ? translations[map.titleIdx] || tpl.title : tpl.title,
+            badge: map.badgeIdx >= 0 ? translations[map.badgeIdx] || tpl.badge : tpl.badge,
+            text: map.textIdx >= 0 ? translations[map.textIdx] || tpl.text : tpl.text,
+          };
+        });
+      }
+      if (finalResult.contextualBadges) {
+        finalResult.contextualBadges = finalResult.contextualBadges.map((b, i) => {
+          const bIdx = badgeIndices[i];
+          return bIdx >= 0 ? translations[bIdx] || b : b;
+        });
+      }
+    }
   }
 
   return finalResult;

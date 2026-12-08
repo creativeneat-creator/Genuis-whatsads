@@ -1677,3 +1677,18 @@ CREATE INDEX IF NOT EXISTS idx_legal_forensics_group ON legal_forensic_incidents
 ALTER TABLE tracking_events ADD COLUMN IF NOT EXISTS device_sig_hash TEXT;
 CREATE INDEX IF NOT EXISTS idx_tracking_events_cgnat ON tracking_events(campaign_id, ip_hash, device_sig_hash, event_type, created_at);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS advisor_memory_json TEXT DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS translation_cache (
+  cache_key TEXT PRIMARY KEY,
+  source_lang TEXT NOT NULL DEFAULT 'fr',
+  target_lang TEXT NOT NULL,
+  source_text TEXT NOT NULL,
+  translated_text TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'cache',
+  hit_count INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_translation_cache_lang ON translation_cache(target_lang, updated_at DESC);
+

@@ -16,8 +16,10 @@ import {
   Lightbulb,
   Brain,
   Trash2,
+  Globe,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { getLanguageMeta, type AppLanguage } from '../lib/i18n.ts';
 import { playHumanHandoffChime, playMessageSentChime } from '../lib/advisorAudioChime.ts';
 
 export interface AdvisorQuickAction {
@@ -39,6 +41,7 @@ export interface AdvisorChatWidgetProps {
   userRole?: string;
   userName?: string;
   userId?: string;
+  language?: AppLanguage;
   onOpenGuide?: () => void;
   onNavigateAction?: (action: string) => void;
   isOpen?: boolean;
@@ -56,6 +59,9 @@ interface ChatMessage {
   suggestedQuickActions?: AdvisorQuickAction[];
   copyableTemplates?: AdvisorCopyableTemplate[];
   contextualBadges?: string[];
+  detectedLang?: string;
+  replyLang?: string;
+  targetLang?: string;
 }
 
 const NAVIGATION_ACTIONS = new Set([
@@ -129,6 +135,7 @@ export function AdvisorChatWidget({
   userRole = 'visitor',
   userName = 'Partenaire',
   userId,
+  language = 'fr',
   onOpenGuide,
   onNavigateAction,
   isOpen: controlledOpen,
@@ -389,8 +396,11 @@ export function AdvisorChatWidget({
         pastSessionsCount?: number;
       } | null;
       memorySummaryText?: string;
-    }>('/api/v1/advisor/my-session', {
-      headers: { 'X-WhatsAds-Visitor-Id': visitorIdRef.current },
+    }>(`/api/v1/advisor/my-session?lang=${encodeURIComponent(language)}`, {
+      headers: {
+        'X-WhatsAds-Visitor-Id': visitorIdRef.current,
+        'X-WhatsAds-Language': language,
+      },
     })
       .then((res) => {
         if (res?.visitorId && /^visitor_/.test(res.visitorId)) {
@@ -436,7 +446,7 @@ export function AdvisorChatWidget({
         }
       })
       .catch(() => {});
-  }, [userId, userRole, userName, isAdvertiser, isPublisher, isAgency, isAdmin, buildWelcomeActions]);
+  }, [userId, userRole, userName, language, isAdvertiser, isPublisher, isAgency, isAdmin, buildWelcomeActions]);
 
   // Listen to authenticated WebSocket events forwarded by App.tsx
   useEffect(() => {
@@ -525,8 +535,11 @@ export function AdvisorChatWidget({
         } | null;
       }>('/api/v1/advisor/chat', {
         method: 'POST',
-        headers: { 'X-WhatsAds-Visitor-Id': visitorIdRef.current },
-        body: { message: text, ticketId },
+        headers: {
+          'X-WhatsAds-Visitor-Id': visitorIdRef.current,
+          'X-WhatsAds-Language': language,
+        },
+        body: { message: text, ticketId, siteLanguage: language },
       });
 
       if (res) {
@@ -795,7 +808,7 @@ export function AdvisorChatWidget({
                         Responsable alerté • En attente
                       </span>
                     ) : (
-                      <span>En ligne • Assistant IA &amp; Mémoire 24/7</span>
+                      <span>En ligne • Conseiller &amp; Mémoire 24/7</span>
                     )}
                   </p>
                 </div>
@@ -889,6 +902,10 @@ export function AdvisorChatWidget({
                 const templates = !isUser && Array.isArray(msg.copyableTemplates) ? msg.copyableTemplates : [];
                 const quickActions =
                   !isUser && Array.isArray(msg.suggestedQuickActions) ? msg.suggestedQuickActions : [];
+                const msgLang = msg.replyLang || msg.targetLang || msg.detectedLang;
+                const lockFromDomTranslator =
+                  isUser || Boolean(!isUser && msgLang);
+                const showForeignLangTag = Boolean(msgLang && msgLang !== language);
 
                 return (
                   <div
@@ -915,11 +932,21 @@ export function AdvisorChatWidget({
                         </>
                       )}
                       <span>
-                        • {new Date(msg.createdAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                        • {new Date(msg.createdAt).toLocaleTimeString(getLanguageMeta(language).locale, { hour: '2-digit', minute: '2-digit' })}
                       </span>
+                      {showForeignLangTag && msgLang && (
+                        <span
+                          data-no-translate="true"
+                          className="inline-flex items-center gap-0.5 ml-1 px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-[9px] text-emerald-300 font-mono"
+                        >
+                          <Globe className="w-2.5 h-2.5" />
+                          {msgLang}
+                        </span>
+                      )}
                     </div>
 
                     <div
+                      data-no-translate={lockFromDomTranslator ? 'true' : undefined}
                       className={`max-w-[90%] p-3.5 rounded-2xl text-xs sm:text-[13px] leading-relaxed space-y-2.5 ${
                         isUser
                           ? 'bg-emerald-600 text-white rounded-tr-none shadow-md shadow-emerald-950/40'
@@ -1003,7 +1030,10 @@ export function AdvisorChatWidget({
                     </div>
 
                     {quickActions.length > 0 && (
-                      <div className="max-w-[90%] flex flex-wrap items-center gap-1.5 mt-1.5 px-0.5">
+                      <div
+                        data-no-translate={msg.replyLang ? 'true' : undefined}
+                        className="max-w-[90%] flex flex-wrap items-center gap-1.5 mt-1.5 px-0.5"
+                      >
                         {quickActions.map((act, aIdx) => {
                           const actKey = `act_${msg.id}_${aIdx}`;
                           const isActCopied = copiedKey === actKey;

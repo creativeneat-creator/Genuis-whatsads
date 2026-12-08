@@ -19,6 +19,7 @@ import {
   FileAudio,
   Cloud,
   Download,
+  Globe,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
@@ -39,6 +40,7 @@ interface ConversationSummary {
   lastMessageSender: string;
   updatedAt: string;
   totalMessages: number;
+  clientLang?: string;
 }
 
 interface ChatMessage {
@@ -47,6 +49,11 @@ interface ChatMessage {
   content: string;
   createdAt: string;
   agentName?: string;
+  detectedLang?: string;
+  replyLang?: string;
+  translatedForAdmin?: string;
+  originalContent?: string;
+  targetLang?: string;
 }
 
 interface KnowledgeDoc {
@@ -113,6 +120,7 @@ export function AdminAdvisorSupervisionPanel() {
           status: string;
           requiresHuman: boolean;
           assignedAgentId: string | null;
+          clientLang?: string;
           messages: ChatMessage[];
           updatedAt: string;
         };
@@ -135,6 +143,7 @@ export function AdminAdvisorSupervisionPanel() {
           lastMessageSender: '',
           updatedAt: res.conversation.updatedAt,
           totalMessages: res.conversation.messages?.length || 0,
+          clientLang: res.conversation.clientLang,
         });
 
         setConversations((prev) =>
@@ -707,13 +716,19 @@ export function AdminAdvisorSupervisionPanel() {
               <>
                 <div className="pb-4 border-b border-slate-800 flex items-center justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-sm font-bold text-white">
                         {selectedChatDetails.userName}
                       </h3>
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-semibold uppercase">
                         {selectedChatDetails.roleContext}
                       </span>
+                      {selectedChatDetails.clientLang && selectedChatDetails.clientLang !== 'fr' && (
+                        <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-200 border border-indigo-500/40 font-semibold">
+                          <Globe className="h-3 w-3" />
+                          Langue client : {selectedChatDetails.clientLang}
+                        </span>
+                      )}
                       {selectedChatDetails.requiresHuman && (
                         <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold animate-pulse">
                           🚨 Relais Humain Demandé
@@ -779,7 +794,7 @@ export function AdminAdvisorSupervisionPanel() {
                         </div>
 
                         <div
-                          className={`max-w-[85%] p-3.5 rounded-2xl text-xs sm:text-sm leading-relaxed ${
+                          className={`max-w-[85%] p-3.5 rounded-2xl text-xs sm:text-sm leading-relaxed space-y-1.5 ${
                             isUser
                               ? 'bg-emerald-600 text-white rounded-tr-none'
                               : isAgent
@@ -787,7 +802,35 @@ export function AdminAdvisorSupervisionPanel() {
                               : 'bg-slate-800/90 text-slate-200 border border-slate-700 rounded-tl-none'
                           }`}
                         >
-                          <p className="whitespace-pre-wrap">{msg.content}</p>
+                          {isUser && msg.translatedForAdmin ? (
+                            <>
+                              <p className="whitespace-pre-wrap font-medium">{msg.translatedForAdmin}</p>
+                              <div
+                                data-no-translate="true"
+                                className="pt-1.5 border-t border-white/20 text-[11px] text-emerald-100/90"
+                              >
+                                <span className="font-semibold">
+                                  Original ({msg.detectedLang || 'auto'}) :{' '}
+                                </span>
+                                <span className="whitespace-pre-wrap">{msg.content}</span>
+                              </div>
+                            </>
+                          ) : !isUser && msg.originalContent ? (
+                            <>
+                              <p className="whitespace-pre-wrap">{msg.originalContent}</p>
+                              <div
+                                data-no-translate="true"
+                                className="pt-1.5 border-t border-slate-700 text-[11px] text-emerald-300/90"
+                              >
+                                <span className="font-semibold">
+                                  Traduit → {msg.targetLang || msg.replyLang || 'client'} :{' '}
+                                </span>
+                                <span className="whitespace-pre-wrap">{msg.content}</span>
+                              </div>
+                            </>
+                          ) : (
+                            <p className="whitespace-pre-wrap">{msg.content}</p>
+                          )}
                         </div>
                       </div>
                     );
@@ -800,7 +843,9 @@ export function AdminAdvisorSupervisionPanel() {
                     type="text"
                     placeholder={
                       selectedChatDetails.assignedAgentId
-                        ? 'Tapez votre réponse humaine en direct...'
+                        ? selectedChatDetails.clientLang && selectedChatDetails.clientLang !== 'fr'
+                          ? `Écrivez en français (traduit automatiquement en ${selectedChatDetails.clientLang})...`
+                          : 'Tapez votre réponse humaine en direct...'
                         : 'Cliquez sur "Prendre la main" pour répondre en tant qu’administrateur'
                     }
                     value={replyText}

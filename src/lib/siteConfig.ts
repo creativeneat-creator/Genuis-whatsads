@@ -574,6 +574,8 @@ export async function refreshSiteConfig(
     faqs?: PublicFaqItem[];
     pricing?: ResolvedPublicPricingSnapshot;
     legalContent?: DynamicLegalContent;
+    detectedLanguage?: string;
+    billingGeo?: { countryCode?: string; detectedLanguage?: string };
   }>(url)
     .then((res) => {
       if (Array.isArray(res?.faqs)) {
@@ -594,6 +596,19 @@ export async function refreshSiteConfig(
       }
       if (res?.trust) {
         cachedTrust = { ...DEFAULT_TRUST_METRICS, ...res.trust };
+      }
+      const detectedLang = res?.detectedLanguage || res?.billingGeo?.detectedLanguage;
+      const detectedCountry = res?.billingGeo?.countryCode || res?.pricing?.countryCode;
+      if (typeof window !== 'undefined' && (detectedLang || detectedCountry)) {
+        try {
+          if (detectedLang) window.localStorage.setItem('whatsads_detected_lang', detectedLang);
+          if (detectedCountry) window.localStorage.setItem('whatsads_detected_country', detectedCountry);
+        } catch {}
+        window.dispatchEvent(
+          new CustomEvent('whatsads:geo_detected', {
+            detail: { detectedLanguage: detectedLang, countryCode: detectedCountry },
+          })
+        );
       }
       hasLoadedOnce = true;
       savePublicSnapshot();

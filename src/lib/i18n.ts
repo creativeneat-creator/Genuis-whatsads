@@ -1,7 +1,7 @@
 import { formatSmartMoney } from './formatters.ts';
 import type { ResolvedPublicPricingSnapshot } from './siteConfig.ts';
 
-export type AppLanguage = 'fr' | 'en' | 'es' | 'pt' | 'ar' | 'de';
+export type AppLanguage = string;
 
 export interface LanguageOption {
   code: AppLanguage;
@@ -14,28 +14,123 @@ export interface LanguageOption {
 export const SUPPORTED_LANGUAGES: LanguageOption[] = [
   { code: 'fr', nativeName: 'Français', short: 'FR', dir: 'ltr', locale: 'fr-FR' },
   { code: 'en', nativeName: 'English', short: 'EN', dir: 'ltr', locale: 'en-US' },
+  { code: 'zh-CN', nativeName: '简体中文', short: '中文', dir: 'ltr', locale: 'zh-CN' },
+  { code: 'zh-TW', nativeName: '繁體中文', short: '繁中', dir: 'ltr', locale: 'zh-TW' },
   { code: 'es', nativeName: 'Español', short: 'ES', dir: 'ltr', locale: 'es-ES' },
   { code: 'pt', nativeName: 'Português', short: 'PT', dir: 'ltr', locale: 'pt-PT' },
   { code: 'ar', nativeName: 'العربية', short: 'AR', dir: 'rtl', locale: 'ar-SA' },
   { code: 'de', nativeName: 'Deutsch', short: 'DE', dir: 'ltr', locale: 'de-DE' },
+  { code: 'ja', nativeName: '日本語', short: 'JA', dir: 'ltr', locale: 'ja-JP' },
+  { code: 'ko', nativeName: '한국어', short: 'KO', dir: 'ltr', locale: 'ko-KR' },
+  { code: 'hi', nativeName: 'हिन्दी', short: 'HI', dir: 'ltr', locale: 'hi-IN' },
+  { code: 'ru', nativeName: 'Русский', short: 'RU', dir: 'ltr', locale: 'ru-RU' },
+  { code: 'it', nativeName: 'Italiano', short: 'IT', dir: 'ltr', locale: 'it-IT' },
+  { code: 'nl', nativeName: 'Nederlands', short: 'NL', dir: 'ltr', locale: 'nl-NL' },
+  { code: 'tr', nativeName: 'Türkçe', short: 'TR', dir: 'ltr', locale: 'tr-TR' },
+  { code: 'vi', nativeName: 'Tiếng Việt', short: 'VI', dir: 'ltr', locale: 'vi-VN' },
+  { code: 'id', nativeName: 'Bahasa Indonesia', short: 'ID', dir: 'ltr', locale: 'id-ID' },
+  { code: 'ms', nativeName: 'Bahasa Melayu', short: 'MS', dir: 'ltr', locale: 'ms-MY' },
+  { code: 'th', nativeName: 'ไทย', short: 'TH', dir: 'ltr', locale: 'th-TH' },
+  { code: 'pl', nativeName: 'Polski', short: 'PL', dir: 'ltr', locale: 'pl-PL' },
+  { code: 'uk', nativeName: 'Українська', short: 'UK', dir: 'ltr', locale: 'uk-UA' },
+  { code: 'ro', nativeName: 'Română', short: 'RO', dir: 'ltr', locale: 'ro-RO' },
+  { code: 'bn', nativeName: 'বাংলা', short: 'BN', dir: 'ltr', locale: 'bn-BD' },
+  { code: 'ur', nativeName: 'اردو', short: 'UR', dir: 'rtl', locale: 'ur-PK' },
+  { code: 'fa', nativeName: 'فارسی', short: 'FA', dir: 'rtl', locale: 'fa-IR' },
+  { code: 'he', nativeName: 'עברית', short: 'HE', dir: 'rtl', locale: 'he-IL' },
+  { code: 'sw', nativeName: 'Kiswahili', short: 'SW', dir: 'ltr', locale: 'sw-KE' },
+  { code: 'am', nativeName: 'አማርኛ', short: 'AM', dir: 'ltr', locale: 'am-ET' },
+  { code: 'el', nativeName: 'Ελληνικά', short: 'EL', dir: 'ltr', locale: 'el-GR' },
+  { code: 'sv', nativeName: 'Svenska', short: 'SV', dir: 'ltr', locale: 'sv-SE' },
+  { code: 'no', nativeName: 'Norsk', short: 'NO', dir: 'ltr', locale: 'nb-NO' },
+  { code: 'da', nativeName: 'Dansk', short: 'DA', dir: 'ltr', locale: 'da-DK' },
+  { code: 'fi', nativeName: 'Suomi', short: 'FI', dir: 'ltr', locale: 'fi-FI' },
+  { code: 'cs', nativeName: 'Čeština', short: 'CS', dir: 'ltr', locale: 'cs-CZ' },
+  { code: 'hu', nativeName: 'Magyar', short: 'HU', dir: 'ltr', locale: 'hu-HU' },
+  { code: 'sr', nativeName: 'Српски', short: 'SR', dir: 'ltr', locale: 'sr-RS' },
 ];
+
+export const RTL_LANGUAGES = new Set(['ar', 'he', 'fa', 'ur']);
+
+export const COUNTRY_TO_DEFAULT_LANG: Record<string, string> = {
+  FR: 'fr', BJ: 'fr', CI: 'fr', SN: 'fr', TG: 'fr', BF: 'fr', ML: 'fr', NE: 'fr',
+  GN: 'fr', CM: 'fr', GA: 'fr', CG: 'fr', CD: 'fr', TD: 'fr', CF: 'fr', BI: 'fr',
+  MG: 'fr', KM: 'fr', DJ: 'fr', MC: 'fr', LU: 'fr', HT: 'fr', BE: 'fr', CH: 'fr',
+  CN: 'zh-CN', TW: 'zh-TW', HK: 'zh-TW', MO: 'zh-TW',
+  JP: 'ja', KR: 'ko', KP: 'ko',
+  IN: 'hi', BD: 'bn', PK: 'ur', NP: 'hi',
+  VN: 'vi', ID: 'id', MY: 'ms', BN: 'ms', TH: 'th',
+  IR: 'fa', AF: 'fa', IL: 'he', TR: 'tr', AZ: 'tr',
+  SA: 'ar', AE: 'ar', EG: 'ar', MA: 'ar', DZ: 'ar', TN: 'ar', QA: 'ar', KW: 'ar',
+  OM: 'ar', BH: 'ar', JO: 'ar', LB: 'ar', IQ: 'ar', SY: 'ar', YE: 'ar', LY: 'ar',
+  DE: 'de', AT: 'de', LI: 'de',
+  ES: 'es', MX: 'es', AR: 'es', CO: 'es', CL: 'es', PE: 'es', VE: 'es', EC: 'es',
+  PT: 'pt', BR: 'pt', AO: 'pt', MZ: 'pt', CV: 'pt', GW: 'pt', ST: 'pt',
+  IT: 'it', NL: 'nl', PL: 'pl', RO: 'ro', MD: 'ro',
+  RU: 'ru', BY: 'ru', KZ: 'ru', UA: 'uk', RS: 'sr', GR: 'el', CY: 'el',
+  SE: 'sv', NO: 'no', DK: 'da', FI: 'fi', CZ: 'cs', HU: 'hu',
+  KE: 'sw', TZ: 'sw', ET: 'am',
+  NG: 'en', GH: 'en', ZA: 'en', UG: 'en', RW: 'en', US: 'en', GB: 'en', CA: 'en', AU: 'en',
+};
+
+export function normalizeAppLanguageCode(raw?: string | null): AppLanguage {
+  const clean = String(raw || '').trim();
+  if (!clean) return 'fr';
+  const lower = clean.toLowerCase().replace('_', '-');
+  if (lower === 'zh' || lower === 'zh-cn' || lower === 'zh-hans' || lower === 'zh-sg') return 'zh-CN';
+  if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower === 'zh-hant') return 'zh-TW';
+  if (lower === 'iw') return 'he';
+  const base = lower.split('-')[0];
+  const matched = SUPPORTED_LANGUAGES.find((l) => l.code.toLowerCase() === lower || l.code.toLowerCase() === base);
+  return matched ? matched.code : base || 'fr';
+}
 
 export function detectBrowserLanguage(): AppLanguage {
   if (typeof navigator === 'undefined') return 'fr';
   const candidates = navigator.languages && navigator.languages.length > 0 ? navigator.languages : [navigator.language];
-  const supportedCodes = new Set<AppLanguage>(SUPPORTED_LANGUAGES.map((l) => l.code));
+  const exactMap = new Map<string, AppLanguage>(
+    SUPPORTED_LANGUAGES.map((l) => [l.code.toLowerCase(), l.code])
+  );
   for (const raw of candidates) {
     if (!raw) continue;
-    const base = raw.toLowerCase().split(/[-_]/)[0] as AppLanguage;
-    if (supportedCodes.has(base)) {
-      return base;
+    const norm = raw.trim().toLowerCase().replace('_', '-');
+    if (norm === 'zh' || norm.startsWith('zh-cn') || norm.startsWith('zh-hans') || norm.startsWith('zh-sg')) {
+      return 'zh-CN';
+    }
+    if (norm.startsWith('zh-tw') || norm.startsWith('zh-hk') || norm.startsWith('zh-hant')) {
+      return 'zh-TW';
+    }
+    if (exactMap.has(norm)) {
+      return exactMap.get(norm)!;
+    }
+    const base = norm.split('-')[0];
+    if (exactMap.has(base)) {
+      return exactMap.get(base)!;
     }
   }
   return 'fr';
 }
 
+export function detectLanguageFromCountryAndBrowser(countryCode?: string | null): AppLanguage {
+  const code = String(countryCode || '').trim().toUpperCase();
+  if (code && COUNTRY_TO_DEFAULT_LANG[code]) {
+    return COUNTRY_TO_DEFAULT_LANG[code];
+  }
+  return detectBrowserLanguage();
+}
+
 export function getLanguageMeta(lang: AppLanguage): LanguageOption {
-  return SUPPORTED_LANGUAGES.find((l) => l.code === lang) ?? SUPPORTED_LANGUAGES[0];
+  const norm = normalizeAppLanguageCode(lang);
+  const found = SUPPORTED_LANGUAGES.find((l) => l.code === norm);
+  if (found) return found;
+  const dir = RTL_LANGUAGES.has(norm.toLowerCase()) ? 'rtl' : 'ltr';
+  return {
+    code: norm,
+    nativeName: norm.toUpperCase(),
+    short: norm.slice(0, 2).toUpperCase(),
+    dir,
+    locale: norm,
+  };
 }
 
 export interface PublicCopyShape {
@@ -993,7 +1088,7 @@ const DE_PUBLIC: PublicCopyShape = {
   },
 };
 
-export const PUBLIC_COPY: Record<AppLanguage, PublicCopyShape> = {
+const BASE_PUBLIC_COPY: Record<string, PublicCopyShape> = {
   fr: FR_PUBLIC,
   en: EN_PUBLIC,
   es: ES_PUBLIC,
@@ -1001,6 +1096,15 @@ export const PUBLIC_COPY: Record<AppLanguage, PublicCopyShape> = {
   ar: AR_PUBLIC,
   de: DE_PUBLIC,
 };
+
+export const PUBLIC_COPY: Record<AppLanguage, PublicCopyShape> = new Proxy(BASE_PUBLIC_COPY, {
+  get(target, prop: string | symbol) {
+    if (typeof prop === 'string') {
+      return target[prop] ?? target.fr;
+    }
+    return undefined;
+  },
+});
 
 export function localizeTextWithPricing(
   text: string,
@@ -1373,7 +1477,7 @@ const DE_AUTH: AuthCopyShape = {
   switchToLoginLink: 'Anmelden',
 };
 
-export const AUTH_COPY: Record<AppLanguage, AuthCopyShape> = {
+const BASE_AUTH_COPY: Record<string, AuthCopyShape> = {
   fr: FR_AUTH,
   en: EN_AUTH,
   es: ES_AUTH,
@@ -1381,3 +1485,12 @@ export const AUTH_COPY: Record<AppLanguage, AuthCopyShape> = {
   ar: AR_AUTH,
   de: DE_AUTH,
 };
+
+export const AUTH_COPY: Record<AppLanguage, AuthCopyShape> = new Proxy(BASE_AUTH_COPY, {
+  get(target, prop: string | symbol) {
+    if (typeof prop === 'string') {
+      return target[prop] ?? target.fr;
+    }
+    return undefined;
+  },
+});

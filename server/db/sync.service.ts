@@ -110,6 +110,7 @@ export const ALL_TABLES_ORDER: readonly string[] = [
   'webhook_events',
   'audit_logs',
   'ai_cache_logs',
+  'translation_cache',
   'data_sync_runs',
 ];
 
@@ -118,6 +119,7 @@ export const COLD_LOG_TABLES = new Set([
   'data_sync_runs',
   'genuis_analytics_events',
   'seo_bot_crawl_logs',
+  'translation_cache',
   'ai_cache_logs',
 ]);
 

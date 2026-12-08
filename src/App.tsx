@@ -49,7 +49,12 @@ import {
   setUserPreferredCurrency,
   type CurrencyCode,
 } from './lib/formatters.ts';
-import { detectBrowserLanguage, type AppLanguage } from './lib/i18n.ts';
+import {
+  detectBrowserLanguage,
+  detectLanguageFromCountryAndBrowser,
+  normalizeAppLanguageCode,
+  type AppLanguage,
+} from './lib/i18n.ts';
 import { applyLanguageToDocument } from './lib/autoTranslate.ts';
 import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
 import { ThemeSwitcher } from './components/ThemeSwitcher.tsx';
@@ -170,9 +175,17 @@ export default function App() {
   const [language, setLanguage] = useState<AppLanguage>(() => {
     try {
       const mode = window.localStorage.getItem('whatsads_lang_mode');
-      const saved = window.localStorage.getItem('whatsads_lang') as AppLanguage | null;
-      if (mode === 'manual' && saved && ['fr', 'en', 'es', 'pt', 'ar', 'de'].includes(saved)) {
-        return saved;
+      const saved = window.localStorage.getItem('whatsads_lang');
+      if (mode === 'manual' && saved && saved.trim()) {
+        return normalizeAppLanguageCode(saved);
+      }
+      const detectedLang = window.localStorage.getItem('whatsads_detected_lang');
+      if (detectedLang && detectedLang.trim()) {
+        return normalizeAppLanguageCode(detectedLang);
+      }
+      const detectedCountry = window.localStorage.getItem('whatsads_detected_country');
+      if (detectedCountry && detectedCountry.trim()) {
+        return detectLanguageFromCountryAndBrowser(detectedCountry);
       }
     } catch {
       // ignore storage errors
@@ -358,7 +371,7 @@ export default function App() {
   const [phoneCertReason, setPhoneCertReason] = useState<string | null>(null);
 
   const handleLanguageChange = (nextLang: AppLanguage, autoMode = false) => {
-    const resolved = autoMode ? detectBrowserLanguage() : nextLang;
+    const resolved = normalizeAppLanguageCode(autoMode ? nextLang || detectBrowserLanguage() : nextLang);
     setIsAutoLanguage(autoMode);
     setLanguage(resolved);
     try {
@@ -368,6 +381,23 @@ export default function App() {
       // ignore storage restrictions
     }
   };
+
+  useEffect(() => {
+    if (!isAutoLanguage) return;
+    const onGeoDetected = (e: Event) => {
+      const detail = (e as CustomEvent<{ detectedLanguage?: string; countryCode?: string }>)?.detail;
+      const next = detail?.detectedLanguage
+        ? normalizeAppLanguageCode(detail.detectedLanguage)
+        : detail?.countryCode
+        ? detectLanguageFromCountryAndBrowser(detail.countryCode)
+        : null;
+      if (next && next !== language) {
+        setLanguage(next);
+      }
+    };
+    window.addEventListener('whatsads:geo_detected', onGeoDetected);
+    return () => window.removeEventListener('whatsads:geo_detected', onGeoDetected);
+  }, [isAutoLanguage, language]);
 
   useEffect(() => {
     return applyLanguageToDocument(language);
@@ -1198,6 +1228,7 @@ export default function App() {
         userRole={user?.role || 'visitor'}
         userName={user?.fullName || 'Partenaire'}
         userId={user?.id}
+        language={language}
         onOpenGuide={() => setShowOnboardingGuide(true)}
         onNavigateAction={handleAdvisorNavigateAction}
         isOpen={advisorOpen}

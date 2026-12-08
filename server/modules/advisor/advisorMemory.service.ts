@@ -9,7 +9,7 @@ export interface AdvisorUserMemory {
   lastDiscussedTopic?: string | null;
   recurringGoals: string[];
   recentTopics: string[];
-  preferredLanguage: 'fr' | 'en';
+  preferredLanguage: string;
   recentSummary?: string | null;
   interactionCount: number;
   pastSessionsCount: number;
@@ -57,7 +57,10 @@ export function parseAdvisorMemoryJson(raw?: string | null): AdvisorUserMemory {
         typeof parsed.lastDiscussedTopic === 'string' && parsed.lastDiscussedTopic ? parsed.lastDiscussedTopic : null,
       recurringGoals: Array.isArray(parsed.recurringGoals) ? parsed.recurringGoals.slice(0, 8) : [],
       recentTopics: Array.isArray(parsed.recentTopics) ? parsed.recentTopics.slice(0, 10) : [],
-      preferredLanguage: parsed.preferredLanguage === 'en' ? 'en' : 'fr',
+      preferredLanguage:
+        typeof parsed.preferredLanguage === 'string' && parsed.preferredLanguage.trim()
+          ? parsed.preferredLanguage.trim()
+          : 'fr',
       recentSummary: typeof parsed.recentSummary === 'string' && parsed.recentSummary ? parsed.recentSummary : null,
       interactionCount: Number(parsed.interactionCount || 0),
       pastSessionsCount: Number(parsed.pastSessionsCount || 0),
@@ -87,8 +90,8 @@ export function loadAdvisorUserMemoryContext(userId?: string, excludeTicketId?: 
       .get(userId) as { preferred_language?: string | null; advisor_memory_json?: string | null } | undefined;
     if (userRow) {
       memory = parseAdvisorMemoryJson(userRow.advisor_memory_json);
-      if (userRow.preferred_language === 'en' && !userRow.advisor_memory_json) {
-        memory.preferredLanguage = 'en';
+      if (userRow.preferred_language && !userRow.advisor_memory_json) {
+        memory.preferredLanguage = userRow.preferred_language;
       }
     }
   } catch {}
@@ -163,6 +166,7 @@ export function extractAndMergeAdvisorMemory(
     matchedTopic?: string;
     aiSummary?: string;
     pastSessionsCount?: number;
+    detectedLanguage?: string;
   }
 ): AdvisorUserMemory {
   const next: AdvisorUserMemory = {
@@ -255,13 +259,17 @@ export function extractAndMergeAdvisorMemory(
     }
   }
 
-  // Language detection
-  const enMarkers = (norm.match(/\b(how|what|why|when|where|can i|does|pricing|withdraw|campaign|publisher|advertiser|hello|thanks|please)\b/g) || []).length;
-  const frMarkers = (norm.match(/\b(comment|combien|pourquoi|quand|puis|campagne|tarif|retrait|bonjour|merci|editeur|annonceur|fonctionne)\b/g) || []).length;
-  if (enMarkers > frMarkers && enMarkers >= 2) {
-    next.preferredLanguage = 'en';
-  } else if (frMarkers > 0) {
-    next.preferredLanguage = 'fr';
+  // Language preference continuity across all world languages
+  if (params.detectedLanguage && params.detectedLanguage.trim()) {
+    next.preferredLanguage = params.detectedLanguage.trim();
+  } else {
+    const enMarkers = (norm.match(/\b(how|what|why|when|where|can i|does|pricing|withdraw|campaign|publisher|advertiser|hello|thanks|please)\b/g) || []).length;
+    const frMarkers = (norm.match(/\b(comment|combien|pourquoi|quand|puis|campagne|tarif|retrait|bonjour|merci|editeur|annonceur|fonctionne)\b/g) || []).length;
+    if (enMarkers > frMarkers && enMarkers >= 2) {
+      next.preferredLanguage = 'en';
+    } else if (frMarkers > 0) {
+      next.preferredLanguage = 'fr';
+    }
   }
 
   if (params.matchedTopic && !['greeting', 'closing_satisfied', 'general_welcome'].includes(params.matchedTopic)) {

@@ -141,6 +141,12 @@ import {
   syncGoogleSearchConsoleData,
   testGoogleSearchConsoleConnection,
 } from '../modules/seo/googleSearchConsole.service.ts';
+import {
+  detectTextLanguage,
+  normalizeLangCode,
+  resolveDefaultLanguageFromCountry,
+  translateBatchFree,
+} from '../modules/i18n/freeTranslator.service.ts';
 
 export const workspaceRouter = Router();
 
@@ -4494,6 +4500,7 @@ workspaceRouter.get('/public/site-config', async (req, res) => {
     });
 
     const detectedCountry = requestedCountry || geoTruth.billingCountryCode || detectCountryFromHeaders(req.headers) || 'BJ';
+    const detectedLanguage = resolveDefaultLanguageFromCountry(detectedCountry);
     const pricing = resolvePublicPricingSnapshot({
       countryCode: detectedCountry,
       currencyOverride: requestedCurrency || undefined,
@@ -4504,9 +4511,11 @@ workspaceRouter.get('/public/site-config', async (req, res) => {
     sendJsonWithEtag(req, res, {
       config,
       pricing,
+      detectedLanguage,
       billingGeo: {
         billingCountryCode: pricing.countryCode,
         billingCurrency: normalizeCurrencyCode(pricing.currency),
+        detectedLanguage,
       },
       faqs: getPublicFaqItems(pricing),
       legalContent,
@@ -4526,6 +4535,47 @@ workspaceRouter.get('/public/site-config', async (req, res) => {
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement configuration publique.' });
   }
+});
+
+workspaceRouter.post('/public/translate', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      targetLang?: string;
+      sourceLang?: string;
+      texts?: unknown;
+    };
+    const targetLang = normalizeLangCode(body.targetLang || 'en');
+    const sourceLang = body.sourceLang ? normalizeLangCode(body.sourceLang) : 'fr';
+    const rawTexts = Array.isArray(body.texts)
+      ? body.texts.filter((t): t is string => typeof t === 'string').slice(0, 80)
+      : [];
+
+    if (rawTexts.length === 0) {
+      res.json({ targetLang, sourceLang, translations: [], cacheHits: 0, translatedCount: 0 });
+      return;
+    }
+
+    const result = await translateBatchFree({
+      texts: rawTexts,
+      targetLang,
+      sourceLang,
+    });
+    res.json({
+      targetLang,
+      sourceLang,
+      translations: result.translations,
+      cacheHits: result.cacheHits,
+      translatedCount: result.translatedCount,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur traduction.' });
+  }
+});
+
+workspaceRouter.post('/public/detect-language', (req, res) => {
+  const body = (req.body || {}) as { text?: string };
+  const result = detectTextLanguage(String(body.text || ''));
+  res.json(result);
 });
 
 workspaceRouter.get('/public/legal-content', async (req, res) => {

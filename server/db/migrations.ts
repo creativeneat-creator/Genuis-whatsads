@@ -1779,5 +1779,21 @@ export function runMigrations(): void {
   try { db.exec('ALTER TABLE tracking_events ADD COLUMN device_sig_hash TEXT'); } catch {}
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_tracking_events_cgnat ON tracking_events(campaign_id, ip_hash, device_sig_hash, event_type, created_at)'); } catch {}
   try { db.exec("ALTER TABLE users ADD COLUMN advisor_memory_json TEXT DEFAULT '{}'"); } catch {}
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS translation_cache (
+      cache_key TEXT PRIMARY KEY,
+      source_lang TEXT NOT NULL DEFAULT 'fr',
+      target_lang TEXT NOT NULL,
+      source_text TEXT NOT NULL,
+      translated_text TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT 'cache',
+      hit_count INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_translation_cache_lang ON translation_cache(target_lang, updated_at DESC);
+  `);
 }
 

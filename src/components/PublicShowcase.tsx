@@ -1267,7 +1267,7 @@ export function PublicShowcase({
                 }}
                 className="w-full flex items-center justify-between min-h-[44px] px-3 rounded-xl text-sm font-semibold text-slate-800 hover:bg-slate-50"
               >
-                {t.nav.about} (Genuis Box)
+                {t.nav.about} ({siteConfig.developerCreditName || siteConfig.companyLegalName})
                 <ArrowRight className="w-4 h-4 text-slate-400" />
               </button>
             )}

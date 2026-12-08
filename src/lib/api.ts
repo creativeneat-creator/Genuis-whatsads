@@ -77,6 +77,7 @@ export async function apiRequest<T = unknown>(
     res = await fetch(path, {
       method,
       headers,
+      cache: 'no-store',
       credentials: 'include',
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });

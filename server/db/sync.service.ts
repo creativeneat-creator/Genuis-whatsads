@@ -475,6 +475,98 @@ function decodeURIComponentSafe(val: string): string {
   }
 }
 
+const TABLE_PRIMARY_KEY: Record<string, string> = {
+  schema_migrations: 'version',
+  system_settings: 'key',
+  countries_compliance: 'country_code',
+  notification_preferences: 'user_id',
+  ai_cache_logs: 'prompt_hash',
+  publisher_tier_configs: 'tier_key',
+  worth_policy_versions: 'version_code',
+  worth_campaign_profiles: 'campaign_id',
+  community_profiles: 'user_id',
+  webauthn_challenges: 'token',
+};
+
+export function checkpointLocalDatabaseWal(): void {
+  try {
+    getDb().exec('PRAGMA wal_checkpoint(PASSIVE);');
+  } catch {
+    // non-blocking
+  }
+}
+
+async function upsertTableRowsToPostgres(
+  activeClient: PoolClient,
+  tableName: string,
+  colNames: string[],
+  integerColSet: Set<string>,
+  rows: Array<Record<string, unknown>>
+): Promise<number> {
+  if (rows.length === 0 || colNames.length === 0) return 0;
+
+  const safeName = tableName.replace(/"/g, '""');
+  const boolCols = BOOLEAN_COLUMNS[tableName] ?? new Set<string>();
+  const pkCol = TABLE_PRIMARY_KEY[tableName] ?? 'id';
+
+  // Deduplicate by primary key within this sync batch so PostgreSQL ON CONFLICT DO UPDATE never hits the same target row twice in one statement
+  let dedupedRows = rows;
+  if (colNames.includes(pkCol)) {
+    const byPk = new Map<string, Record<string, unknown>>();
+    const withoutPk: Array<Record<string, unknown>> = [];
+    for (const row of rows) {
+      const pkVal = row[pkCol];
+      if (pkVal === undefined || pkVal === null) {
+        withoutPk.push(row);
+      } else {
+        byPk.set(String(pkVal), row);
+      }
+    }
+    dedupedRows = [...byPk.values(), ...withoutPk];
+  }
+
+  const quotedCols = colNames.map((c) => `"${c}"`).join(', ');
+  const nonPkCols = colNames.filter((c) => c !== pkCol && (pkCol === 'id' || c !== 'id'));
+  const conflictClause =
+    colNames.includes(pkCol) && nonPkCols.length > 0
+      ? `ON CONFLICT ("${pkCol}") DO UPDATE SET ${nonPkCols.map((c) => `"${c}" = EXCLUDED."${c}"`).join(', ')}`
+      : 'ON CONFLICT DO NOTHING';
+
+  const chunkSize = Math.max(1, Math.min(120, Math.floor(1200 / Math.max(1, colNames.length))));
+  let written = 0;
+
+  for (let start = 0; start < dedupedRows.length; start += chunkSize) {
+    const chunk = dedupedRows.slice(start, start + chunkSize);
+    const batchValues: unknown[] = [];
+    const valueTuples: string[] = [];
+
+    for (const row of chunk) {
+      const placeholders: string[] = [];
+      for (const col of colNames) {
+        const val = row[col];
+        let normalized: unknown = val === undefined ? null : val;
+        if (boolCols.has(col) && normalized !== null) {
+          normalized = Number(normalized) === 1 || normalized === true;
+        } else if (integerColSet.has(col) && normalized !== null) {
+          const num = typeof normalized === 'number' ? normalized : Number(normalized);
+          if (Number.isFinite(num)) {
+            normalized = Math.round(num);
+          }
+        }
+        batchValues.push(normalized);
+        placeholders.push(`$${batchValues.length}`);
+      }
+      valueTuples.push(`(${placeholders.join(', ')})`);
+    }
+
+    const insertSql = `INSERT INTO "${safeName}" (${quotedCols}) VALUES ${valueTuples.join(', ')} ${conflictClause}`;
+    await activeClient.query(insertSql, batchValues);
+    written += chunk.length;
+  }
+
+  return written;
+}
+
 export async function syncDatabaseToPostgres(): Promise<{
   sqliteSynced: boolean;
   postgresSynced: boolean;
@@ -485,6 +577,7 @@ export async function syncDatabaseToPostgres(): Promise<{
   aggregates: AggregateSyncSummary;
 }> {
   if (activeSyncPromise) {
+    resyncRequestedWhileActive = true;
     return activeSyncPromise;
   }
   activeSyncPromise = runSyncDatabaseToPostgres();
@@ -492,6 +585,10 @@ export async function syncDatabaseToPostgres(): Promise<{
     return await activeSyncPromise;
   } finally {
     activeSyncPromise = null;
+    if (resyncRequestedWhileActive) {
+      resyncRequestedWhileActive = false;
+      schedulePostgresAutoSync(250);
+    }
   }
 }
 
@@ -507,20 +604,32 @@ let activeSyncPromise: Promise<{
 
 let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let autoSyncPending = false;
+let resyncRequestedWhileActive = false;
 
 export function schedulePostgresAutoSync(delayMs = 400): void {
   if (!process.env.DATABASE_URL?.trim()) return;
   autoSyncPending = true;
+  if (activeSyncPromise) {
+    resyncRequestedWhileActive = true;
+  }
   if (autoSyncTimer) {
     clearTimeout(autoSyncTimer);
   }
   autoSyncTimer = setTimeout(() => {
     autoSyncTimer = null;
     if (!autoSyncPending) return;
+    if (activeSyncPromise) {
+      resyncRequestedWhileActive = true;
+      autoSyncPending = false;
+      return;
+    }
     autoSyncPending = false;
     syncDatabaseToPostgres()
       .then(() => {
-        if (autoSyncPending) schedulePostgresAutoSync(300);
+        if (autoSyncPending || resyncRequestedWhileActive) {
+          resyncRequestedWhileActive = false;
+          schedulePostgresAutoSync(250);
+        }
       })
       .catch((err) => {
         console.warn('Auto PostgreSQL/Supabase sync warning:', err instanceof Error ? err.message : err);
@@ -531,14 +640,114 @@ export function schedulePostgresAutoSync(delayMs = 400): void {
   }
 }
 
+export async function syncTablesToPostgresNow(tableNames: string[], timeoutMs = 4500): Promise<boolean> {
+  checkpointLocalDatabaseWal();
+  const dbUrl = process.env.DATABASE_URL?.trim();
+  if (!dbUrl) return true;
+
+  const targetTables = Array.from(
+    new Set(tableNames.map((t) => String(t || '').trim()).filter((t) => SAFE_SYNC_TABLES.has(t)))
+  );
+  if (targetTables.length === 0) return true;
+
+  if (activeSyncPromise) {
+    resyncRequestedWhileActive = true;
+    await Promise.race([
+      activeSyncPromise.catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, Math.min(2500, timeoutMs))),
+    ]);
+  }
+
+  const db = getDb();
+  const pool = new Pool({ ...buildPostgresPoolConfig(dbUrl), connectionTimeoutMillis: Math.min(4000, timeoutMs) });
+  let client: PoolClient | null = null;
+
+  try {
+    const activeClient = await pool.connect();
+    client = activeClient;
+
+    await activeClient.query('BEGIN');
+    await activeClient.query("SET LOCAL lock_timeout = '2500ms'");
+    await activeClient.query(`SET LOCAL statement_timeout = '${Math.max(2500, timeoutMs)}ms'`);
+
+    for (const tableName of targetTables) {
+      const safeName = tableName.replace(/"/g, '""');
+      const cols = db.prepare(`PRAGMA table_info("${safeName}")`).all() as Array<{ name: string }>;
+      if (cols.length === 0) continue;
+
+      const remoteColRes = await activeClient.query(
+        `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+        [tableName]
+      );
+      if (remoteColRes.rows.length === 0) {
+        // Remote table does not exist yet; fall back to full sync
+        await activeClient.query('ROLLBACK');
+        schedulePostgresAutoSync(50);
+        return false;
+      }
+
+      const remoteColSet = new Set(remoteColRes.rows.map((r) => String(r.column_name)));
+      const integerColSet = new Set(
+        remoteColRes.rows
+          .filter((r) => ['bigint', 'integer', 'smallint'].includes(String(r.data_type || '').toLowerCase()))
+          .map((r) => String(r.column_name))
+      );
+      const colNames = cols.map((c) => c.name).filter((c) => remoteColSet.has(c));
+      if (colNames.length === 0) continue;
+
+      const rows = db.prepare(`SELECT * FROM "${safeName}"`).all() as Array<Record<string, unknown>>;
+      if (rows.length === 0) continue;
+
+      if (tableName === 'advertiser_payment_methods') {
+        const existing = await activeClient.query('SELECT id, code FROM advertiser_payment_methods');
+        const map = new Map(existing.rows.map((r) => [String(r.code), String(r.id)]));
+        for (const row of rows) {
+          const matchedId = map.get(String(row.code || ''));
+          if (matchedId) row.id = matchedId;
+        }
+      } else if (tableName === 'seo_daily_audits') {
+        const existing = await activeClient.query('SELECT id, audit_date FROM seo_daily_audits');
+        const map = new Map(existing.rows.map((r) => [String(r.audit_date), String(r.id)]));
+        for (const row of rows) {
+          const matchedId = map.get(String(row.audit_date || ''));
+          if (matchedId) row.id = matchedId;
+        }
+      }
+
+      await upsertTableRowsToPostgres(activeClient, tableName, colNames, integerColSet, rows);
+    }
+
+    await activeClient.query('COMMIT');
+    return true;
+  } catch (err) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+    console.warn(
+      `Immediate PostgreSQL config sync deferred (${targetTables.join(', ')}):`,
+      err instanceof Error ? err.message : err
+    );
+    schedulePostgresAutoSync(150);
+    return false;
+  } finally {
+    client?.release();
+    await pool.end().catch(() => {});
+  }
+}
+
 export async function flushPostgresSyncNow(): Promise<void> {
+  checkpointLocalDatabaseWal();
   if (!process.env.DATABASE_URL?.trim()) return;
   if (autoSyncTimer) {
     clearTimeout(autoSyncTimer);
     autoSyncTimer = null;
   }
-  if (autoSyncPending || activeSyncPromise) {
+  if (activeSyncPromise) {
+    await activeSyncPromise.catch(() => {});
+  }
+  if (autoSyncPending || resyncRequestedWhileActive) {
     autoSyncPending = false;
+    resyncRequestedWhileActive = false;
     await syncDatabaseToPostgres().catch(() => {});
   }
 }
@@ -570,6 +779,7 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
           (SELECT COUNT(*) FROM ledger_transactions) as ledger_tx,
           (SELECT COUNT(*) FROM publisher_profiles) as publishers,
           (SELECT COUNT(*) FROM media_assets) as media_assets,
+          (SELECT COUNT(*) FROM system_settings WHERE key = 'admin_customized_setting_keys' OR key LIKE 'site_%' OR key LIKE 'smtp_%' OR key LIKE 'seo_%' OR key LIKE 'role_caps_%' OR key LIKE 'killswitch_%') as custom_settings,
           MAX(ts) as last_activity
         FROM (
           SELECT MAX(updated_at) as ts FROM users WHERE LOWER(email) NOT LIKE '%@whatsads.test'
@@ -578,6 +788,11 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
           UNION ALL SELECT MAX(created_at) as ts FROM ledger_transactions
           UNION ALL SELECT MAX(updated_at) as ts FROM publisher_profiles
           UNION ALL SELECT MAX(updated_at) as ts FROM payouts
+          UNION ALL SELECT MAX(updated_at) as ts FROM system_settings
+          UNION ALL SELECT MAX(updated_at) as ts FROM pricing_rules
+          UNION ALL SELECT MAX(updated_at) as ts FROM advertiser_payment_methods
+          UNION ALL SELECT MAX(updated_at) as ts FROM faq_items
+          UNION ALL SELECT MAX(updated_at) as ts FROM tips_and_tricks
         )
       `)
       .get() as {
@@ -587,8 +802,13 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
       ledger_tx: number;
       publishers: number;
       media_assets: number;
+      custom_settings: number;
       last_activity: string | null;
     };
+
+    const localSettingsSnapshot = db
+      .prepare('SELECT key, value, updated_at FROM system_settings')
+      .all() as Array<{ key: string; value: string; updated_at: string }>;
 
     const activeClient = await pool.connect();
     client = activeClient;
@@ -613,6 +833,9 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
         (SELECT COUNT(*) FROM ledger_transactions) as ledger_tx,
         (SELECT COUNT(*) FROM publisher_profiles) as publishers,
         (SELECT COUNT(*) FROM media_assets) as media_assets,
+        (SELECT COUNT(*) FROM system_settings WHERE key = 'admin_customized_setting_keys' OR key LIKE 'site_%' OR key LIKE 'smtp_%' OR key LIKE 'seo_%' OR key LIKE 'role_caps_%' OR key LIKE 'killswitch_%') as custom_settings,
+        (SELECT COUNT(*) FROM faq_items) as faq_items,
+        (SELECT COUNT(*) FROM tips_and_tricks) as tips_count,
         (
           SELECT MAX(ts) FROM (
             SELECT MAX(updated_at) as ts FROM users WHERE LOWER(email) NOT LIKE '%@whatsads.test'
@@ -621,6 +844,11 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
             UNION ALL SELECT MAX(created_at) as ts FROM ledger_transactions
             UNION ALL SELECT MAX(updated_at) as ts FROM publisher_profiles
             UNION ALL SELECT MAX(updated_at) as ts FROM payouts
+            UNION ALL SELECT MAX(updated_at) as ts FROM system_settings
+            UNION ALL SELECT MAX(updated_at) as ts FROM pricing_rules
+            UNION ALL SELECT MAX(updated_at) as ts FROM advertiser_payment_methods
+            UNION ALL SELECT MAX(updated_at) as ts FROM faq_items
+            UNION ALL SELECT MAX(updated_at) as ts FROM tips_and_tricks
           ) t
         ) as last_activity
     `);
@@ -631,18 +859,29 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
     const remoteLedgerTx = Number(rc.ledger_tx || 0);
     const remotePublishers = Number(rc.publishers || 0);
     const remoteMediaAssets = Number(rc.media_assets || 0);
+    const remoteCustomSettings = Number(rc.custom_settings || 0);
+    const remoteFaqs = Number(rc.faq_items || 0);
+    const remoteTips = Number(rc.tips_count || 0);
     const remoteLastActivityMs = rc.last_activity
       ? rc.last_activity instanceof Date
         ? rc.last_activity.getTime()
         : Date.parse(String(rc.last_activity))
       : 0;
 
-    if (remoteRealUsers === 0 && remoteCampaigns === 0 && remotePayments === 0 && remoteLedgerTx === 0) {
+    if (
+      remoteRealUsers === 0 &&
+      remoteCampaigns === 0 &&
+      remotePayments === 0 &&
+      remoteLedgerTx === 0 &&
+      remoteCustomSettings === 0 &&
+      remoteFaqs === 0 &&
+      remoteTips === 0
+    ) {
       return {
         restored: false,
         tablesRestored: 0,
         recordsRestored: 0,
-        reason: 'Aucune donnée utilisateur distante à restaurer.',
+        reason: 'Aucune donnée utilisateur ou réglage admin distant à restaurer.',
       };
     }
 
@@ -652,20 +891,30 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
     const localRealUsers = Number(localStats.real_users || 0);
     const localPublishers = Number(localStats.publishers || 0);
     const localMedia = Number(localStats.media_assets || 0);
+    const localCustomSettings = Number(localStats.custom_settings || 0);
     const localLastActivityMs = localStats.last_activity ? Date.parse(String(localStats.last_activity)) || 0 : 0;
 
-    const localLooksFreshOrSnapshot = localCampaigns === 0 && localPayments === 0 && localLedgerTx === 0;
+    const localLooksFreshOrSnapshot =
+      localCampaigns === 0 && localPayments === 0 && localLedgerTx === 0 && localRealUsers === 0;
     const remoteHasMoreRecords =
       remoteCampaigns > localCampaigns ||
       remotePayments > localPayments ||
       remoteLedgerTx > localLedgerTx ||
       remoteRealUsers > localRealUsers ||
       remotePublishers > localPublishers ||
-      remoteMediaAssets > localMedia;
+      remoteMediaAssets > localMedia ||
+      remoteCustomSettings > localCustomSettings;
     const remoteIsNewer = Number.isFinite(remoteLastActivityMs) && remoteLastActivityMs > localLastActivityMs;
 
     const shouldRestore =
-      (localLooksFreshOrSnapshot && (remoteRealUsers > 0 || remoteCampaigns > 0 || remotePayments > 0 || remoteLedgerTx > 0)) ||
+      (localLooksFreshOrSnapshot &&
+        (remoteRealUsers > 0 ||
+          remoteCampaigns > 0 ||
+          remotePayments > 0 ||
+          remoteLedgerTx > 0 ||
+          remoteCustomSettings > 0 ||
+          remoteFaqs > 0 ||
+          remoteTips > 0)) ||
       remoteHasMoreRecords ||
       remoteIsNewer;
 
@@ -680,6 +929,7 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
 
     let tablesRestored = 0;
     let recordsRestored = 0;
+    let preservedNewerLocalSettings = false;
 
     db.exec('PRAGMA foreign_keys = OFF;');
     try {
@@ -739,6 +989,52 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
         tablesRestored += 1;
       }
 
+      // Preserve any strictly newer local system_settings keys and merge customized key locks
+      if (localSettingsSnapshot.length > 0) {
+        withTransaction((database) => {
+          const currentRows = database
+            .prepare('SELECT key, value, updated_at FROM system_settings')
+            .all() as Array<{ key: string; value: string; updated_at: string }>;
+          const currentMap = new Map(currentRows.map((r) => [r.key, r]));
+          const upsertStmt = database.prepare(`
+            INSERT INTO system_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+          `);
+
+          for (const localRow of localSettingsSnapshot) {
+            if (localRow.key === 'admin_customized_setting_keys') {
+              const remoteRow = currentMap.get(localRow.key);
+              try {
+                const localArr = JSON.parse(localRow.value || '[]');
+                const remoteArr = remoteRow?.value ? JSON.parse(remoteRow.value) : [];
+                if (Array.isArray(localArr) && Array.isArray(remoteArr)) {
+                  const union = Array.from(new Set([...remoteArr, ...localArr].map((x) => String(x || '').trim()).filter(Boolean))).sort();
+                  if (union.length > remoteArr.length) {
+                    const localTs = Date.parse(localRow.updated_at) || 0;
+                    const remoteTs = remoteRow?.updated_at ? Date.parse(remoteRow.updated_at) || 0 : 0;
+                    const newerTs = localTs >= remoteTs ? localRow.updated_at : remoteRow!.updated_at;
+                    upsertStmt.run(localRow.key, JSON.stringify(union), newerTs);
+                    preservedNewerLocalSettings = true;
+                  }
+                }
+              } catch {
+                // ignore malformed JSON
+              }
+              continue;
+            }
+
+            const remoteRow = currentMap.get(localRow.key);
+            const localTs = Date.parse(localRow.updated_at) || 0;
+            const remoteTs = remoteRow?.updated_at ? Date.parse(remoteRow.updated_at) || 0 : 0;
+            if (!remoteRow || localTs > remoteTs + 1000) {
+              upsertStmt.run(localRow.key, localRow.value, localRow.updated_at);
+              preservedNewerLocalSettings = true;
+            }
+          }
+        });
+      }
+
       const finishedAt = new Date().toISOString();
       db.prepare(`
         INSERT INTO data_sync_runs (id, sync_type, target_engine, tables_synced, records_synced, status, details_json, started_at, finished_at)
@@ -747,12 +1043,16 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
         randomUUID(),
         tablesRestored,
         recordsRestored,
-        JSON.stringify({ source: 'postgresql_supabase', tablesRestored, recordsRestored }),
+        JSON.stringify({ source: 'postgresql_supabase', tablesRestored, recordsRestored, preservedNewerLocalSettings }),
         startedAt,
         finishedAt
       );
     } finally {
       db.exec('PRAGMA foreign_keys = ON;');
+    }
+
+    if (preservedNewerLocalSettings) {
+      schedulePostgresAutoSync(300);
     }
 
     return {
@@ -917,19 +1217,6 @@ async function runSyncDatabaseToPostgres(): Promise<{
 
     let tablesSynced = 0;
     let recordsSynced = 0;
-
-    const TABLE_PRIMARY_KEY: Record<string, string> = {
-      schema_migrations: 'version',
-      system_settings: 'key',
-      countries_compliance: 'country_code',
-      notification_preferences: 'user_id',
-      ai_cache_logs: 'prompt_hash',
-      publisher_tier_configs: 'tier_key',
-      worth_policy_versions: 'version_code',
-      worth_campaign_profiles: 'campaign_id',
-      community_profiles: 'user_id',
-      webauthn_challenges: 'token',
-    };
 
     const userIdRemap = new Map<string, string>();
     const publisherIdRemap = new Map<string, string>();
@@ -1316,35 +1603,7 @@ async function runSyncDatabaseToPostgres(): Promise<{
         }
       }
 
-      const boolCols = BOOLEAN_COLUMNS[tableName] ?? new Set<string>();
-      const pkCol = TABLE_PRIMARY_KEY[tableName] ?? 'id';
-      const quotedCols = colNames.map((c) => `"${c}"`).join(', ');
-      const placeholders = colNames.map((_, idx) => `$${idx + 1}`).join(', ');
-      const nonPkCols = colNames.filter((c) => c !== pkCol && (pkCol === 'id' || c !== 'id'));
-      const conflictClause =
-        colNames.includes(pkCol) && nonPkCols.length > 0
-          ? `ON CONFLICT ("${pkCol}") DO UPDATE SET ${nonPkCols.map((c) => `"${c}" = EXCLUDED."${c}"`).join(', ')}`
-          : 'ON CONFLICT DO NOTHING';
-      const insertSql = `INSERT INTO "${safeName}" (${quotedCols}) VALUES (${placeholders}) ${conflictClause}`;
-
-      for (const row of rows) {
-        const values = colNames.map((col) => {
-          const val = row[col];
-          if (val === undefined) return null;
-          if (boolCols.has(col) && val !== null) {
-            return Number(val) === 1 || val === true;
-          }
-          if (integerColSet.has(col) && val !== null) {
-            const num = typeof val === 'number' ? val : Number(val);
-            if (Number.isFinite(num)) {
-              return Math.round(num);
-            }
-          }
-          return val;
-        });
-        await activeClient.query(insertSql, values);
-        recordsSynced += 1;
-      }
+      recordsSynced += await upsertTableRowsToPostgres(activeClient, tableName, colNames, integerColSet, rows);
     }
 
     const finishedAt = new Date().toISOString();

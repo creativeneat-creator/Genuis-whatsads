@@ -416,8 +416,17 @@ export function getPublicSiteConfig(): PublicSiteConfig {
   const map = loadSystemSettingsMap();
   const d = DEFAULT_PUBLIC_SITE_CONFIG;
   const resolvedContactEmail = (map[PUBLIC_SETTING_KEY_MAP.contactEmail] ?? d.contactEmail).trim() || d.contactEmail;
-  const rawPrivacyEmail = map[PUBLIC_SETTING_KEY_MAP.contactPrivacyEmail];
-  const rawLegalEmail = map[PUBLIC_SETTING_KEY_MAP.contactLegalEmail];
+  const isCustomMainEmail = resolvedContactEmail.toLowerCase() !== d.contactEmail.toLowerCase();
+  const rawPrivacyEmail = (map[PUBLIC_SETTING_KEY_MAP.contactPrivacyEmail] ?? '').trim();
+  const rawLegalEmail = (map[PUBLIC_SETTING_KEY_MAP.contactLegalEmail] ?? '').trim();
+  const resolvedPrivacyEmail =
+    !rawPrivacyEmail || (isCustomMainEmail && rawPrivacyEmail.toLowerCase() === d.contactPrivacyEmail.toLowerCase())
+      ? (isCustomMainEmail ? resolvedContactEmail : d.contactPrivacyEmail)
+      : rawPrivacyEmail;
+  const resolvedLegalEmail =
+    !rawLegalEmail || (isCustomMainEmail && rawLegalEmail.toLowerCase() === d.contactLegalEmail.toLowerCase())
+      ? (isCustomMainEmail ? resolvedContactEmail : d.contactLegalEmail)
+      : rawLegalEmail;
   return {
     siteName: (map[PUBLIC_SETTING_KEY_MAP.siteName] || d.siteName).trim(),
     siteTagline: (map[PUBLIC_SETTING_KEY_MAP.siteTagline] || d.siteTagline).trim(),
@@ -428,8 +437,8 @@ export function getPublicSiteConfig(): PublicSiteConfig {
     contactPhoneSecondary: (map[PUBLIC_SETTING_KEY_MAP.contactPhoneSecondary] ?? d.contactPhoneSecondary).trim(),
     contactWhatsapp: (map[PUBLIC_SETTING_KEY_MAP.contactWhatsapp] ?? d.contactWhatsapp).trim(),
     contactEmail: resolvedContactEmail,
-    contactPrivacyEmail: rawPrivacyEmail !== undefined ? (rawPrivacyEmail.trim() || resolvedContactEmail) : d.contactPrivacyEmail,
-    contactLegalEmail: rawLegalEmail !== undefined ? (rawLegalEmail.trim() || resolvedContactEmail) : d.contactLegalEmail,
+    contactPrivacyEmail: resolvedPrivacyEmail,
+    contactLegalEmail: resolvedLegalEmail,
     companyLegalName: (map[PUBLIC_SETTING_KEY_MAP.companyLegalName] || d.companyLegalName).trim(),
     supportSlaResponseTime: (map[PUBLIC_SETTING_KEY_MAP.supportSlaResponseTime] || d.supportSlaResponseTime).trim(),
     directLineResponseTime: (map[PUBLIC_SETTING_KEY_MAP.directLineResponseTime] || d.directLineResponseTime).trim(),
@@ -527,6 +536,11 @@ export function saveAdminSiteSettings(
   const now = new Date().toISOString();
   const shouldLock = options?.markAdminCustomized !== false;
   const modifiedKeys: string[] = [];
+  const existingMap = loadSystemSettingsMap();
+  const prevContactEmail = (existingMap[PUBLIC_SETTING_KEY_MAP.contactEmail] ?? DEFAULT_PUBLIC_SITE_CONFIG.contactEmail).trim();
+  const incomingContactEmail =
+    payload.contactEmail !== undefined ? String(payload.contactEmail ?? '').trim().slice(0, 180) : prevContactEmail;
+
   const stmt = db.prepare(`
     INSERT INTO system_settings (key, value, updated_at)
     VALUES (?, ?, ?)
@@ -550,6 +564,34 @@ export function saveAdminSiteSettings(
     } else if (prop === 'siteLogoUrl' || prop === 'siteFaviconUrl' || prop === 'ogImageUrl' || prop === 'aboutHeroImageUrl') {
       const defVal = DEFAULT_PUBLIC_SITE_CONFIG[prop];
       setKey(dbKey, sanitizeSafeUrlOrPath(String(raw ?? ''), defVal));
+    } else if (prop === 'contactPrivacyEmail') {
+      let cleanVal = String(raw ?? '').trim().slice(0, 180);
+      const isMainCustomized =
+        Boolean(incomingContactEmail) &&
+        incomingContactEmail.toLowerCase() !== DEFAULT_PUBLIC_SITE_CONFIG.contactEmail.toLowerCase();
+      if (
+        isMainCustomized &&
+        (!cleanVal ||
+          cleanVal.toLowerCase() === DEFAULT_PUBLIC_SITE_CONFIG.contactPrivacyEmail.toLowerCase() ||
+          (prevContactEmail && cleanVal.toLowerCase() === prevContactEmail.toLowerCase()))
+      ) {
+        cleanVal = incomingContactEmail;
+      }
+      setKey(dbKey, cleanVal);
+    } else if (prop === 'contactLegalEmail') {
+      let cleanVal = String(raw ?? '').trim().slice(0, 180);
+      const isMainCustomized =
+        Boolean(incomingContactEmail) &&
+        incomingContactEmail.toLowerCase() !== DEFAULT_PUBLIC_SITE_CONFIG.contactEmail.toLowerCase();
+      if (
+        isMainCustomized &&
+        (!cleanVal ||
+          cleanVal.toLowerCase() === DEFAULT_PUBLIC_SITE_CONFIG.contactLegalEmail.toLowerCase() ||
+          (prevContactEmail && cleanVal.toLowerCase() === prevContactEmail.toLowerCase()))
+      ) {
+        cleanVal = incomingContactEmail;
+      }
+      setKey(dbKey, cleanVal);
     } else if (typeof raw === 'boolean') {
       setKey(dbKey, raw ? 'true' : 'false');
     } else {

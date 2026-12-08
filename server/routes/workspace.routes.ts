@@ -10,6 +10,7 @@ import {
   schedulePostgresAutoSync,
   syncDatabaseToPostgres,
   syncReferenceAggregates,
+  syncTablesToPostgresNow,
 } from '../db/sync.service.ts';
 import { purgeTemporaryTestAccounts } from '../modules/identity/testAccounts.seed.ts';
 import { authenticateSession, requireCapability, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
@@ -1680,7 +1681,7 @@ workspaceRouter.post(
 );
 
 // Admin update global system settings
-workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), (req: AuthRequest, res) => {
+workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), async (req: AuthRequest, res) => {
   const settings = req.body ?? {};
   const db = getDb();
   const now = new Date().toISOString();
@@ -1734,7 +1735,7 @@ workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_
     targetType: 'system_settings',
     details: redactedDetails,
   });
-  schedulePostgresAutoSync(200);
+  await syncTablesToPostgresNow(['system_settings', 'pricing_rules', 'countries_compliance']);
   res.json({ updated: true, fxRates: getAdminFxRates(), geoTruthTelemetry: getAdminGeoTruthTelemetry() });
 });
 
@@ -1787,7 +1788,7 @@ const ALLOWED_KILLSWITCH_KEYS = new Set([
   'killswitch_web_partner',
 ]);
 
-workspaceRouter.put('/admin/emergency-controls', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+workspaceRouter.put('/admin/emergency-controls', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
   const db = getDb();
   const b = (req.body?.controls ?? {}) as Record<string, unknown>;
   const now = new Date().toISOString();
@@ -1815,7 +1816,7 @@ workspaceRouter.put('/admin/emergency-controls', authenticateSession, requireRol
     targetType: 'system_settings',
     details: applied,
   });
-  schedulePostgresAutoSync(200);
+  await syncTablesToPostgresNow(['system_settings']);
   res.json({ updated: true, controls: applied });
 });
 
@@ -1852,7 +1853,7 @@ workspaceRouter.get('/admin/roles-capabilities', authenticateSession, requireRol
 });
 
 // Admin update capabilities for a specific role
-workspaceRouter.put('/admin/roles-capabilities/:role', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+workspaceRouter.put('/admin/roles-capabilities/:role', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   const role = String(req.params.role || '').trim();
   if (!Object.prototype.hasOwnProperty.call(DEFAULT_ROLE_CAPABILITIES, role)) {
     res.status(400).json({ error: `Rôle inconnu : ${role}` });
@@ -1872,8 +1873,6 @@ workspaceRouter.put('/admin/roles-capabilities/:role', authenticateSession, requ
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(`role_caps_${role}`, JSON.stringify(capabilities), now);
 
-  schedulePostgresAutoSync(200);
-
   logAudit({
     actorUserId: req.user!.id,
     actorRole: req.user!.role,
@@ -1882,6 +1881,8 @@ workspaceRouter.put('/admin/roles-capabilities/:role', authenticateSession, requ
     targetId: role,
     details: { role, capabilities },
   });
+
+  await syncTablesToPostgresNow(['system_settings']);
 
   res.json({ updated: true, role, capabilities });
 });
@@ -2281,7 +2282,7 @@ workspaceRouter.get('/admin/pricing-rules', authenticateSession, requireRoles(..
   res.json({ rules });
 });
 
-workspaceRouter.post('/admin/pricing-rules', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+workspaceRouter.post('/admin/pricing-rules', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
   const {
     countryCode,
     region,
@@ -2346,10 +2347,11 @@ workspaceRouter.post('/admin/pricing-rules', authenticateSession, requireCapabil
     targetId: id,
     details: req.body,
   });
+  await syncTablesToPostgresNow(['pricing_rules']);
   res.status(201).json({ id, created: true });
 });
 
-workspaceRouter.put('/admin/pricing-rules/:id', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+workspaceRouter.put('/admin/pricing-rules/:id', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
   const {
     countryCode,
     region,
@@ -2422,13 +2424,14 @@ workspaceRouter.put('/admin/pricing-rules/:id', authenticateSession, requireCapa
     targetId: req.params.id,
     details: req.body,
   });
+  await syncTablesToPostgresNow(['pricing_rules']);
   res.json({ updated: true });
 });
 
-workspaceRouter.delete('/admin/pricing-rules/:id', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+workspaceRouter.delete('/admin/pricing-rules/:id', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
   const db = getDb();
   db.prepare('DELETE FROM pricing_rules WHERE id = ?').run(req.params.id);
-  void deleteRemotePostgresRow('pricing_rules', req.params.id);
+  await deleteRemotePostgresRow('pricing_rules', req.params.id);
   logAudit({
     actorUserId: req.user!.id,
     actorRole: req.user!.role,
@@ -2448,7 +2451,7 @@ workspaceRouter.put(
   '/admin/currency-policies/:currency',
   authenticateSession,
   requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'),
-  (req: AuthRequest, res) => {
+  async (req: AuthRequest, res) => {
     const currency = String(req.params.currency || '').toUpperCase().trim();
     const b = req.body ?? {};
     const updated = updateCurrencyPricingPolicy(
@@ -2475,6 +2478,7 @@ workspaceRouter.put(
       targetId: updated.currency,
       details: { ...updated },
     });
+    await syncTablesToPostgresNow(['system_settings', 'pricing_rules', 'countries_compliance']);
     res.json({ policy: updated });
   }
 );
@@ -2945,7 +2949,7 @@ workspaceRouter.get('/admin/tips', authenticateSession, requireRoles('super_admi
   res.json({ tips });
 });
 
-workspaceRouter.post('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+workspaceRouter.post('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   const {
     targetRole,
     category,
@@ -3019,10 +3023,11 @@ workspaceRouter.post('/admin/tips', authenticateSession, requireRoles('super_adm
     targetId: tipId,
   });
 
+  await syncTablesToPostgresNow(['tips_and_tricks']);
   res.json({ created: true, tipId, notifiedCount, pinnedPriorityUntil });
 });
 
-workspaceRouter.put('/admin/tips/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+workspaceRouter.put('/admin/tips/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   const db = getDb();
   const existing = db.prepare('SELECT * FROM tips_and_tricks WHERE id = ?').get(req.params.id) as unknown as TipRow | undefined;
   if (!existing) {
@@ -3135,10 +3140,11 @@ workspaceRouter.put('/admin/tips/:id', authenticateSession, requireRoles('super_
     targetId: req.params.id,
   });
 
+  await syncTablesToPostgresNow(['tips_and_tricks']);
   res.json({ updated: true, notifiedCount, pinnedPriorityUntil: nextPinnedPriorityUntil });
 });
 
-workspaceRouter.patch('/admin/tips/:id/toggle', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+workspaceRouter.patch('/admin/tips/:id/toggle', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   const db = getDb();
   const existing = db.prepare('SELECT id, active FROM tips_and_tricks WHERE id = ?').get(req.params.id) as
     | { id: string; active: number }
@@ -3159,13 +3165,14 @@ workspaceRouter.patch('/admin/tips/:id/toggle', authenticateSession, requireRole
     targetId: req.params.id,
   });
 
+  await syncTablesToPostgresNow(['tips_and_tricks']);
   res.json({ id: req.params.id, active: Boolean(nextActive) });
 });
 
-workspaceRouter.delete('/admin/tips/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+workspaceRouter.delete('/admin/tips/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   const db = getDb();
   db.prepare('DELETE FROM tips_and_tricks WHERE id = ?').run(req.params.id);
-  void deleteRemotePostgresRow('tips_and_tricks', req.params.id);
+  await deleteRemotePostgresRow('tips_and_tricks', req.params.id);
   logAudit({
     actorUserId: req.user!.id,
     actorRole: req.user!.role,
@@ -3207,7 +3214,7 @@ workspaceRouter.get('/admin/payment-methods', authenticateSession, requireRoles(
   res.json({ paymentMethods: rows.map(parsePaymentMethodRow) });
 });
 
-workspaceRouter.post('/admin/payment-methods', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+workspaceRouter.post('/admin/payment-methods', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
   try {
     const b = req.body ?? {};
     const name = String(b.name || '').trim();
@@ -3271,6 +3278,7 @@ workspaceRouter.post('/admin/payment-methods', authenticateSession, requireCapab
       details: { name, provider_type: b.provider_type },
     });
 
+    await syncTablesToPostgresNow(['advertiser_payment_methods']);
     const created = db.prepare('SELECT * FROM advertiser_payment_methods WHERE id = ?').get(id) as Record<string, unknown>;
     res.status(201).json({ paymentMethod: parsePaymentMethodRow(created) });
   } catch (err: unknown) {
@@ -3278,7 +3286,7 @@ workspaceRouter.post('/admin/payment-methods', authenticateSession, requireCapab
   }
 });
 
-workspaceRouter.put('/admin/payment-methods/:id', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+workspaceRouter.put('/admin/payment-methods/:id', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
   try {
     const db = getDb();
     const existing = db.prepare('SELECT * FROM advertiser_payment_methods WHERE id = ?').get(req.params.id) as
@@ -3360,6 +3368,7 @@ workspaceRouter.put('/admin/payment-methods/:id', authenticateSession, requireCa
       details: b,
     });
 
+    await syncTablesToPostgresNow(['advertiser_payment_methods']);
     const updated = db.prepare('SELECT * FROM advertiser_payment_methods WHERE id = ?').get(req.params.id) as Record<string, unknown>;
     res.json({ paymentMethod: parsePaymentMethodRow(updated) });
   } catch (err: unknown) {
@@ -3367,10 +3376,10 @@ workspaceRouter.put('/admin/payment-methods/:id', authenticateSession, requireCa
   }
 });
 
-workspaceRouter.delete('/admin/payment-methods/:id', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'finance_admin', 'financier'), (req: AuthRequest, res) => {
+workspaceRouter.delete('/admin/payment-methods/:id', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
   const db = getDb();
   db.prepare('DELETE FROM advertiser_payment_methods WHERE id = ?').run(req.params.id);
-  void deleteRemotePostgresRow('advertiser_payment_methods', req.params.id);
+  await deleteRemotePostgresRow('advertiser_payment_methods', req.params.id);
   logAudit({
     actorUserId: req.user!.id,
     actorRole: req.user!.role,
@@ -3458,7 +3467,7 @@ workspaceRouter.get('/admin/publisher-tiers', authenticateSession, requireRoles(
   res.json({ tiers, applications });
 });
 
-workspaceRouter.put('/admin/publisher-tiers/:tierKey', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), (req: AuthRequest, res) => {
+workspaceRouter.put('/admin/publisher-tiers/:tierKey', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), async (req: AuthRequest, res) => {
   const tierKey = String(req.params.tierKey || '');
   if (!['standard', 'creator', 'influencer'].includes(tierKey)) {
     res.status(400).json({ error: 'Catégorie éditeur invalide.' });
@@ -3527,6 +3536,7 @@ workspaceRouter.put('/admin/publisher-tiers/:tierKey', authenticateSession, requ
     details: b,
   });
 
+  await syncTablesToPostgresNow(['publisher_tier_configs']);
   res.json({ updated: true, tiers: listPublisherTierConfigs(false) });
 });
 
@@ -3891,7 +3901,7 @@ workspaceRouter.get('/admin/site-settings', authenticateSession, requireRoles('s
   res.json({ settings: getAdminSiteSettings() });
 });
 
-workspaceRouter.put('/admin/site-settings', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+workspaceRouter.put('/admin/site-settings', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   const updated = saveAdminSiteSettings(req.body ?? {}, { markAdminCustomized: true });
   try {
     runDailySeoAudit('admin_settings_update');
@@ -3912,6 +3922,7 @@ workspaceRouter.put('/admin/site-settings', authenticateSession, requireRoles('s
       otpLength: updated.otpLength,
     },
   });
+  await syncTablesToPostgresNow(['system_settings', 'seo_daily_audits']);
   res.json({ updated: true, settings: updated });
 });
 
@@ -3928,7 +3939,7 @@ workspaceRouter.put(
   '/admin/legal-content',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (req: AuthRequest, res) => {
+  async (req: AuthRequest, res) => {
     const updated = saveDynamicLegalContent(req.body ?? {}, { markAdminCustomized: true });
     logAudit({
       actorUserId: req.user!.id,
@@ -3943,6 +3954,7 @@ workspaceRouter.put(
         tenClausesCount: updated.tenClauses?.length,
       },
     });
+    await syncTablesToPostgresNow(['system_settings']);
     res.json({ updated: true, content: updated });
   }
 );
@@ -4321,7 +4333,7 @@ workspaceRouter.get('/admin/faqs', authenticateSession, requireRoles('super_admi
   res.json({ faqs: getAdminFaqItems() });
 });
 
-workspaceRouter.post('/admin/faqs', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+workspaceRouter.post('/admin/faqs', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   try {
     const created = createFaqItem(req.body ?? {});
     logAudit({
@@ -4332,13 +4344,14 @@ workspaceRouter.post('/admin/faqs', authenticateSession, requireRoles('super_adm
       targetId: created.id,
       details: { category: created.category, question: created.question.slice(0, 100) },
     });
+    await syncTablesToPostgresNow(['faq_items']);
     res.status(201).json({ faq: created });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de la création de la question FAQ.' });
   }
 });
 
-workspaceRouter.put('/admin/faqs/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+workspaceRouter.put('/admin/faqs/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   try {
     const updated = updateFaqItem(String(req.params.id), req.body ?? {});
     logAudit({
@@ -4349,18 +4362,20 @@ workspaceRouter.put('/admin/faqs/:id', authenticateSession, requireRoles('super_
       targetId: updated.id,
       details: { category: updated.category, active: updated.active },
     });
+    await syncTablesToPostgresNow(['faq_items']);
     res.json({ faq: updated });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de mettre à jour cette question FAQ.' });
   }
 });
 
-workspaceRouter.delete('/admin/faqs/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
+workspaceRouter.delete('/admin/faqs/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   const deleted = deleteFaqItem(String(req.params.id));
   if (!deleted) {
     res.status(404).json({ error: 'Question FAQ introuvable.' });
     return;
   }
+  await deleteRemotePostgresRow('faq_items', String(req.params.id));
   logAudit({
     actorUserId: req.user!.id,
     actorRole: req.user!.role,
@@ -4517,6 +4532,7 @@ workspaceRouter.post(
         targetType: 'seo_keywords_radar',
         details: { countryCode: req.body?.countryCode || 'BJ', discovered: result.discovered },
       });
+      await syncTablesToPostgresNow(['seo_keywords_radar']);
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Échec de génération de mots-clés.' });
@@ -4542,7 +4558,7 @@ workspaceRouter.post(
   '/admin/seo/keywords/:id/create-faq',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (req: AuthRequest, res) => {
+  async (req: AuthRequest, res) => {
     try {
       const b = req.body ?? {};
       const created = createSeoFaqFromKeyword(String(req.params.id), {
@@ -4558,6 +4574,7 @@ workspaceRouter.post(
         targetId: created.faqId,
         details: { keywordId: req.params.id, question: created.question, published: created.published },
       });
+      await syncTablesToPostgresNow(['faq_items', 'seo_keywords_radar']);
       res.status(201).json(created);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de créer la FAQ.' });
@@ -4569,7 +4586,7 @@ workspaceRouter.post(
   '/admin/seo/keywords/:id/integrate',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (req: AuthRequest, res) => {
+  async (req: AuthRequest, res) => {
     try {
       const target = String(req.body?.target || '').trim();
       if (!['local_page', 'global_seo', 'genuis_focus', 'ignore'].includes(target)) {
@@ -4587,6 +4604,7 @@ workspaceRouter.post(
         targetId: String(req.params.id),
         details: { target, status: result.status },
       });
+      await syncTablesToPostgresNow(['system_settings', 'seo_keywords_radar']);
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’intégrer ce mot-clé.' });
@@ -4607,7 +4625,7 @@ workspaceRouter.put(
   '/admin/seo/search-console',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (req: AuthRequest, res) => {
+  async (req: AuthRequest, res) => {
     try {
       const config = saveGscAdminConfig((req.body ?? {}) as Record<string, unknown>);
       logAudit({
@@ -4617,6 +4635,7 @@ workspaceRouter.put(
         targetType: 'system_settings',
         details: { enabled: config.enabled, authMode: config.authMode, siteUrl: config.siteUrl },
       });
+      await syncTablesToPostgresNow(['system_settings']);
       res.json({ ok: true, config });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Configuration Google Search Console invalide.' });
@@ -4720,6 +4739,7 @@ workspaceRouter.post(
         targetId: saved.id,
         details: { domain },
       });
+      await syncTablesToPostgresNow(['seo_competitors']);
       res.status(201).json({ competitor: crawled });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Domaine concurrent invalide.' });
@@ -4745,9 +4765,10 @@ workspaceRouter.delete(
   '/admin/seo/competitors/:id',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (req: AuthRequest, res) => {
+  async (req: AuthRequest, res) => {
     const db = getDb();
     db.prepare('DELETE FROM seo_competitors WHERE id = ?').run(String(req.params.id));
+    await deleteRemotePostgresRow('seo_competitors', String(req.params.id));
     res.json({ deleted: true });
   }
 );
@@ -4818,7 +4839,7 @@ workspaceRouter.post(
   '/admin/seo/audit/apply-fix',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (req: AuthRequest, res) => {
+  async (req: AuthRequest, res) => {
     try {
       const b = req.body ?? {};
       const result = applySeoAuditFix({
@@ -4835,6 +4856,7 @@ workspaceRouter.post(
         targetId: result.checkKey,
         details: { mode: result.mode, overallScore: result.audit?.overall_score },
       });
+      await syncTablesToPostgresNow(['system_settings', 'seo_daily_audits']);
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’appliquer la correction SEO.' });
@@ -4846,7 +4868,7 @@ workspaceRouter.post(
   '/admin/seo/auto-pilot',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (req: AuthRequest, res) => {
+  async (req: AuthRequest, res) => {
     const enabled = Boolean(req.body?.enabled);
     setSeoAutoPilotEnabled(enabled);
     logAudit({
@@ -4856,6 +4878,7 @@ workspaceRouter.post(
       targetType: 'system_settings',
       details: { enabled },
     });
+    await syncTablesToPostgresNow(['system_settings']);
     res.json({ ok: true, autoPilotEnabled: enabled });
   }
 );

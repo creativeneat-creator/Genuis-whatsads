@@ -694,7 +694,34 @@ export function AdminSiteSettingsPanel({
                     <input
                       type="email"
                       value={form.contactEmail}
-                      onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
+                      onChange={(e) => {
+                        const nextEmail = e.target.value;
+                        setForm((prev) => {
+                          const prevMain = prev.contactEmail.trim().toLowerCase();
+                          const prevPrivacy = prev.contactPrivacyEmail.trim().toLowerCase();
+                          const prevLegal = prev.contactLegalEmail.trim().toLowerCase();
+                          const prevSmtp = prev.smtpFromEmail.trim().toLowerCase();
+                          const syncPrivacy =
+                            !prevPrivacy ||
+                            prevPrivacy === DEFAULT_SITE_CONFIG.contactPrivacyEmail.toLowerCase() ||
+                            prevPrivacy === prevMain;
+                          const syncLegal =
+                            !prevLegal ||
+                            prevLegal === DEFAULT_SITE_CONFIG.contactLegalEmail.toLowerCase() ||
+                            prevLegal === prevMain;
+                          const syncSmtp =
+                            !prevSmtp ||
+                            prevSmtp === DEFAULT_SITE_CONFIG.contactEmail.toLowerCase() ||
+                            prevSmtp === prevMain;
+                          return {
+                            ...prev,
+                            contactEmail: nextEmail,
+                            contactPrivacyEmail: syncPrivacy ? nextEmail : prev.contactPrivacyEmail,
+                            contactLegalEmail: syncLegal ? nextEmail : prev.contactLegalEmail,
+                            smtpFromEmail: syncSmtp ? nextEmail : prev.smtpFromEmail,
+                          };
+                        });
+                      }}
                       placeholder="assistance@whatsads.com"
                       className="w-full h-10 font-mono border border-slate-300 rounded-xl px-3"
                     />
@@ -729,22 +756,28 @@ export function AdminSiteSettingsPanel({
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Email DPO / Confidentialité</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Email DPO / Confidentialité
+                      <span className="ml-1 font-normal text-[10px] text-slate-400">(Pages légales)</span>
+                    </label>
                     <input
                       type="email"
                       value={form.contactPrivacyEmail}
                       onChange={(e) => setForm({ ...form, contactPrivacyEmail: e.target.value })}
-                      placeholder="privacy@whatsads.com"
+                      placeholder={form.contactEmail || 'assistance@whatsads.com'}
                       className="w-full h-10 font-mono border border-slate-300 rounded-xl px-3"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Email Juridique / Litiges</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Email Juridique / Litiges
+                      <span className="ml-1 font-normal text-[10px] text-slate-400">(Conditions)</span>
+                    </label>
                     <input
                       type="email"
                       value={form.contactLegalEmail}
                       onChange={(e) => setForm({ ...form, contactLegalEmail: e.target.value })}
-                      placeholder="legal@whatsads.com"
+                      placeholder={form.contactEmail || 'assistance@whatsads.com'}
                       className="w-full h-10 font-mono border border-slate-300 rounded-xl px-3"
                     />
                   </div>

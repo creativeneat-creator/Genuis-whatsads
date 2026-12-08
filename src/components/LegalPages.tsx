@@ -518,9 +518,9 @@ export function LegalPages({
   const t = (str: string) =>
     interpolateLegalTokens(str, tokens)
       .replace(/2,5 FCFA/g, String(tokens.minCpv))
-      .replace(/privacy@whatsads\.com/g, privacyEmail)
-      .replace(/legal@whatsads\.com/g, legalEmail)
-      .replace(/assistance@whatsads\.com/g, config.contactEmail);
+      .replace(/privacy@whatsads\.com/gi, privacyEmail)
+      .replace(/legal@whatsads\.com/gi, legalEmail)
+      .replace(/assistance@whatsads\.com/gi, config.contactEmail);
 
   const showPublisher = roleFilter === 'all' || roleFilter === 'publisher';
   const showAdvertiser = roleFilter === 'all' || roleFilter === 'advertiser';

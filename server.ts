@@ -190,8 +190,11 @@ function rateLimit(maxRequests: number, windowMs: number) {
   };
 }
 
-// Auto-sync mutations to Supabase/PostgreSQL in background (non-blocking, debounced)
+// Ensure API endpoints are never cached by browsers or intermediate proxies, and auto-sync mutations
 app.use('/api/v1', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   if (
     ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
     !req.path.startsWith('/admin/database-sync') &&

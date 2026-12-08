@@ -157,25 +157,25 @@ export default defineConfig(() => {
             {
               urlPattern: ({ url, request }) =>
                 request.method === 'GET' &&
-                (url.pathname === '/api/v1/public/site-config' ||
-                  url.pathname === '/api/v1/public/faqs' ||
-                  url.pathname === '/api/v1/public/marketplace' ||
-                  url.pathname === '/api/v1/public/app-links' ||
-                  url.pathname === '/api/v1/countries' ||
-                  url.pathname === '/api/v1/targeting/catalog' ||
-                  url.pathname === '/api/v1/health'),
+                (url.pathname === '/api/v1/countries' ||
+                  url.pathname === '/api/v1/targeting/catalog'),
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'whatsads-public-api-cache',
+                cacheName: 'whatsads-static-catalog-cache',
                 networkTimeoutSeconds: 4,
                 expiration: {
-                  maxEntries: 40,
+                  maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
               },
+            },
+            {
+              urlPattern: ({ url }) =>
+                url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/v1/public/map-tiles/'),
+              handler: 'NetworkOnly',
             },
           ],
         },

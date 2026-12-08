@@ -14,6 +14,8 @@ import {
   ArrowRight,
   Clock,
   Lightbulb,
+  Brain,
+  Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { playHumanHandoffChime, playMessageSentChime } from '../lib/advisorAudioChime.ts';
@@ -65,6 +67,8 @@ const NAVIGATION_ACTIONS = new Set([
   'open_publisher_contacts',
   'open_wallet',
   'open_security',
+  'open_community',
+  'open_billing_guide',
   'open_agency_clients',
   'open_agency_spectators',
   'open_agency_invoices',
@@ -88,6 +92,7 @@ const ACTION_TO_PROMPT: Record<string, string> = {
   ask_tips_copy_kits: 'Montre-moi les astuces essentielles et les modèles prêts à copier-coller',
   ask_tips: 'Quelles sont les bonnes pratiques officielles pour mon espace ?',
   check_blocker: 'Peux-tu vérifier si mon compte est bloqué ou a un problème ?',
+  check_my_status: 'Où en est mon compte actuellement ?',
   call_human: 'Parler à un conseiller humain',
   satisfied: 'C’est clair, merci !',
 };
@@ -152,6 +157,14 @@ export function AdvisorChatWidget({
   const [ticketId, setTicketId] = useState<string | null>(null);
   const [hasUnread, setHasUnread] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [advisorMemory, setAdvisorMemory] = useState<{
+    preferredChannels?: string[];
+    preferredBillingModels?: string[];
+    businessSector?: string | null;
+    recentSummary?: string | null;
+    interactionCount?: number;
+    pastSessionsCount?: number;
+  } | null>(null);
 
   // Unified creative UX states: scroll-aware opacity, draggable vertical right-edge position, swipe-down close
   const [isScrolling, setIsScrolling] = useState(false);
@@ -367,6 +380,15 @@ export function AdvisorChatWidget({
       messages: ChatMessage[];
       requiresHuman: boolean;
       isAssignedToHuman: boolean;
+      advisorMemory?: {
+        preferredChannels?: string[];
+        preferredBillingModels?: string[];
+        businessSector?: string | null;
+        recentSummary?: string | null;
+        interactionCount?: number;
+        pastSessionsCount?: number;
+      } | null;
+      memorySummaryText?: string;
     }>('/api/v1/advisor/my-session', {
       headers: { 'X-WhatsAds-Visitor-Id': visitorIdRef.current },
     })
@@ -377,26 +399,34 @@ export function AdvisorChatWidget({
             window.localStorage.setItem('whatsads_advisor_visitor_id', res.visitorId);
           } catch {}
         }
+        if (res?.advisorMemory) {
+          setAdvisorMemory(res.advisorMemory);
+        }
         if (res?.messages && res.messages.length > 0) {
           setMessages(res.messages);
           setTicketId(res.ticketId);
           setRequiresHuman(res.requiresHuman);
           setAssignedAgent(res.isAssignedToHuman ? 'Responsable WhatsAds' : null);
         } else {
+          const hasMemory = Boolean(res?.advisorMemory && (res.advisorMemory.interactionCount || 0) > 0 && res.memorySummaryText);
+          const memoryGreetingAddon = hasMemory
+            ? `\n\n🧠 **Content de vous retrouver !** J'ai conservé en mémoire nos échanges précédents :\n${res?.memorySummaryText}`
+            : '';
           const welcome: ChatMessage = {
             id: 'welcome_init',
             senderRole: 'advisor',
             content:
-              `👋 Bonjour ${userName} ! Je suis votre conseiller intégré officiel WhatsAds (100 % interne, sans API externe).\n\n` +
+              `👋 Bonjour ${userName} ! Je suis votre conseiller officiel WhatsAds (doté d'une mémoire active de vos besoins).\n\n` +
               (isAdmin
-                ? "Mode Supervision Équipe & Partenaires prêt : demandez-moi de détailler le mécanisme TikTok Relais/UGC, les commentaires épinglés, les astuces publiées ou la grille tarifaire."
+                ? "Mode Supervision Équipe & Partenaires prêt : je maîtrise l'ensemble du back-office, le funnel, les 8 modèles de facturation, TikTok UGC, le grand livre et les règles de conformité."
                 : isAdvertiser
-                ? "Je vous accompagne pour lancer vos campagnes (WhatsApp, TikTok Relais/Brief UGC, YouTube Power-Boost...) dès 1 000 vues et appliquer nos guides de conversion."
+                ? "Je maîtrise tout WhatsAds et je vous accompagne pour lancer vos campagnes (8 canaux, 8 modèles dont Hybride/CPD/CPV dès 1 000 vues), suivre vos performances en direct et gérer votre budget sous séquestre."
                 : isPublisher
-                ? "Je vous guide pas à pas pour publier vos missions (WhatsApp, TikTok 1er commentaire, YouTube...), booster vos vues avec nos guides et retirer vos gains."
+                ? "Je vous guide pas à pas sur toutes vos missions (WhatsApp, TikTok 1er commentaire, YouTube...), vos paliers, Community XP, preuves et retraits Mobile Money."
                 : isAgency
                 ? "Je vous assiste pour piloter vos comptes clients (`budget_cap_minor`), valider les brouillons UGC 24h, prouver le ROI et partager des rapports certifiés."
-                : "Je suis à votre disposition pour vous orienter et répondre à toutes vos questions sur la plateforme.") +
+                : "Je suis à votre disposition pour répondre à toutes vos questions sur la plateforme.") +
+              memoryGreetingAddon +
               "\n\nComment puis-je vous aider aujourd'hui ?",
             createdAt: new Date().toISOString(),
             agentName: 'Conseiller WhatsAds',
@@ -485,6 +515,14 @@ export function AdvisorChatWidget({
         suggestedQuickActions?: AdvisorQuickAction[];
         copyableTemplates?: AdvisorCopyableTemplate[];
         contextualBadges?: string[];
+        advisorMemory?: {
+          preferredChannels?: string[];
+          preferredBillingModels?: string[];
+          businessSector?: string | null;
+          recentSummary?: string | null;
+          interactionCount?: number;
+          pastSessionsCount?: number;
+        } | null;
       }>('/api/v1/advisor/chat', {
         method: 'POST',
         headers: { 'X-WhatsAds-Visitor-Id': visitorIdRef.current },
@@ -493,6 +531,7 @@ export function AdvisorChatWidget({
 
       if (res) {
         if (res.ticketId) setTicketId(res.ticketId);
+        if (res.advisorMemory) setAdvisorMemory(res.advisorMemory);
         if (res.visitorId && /^visitor_/.test(res.visitorId)) {
           visitorIdRef.current = res.visitorId;
           try {
@@ -573,6 +612,16 @@ export function AdvisorChatWidget({
       suggestedQuickActions: buildWelcomeActions(),
     };
     setMessages([welcome]);
+  };
+
+  const handleClearMemory = async () => {
+    try {
+      await apiRequest('/api/v1/advisor/memory', {
+        method: 'DELETE',
+        headers: { 'X-WhatsAds-Visitor-Id': visitorIdRef.current },
+      });
+      setAdvisorMemory(null);
+    } catch {}
   };
 
   // Draggable right-edge vertical tab handlers (mouse + touch) for desktop & mobile
@@ -746,7 +795,7 @@ export function AdvisorChatWidget({
                         Responsable alerté • En attente
                       </span>
                     ) : (
-                      <span>En ligne • Moteur interne 24/7 (sans API externe)</span>
+                      <span>En ligne • Assistant IA &amp; Mémoire 24/7</span>
                     )}
                   </p>
                 </div>
@@ -777,7 +826,7 @@ export function AdvisorChatWidget({
                   type="button"
                   onClick={handleRestart}
                   className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
-                  title="Recommencer"
+                  title="Nouvelle discussion"
                 >
                   <RotateCcw className="h-4 w-4" />
                 </button>
@@ -791,6 +840,30 @@ export function AdvisorChatWidget({
                 </button>
               </div>
             </div>
+
+            {advisorMemory && (advisorMemory.interactionCount || 0) > 0 && (
+              <div className="px-4 py-1.5 bg-emerald-950/50 border-b border-emerald-500/20 flex items-center justify-between gap-2 text-[10px] text-emerald-200">
+                <div className="flex items-center gap-1.5 min-w-0 truncate">
+                  <Brain className="h-3 w-3 text-emerald-400 shrink-0" />
+                  <span className="truncate">
+                    Mémoire active ({advisorMemory.interactionCount} échange{(advisorMemory.interactionCount || 0) > 1 ? 's' : ''})
+                    {advisorMemory.preferredChannels && advisorMemory.preferredChannels.length > 0
+                      ? ` · ${advisorMemory.preferredChannels.slice(0, 2).join(', ')}`
+                      : ''}
+                    {advisorMemory.businessSector ? ` · ${advisorMemory.businessSector}` : ''}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleClearMemory()}
+                  className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-rose-300 transition-colors shrink-0"
+                  title="Effacer la mémoire persistante"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Effacer</span>
+                </button>
+              </div>
+            )}
 
             {/* Quick Suggestions Chips */}
             <div className="px-4 py-2 bg-slate-900/60 border-b border-slate-800/80 flex items-center gap-1.5 overflow-x-auto no-scrollbar">

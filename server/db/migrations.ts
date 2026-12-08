@@ -1778,5 +1778,6 @@ export function runMigrations(): void {
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_legal_forensics_group ON legal_forensic_incidents(group_key)'); } catch {}
   try { db.exec('ALTER TABLE tracking_events ADD COLUMN device_sig_hash TEXT'); } catch {}
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_tracking_events_cgnat ON tracking_events(campaign_id, ip_hash, device_sig_hash, event_type, created_at)'); } catch {}
+  try { db.exec("ALTER TABLE users ADD COLUMN advisor_memory_json TEXT DEFAULT '{}'"); } catch {}
 }
 

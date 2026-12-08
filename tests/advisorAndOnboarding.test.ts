@@ -4,8 +4,13 @@ import { deflateRawSync } from 'node:zlib';
 import { ALL_TABLES_ORDER } from '../server/db/sync.service.ts';
 import {
   evaluateAdvisorMessage,
+  evaluateAdvisorMessageIntelligent,
   searchLocalKnowledge,
 } from '../server/modules/advisor/advisorEngine.service.ts';
+import {
+  clearAdvisorUserMemory,
+  loadAdvisorUserMemoryContext,
+} from '../server/modules/advisor/advisorMemory.service.ts';
 import { extractDocumentTextFromBase64 } from '../server/modules/advisor/documentParser.ts';
 import { runMigrations } from '../server/db/migrations.ts';
 import { getDb } from '../server/db/client.ts';
@@ -50,6 +55,7 @@ runMigrations();
 const db = getDb();
 const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
 assert.ok(userCols.some((c) => c.name === 'has_seen_onboarding'), 'users must have has_seen_onboarding');
+assert.ok(userCols.some((c) => c.name === 'advisor_memory_json'), 'users must have advisor_memory_json');
 
 const ticketCols = db.prepare('PRAGMA table_info(support_tickets)').all() as Array<{ name: string }>;
 assert.ok(ticketCols.some((c) => c.name === 'conversation_json'), 'support_tickets must have conversation_json');
@@ -620,7 +626,159 @@ async function runHeavyDocumentTests() {
   );
 
   console.log('✅ Test 17 Passed: FAQ v16, Advertiser guides & Advisor campaign stop with 2-stage escrow protection verified.');
-  console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING & ONBOARDING TESTS PASSED!');
+
+  // Test 18: Full Platform Mastery (Community XP/Certifs, Tiers, 8 Billing Models/S2S, Appeals/CGNAT, PWA/Crypto, Admin Guide, Live User Status)
+  const commEval = evaluateAdvisorMessage({
+    userMessage: 'Comment fonctionnent les XP Community, défis et certifications ?',
+    conversationHistory: [],
+    userRole: 'publisher',
+  });
+  assert.strictEqual(commEval.matchedTopic, 'community_xp_certifs');
+  assert.ok(commEval.reply.includes('Bronze') && commEval.reply.includes('75 %'));
+
+  const tiersEval = evaluateAdvisorMessage({
+    userMessage: 'Quels sont les paliers éditeurs Pioneer 100 et Influenceur ?',
+    conversationHistory: [],
+    userRole: 'publisher',
+  });
+  assert.strictEqual(tiersEval.matchedTopic, 'publisher_tiers_status');
+  assert.ok(tiersEval.reply.includes('Pioneer 100') && tiersEval.reply.includes('Influenceur'));
+
+  const modelsEval = evaluateAdvisorMessage({
+    userMessage: 'Explique les 8 modèles de facturation dont Hybride, CPD, Forfait et le postback S2S CAPI',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(modelsEval.matchedTopic, 'billing_models_8');
+  assert.ok(modelsEval.reply.includes('HYBRIDE') && modelsEval.reply.includes('CPD') && modelsEval.reply.includes('S2S'));
+
+  const appealUserEval = evaluateAdvisorMessage({
+    userMessage: 'Comment contester une capture rejetée ou un problème de double clic CGNAT ?',
+    conversationHistory: [],
+    userRole: 'publisher',
+  });
+  assert.strictEqual(appealUserEval.matchedTopic, 'proof_verification_and_appeals');
+  assert.ok(!appealUserEval.reply.includes('device_sig_hash'), 'Non-admin must NOT see internal device_sig_hash column name');
+
+  const appealAdminEval = evaluateAdvisorMessage({
+    userMessage: 'Explique les décisions D E F et la protection CGNAT opérateur mobile',
+    conversationHistory: [],
+    userRole: 'super_admin',
+  });
+  assert.strictEqual(appealAdminEval.matchedTopic, 'proof_verification_and_appeals');
+  assert.ok(appealAdminEval.reply.includes('device_sig_hash') && appealAdminEval.reply.includes('worth_cases'));
+
+  const pwaCryptoEval = evaluateAdvisorMessage({
+    userMessage: 'Comment installer l application PWA sur Android et payer en crypto WalletConnect ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+  });
+  assert.strictEqual(pwaCryptoEval.matchedTopic, 'pwa_push_and_crypto');
+  assert.ok(pwaCryptoEval.reply.includes('PWA') && pwaCryptoEval.reply.includes('WalletConnect'));
+
+  const adminGuideEval = evaluateAdvisorMessage({
+    userMessage: 'Fais-moi la cartographie du back-office admin, funnel et grand livre',
+    conversationHistory: [],
+    userRole: 'super_admin',
+  });
+  assert.strictEqual(adminGuideEval.matchedTopic, 'admin_backoffice_guide');
+  assert.ok(adminGuideEval.reply.includes('89 tables'));
+
+  console.log('✅ Test 18 Passed: All platform modules mastered with strict admin/non-admin security separation.');
+
+  // Test 19: Persistent Cross-Session Memory & Live Per-User Status
+  const memUserId = `test-mem-user-${Date.now()}`;
+  db.prepare(`
+    INSERT INTO users (id, email, password_hash, full_name, role, country_code, email_verified, phone_verified, status, created_at, updated_at)
+    VALUES (?, ?, 'hash', 'Amina Boutique', 'advertiser', 'BJ', 1, 1, 'active', datetime('now'), datetime('now'))
+  `).run(memUserId, `${memUserId}@whatsads.test`);
+  db.prepare(`
+    INSERT INTO wallets (id, owner_type, owner_id, currency, available_minor, reserved_minor, pending_minor, updated_at)
+    VALUES (?, 'advertiser', ?, 'XOF', 25000, 5000, 0, datetime('now'))
+  `).run(`wal-${memUserId}`, memUserId);
+  db.prepare(`
+    INSERT INTO campaigns (
+      id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency,
+      budget_total_minor, budget_spent_minor, unit_price_minor, commission_bps, country_code,
+      targeting_json, targeting_summary, creative_json, status, moderation_status, created_at, updated_at
+    ) VALUES (?, ?, 'Promo Chaussures Cotonou', 'self_serve', 'sales', 'hybride', 'tiktok', 'XOF',
+      20000, 4000, 2500, 1500, 'BJ', '{}', 'Bénin', '{}', 'active', 'approved', datetime('now'), datetime('now'))
+  `).run(`camp-${memUserId}`, memUserId);
+
+  // Session 1 (closed ticket): user states their sector, preferred channel, country, and billing model
+  const turn1 = await evaluateAdvisorMessageIntelligent({
+    userMessage: 'Je vends des chaussures femmes au Bénin et je veux lancer sur TikTok en mode Hybride',
+    conversationHistory: [],
+    userRole: 'advertiser',
+    userName: 'Amina Boutique',
+    userId: memUserId,
+  });
+  assert.ok(turn1.memoryContext);
+  assert.ok(turn1.memoryContext.preferredChannels.includes('TikTok'));
+  assert.ok(turn1.memoryContext.preferredBillingModels.includes('HYBRIDE'));
+  assert.ok(turn1.memoryContext.businessSector && turn1.memoryContext.businessSector.toLowerCase().includes('chaussures'));
+
+  // Simulate Session 1 ticket was closed in DB, and now user starts a brand-new ticket (empty conversationHistory!)
+  db.prepare(`
+    INSERT INTO support_tickets (id, user_id, subject, category, message, status, role_context, is_live_chat, conversation_json, created_at, updated_at)
+    VALUES (?, ?, 'Ancien chat', 'advisor_live', 'Chaussures TikTok', 'closed', 'advertiser', 1, ?, datetime('now'), datetime('now'))
+  `).run(
+    `tkt-${memUserId}`,
+    memUserId,
+    JSON.stringify([
+      { id: 'm1', senderRole: 'user', content: 'Je vends des chaussures femmes au Bénin et je veux lancer sur TikTok en mode Hybride', createdAt: new Date().toISOString() },
+      { id: 'm2', senderRole: 'advisor', content: turn1.reply, createdAt: new Date().toISOString() },
+    ])
+  );
+
+  // New session greeting & recall check with EMPTY current conversationHistory!
+  const turn2Greet = await evaluateAdvisorMessageIntelligent({
+    userMessage: 'Bonjour',
+    conversationHistory: [],
+    userRole: 'advertiser',
+    userName: 'Amina Boutique',
+    userId: memUserId,
+  });
+  assert.strictEqual(turn2Greet.matchedTopic, 'greeting');
+  assert.ok(turn2Greet.reply.includes('Mémoire active') && turn2Greet.reply.includes('TikTok'), 'Greeting must recall persistent memory across closed sessions');
+
+  const turn3Recall = await evaluateAdvisorMessageIntelligent({
+    userMessage: 'Tu te souviens de quoi on parlait et de mes préférences ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+    userName: 'Amina Boutique',
+    userId: memUserId,
+  });
+  assert.strictEqual(turn3Recall.matchedTopic, 'memory_recall');
+  assert.ok(turn3Recall.reply.includes('TikTok') && turn3Recall.reply.includes('HYBRIDE'));
+
+  const turn4Live = await evaluateAdvisorMessageIntelligent({
+    userMessage: 'Où en est ma campagne actuelle et mon solde ?',
+    conversationHistory: [],
+    userRole: 'advertiser',
+    userName: 'Amina Boutique',
+    userId: memUserId,
+  });
+  assert.strictEqual(turn4Live.matchedTopic, 'my_live_status');
+  assert.ok(
+    turn4Live.reply.includes('Promo Chaussures Cotonou') && turn4Live.reply.includes('25 000 XOF'),
+    `Expected live campaign and wallet details, got: ${turn4Live.reply}`
+  );
+
+  // Clear memory & verify reset
+  clearAdvisorUserMemory(memUserId);
+  const afterClear = loadAdvisorUserMemoryContext(memUserId);
+  assert.strictEqual(afterClear.memory.interactionCount, 0);
+  assert.strictEqual(afterClear.memory.preferredChannels.length, 0);
+
+  // Cleanup test user
+  db.prepare('DELETE FROM support_tickets WHERE user_id = ?').run(memUserId);
+  db.prepare('DELETE FROM campaigns WHERE advertiser_user_id = ?').run(memUserId);
+  db.prepare('DELETE FROM wallets WHERE owner_id = ?').run(memUserId);
+  db.prepare('DELETE FROM users WHERE id = ?').run(memUserId);
+
+  console.log('✅ Test 19 Passed: Cross-session persistent user memory, live DB campaign/wallet recall, and memory reset verified.');
+  console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING, MEMORY & ONBOARDING TESTS PASSED!');
 }
 
 void runHeavyDocumentTests().catch((err) => {

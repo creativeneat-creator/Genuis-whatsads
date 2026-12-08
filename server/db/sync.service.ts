@@ -584,6 +584,7 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     CREATE INDEX IF NOT EXISTS idx_legal_forensics_group ON legal_forensic_incidents(group_key);
     ALTER TABLE tracking_events ADD COLUMN IF NOT EXISTS device_sig_hash TEXT;
     CREATE INDEX IF NOT EXISTS idx_tracking_events_cgnat ON tracking_events(campaign_id, ip_hash, device_sig_hash, event_type, created_at);
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS advisor_memory_json TEXT DEFAULT '{}';
   `);
   await activeClient.query(`
     DO $$

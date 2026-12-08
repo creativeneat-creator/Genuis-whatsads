@@ -1117,6 +1117,10 @@ export default function App() {
           ? 'channels'
           : action === 'open_wallet'
           ? 'wallet'
+          : action === 'open_community'
+          ? 'community'
+          : action === 'open_billing_guide'
+          ? 'billing_guide'
           : action === 'open_security'
           ? 'profile'
           : 'campaigns';
@@ -1132,6 +1136,11 @@ export default function App() {
       } else if (action === 'open_admin_settings') {
         setActiveTab('admin');
         setAdminSection('settings');
+      } else if (action === 'open_community') {
+        setActiveTab('admin');
+        setAdminSection('community');
+      } else if (action === 'open_billing_guide') {
+        setActiveTab('billing_guide');
       } else if (action === 'open_builder') {
         setActiveTab('builder');
       } else if (action === 'open_security') {
@@ -1144,6 +1153,10 @@ export default function App() {
 
     if (action === 'open_tips') {
       setActiveTab('tips');
+    } else if (action === 'open_billing_guide') {
+      setActiveTab('billing_guide');
+    } else if (action === 'open_community') {
+      setActiveTab(user.role === 'agency' ? 'agency' : 'overview');
     } else if (action === 'open_builder') {
       setActiveTab('builder');
       setHighlightCampaignBuilder(true);

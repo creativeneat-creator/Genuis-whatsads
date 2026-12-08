@@ -9,9 +9,15 @@ import {
 } from '../modules/identity/auth.middleware.ts';
 import { hashToken } from '../modules/identity/auth.service.ts';
 import {
-  evaluateAdvisorMessage,
+  evaluateAdvisorMessageIntelligent,
   type AdvisorMessage,
 } from '../modules/advisor/advisorEngine.service.ts';
+import {
+  clearAdvisorUserMemory,
+  formatMemorySummaryForPrompt,
+  loadAdvisorUserMemoryContext,
+  type AdvisorUserMemory,
+} from '../modules/advisor/advisorMemory.service.ts';
 import { extractDocumentTextFromBase64 } from '../modules/advisor/documentParser.ts';
 import {
   HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES,
@@ -52,6 +58,7 @@ interface VisitorChatPayload {
   unreadUser: boolean;
   roleContext: string;
   updatedAt: string;
+  visitorMemory?: AdvisorUserMemory;
 }
 
 /**
@@ -126,6 +133,7 @@ function parseVisitorMessagePayload(raw: string): VisitorChatPayload {
       unreadUser: Boolean(parsed.unreadUser),
       roleContext: parsed.roleContext || 'visitor',
       updatedAt: parsed.updatedAt || new Date().toISOString(),
+      visitorMemory: parsed.visitorMemory,
     };
   } catch {
     return {
@@ -264,12 +272,13 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
         return;
       }
 
-      const evaluation = evaluateAdvisorMessage({
+      const evaluation = await evaluateAdvisorMessageIntelligent({
         userMessage: rawMsg,
         conversationHistory: payload.conversation,
         userRole: 'visitor',
         userName: fullName,
         userId,
+        visitorMemory: payload.visitorMemory,
       });
 
       const botMsgObj: AdvisorMessage = {
@@ -283,6 +292,9 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
         contextualBadges: evaluation.contextualBadges,
       };
       payload.conversation.push(botMsgObj);
+      if (evaluation.memoryContext) {
+        payload.visitorMemory = evaluation.memoryContext;
+      }
       if (evaluation.escalatedToHuman) {
         payload.requiresHuman = true;
         payload.unreadAdmin = true;
@@ -324,6 +336,7 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
         suggestedQuickActions: evaluation.suggestedQuickActions || [],
         copyableTemplates: evaluation.copyableTemplates || [],
         contextualBadges: evaluation.contextualBadges || [],
+        advisorMemory: evaluation.memoryContext || null,
       });
       return;
     }
@@ -402,12 +415,13 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
       return;
     }
 
-    const evaluation = evaluateAdvisorMessage({
+    const evaluation = await evaluateAdvisorMessageIntelligent({
       userMessage: rawMsg,
       conversationHistory: conversation,
       userRole: role,
       userName: fullName,
       userId,
+      currentTicketId,
     });
 
     const botMsgObj: AdvisorMessage = {
@@ -442,7 +456,7 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
       });
     }
 
-    schedulePostgresTablesSync(['support_tickets'], 200);
+    schedulePostgresTablesSync(['support_tickets', 'users'], 200);
 
     res.json({
       ticketId: currentTicketId,
@@ -452,6 +466,7 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
       suggestedQuickActions: evaluation.suggestedQuickActions || [],
       copyableTemplates: evaluation.copyableTemplates || [],
       contextualBadges: evaluation.contextualBadges || [],
+      advisorMemory: evaluation.memoryContext || null,
     });
   } catch (err: unknown) {
     res.status(500).json({
@@ -483,6 +498,7 @@ advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<vo
         .get(visitorEmail) as { id: string; message: string } | undefined;
 
       const parsed = row ? parseVisitorMessagePayload(row.message) : null;
+      const vMem = parsed?.visitorMemory || null;
       res.json({
         ticketId: row?.id || null,
         visitorId: userId,
@@ -491,6 +507,8 @@ advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<vo
         isAssignedToHuman: Boolean(parsed?.assignedAgentId),
         role,
         fullName,
+        advisorMemory: vMem,
+        memorySummaryText: vMem ? formatMemorySummaryForPrompt(vMem) : '',
       });
       return;
     }
@@ -518,6 +536,8 @@ advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<vo
       }
     }
 
+    const memCtx = loadAdvisorUserMemoryContext(userId, row?.id);
+
     res.json({
       ticketId: row?.id || null,
       messages,
@@ -525,9 +545,42 @@ advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<vo
       isAssignedToHuman: Boolean(row?.assigned_agent_id),
       role,
       fullName,
+      advisorMemory: memCtx.memory,
+      memorySummaryText: formatMemorySummaryForPrompt(memCtx.memory),
+      pastSessionsCount: memCtx.pastSessionsCount,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement session.' });
+  }
+});
+
+// 2b. Reset / Clear persistent cross-session Advisor memory on user request
+advisorRouter.delete('/memory', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { userId, isVisitor } = await resolveUserOrVisitor(req);
+    const db = getDb();
+    if (isVisitor) {
+      const visitorEmail = `${userId}@visitor.whatsads.local`;
+      const row = db
+        .prepare(
+          "SELECT id, message FROM contact_messages WHERE email = ? AND topic = 'advisor_visitor_chat' ORDER BY created_at DESC LIMIT 1"
+        )
+        .get(visitorEmail) as { id: string; message: string } | undefined;
+      if (row) {
+        const parsed = parseVisitorMessagePayload(row.message);
+        delete parsed.visitorMemory;
+        db.prepare('UPDATE contact_messages SET message = ? WHERE id = ?').run(JSON.stringify(parsed), row.id);
+        schedulePostgresTablesSync(['contact_messages'], 200);
+      }
+      res.json({ ok: true, advisorMemory: null });
+      return;
+    }
+
+    const cleared = clearAdvisorUserMemory(userId);
+    schedulePostgresTablesSync(['users'], 200);
+    res.json({ ok: true, advisorMemory: cleared });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression mémoire.' });
   }
 });
 

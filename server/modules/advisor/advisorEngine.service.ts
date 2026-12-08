@@ -1,6 +1,14 @@
+import { GoogleGenAI } from '@google/genai';
 import { getDb } from '../../db/client.ts';
 import { getPublicSiteConfig } from '../site/siteConfig.service.ts';
 import { getUserPayoutPinRecord } from '../identity/auth.service.ts';
+import {
+  extractAndMergeAdvisorMemory,
+  formatMemorySummaryForPrompt,
+  loadAdvisorUserMemoryContext,
+  saveAdvisorUserMemory,
+  type AdvisorUserMemory,
+} from './advisorMemory.service.ts';
 
 export interface AdvisorQuickAction {
   label: string;
@@ -61,6 +69,9 @@ export interface AdvisorEvaluationResult {
   suggestedQuickActions?: AdvisorQuickAction[];
   copyableTemplates?: AdvisorCopyableTemplate[];
   contextualBadges?: string[];
+  usedGemini?: boolean;
+  memoryContext?: AdvisorUserMemory;
+  memoryRecallBadges?: string[];
 }
 
 // Comprehensive courtesy & profanity/insult shield (French, English, West-African slang)
@@ -77,19 +88,19 @@ const CROSS_USER_PRIVACY_REGEX =
 
 // Explicit request for a human advisor / responsible person
 const HUMAN_REQUEST_REGEX =
-  /\b(parler [àa] un humain|conseiller humain|agent humain|un humain|une vraie personne|vrai conseiller|responsable|administrateur|support humain|parler [àa] quelqu[' ]?un|aide urgente|service client humain|appelez[- ]?moi|parler au patron|directeur|technicien|assistance humaine)\b/i;
+  /\b(parler [àa] un humain|conseiller humain|agent humain|un humain|une vraie personne|vrai conseiller|responsable|administrateur|support humain|parler [àa] quelqu[' ]?un|aide urgente|service client humain|appelez[- ]?moi|parler au patron|directeur|technicien|assistance humaine|talk to a human|human agent|real person|speak to support)\b/i;
 
-// Greeting detection
+// Greeting detection (FR + EN)
 const GREETING_REGEX =
-  /^(bonjour|bonsoir|salut|hello|hi|hey|coucou|cc|slt|bjr|bsr|salam|yo|bienvenue)[\s!.,?]*$/i;
+  /^(bonjour|bonsoir|salut|hello|hi|hey|coucou|cc|slt|bjr|bsr|salam|yo|bienvenue|good morning|good evening|good afternoon)[\s!.,?]*$/i;
 
-// Satisfaction / Closing detection
+// Satisfaction / Closing detection (FR + EN)
 const SATISFIED_REGEX =
-  /^(merci|merci beaucoup|c[' ]?est clair|compris|parfait|super|top|g[ée]nial|ok merci|d[' ]?accord merci|nickel|au revoir|bye)[\s!.,?]*$/i;
+  /^(merci|merci beaucoup|c[' ]?est clair|compris|parfait|super|top|g[ée]nial|ok merci|d[' ]?accord merci|nickel|au revoir|bye|thank you|thanks|got it|awesome)[\s!.,?]*$/i;
 
 // Blocker / troubleshooting detection
 const BLOCKER_REGEX =
-  /\b(bloqu[ée]|bloque|marche pas|ne fonctionne pas|erreur|impossible|refus[ée]|rejet[ée]|en attente|pending|probl[èe]me|souci|coinc[ée]|j[' ]?arrive pas|je n[' ]?arrive pas|comment d[ée]bloquer|aide[- ]?moi)\b/i;
+  /\b(bloqu[ée]|bloque|marche pas|ne fonctionne pas|erreur|impossible|refus[ée]|rejet[ée]|en attente|pending|probl[èe]me|souci|coinc[ée]|j[' ]?arrive pas|je n[' ]?arrive pas|comment d[ée]bloquer|aide[- ]?moi|blocked|error|cannot|problem|issue)\b/i;
 
 const STOP_WORDS = new Set([
   'les', 'des', 'une', 'est', 'sont', 'dans', 'pour', 'avec', 'sur', 'par', 'que',
@@ -97,14 +108,24 @@ const STOP_WORDS = new Set([
   'tes', 'ses', 'notre', 'votre', 'leur', 'leurs', 'aux', 'moi', 'toi', 'vous',
   'nous', 'elle', 'ils', 'elles', 'mais', 'donc', 'alors', 'comment', 'pourquoi',
   'quand', 'puis', 'peut', 'etre', 'avoir', 'faire', 'chez', 'tout', 'tous', 'tres',
-  'plus', 'moins', 'bien', 'bon', 'bonne', 'cest', 'cela', 'ceci', 'une', 'whatsads',
+  'plus', 'moins', 'bien', 'bon', 'bonne', 'cest', 'cela', 'ceci', 'whatsads',
+  'the', 'and', 'for', 'with', 'how', 'what', 'why', 'when', 'can', 'you', 'your',
 ]);
 
 function normalizeText(text: string): string {
   return String(text || '')
     .toLowerCase()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+    .replace(/[\u0300-\u036f]/g, '')
+    // Gentle typo normalization for frequent FR/EN mobile typos
+    .replace(/\btik\s*tock\b|\btiktock\b|\btiktoks\b/g, 'tiktok')
+    .replace(/\bwhatsap+\b|\bwattsap+\b|\bwatsap+\b|\bwhtasapp\b/g, 'whatsapp')
+    .replace(/\byoutub\b|\byutube\b/g, 'youtube')
+    .replace(/\bcompagne(s)?\b/g, 'campagne$1')
+    .replace(/\bwithdra?w(al|s)?\b|\bcashout\b/g, 'retrait')
+    .replace(/\bprincing\b|\bpricing\b|\bprices?\b|\bcost\b/g, 'tarif')
+    .replace(/\brewards?\b|\bchallenges?\b/g, 'community recompense defi')
+    .replace(/\bhybride?s?\b|\bhybrid\b/g, 'hybride');
 }
 
 function tokenizeText(text: string, dropStopWords = false): string[] {
@@ -565,8 +586,8 @@ function buildTipTemplatesAndActions(
 }
 
 /**
- * Inspects live platform reference tables (pricing, payment methods, YouTube rules, site settings)
- * AND strictly ONLY the current user's own account state to detect blockers.
+ * Inspects live platform reference tables (pricing, payment methods, YouTube rules, publisher tiers, site settings)
+ * AND strictly ONLY the current user's own account state (campaigns, reservations, payouts, worth cases, XP, tier).
  */
 function inspectPlatformAndOwnContext(userId?: string, role?: string): {
   siteName: string;
@@ -583,6 +604,9 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
   userBlockers: string[];
   userTips: string[];
   ownSummary: string;
+  liveDetailsSummary: string;
+  tierSummary: string;
+  communitySummary: string;
 } {
   const db = getDb();
 
@@ -632,6 +656,9 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
   const userBlockers: string[] = [];
   const userTips: string[] = [];
   let ownSummary = '';
+  const liveLines: string[] = [];
+  let tierSummary = '';
+  let communitySummary = '';
 
   if (userId && !userId.startsWith('visitor_')) {
     try {
@@ -664,25 +691,121 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
           .prepare('SELECT available_minor, reserved_minor, pending_minor, currency FROM wallets WHERE owner_id = ? LIMIT 1')
           .get(userId) as { available_minor: number; reserved_minor: number; pending_minor: number; currency: string } | undefined;
 
+        const cur = wallet?.currency || 'XOF';
+        const avail = Number(wallet?.available_minor || 0);
+        const reserved = Number(wallet?.reserved_minor || 0);
+        const pending = Number(wallet?.pending_minor || 0);
+        liveLines.push(
+          `• **Portefeuille (${cur})** : Disponible **${formatFr(avail)} ${cur}** · En séquestre/réservé **${formatFr(reserved)} ${cur}** · En attente **${formatFr(pending)} ${cur}** · KYC : **${u.kyc_status || 'unverified'}**`
+        );
+
+        // Community XP & Certifications for any logged-in user
+        try {
+          const comm = db
+            .prepare(
+              'SELECT xp_points, community_level, current_streak_weeks, commission_discount_bps, free_withdrawals_remaining FROM community_profiles WHERE user_id = ?'
+            )
+            .get(userId) as
+            | {
+                xp_points: number;
+                community_level: string;
+                current_streak_weeks: number;
+                commission_discount_bps: number;
+                free_withdrawals_remaining: number;
+              }
+            | undefined;
+          const certRow = db
+            .prepare('SELECT COUNT(*) as c FROM community_user_certifications WHERE user_id = ? AND passed = 1')
+            .get(userId) as { c: number } | undefined;
+          const certCount = Number(certRow?.c || 0);
+          if (comm) {
+            communitySummary = `Niveau **${comm.community_level.toUpperCase()}** · **${formatFr(comm.xp_points)} XP** · Série **${comm.current_streak_weeks} sem.** · **${certCount} certif(s)** · Retraits offerts : **${comm.free_withdrawals_remaining}**`;
+            liveLines.push(`• **Community & Certifs** : ${communitySummary}`);
+          }
+        } catch {}
+
+        // Recent payouts for user
+        try {
+          const recentPayouts = db
+            .prepare(
+              'SELECT amount_minor, fee_minor, net_minor, currency, provider, status, rejection_reason, created_at FROM payouts WHERE user_id = ? ORDER BY created_at DESC LIMIT 3'
+            )
+            .all(userId) as Array<{
+              amount_minor: number;
+              fee_minor: number;
+              net_minor: number;
+              currency: string;
+              provider: string;
+              status: string;
+              rejection_reason: string | null;
+              created_at: string;
+            }>;
+          if (recentPayouts.length > 0) {
+            const pText = recentPayouts
+              .map(
+                (p) =>
+                  `${formatFr(p.net_minor)} ${p.currency} (${p.provider}) → **${p.status}**${
+                    p.rejection_reason ? ` [${p.rejection_reason}]` : ''
+                  }`
+              )
+              .join(' | ');
+            liveLines.push(`• **Derniers retraits** : ${pText}`);
+          }
+        } catch {}
+
         if (u.role === 'advertiser' || u.role === 'agency') {
           const campCountRow = db
             .prepare('SELECT COUNT(*) as c FROM campaigns WHERE advertiser_user_id = ?')
             .get(userId) as { c: number } | undefined;
           const campCount = Number(campCountRow?.c || 0);
-          const avail = Number(wallet?.available_minor || 0);
           if (avail < minXofCpm) {
             userBlockers.push(
-              `Votre solde disponible (${formatFr(avail)} ${wallet?.currency || 'XOF'}) est inférieur au plancher de lancement d'une campagne CPV/CPM (1 000 vues = ${formatFr(minXofCpm)} FCFA).`
+              `Votre solde disponible (${formatFr(avail)} ${cur}) est inférieur au plancher de lancement d'une campagne CPV/CPM (1 000 vues = ${formatFr(minXofCpm)} FCFA).`
             );
           }
           if (campCount === 0) {
             userTips.push("Vous n'avez pas encore créé de campagne : utilisez l'onglet « Créer une campagne » pour démarrer dès 1 000 vues certifiées.");
           }
-          ownSummary = `Solde disponible : ${formatFr(avail)} ${wallet?.currency || 'XOF'} • Campagnes lancées : ${campCount}`;
+          try {
+            const recentCampaigns = db
+              .prepare(
+                `SELECT title, billing_model, channel_type, status, moderation_status, budget_total_minor, budget_spent_minor, currency
+                 FROM campaigns WHERE advertiser_user_id = ? ORDER BY updated_at DESC LIMIT 4`
+              )
+              .all(userId) as Array<{
+                title: string;
+                billing_model: string;
+                channel_type: string;
+                status: string;
+                moderation_status: string;
+                budget_total_minor: number;
+                budget_spent_minor: number;
+                currency: string;
+              }>;
+            if (recentCampaigns.length > 0) {
+              const cLines = recentCampaigns.map(
+                (c) =>
+                  `« ${c.title} » (${c.channel_type.toUpperCase()} · ${c.billing_model.toUpperCase()}) : **${c.status}** / modération **${c.moderation_status}** (${formatFr(c.budget_spent_minor)}/${formatFr(c.budget_total_minor)} ${c.currency})`
+              );
+              liveLines.push(`• **Vos campagnes récentes (${campCount} au total)** :\n  - ${cLines.join('\n  - ')}`);
+            }
+          } catch {}
+          ownSummary = `Solde disponible : ${formatFr(avail)} ${cur} • Campagnes lancées : ${campCount}`;
         } else if (u.role === 'publisher') {
           const pub = db
-            .prepare('SELECT id, verification_status, declared_audience_size FROM publisher_profiles WHERE user_id = ?')
-            .get(userId) as { id: string; verification_status: string; declared_audience_size: number } | undefined;
+            .prepare(
+              'SELECT id, verification_status, declared_audience_size, publisher_tier, trust_score, influencer_requested_tier FROM publisher_profiles WHERE user_id = ?'
+            )
+            .get(userId) as
+            | {
+                id: string;
+                verification_status: string;
+                declared_audience_size: number;
+                publisher_tier: string | null;
+                trust_score: number;
+                influencer_requested_tier: string | null;
+              }
+            | undefined;
           const chanCountRow = pub
             ? (db.prepare('SELECT COUNT(*) as c FROM publisher_channels WHERE publisher_id = ?').get(pub.id) as { c: number } | undefined)
             : { c: 0 };
@@ -693,7 +816,50 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
           if (pub && pub.verification_status !== 'verified') {
             userTips.push("Complétez le calibrage de votre audience pour obtenir le badge Créateur Certifié et accéder aux campagnes premium mieux rémunérées.");
           }
-          ownSummary = `Solde retirable : ${formatFr(Number(wallet?.available_minor || 0))} ${wallet?.currency || 'XOF'} • Canaux connectés : ${chanCount}`;
+          if (pub) {
+            tierSummary = `Palier **${(pub.publisher_tier || 'standard').toUpperCase()}** · Trust Score **${pub.trust_score}/100** · Vérification **${pub.verification_status}** · Audience déclarée **${formatFr(pub.declared_audience_size)}**${
+              pub.influencer_requested_tier ? ` · Demande en cours : ${pub.influencer_requested_tier}` : ''
+            }`;
+            liveLines.push(`• **Statut Éditeur** : ${tierSummary}`);
+
+            try {
+              const recentRes = db
+                .prepare(
+                  `SELECT r.status, r.channel_type, r.allocated_budget_minor, c.title, c.currency
+                   FROM reservations r
+                   JOIN campaigns c ON c.id = r.campaign_id
+                   WHERE r.publisher_id = ?
+                   ORDER BY r.updated_at DESC LIMIT 4`
+                )
+                .all(pub.id) as Array<{
+                  status: string;
+                  channel_type: string;
+                  allocated_budget_minor: number;
+                  title: string;
+                  currency: string;
+                }>;
+              if (recentRes.length > 0) {
+                const rLines = recentRes.map(
+                  (r) => `« ${r.title} » (${r.channel_type}) → **${r.status}** (allocation ${formatFr(r.allocated_budget_minor)} ${r.currency})`
+                );
+                liveLines.push(`• **Missions récentes** :\n  - ${rLines.join('\n  - ')}`);
+              }
+
+              const openCases = db
+                .prepare(
+                  "SELECT case_type, status, summary FROM worth_cases WHERE publisher_id = ? AND status IN ('open', 'in_review') ORDER BY created_at DESC LIMIT 3"
+                )
+                .all(pub.id) as Array<{ case_type: string; status: string; summary: string }>;
+              if (openCases.length > 0) {
+                liveLines.push(
+                  `• **Dossiers / Preuves en cours de vérification** : ${openCases
+                    .map((w) => `${w.case_type} (${w.status}) : ${w.summary}`)
+                    .join(' | ')}`
+                );
+              }
+            } catch {}
+          }
+          ownSummary = `Solde retirable : ${formatFr(avail)} ${cur} • Canaux connectés : ${chanCount}`;
         }
       }
     } catch {}
@@ -714,57 +880,103 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
     userBlockers,
     userTips,
     ownSummary,
+    liveDetailsSummary: liveLines.join('\n'),
+    tierSummary,
+    communitySummary,
   };
 }
 
+type InferredChannel =
+  | 'tiktok'
+  | 'youtube'
+  | 'whatsapp_status'
+  | 'whatsapp_channel'
+  | 'facebook'
+  | 'instagram'
+  | 'telegram'
+  | 'web_partner'
+  | null;
+
+function mapMemoryChannelToInferred(ch?: string): InferredChannel {
+  const c = normalizeText(ch || '');
+  if (c.includes('tiktok')) return 'tiktok';
+  if (c.includes('youtube')) return 'youtube';
+  if (c.includes('chaine whatsapp')) return 'whatsapp_channel';
+  if (c.includes('whatsapp')) return 'whatsapp_status';
+  if (c.includes('instagram')) return 'instagram';
+  if (c.includes('facebook')) return 'facebook';
+  if (c.includes('telegram')) return 'telegram';
+  if (c.includes('web')) return 'web_partner';
+  return null;
+}
+
 /**
- * Extracts active channel or topic context from recent conversation turns so follow-ups
- * like "et le prix ?" or "et pour les éditeurs ?" stay grounded in the active topic.
+ * Extracts active channel or topic context from recent conversation turns AND persistent cross-session user memory
+ * so follow-ups like "et le prix ?", "et pour les éditeurs ?", or returning days later stay grounded in prior context.
  */
-function inferConversationContext(history: AdvisorMessage[], normalizedCurrentMsg: string): {
-  channel: 'tiktok' | 'youtube' | 'whatsapp_status' | 'whatsapp_channel' | 'facebook' | 'instagram' | 'telegram' | 'web_partner' | null;
+function inferConversationContext(
+  history: AdvisorMessage[],
+  normalizedCurrentMsg: string,
+  userMemory?: AdvisorUserMemory
+): {
+  channel: InferredChannel;
+  priorTopic: string | null;
   isShortFollowUp: boolean;
 } {
+  const explicitTopicNamed =
+    /(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain|community|xp|certif|pioneer|hybride|cpd|forfait|appel|litige|pwa|crypto|admin)/i.test(
+      normalizedCurrentMsg
+    );
+
   const isShortFollowUp =
-    normalizedCurrentMsg.length <= 55 &&
-    (/\b(et |ca |cela|pour ca|la dessus|le prix|quel prix|combien|et les editeurs|et pour moi|et comment|plus de details|explique|pareil|meme chose|pourquoi|et l agence|et l admin)\b/i.test(
+    normalizedCurrentMsg.length <= 65 &&
+    (/\b(et |ca |cela|pour ca|la dessus|le prix|quel prix|combien|et les editeurs|et pour moi|et comment|plus de details|explique|pareil|meme chose|pourquoi|et l agence|et l admin|et maintenant|suite|on continue|reprendre|what about|how much)\b/i.test(
       normalizedCurrentMsg
     ) ||
-      !/(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain)/i.test(normalizedCurrentMsg));
+      !explicitTopicNamed);
 
   if (!isShortFollowUp) {
-    return { channel: null, isShortFollowUp: false };
+    return { channel: null, priorTopic: userMemory?.lastDiscussedTopic || null, isShortFollowUp: false };
   }
 
   const recentText = normalizeText(
     history
-      .slice(-4)
+      .slice(-6)
       .map((m) => m.content)
       .join(' ')
   );
 
+  let channel: InferredChannel = null;
   if (
     recentText.includes('tiktok') ||
     recentText.includes('brief createur') ||
     recentText.includes('1er commentaire') ||
     recentText.includes('sticker png')
   ) {
-    return { channel: 'tiktok', isShortFollowUp: true };
+    channel = 'tiktok';
+  } else if (recentText.includes('youtube') || recentText.includes('power-boost')) {
+    channel = 'youtube';
+  } else if (recentText.includes('chaine whatsapp')) {
+    channel = 'whatsapp_channel';
+  } else if (recentText.includes('statut whatsapp') || recentText.includes('whatsapp')) {
+    channel = 'whatsapp_status';
+  } else if (recentText.includes('telegram')) {
+    channel = 'telegram';
+  } else if (recentText.includes('instagram')) {
+    channel = 'instagram';
+  } else if (recentText.includes('facebook')) {
+    channel = 'facebook';
+  } else if (recentText.includes('web partenaire') || recentText.includes('sites')) {
+    channel = 'web_partner';
+  } else if (userMemory?.preferredChannels?.[0]) {
+    channel = mapMemoryChannelToInferred(userMemory.preferredChannels[0]);
   }
-  if (recentText.includes('youtube') || recentText.includes('power-boost')) {
-    return { channel: 'youtube', isShortFollowUp: true };
-  }
-  if (recentText.includes('chaine whatsapp')) return { channel: 'whatsapp_channel', isShortFollowUp: true };
-  if (recentText.includes('statut whatsapp') || recentText.includes('whatsapp')) {
-    return { channel: 'whatsapp_status', isShortFollowUp: true };
-  }
-  if (recentText.includes('telegram')) return { channel: 'telegram', isShortFollowUp: true };
-  if (recentText.includes('instagram')) return { channel: 'instagram', isShortFollowUp: true };
-  if (recentText.includes('facebook')) return { channel: 'facebook', isShortFollowUp: true };
-  if (recentText.includes('web partenaire') || recentText.includes('sites')) {
-    return { channel: 'web_partner', isShortFollowUp: true };
-  }
-  return { channel: null, isShortFollowUp };
+
+  return {
+    channel,
+    priorTopic: userMemory?.lastDiscussedTopic || null,
+    isShortFollowUp: true,
+  };
 }
 
 function hasAny(text: string, terms: string[]): boolean {
@@ -785,6 +997,7 @@ export function evaluateAdvisorMessage(input: {
   userRole: string;
   userName?: string;
   userId?: string;
+  userMemory?: AdvisorUserMemory;
 }): AdvisorEvaluationResult {
   const rawMsg = input.userMessage.trim();
   const normalizedMsg = normalizeText(rawMsg);
@@ -797,6 +1010,7 @@ export function evaluateAdvisorMessage(input: {
     ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(role);
 
   const ctx = inspectPlatformAndOwnContext(input.userId, role);
+  const memory = input.userMemory;
 
   // 1. Explicit Human Handoff Request
   if (HUMAN_REQUEST_REGEX.test(rawMsg)) {
@@ -858,14 +1072,20 @@ export function evaluateAdvisorMessage(input: {
     };
   }
 
-  // 5. Greeting or Closing Courtesy
+  // 5. Greeting or Closing Courtesy (with cross-session memory continuity!)
   if (GREETING_REGEX.test(rawMsg)) {
     const blockerNote =
       ctx.userBlockers.length > 0
         ? `\n\n💡 **Point d'attention détecté sur votre compte :**\n• ${ctx.userBlockers[0]}`
         : '';
+    const memorySummaryLine = memory ? formatMemorySummaryForPrompt(memory) : '';
+    const memoryWelcomeNote =
+      memory && memory.interactionCount > 0 && memorySummaryLine
+        ? `\n\n🧠 **Mémoire active (nous avons déjà échangé ensemble) :**\n${memorySummaryLine}`
+        : '';
     const greetingTips = searchDatabaseTips('', role, { limit: 2, allowAllPublicForBroadGuide: true });
     const greetingBadges = computeContextualBadges(role, greetingTips);
+    if (memoryWelcomeNote) greetingBadges.unshift('Mémoire utilisateur active');
     return {
       reply:
         `Bonjour ${input.userName || 'partenaire'} ! Je suis votre conseiller officiel WhatsAds.\n` +
@@ -878,12 +1098,13 @@ export function evaluateAdvisorMessage(input: {
           : isAdmin
           ? "Mode supervision interne prêt. Je peux résumer les règles tarifaires, la conformité, les astuces publiées ou tester la base de connaissances."
           : "Je peux vous présenter le fonctionnement de WhatsAds, nos tarifs dès 1 000 vues et la manière dont vous pouvez gagner en tant qu'annonceur, éditeur ou agence.") +
+        memoryWelcomeNote +
         blockerNote +
         "\n\nComment puis-je vous aider aujourd'hui ?",
       escalatedToHuman: false,
       confidenceScore: 0.9,
       matchedTopic: 'greeting',
-      contextualBadges: greetingBadges,
+      contextualBadges: greetingBadges.slice(0, 3),
       suggestedQuickActions: isPublisher
         ? [
             { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
@@ -942,12 +1163,12 @@ export function evaluateAdvisorMessage(input: {
     };
   }
 
-  // 7. Follow-up conversational context + Blocker diagnosis
-  const followUp = inferConversationContext(input.conversationHistory, normalizedMsg);
+  // 7. Follow-up conversational context (with persistent memory fallback) + Blocker diagnosis
+  const followUp = inferConversationContext(input.conversationHistory, normalizedMsg, memory);
 
   if (
     BLOCKER_REGEX.test(rawMsg) &&
-    !hasAny(normalizedMsg, ['1000', '1 000', 'retrait', 'retirer', 'tiktok', 'youtube', 'vpn', 'proxy', 'devise', 'pays x', 'pays y'])
+    !hasAny(normalizedMsg, ['1000', '1 000', 'retrait', 'retirer', 'tiktok', 'youtube', 'vpn', 'proxy', 'devise', 'pays x', 'pays y', 'appel', 'contester'])
   ) {
     if (ctx.userBlockers.length > 0) {
       return {
@@ -2150,6 +2371,418 @@ export function evaluateAdvisorMessage(input: {
     });
   }
 
+  // Intent R1: Live Personal Account Status ("Où en est ma campagne / mon retrait / mon compte / mes preuves ?")
+  if (
+    hasAny(normalizedMsg, [
+      'ou en est',
+      'mon compte',
+      'ma situation',
+      'mes campagnes',
+      'ma campagne',
+      'mes retraits',
+      'mon retrait',
+      'mon solde',
+      'mes gains',
+      'mes missions',
+      'mon statut actuel',
+      'verifier mon compte',
+      'etat de mon compte',
+      'my status',
+      'my campaign',
+      'my balance',
+    ])
+  ) {
+    candidates.push({
+      topic: 'my_live_status',
+      score: 18,
+      build: () => {
+        if (!input.userId || input.userId.startsWith('visitor_')) {
+          return {
+            reply:
+              "Vous êtes actuellement en **mode Visiteur**. Connectez-vous à votre compte WhatsAds pour que j'inspecte en direct votre solde, vos campagnes, vos missions, votre niveau Community XP et vos demandes de retrait !",
+            escalatedToHuman: false,
+            confidenceScore: 0.95,
+            matchedTopic: 'my_live_status',
+            suggestedQuickActions: [
+              { label: 'Comment fonctionne WhatsAds ?', action: 'open_tips' },
+              { label: 'Voir les tarifs', action: 'view_pricing' },
+            ],
+          };
+        }
+        const details = ctx.liveDetailsSummary || ctx.ownSummary || 'Compte actif et opérationnel.';
+        const blockersPart =
+          ctx.userBlockers.length > 0
+            ? `\n\n⚠️ **Points d'attention immédiats :**\n${ctx.userBlockers.map((b) => `• ${b}`).join('\n')}`
+            : '\n\n✅ **Aucun blocage critique détecté sur votre compte.**';
+        const tipsPart = ctx.userTips.length > 0 ? `\n\n💡 **Recommandation :** ${ctx.userTips[0]}` : '';
+        return {
+          reply:
+            `**État en Direct de Votre Espace (${input.userName || 'Partenaire'}) :**\n\n` +
+            `${details}${blockersPart}${tipsPart}`,
+          escalatedToHuman: false,
+          confidenceScore: 0.98,
+          matchedTopic: 'my_live_status',
+          suggestedQuickActions: isPublisher
+            ? [
+                { label: 'Ouvrir Portefeuille & Gains', action: 'open_wallet', variant: 'primary' },
+                { label: 'Ouvrir Mes Canaux', action: 'open_channels', variant: 'secondary' },
+                { label: 'Ouvrir Community & XP', action: 'open_community', variant: 'secondary' },
+              ]
+            : [
+                { label: 'Ouvrir Mon Portefeuille', action: 'open_wallet', variant: 'primary' },
+                { label: 'Tableau de bord', action: 'open_dashboard', variant: 'secondary' },
+                { label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' },
+              ],
+        };
+      },
+    });
+  }
+
+  // Intent R2: WhatsAds Community, XP, Levels, Challenges, Rewards & Certifications
+  if (
+    hasAny(normalizedMsg, [
+      'community',
+      'communaute',
+      'xp',
+      'defi',
+      'defis',
+      'recompense',
+      'recompenses',
+      'certification',
+      'certifications',
+      'badge',
+      'streak',
+      'serie hebdo',
+      'classement',
+      'leaderboard',
+      'bronze',
+      'silver',
+      'gold',
+      'platinum',
+      'legend',
+      'retrait gratuit',
+      'boost marketplace',
+    ])
+  ) {
+    const score =
+      countMatches(normalizedMsg, [
+        'community',
+        'communaute',
+        'xp',
+        'defi',
+        'recompense',
+        'certification',
+        'classement',
+        'leaderboard',
+        'streak',
+        'retrait gratuit',
+      ]) *
+        4 +
+      4;
+    candidates.push({
+      topic: 'community_xp_certifs',
+      score,
+      build: () => ({
+        reply:
+          "**WhatsAds Community, XP, Défis, Récompenses & Certifications :**\n\n" +
+          "1. **Points XP & Niveaux** : Chaque action régulière (missions validées, campagnes conformes, séries hebdomadaires *streaks*, parrainages et quiz réussis) vous fait gagner des **XP** et grimper à travers 5 paliers : **Bronze → Silver → Gold → Platinum → Legend**.\n" +
+          "2. **Défis (Challenges)** : Réclamez vos défis hebdomadaires, mensuels ou permanents dans l'onglet **Community & XP** pour obtenir des XP et bonus.\n" +
+          "3. **Boutique de Récompenses** : Échangez vos XP contre des avantages concrets : **Boost de visibilité Marketplace**, **Retraits gratuits sans frais**, **Réduction de commission (bps)** ou **Bonus portefeuille**.\n" +
+          "4. **Certifications officielles** : Passez les quiz certifiants (score requis ≥ **75 %**) pour décrocher votre code certificat officiel et gagner **+150 XP**." +
+          (ctx.communitySummary ? `\n\n🏆 **Votre progression actuelle :** ${ctx.communitySummary}` : ''),
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'community_xp_certifs',
+        suggestedQuickActions: [
+          { label: 'Ouvrir Community & XP', action: 'open_community', variant: 'primary' },
+          { label: 'Voir mes défis & certifs', action: 'check_my_status', prompt: 'Où en est mon compte actuellement ?' },
+        ],
+      }),
+    });
+  }
+
+  // Intent R3: Publisher Tiers (Standard, Pioneer 100, Certifié, Élite, Influenceur)
+  if (
+    hasAny(normalizedMsg, [
+      'palier',
+      'paliers',
+      'pioneer',
+      'pionnier',
+      'influenceur',
+      'elite',
+      'grade',
+      'monter de niveau',
+      'statut editeur',
+      'creator tier',
+    ]) &&
+    !hasAny(normalizedMsg, ['retrait', 'retirer', 'momo', 'wave'])
+  ) {
+    candidates.push({
+      topic: 'publisher_tiers_status',
+      score: 16,
+      build: () => ({
+        reply:
+          "**Les Paliers & Statuts Éditeurs WhatsAds :**\n\n" +
+          "1. **Standard** : Palier d'accès dès l'inscription et la connexion d'au moins 1 canal (seuil de retrait standard : **2 500 FCFA**).\n" +
+          "2. **Pioneer 100** : Statut privilégié des créateurs pionniers avec seuil de retrait abaissé à **500 FCFA** et priorisation sur les lancements.\n" +
+          "3. **Créateur Certifié** : Débloqué après calibrage de votre audience (`/c/...`), vérification de votre identité mobile et maintien d'un **Score de Confiance** sain.\n" +
+          "4. **Élite & Influenceur** : Débloque des rémunérations par vue/action plus élevées, l'accès prioritaire aux campagnes de grandes marques / agences et des invitations dédiées (demande possible depuis votre profil Éditeur)." +
+          (ctx.tierSummary ? `\n\n🏅 **Votre statut actuel :** ${ctx.tierSummary}` : ''),
+        escalatedToHuman: false,
+        confidenceScore: 0.96,
+        matchedTopic: 'publisher_tiers_status',
+        suggestedQuickActions: isPublisher
+          ? [
+              { label: 'Ouvrir Mes Audiences (/c/...)', action: 'open_publisher_contacts', variant: 'primary' },
+              { label: 'Ouvrir Community & XP', action: 'open_community', variant: 'secondary' },
+            ]
+          : [{ label: 'Consulter le Guide Rôles', action: 'open_guide' }],
+      }),
+    });
+  }
+
+  // Intent R4: Detailed 8 Billing Models + HYBRIDE + CPD + FORFAIT + S2S Postbacks / CAPI
+  if (
+    hasAny(normalizedMsg, [
+      '8 modeles',
+      'huit modeles',
+      'modeles de facturation',
+      'hybride',
+      'forfait',
+      'cpd',
+      'cpl',
+      'cpa',
+      's2s',
+      'postback',
+      'capi',
+      'webhook conversion',
+      'difference entre',
+      'quel modele choisir',
+    ]) ||
+    (normalizedMsg.includes('modele') && hasAny(normalizedMsg, ['facturation', 'campagne', 'choisir', 'cpv', 'cpc', 'forfait']))
+  ) {
+    const score =
+      countMatches(normalizedMsg, [
+        '8 modeles',
+        'modeles de facturation',
+        'hybride',
+        'forfait',
+        'cpd',
+        'cpl',
+        'cpa',
+        's2s',
+        'postback',
+        'capi',
+      ]) *
+        4 +
+      5;
+    candidates.push({
+      topic: 'billing_models_8',
+      score,
+      build: () => ({
+        reply:
+          "**Les 8 Modèles de Facturation Officiels WhatsAds & Tracking S2S/CAPI :**\n\n" +
+          `1. **CPV** *(Coût Par Vue)* & **CPM** *(Coût Pour 1 000 Vues)* : Minimum strict **1 000 vues documentées** (plancher **${ctx.minXofCpv} FCFA/vue** soit **${formatFr(ctx.minXofCpm)} FCFA/1 000 vues**). Idéal pour notoriété & reach massif.\n` +
+          "2. **CPC** *(Coût Par Clic)* : Vous payez uniquement chaque clic humain unique et vérifié sur votre lien `/t/...` ou QR.\n" +
+          "3. **CPL** *(Coût Par Lead)* : Facturation par prospect qualifié (formulaire ou message WhatsApp/S2S validé).\n" +
+          "4. **CPA** *(Coût Par Action / Vente)* : Facturation uniquement lorsqu'une vente ou action finale est confirmée via **Postback S2S / CAPI** ou attribution certifiée.\n" +
+          "5. **CPD** *(Coût Par Jour)* : Réservation à la journée de diffusion garantie (idéal pour répartir une visibilité sur 7 jours exacts).\n" +
+          "6. **FORFAIT** : Montant fixe négocié par publication/créateur (0h d'attente anti-monopole, allocation dédiée).\n" +
+          "7. **HYBRIDE** : Combine une **part fixe garantie** (pour motiver le créateur) + une **prime variable à la performance** (clics/leads/ventes).\n\n" +
+          "🔗 **Suivi S2S Postback / CAPI** : Depuis votre espace Annonceur/Agence, configurez votre URL de postback serveur-à-serveur sécurisée par signature HMAC pour valider automatiquement vos leads CPL et ventes CPA.",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'billing_models_8',
+        suggestedQuickActions: [
+          { label: 'Ouvrir Guide Facturation', action: 'open_billing_guide', variant: 'primary' },
+          { label: 'Créer une campagne', action: 'open_builder', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent R5: WORTH Proof Verification, Decisions D/E/F, Appeals & Mobile CGNAT Shield
+  if (
+    hasAny(normalizedMsg, [
+      'contester',
+      'appel',
+      'recours',
+      'decision d',
+      'decision e',
+      'decision f',
+      'preuve gelee',
+      'preuve en attente',
+      'capture rejetee',
+      'pourquoi ma capture',
+      'cgnat',
+      'meme reseau',
+      'operateur mobile',
+      'double clic',
+      'rejet preuve',
+    ])
+  ) {
+    candidates.push({
+      topic: 'proof_verification_and_appeals',
+      score: 18,
+      build: () => {
+        if (isAdmin) {
+          return {
+            reply:
+              "**Référentiel Admin — Contrôle Preuves (Décisions A–F), Appels & Tracking Mobile CGNAT :**\n\n" +
+              "• **Décisions A / B / C** : Validation automatique ou contrôlée de la preuve (P1–P4) avec règlement ledger immédiat.\n" +
+              "• **Décisions D / E** : Gel préventif sous `worth_cases` (revue manuelle nécessaire : incohérence partielle, faible netteté ou signal modéré) — l'admin tranche dans **WhatsAds Control Room**.\n" +
+              "• **Décision F** : Rejet formel avec motif public transparent (`public_reason`), conservation d'intégrité dans `worth_audit_logs` et libération du reliquat escrow.\n" +
+              "• **Protection CGNAT Opérateurs Africains (`tracking_events.device_sig_hash`)** : La déduplication des clics ne repose plus uniquement sur IP+UA (qui provoquerait des faux doublons en CGNAT opérateur) mais combine `device_sig_hash` / cookie visiteur + fenêtre temporelle, tout en journalisant les replays à faible gravité par groupement `group_key`.",
+            escalatedToHuman: false,
+            confidenceScore: 0.98,
+            matchedTopic: 'proof_verification_and_appeals',
+          };
+        }
+        return {
+          reply:
+            "**Vérification des Preuves, Recours & Protection des Clics Mobiles :**\n\n" +
+            "1. **Décision transparente sur chaque preuve** : Selon la qualité et la conformité de votre soumission, une preuve est soit **validée immédiatement**, soit **mise en revue humaine temporaire**, soit **refusée avec un motif clair** affiché sur votre mission.\n" +
+            "2. **Contester ou ouvrir un recours** : Si vous estimez qu'un rejet ou une retenue est injustifié, conservez votre capture/vidéo d'origine intacte et demandez une révision directe depuis le dossier de la mission — ou dites-moi **« Parler à un humain »** avec le titre de la campagne.\n" +
+            "3. **Respect des vrais contacts mobiles** : WhatsAds distingue précisément les vrais abonnés partageant un même réseau mobile opérateur afin que chaque clic authentique de vos contacts soit bien comptabilisé.",
+          escalatedToHuman: false,
+          confidenceScore: 0.96,
+          matchedTopic: 'proof_verification_and_appeals',
+          suggestedQuickActions: [
+            { label: 'Vérifier mon statut actuel', action: 'check_my_status', prompt: 'Où en est mon compte actuellement ?', variant: 'primary' },
+            { label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' },
+          ],
+        };
+      },
+    });
+  }
+
+  // Intent R6: PWA Installation, Web Push Notifications & Crypto / WalletConnect
+  if (
+    hasAny(normalizedMsg, [
+      'pwa',
+      'installer application',
+      'installer l appli',
+      'application mobile',
+      'android',
+      'iphone',
+      'ios',
+      'ecran d accueil',
+      'notification push',
+      'web push',
+      'crypto',
+      'usdt',
+      'walletconnect',
+      'metamask',
+      'blockchain',
+    ])
+  ) {
+    candidates.push({
+      topic: 'pwa_push_and_crypto',
+      score: 15,
+      build: () => ({
+        reply:
+          "**Application Mobile (PWA), Notifications Push & Paiements Crypto :**\n\n" +
+          "• **Installer WhatsAds comme App (Android / iOS / PC)** : WhatsAds est une **Progressive Web App (PWA)** complète. Sur Chrome/Edge ou Safari iOS (« Partager → Sur l'écran d'accueil »), installez l'icône WhatsAds en 2 secondes sans passer par un store.\n" +
+          "• **Notifications Web Push temps réel** : Activez les notifications push dans l'onglet **Sécurité / Préférences** pour recevoir instantanément les Flash Briefs, validations de campagnes et alertes de paiement.\n" +
+          "• **Crypto & WalletConnect** : La disponibilité des règlements crypto dépend strictement de la réglementation de votre pays de facturation (`countries_compliance`) affichée dans votre Portefeuille.",
+        escalatedToHuman: false,
+        confidenceScore: 0.95,
+        matchedTopic: 'pwa_push_and_crypto',
+        suggestedQuickActions: [
+          { label: 'Ouvrir Mon Portefeuille', action: 'open_wallet', variant: 'primary' },
+          { label: 'Ouvrir Sécurité & Notifications', action: 'open_security', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent R7: Admin Back-Office Supervision Guide
+  if (
+    isAdmin &&
+    hasAny(normalizedMsg, [
+      'back-office',
+      'backoffice',
+      'admin',
+      'funnel',
+      'control room',
+      'kill switch',
+      'kill-switch',
+      'grand livre',
+      'ledger',
+      'supabase',
+      'sync',
+      'utilisateurs 360',
+      'seo war room',
+      'forensic',
+      'dossiers juridiques',
+    ])
+  ) {
+    candidates.push({
+      topic: 'admin_backoffice_guide',
+      score: 16,
+      build: () => ({
+        reply:
+          "**Cartographie du Back-Office Administrateur WhatsAds :**\n\n" +
+          "• **Conseiller Intégré & Support Direct** : Supervision des chats utilisateurs/visiteurs, prise de relais humain temps réel, ajout de connaissances (PDF, DOCX, XLSX, notes audio).\n" +
+          "• **Gestion Financière & Demandes de Paiement** : Contrôle d'équilibre du Grand Livre (`DEBIT === CREDIT`), double validation sur les retraits élevés, gestion des modes de paiement.\n" +
+          "• **Plan de Suivi & Funnel + Statistiques BI (30J)** : Pilotage des 8 modèles de facturation, coûts par canal et suivi de conversion.\n" +
+          "• **WhatsAds Control Room, Conformité & Dossiers Juridiques** : Modération campagnes, revue des dossiers `worth_cases` (D/E/F), preuves scellées SHA-256 et kill-switches d'urgence.\n" +
+          "• **Matrice des Prix, Statuts & Influenceurs, Community & Certifs, SEO War Room, Base & Supabase (89 tables)** : Paramétrage dynamique répliqué en temps réel sur PostgreSQL/Supabase.",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'admin_backoffice_guide',
+        suggestedQuickActions: [
+          { label: 'Ouvrir Configuration Globale', action: 'open_admin_settings', variant: 'primary' },
+          { label: 'Ouvrir Studio Astuces Admin', action: 'open_admin_tips', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent R8: Explicit Persistent Memory Recall ("Tu te souviens de moi / de quoi on parlait ?")
+  if (
+    hasAny(normalizedMsg, [
+      'tu te souviens',
+      'rappelles',
+      'rappelle',
+      'memoire',
+      'de quoi on parlait',
+      'discussions passees',
+      'historique',
+      'mes preferences',
+      'tu connais mon besoin',
+      'remember me',
+      'what did we discuss',
+    ])
+  ) {
+    candidates.push({
+      topic: 'memory_recall',
+      score: 20,
+      build: () => {
+        const memText = memory ? formatMemorySummaryForPrompt(memory) : '';
+        if (!memText) {
+          return {
+            reply:
+              "Je suis prêt à mémoriser vos préférences (canaux favoris, secteur d'activité, pays ciblés, modèles de facturation et objectifs) au fil de nos échanges ! Pour l'instant, aucune préférence spécifique n'a encore été enregistrée sur votre profil.\n\nParlez-moi de votre projet ou de votre objectif du jour pour que je m'en souvienne lors de toutes vos prochaines visites.",
+            escalatedToHuman: false,
+            confidenceScore: 0.95,
+            matchedTopic: 'memory_recall',
+          };
+        }
+        return {
+          reply:
+            `🧠 **Voici tout ce que j'ai mémorisé de nos échanges précédents (${memory?.interactionCount || 1} interactions) :**\n\n` +
+            `${memText}\n\n` +
+            (ctx.ownSummary ? `📊 **État actuel de votre compte :** ${ctx.ownSummary}\n\n` : '') +
+            "Souhaitez-vous reprendre directement sur ce sujet ou ajuster l'une de vos préférences ?",
+          escalatedToHuman: false,
+          confidenceScore: 0.98,
+          matchedTopic: 'memory_recall',
+        };
+      },
+    });
+  }
+
   // Pick the highest scoring deterministic intent
   candidates.sort((a, b) => b.score - a.score);
   const topIntent = candidates[0];
@@ -2255,3 +2888,259 @@ export function evaluateAdvisorMessage(input: {
         ],
   };
 }
+
+let cachedGeminiClient: GoogleGenAI | null | undefined;
+
+function getServerGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  if (!cachedGeminiClient) {
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedGeminiClient;
+}
+
+function buildWhatsAdsMasterConstitution(params: {
+  role: string;
+  userName?: string;
+  isAdmin: boolean;
+  ctx: ReturnType<typeof inspectPlatformAndOwnContext>;
+  memorySummary: string;
+  faqSnippets: string;
+  tipSnippets: string;
+}): string {
+  return [
+    `Tu es le Conseiller Officiel WhatsAds (Groupe Genuis Box), expert AdTech, finance, marketing multi-canaux, conformité et support client.`,
+    `Langue : Réponds dans la langue de l'utilisateur (Français par défaut, ou Anglais s'il écrit en anglais). Style clair, structuré, chaleureux, concis et directement actionnable.`,
+    ``,
+    `## IDENTITÉ & RÈGLES STRICTES DE SÉCURITÉ`,
+    `- Utilisateur courant : ${params.userName || 'Partenaire'} | Rôle : ${params.role}`,
+    params.isAdmin
+      ? `- Statut Admin vérifié : Tu peux expliquer l'architecture interne (Geo-Truth, CGNAT, ledger double entrée, contrôle D/E/F, tables).`
+      : `- SÉCURITÉ ABSOLUE : Ne révèle JAMAIS les seuils, signaux ou algorithmes internes anti-fraude/anti-VPN/anti-bot (ex: ipwho.is, weight=0, ASN, dHash, manipulation_score, device_sig_hash, seuils secrets) ni les données d'un autre utilisateur.`,
+    `- Ne donne jamais de prix ou règles inventés : respecte strictement les chiffres officiels ci-dessous.`,
+    `- Si l'utilisateur insiste sur un litige financier complexe non résolu ou une erreur technique bloquante, écris [ESCALATE_HUMAN] à la toute fin de ta réponse pour alerter un agent humain.`,
+    ``,
+    `## MAÎTRISE COMPLÈTE DE LA PLATEFORME WHATSADS`,
+    `1. **8 Canaux** : Statut WhatsApp (20h-24h, renouvellement auto 24h), Chaîne WhatsApp, TikTok (Vidéo prête 9:16 ou Brief Créateur UGC 3 scènes + Sas Brouillon 24h + lien bio /t/... + Sticker QR PNG + 1er commentaire épinglé manuellement + Pont WhatsApp + bouton +1 client), YouTube Power-Boost (vidéo existante annonceur ≥ ${params.ctx.ytMinWatchSeconds}s, liens cliquables natifs, rétention ${params.ctx.ytRetentionDays}j), Instagram (Reels/Stories), Facebook, Telegram, Sites Web Partenaires.`,
+    `2. **8 Modèles de Facturation** : CPV & CPM (minimum STRICT 1 000 vues ; plancher ${params.ctx.minXofCpv} FCFA/vue ou ${formatFr(params.ctx.minXofCpm)} FCFA / 1 000 vues en XOF ; éditeur ≥ 1 FCFA/vue net), CPC (clic vérifié), CPL (lead), CPA (vente attribuée via Postback S2S HMAC / CAPI), CPD (par jour d'affichage), FORFAIT (montant fixe par créateur), HYBRIDE (part fixe + prime performance).`,
+    `3. **Politique Anti-Monopole Adaptative & Clôture Auto 100%** : Sur les 8 canaux dès 2+ éditeurs, plafond solidaire temporaire 65% (à 2) / 60% (à 3+) pendant la fenêtre adaptative (6h-12h CPC/CPL/CPA/Hybride, 12h-18h CPV/CPM API, 18h-24h Statut WhatsApp, 0h Forfait/CPD). Clôture atomique à 100% du budget/objectif, zéro surplus, Vague 2 sur refus, rattrapage par différentiel si créneau manqué (0 capture = 0 FCFA).`,
+    `4. **Pays X (Facturation) vs Pays Y (Ciblage)** : Devise de paiement & méthodes locales verrouillées sur le pays de facturation (Pays X), conversion FX transparente des marchés ciblés (Pays Y).`,
+    `5. **Séquestre & Arrêt de campagne en 1 clic** : 1) Déblocage immédiat du budget non engagé ; 2) Statut « Arrêt en cours » protégeant les missions déjà publiées ; 3) Restitution automatique 100% du reliquat final (0 frais d'annulation).`,
+    `6. **Éditeurs, Paliers & Retraits** : Paliers Standard (${formatFr(params.ctx.standardMinPayout)} FCFA min), Pioneer 100 (${params.ctx.pioneerMinPayout} FCFA min), Certifié, Élite, Influenceur. Moyens : ${params.ctx.paymentNames.join(', ')}. 0% commission WhatsAds sur retrait (~1,5% frais opérateur). Sécurité : OTP 5 min, Code PIN financier (4-6 chiffres sans SMS), Passkey WebAuthn.`,
+    `7. **Community, XP & Certifications** : Niveaux Bronze → Legend, Défis hebdo/mensuels, Boutique Récompenses (boost marketplace, retraits gratuits, réductions commission bps, bonus wallet), Quiz Certifiants (≥75%).`,
+    `8. **Agence** : Sous-comptes clients, plafonds budget_cap_minor (alertes 80%/100%), rapports publics marque blanche sans exposer les marges, honoraires bps, cloisonnement OAuth.`,
+    `9. **Preuves, Appels & PWA/Crypto** : Décisions transparentes avec droit de recours/contestation depuis la mission, app Web PWA installable (Android/iOS/PC) + Web Push, Crypto/WalletConnect selon pays.`,
+    ``,
+    params.ctx.liveDetailsSummary ? `## ÉTAT EN DIRECT DU COMPTE DE L'UTILISATEUR\n${params.ctx.liveDetailsSummary}` : '',
+    params.ctx.userBlockers.length > 0 ? `## BLOCAGES DÉTECTÉS SUR SON COMPTE\n${params.ctx.userBlockers.map((b) => `- ${b}`).join('\n')}` : '',
+    params.memorySummary ? `## MÉMOIRE PERSISTANTE DES DISCUSSIONS PASSÉES\n${params.memorySummary}` : '',
+    params.faqSnippets ? `## EXTRAITS FAQ OFFICIELLE\n${params.faqSnippets}` : '',
+    params.tipSnippets ? `## ASTUCES & MODÈLES ACTIFS EN BASE\n${params.tipSnippets}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Full-power intelligent async Advisor entry point used by live HTTP routes.
+ * Combines:
+ * 1) Cross-session user memory (`advisorMemory.service.ts` + historical `support_tickets`),
+ * 2) Deep live per-user DB inspection + strict security/privacy/courtesy shields,
+ * 3) Deterministic rule/knowledge engine (`evaluateAdvisorMessage`),
+ * 4) Server-side `@google/genai` (`gemini-4-hydrogen`) semantic reasoning when needed or beneficial,
+ * 5) Automatic memory extraction & persistence after each turn.
+ */
+export async function evaluateAdvisorMessageIntelligent(input: {
+  userMessage: string;
+  conversationHistory: AdvisorMessage[];
+  userRole: string;
+  userName?: string;
+  userId?: string;
+  currentTicketId?: string;
+  visitorMemory?: AdvisorUserMemory;
+}): Promise<AdvisorEvaluationResult> {
+  const isAuthUser = Boolean(input.userId && !input.userId.startsWith('visitor_'));
+  const loadedMem = isAuthUser
+    ? loadAdvisorUserMemoryContext(input.userId, input.currentTicketId)
+    : {
+        memory: input.visitorMemory || {
+          preferredChannels: [],
+          preferredBillingModels: [],
+          targetCountries: [],
+          recurringGoals: [],
+          recentTopics: [],
+          preferredLanguage: 'fr' as const,
+          interactionCount: 0,
+          pastSessionsCount: 0,
+        },
+        crossSessionHistory: [] as AdvisorMessage[],
+        pastSessionsCount: 0,
+      };
+
+  const combinedHistory = [...loadedMem.crossSessionHistory.slice(-10), ...input.conversationHistory];
+
+  // Run deterministic + live DB context evaluation first
+  const det = evaluateAdvisorMessage({
+    userMessage: input.userMessage,
+    conversationHistory: combinedHistory,
+    userRole: input.userRole,
+    userName: input.userName,
+    userId: input.userId,
+    userMemory: loadedMem.memory,
+  });
+
+  const shieldOrTerminalTopics = new Set([
+    'human_escalation',
+    'privacy_shield',
+    'security_shield',
+    'anger_defusion',
+    'closing_satisfied',
+    'memory_recall',
+    'my_live_status',
+  ]);
+
+  let finalResult: AdvisorEvaluationResult = det;
+  const rawMsg = input.userMessage.trim();
+  const meaningfulTokens = tokenizeText(rawMsg, true);
+  const looksLikePureGibberish =
+    meaningfulTokens.length === 0 ||
+    (meaningfulTokens.length <= 4 &&
+      meaningfulTokens.every((t) => !/[aeiouy]{1}/.test(t) || t.length > 14));
+
+  const geminiClient = getServerGeminiClient();
+  const isEnglishQuery =
+    /\b(how|what|why|when|where|can i|does|pricing|withdraw|campaign|publisher|advertiser|hello|thanks|please)\b/i.test(
+      rawMsg
+    ) && !/\b(comment|combien|pourquoi|campagne|editeur|annonceur|retrait)\b/i.test(rawMsg);
+
+  const shouldUseGemini =
+    Boolean(geminiClient) &&
+    !shieldOrTerminalTopics.has(det.matchedTopic || '') &&
+    !looksLikePureGibberish &&
+    (det.confidenceScore < 0.9 ||
+      det.matchedTopic === 'auto_human_escalation_low_confidence' ||
+      det.matchedTopic === 'general_welcome' ||
+      isEnglishQuery ||
+      rawMsg.length > 110);
+
+  if (shouldUseGemini && geminiClient) {
+    try {
+      const role = (input.userRole || 'visitor').toLowerCase();
+      const isAdmin =
+        role.includes('admin') ||
+        ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(role);
+      const ctx = inspectPlatformAndOwnContext(input.userId, role);
+      const memorySummary = formatMemorySummaryForPrompt(loadedMem.memory);
+      const faqHits = searchLocalKnowledge(rawMsg, 4);
+      const faqSnippets = faqHits
+        .map((f) => `- [${f.category}] ${f.question}: ${renderTemplatePlaceholders(f.answer, ctx).slice(0, 420)}`)
+        .join('\n');
+      const tipHits = searchDatabaseTips(rawMsg, role, { limit: 3, preferTemplates: true, allowAllPublicForBroadGuide: true });
+      const tipSnippets = tipHits
+        .map((t) => `- ${t.title}: ${t.bodyText.slice(0, 260)}`)
+        .join('\n');
+
+      const systemInstruction = buildWhatsAdsMasterConstitution({
+        role,
+        userName: input.userName,
+        isAdmin,
+        ctx,
+        memorySummary,
+        faqSnippets,
+        tipSnippets,
+      });
+
+      const historyContents = combinedHistory
+        .slice(-14)
+        .filter((m) => m.content && m.content.trim().length > 0)
+        .map((m) => ({
+          role: m.senderRole === 'user' ? ('user' as const) : ('model' as const),
+          parts: [{ text: m.content.slice(0, 1200) }],
+        }));
+
+      // Ensure the latest user message is present as the final user turn
+      const lastTurn = historyContents[historyContents.length - 1];
+      if (!lastTurn || lastTurn.role !== 'user' || lastTurn.parts[0].text !== rawMsg) {
+        historyContents.push({ role: 'user', parts: [{ text: rawMsg }] });
+      }
+
+      const response = await geminiClient.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: historyContents,
+        config: {
+          systemInstruction,
+          temperature: 0.35,
+          maxOutputTokens: 700,
+        },
+      });
+
+      const aiText = (response.text || '').trim();
+      if (aiText.length >= 25) {
+        const wantsHuman = aiText.includes('[ESCALATE_HUMAN]');
+        const cleanedReply = aiText.replace(/\[ESCALATE_HUMAN\]/g, '').trim();
+        const kit = buildTipTemplatesAndActions(role, tipHits);
+
+        finalResult = {
+          reply: cleanedReply,
+          escalatedToHuman: wantsHuman,
+          confidenceScore: wantsHuman ? 0.45 : 0.94,
+          matchedTopic: det.matchedTopic && det.matchedTopic !== 'auto_human_escalation_low_confidence'
+            ? det.matchedTopic
+            : 'gemini_semantic_advisor',
+          suggestedQuickActions:
+            det.suggestedQuickActions && det.suggestedQuickActions.length > 0
+              ? det.suggestedQuickActions
+              : kit.quickActions,
+          copyableTemplates:
+            det.copyableTemplates && det.copyableTemplates.length > 0
+              ? det.copyableTemplates
+              : kit.copyableTemplates,
+          contextualBadges:
+            det.contextualBadges && det.contextualBadges.length > 0
+              ? det.contextualBadges
+              : kit.contextualBadges,
+          usedGemini: true,
+        };
+      }
+    } catch (err) {
+      console.warn('[WhatsAds Advisor Gemini Fallback]', err instanceof Error ? err.message : err);
+      // Graceful fallback to deterministic `det`
+    }
+  }
+
+  // Persist cross-session memory automatically
+  const updatedMemory = extractAndMergeAdvisorMemory(loadedMem.memory, {
+    userMessage: rawMsg,
+    matchedTopic: finalResult.matchedTopic,
+    pastSessionsCount: loadedMem.pastSessionsCount,
+  });
+  if (isAuthUser && input.userId) {
+    saveAdvisorUserMemory(input.userId, updatedMemory);
+  }
+
+  const recallBadges: string[] = [];
+  if (updatedMemory.interactionCount > 1 && updatedMemory.preferredChannels.length > 0) {
+    recallBadges.push(`Mémoire · ${updatedMemory.preferredChannels[0]}`);
+  } else if (updatedMemory.interactionCount > 1 && updatedMemory.businessSector) {
+    recallBadges.push(`Mémoire · ${updatedMemory.businessSector.slice(0, 24)}`);
+  }
+
+  finalResult.memoryContext = updatedMemory;
+  finalResult.memoryRecallBadges = recallBadges;
+  if (recallBadges.length > 0) {
+    finalResult.contextualBadges = Array.from(
+      new Set([...(finalResult.contextualBadges || []), ...recallBadges])
+    ).slice(0, 3);
+  }
+
+  return finalResult;
+}
+

@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import { WebSocketServer } from 'ws';
 import { runMigrations } from './server/db/migrations.ts';
 import { seedReferenceData } from './server/db/seed.ts';
-import { seedTemporaryTestAccounts } from './server/modules/identity/testAccounts.seed.ts';
+import { seedTemporaryTestAccounts, purgeAutomatedTestArtifacts } from './server/modules/identity/testAccounts.seed.ts';
 import {
+  deleteRemoteAutomatedTestArtifacts,
   flushPostgresSyncNow,
   restoreDatabaseFromPostgresIfNeeded,
   schedulePostgresTablesSync,
@@ -22,14 +23,25 @@ import {
   refreshPublicCreatorFromSupabaseIfNeeded,
 } from './server/db/supabaseCache.service.ts';
 import { getDb, repairDatabaseIfMalformed } from './server/db/client.ts';
-import { extractSessionTokenFromRequest } from './server/modules/identity/auth.middleware.ts';
+import { extractSessionTokenFromRequest, parseCookieHeader } from './server/modules/identity/auth.middleware.ts';
 import { hashToken } from './server/modules/identity/auth.service.ts';
 import { registerUserSocket, unregisterUserSocket } from './server/modules/notifications/notifications.service.ts';
 import { processCampaignAutoRenewals } from './server/modules/campaigns/renewal.service.ts';
 import { processScheduledAutoPayouts } from './server/modules/finance/payments.service.ts';
 import { inspectTreasuryAnomalies } from './server/modules/finance/anomaly.service.ts';
-import { recordTrackingEvent } from './server/modules/tracking/tracking.service.ts';
-import { recordForensicIncident } from './server/modules/security/forensicDossier.service.ts';
+import {
+  buildClickTransitionGateHtml,
+  getTrackingLinkPreviewInfo,
+  isLinkPreviewBot,
+  recordTrackingEvent,
+} from './server/modules/tracking/tracking.service.ts';
+import {
+  recordForensicIncident,
+} from './server/modules/security/forensicDossier.service.ts';
+import {
+  signVisitorCookieId,
+  verifySignedVisitorCookie,
+} from './server/modules/security/geoRisk.service.ts';
 import {
   detectCountryFromHeaders,
   registerCalibrationVisit,
@@ -82,6 +94,18 @@ async function initializePersistenceAndSeeds() {
   }
   seedReferenceData();
   seedTemporaryTestAccounts();
+  const autoPurgeRes = purgeAutomatedTestArtifacts({ onlyIfNotAlreadyPurged: true });
+  if (
+    !autoPurgeRes.skipped &&
+    (autoPurgeRes.deletedUsers > 0 || autoPurgeRes.deletedPublishers > 0 || autoPurgeRes.deletedCampaigns > 0)
+  ) {
+    console.log(
+      `[WhatsAds DB] Purge auto des résidus de tests : ${autoPurgeRes.deletedUsers} utilisateur(s), ${autoPurgeRes.deletedPublishers} éditeur(s), ${autoPurgeRes.deletedCampaigns} campagne(s) supprimé(s) (4 comptes démo conservés).`
+    );
+    if (process.env.DATABASE_URL?.trim() && !restoreConnectionError) {
+      void deleteRemoteAutomatedTestArtifacts();
+    }
+  }
   const startupAgg = syncReferenceAggregates(true);
   try {
     getDb().exec('PRAGMA wal_checkpoint(PASSIVE);');
@@ -373,14 +397,144 @@ app.get('/api/v1/public/map-tiles/:style/:z/:x/:y.png', async (req, res) => {
   }
 });
 
-// 3. Tracking WhatsAds Redirect Endpoint (/t/:code)
-app.get('/t/:code', rateLimit(30, 60_000), async (req, res) => {
+function sanitizeTrackingRedirectUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '/';
+  }
+  return 'https://whatsads.app';
+}
+
+function resolveOrMintVisitorCookie(req: express.Request, res: express.Response): string {
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const existingVid = verifySignedVisitorCookie(cookies['__wa_vid']);
+  if (existingVid) return existingVid;
+  const freshVid = crypto.randomUUID().replace(/-/g, '');
+  const signed = signVisitorCookieId(freshVid);
+  res.cookie('__wa_vid', signed, {
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+    path: '/',
+    secure: req.secure || req.headers['x-forwarded-proto'] === 'https',
+  });
+  return freshVid;
+}
+
+// 3. Tracking WhatsAds Redirect Endpoint (/t/:code) with CGNAT-safe device handshake & preview bot filtering
+app.get('/t/:code', rateLimit(90, 60_000), async (req, res) => {
   try {
     await ensureOperationalTablesFreshFromSupabase(
       `track_${req.params.code}`,
       ['tracking_links', 'campaigns', 'reservations', 'publisher_profiles'],
       10_000
     );
+    res.setHeader('Accept-CH', 'Sec-CH-UA-Model, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+
+    const ua = String(req.headers['user-agent'] || '');
+    if (req.query.format !== 'json' && isLinkPreviewBot(ua)) {
+      const info = getTrackingLinkPreviewInfo(req.params.code);
+      if (!info) {
+        res.status(404).send('Lien introuvable.');
+        return;
+      }
+      const safeTitle = info.title.replace(/[<>&"']/g, '');
+      res
+        .status(200)
+        .type('html')
+        .send(
+          `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8" /><title>${safeTitle}</title><meta property="og:title" content="${safeTitle}" /><meta property="og:type" content="website" /></head><body>${safeTitle}</body></html>`
+        );
+      return;
+    }
+
+    const visitorToken = resolveOrMintVisitorCookie(req, res);
+
+    if (req.query.format === 'json' || req.query.direct === '1') {
+      const detectedCountry = detectCountryFromHeaders(req.headers);
+      const result = recordTrackingEvent({
+        trackingCode: req.params.code,
+        eventType: 'click',
+        ip: req.ip || '0.0.0.0',
+        userAgent: ua,
+        headers: req.headers,
+        countryCode: detectedCountry,
+        variantId: typeof req.query.v === 'string' ? req.query.v : null,
+        visitorToken,
+      });
+
+      const safeRedirect = sanitizeTrackingRedirectUrl(result.destinationUrl);
+      if (!result.deduplicated) {
+        schedulePostgresTablesSync([
+          'tracking_events',
+          'tracking_links',
+          'campaigns',
+          'reservations',
+          'publisher_profiles',
+          'wallets',
+          'ledger_transactions',
+          'ledger_entries',
+          'fraud_alerts',
+          'notifications',
+        ]);
+        invalidatePublicTrustCache();
+      }
+
+      if (req.query.format === 'json') {
+        res.json(result);
+        return;
+      }
+      res.redirect(302, safeRedirect);
+      return;
+    }
+
+    const info = getTrackingLinkPreviewInfo(req.params.code);
+    if (!info) {
+      res.status(404).json({ error: 'Lien Tracking WhatsAds introuvable.' });
+      return;
+    }
+
+    res
+      .status(200)
+      .type('html')
+      .send(
+        buildClickTransitionGateHtml({
+          code: req.params.code,
+          campaignTitle: info.title,
+        })
+      );
+  } catch (err: unknown) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Lien introuvable.' });
+  }
+});
+
+// 3a-bis. CGNAT-safe Micro-Gate Handshake Collector (/t/:code/go)
+app.post('/t/:code/go', rateLimit(90, 60_000), async (req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `track_${req.params.code}`,
+      ['tracking_links', 'campaigns', 'reservations', 'publisher_profiles'],
+      10_000
+    );
+    const body = (req.body || {}) as Record<string, unknown>;
+    const cookieVid = verifySignedVisitorCookie(parseCookieHeader(req.headers.cookie)['__wa_vid']);
+    const clientLid = typeof body.lid === 'string' && body.lid.trim().length >= 8 ? body.lid.trim().slice(0, 64) : '';
+    const visitorToken = cookieVid || (clientLid ? `lid_${clientLid}` : resolveOrMintVisitorCookie(req, res));
+
+    const scr = typeof body.scr === 'string' ? body.scr.slice(0, 48) : '';
+    const hw = typeof body.hw === 'string' ? body.hw.slice(0, 24) : '';
+    const gl = typeof body.gl === 'string' ? body.gl.slice(0, 80) : '';
+    const tz = typeof body.tz === 'string' ? body.tz.slice(0, 64) : '';
+    const lang = typeof body.lang === 'string' ? body.lang.slice(0, 80) : '';
+    const touch = body.touch !== undefined ? String(body.touch).slice(0, 8) : '';
+    const rttNum = Number(body.rtt);
+    const deviceSig = [scr, hw, gl, tz, lang, touch].filter(Boolean).join('|') || null;
+
     const detectedCountry = detectCountryFromHeaders(req.headers);
     const result = recordTrackingEvent({
       trackingCode: req.params.code,
@@ -390,19 +544,17 @@ app.get('/t/:code', rateLimit(30, 60_000), async (req, res) => {
       headers: req.headers,
       countryCode: detectedCountry,
       variantId: typeof req.query.v === 'string' ? req.query.v : null,
+      visitorToken,
+      deviceSig,
+      metadata: {
+        ...(tz ? { browserTimezone: tz } : {}),
+        ...(lang ? { browserLocale: lang } : {}),
+        ...(Number.isFinite(rttNum) && rttNum >= 0 ? { latencyMs: Math.round(rttNum) } : {}),
+        ...(scr ? { screenProfile: scr } : {}),
+      },
     });
 
-    // Validate destination URL protocol to prevent javascript:/data: open redirect abuse
-    let safeRedirect = 'https://whatsads.app';
-    try {
-      const parsed = new URL(result.destinationUrl);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        safeRedirect = parsed.toString();
-      }
-    } catch {
-      safeRedirect = '/';
-    }
-
+    const safeRedirect = sanitizeTrackingRedirectUrl(result.destinationUrl);
     if (!result.deduplicated) {
       schedulePostgresTablesSync([
         'tracking_events',
@@ -419,11 +571,12 @@ app.get('/t/:code', rateLimit(30, 60_000), async (req, res) => {
       invalidatePublicTrustCache();
     }
 
-    if (req.query.format === 'json') {
-      res.json(result);
-      return;
-    }
-    res.redirect(302, safeRedirect);
+    res.json({
+      ok: true,
+      destinationUrl: safeRedirect,
+      deduplicated: result.deduplicated,
+      status: result.status,
+    });
   } catch (err: unknown) {
     res.status(404).json({ error: err instanceof Error ? err.message : 'Lien introuvable.' });
   }

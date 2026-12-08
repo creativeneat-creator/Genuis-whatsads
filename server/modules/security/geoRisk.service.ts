@@ -885,3 +885,46 @@ export function evaluateAdvancedAntiVpnSignals(params: {
   };
 }
 
+const MOBILE_CARRIER_CGNAT_PATTERN =
+  /\b(mtn|moov|orange|togocom|yas|celtiis|airtel|vodafone|vodacom|sonatel|expresso|glo\b|9mobile|safaricom|telkom|camtel|nexttel|telecel|onatel|malitel|sotelma|zamtel|tigo|ethio\s*telecom|mauritel|chinguitel|inwi|maroc\s*telecom|djezzy|mobilis|ooredoo|mobile|cellular|wireless|gsm|lte|gprs|telecom)\b/i;
+
+export function isMobileCarrierNetwork(
+  ispOrOrg?: string | null,
+  connectionType?: string | null,
+  headers?: IncomingHttpHeaders
+): boolean {
+  const isp = String(ispOrOrg || headers?.['x-asn-org'] || headers?.['x-isp-org'] || '').trim();
+  if (isp && DATACENTER_OR_VPN_PATTERN.test(isp)) {
+    return false;
+  }
+  if (isp && MOBILE_CARRIER_CGNAT_PATTERN.test(isp)) {
+    return true;
+  }
+  const conn = String(connectionType || headers?.['ect'] || headers?.['x-network-type'] || '').toLowerCase();
+  if (conn && /(2g|3g|4g|5g|mobile|cellular)/.test(conn) && !isp) {
+    return true;
+  }
+  return false;
+}
+
+export function signVisitorCookieId(vid: string): string {
+  const clean = String(vid || '').trim();
+  const sig = createHmac('sha256', getGeoChallengeSecret()).update(`wa_vid:${clean}`).digest('base64url');
+  return `${clean}.${sig}`;
+}
+
+export function verifySignedVisitorCookie(rawValue?: string | null): string | null {
+  const raw = String(rawValue || '').trim();
+  const dotIdx = raw.indexOf('.');
+  if (dotIdx <= 4) return null;
+  const vid = raw.slice(0, dotIdx);
+  const sig = raw.slice(dotIdx + 1);
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(vid)) return null;
+  const expectedSig = createHmac('sha256', getGeoChallengeSecret()).update(`wa_vid:${vid}`).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  return vid;
+}
+
+

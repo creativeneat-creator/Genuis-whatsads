@@ -59,6 +59,7 @@ export interface RecordForensicIncidentInput {
   httpStatus?: number | null;
   headers?: IncomingHttpHeaders | Record<string, unknown> | null;
   rawEvidence?: Record<string, unknown> | null;
+  groupKey?: string | null;
 }
 
 const SENSITIVE_HEADER_KEYS = new Set([
@@ -201,6 +202,107 @@ export function recordForensicIncident(input: RecordForensicIncidentInput): stri
     const rawEvidence = input.rawEvidence || {};
     const severity: ForensicSeverity = input.severity || 'medium';
     const financialImpactMinor = Math.max(0, Math.round(Number(input.financialImpactMinor || 0)));
+    const hourBucket = occurredAt.slice(0, 13);
+    const resolvedGroupKey =
+      input.groupKey !== undefined
+        ? input.groupKey
+        : severity === 'low'
+        ? `low:${String(input.methodCode || 'LOW').slice(0, 40)}:${input.campaignId || 'none'}:${ipHash || 'noip'}:${
+            input.deviceFingerprint ? String(input.deviceFingerprint).slice(0, 48) : 'nodev'
+          }:${hourBucket}`
+        : null;
+
+    if (resolvedGroupKey) {
+      const existingGroup = db
+        .prepare(
+          `SELECT id, occurrence_count, evidence_sha256, replay_trail_json, raw_evidence_json
+           FROM legal_forensic_incidents
+           WHERE group_key = ?
+           LIMIT 1`
+        )
+        .get(resolvedGroupKey) as
+        | {
+            id: string;
+            occurrence_count: number;
+            evidence_sha256: string;
+            replay_trail_json: string | null;
+            raw_evidence_json: string | null;
+          }
+        | undefined;
+
+      if (existingGroup) {
+        const nextCount = Math.max(1, Number(existingGroup.occurrence_count || 1)) + 1;
+        let trail: Array<{ ts: string; type?: string | null; path?: string | null; sub?: string | null }> = [];
+        try {
+          const parsedTrail = JSON.parse(existingGroup.replay_trail_json || '[]');
+          if (Array.isArray(parsedTrail)) trail = parsedTrail;
+        } catch {
+          trail = [];
+        }
+        trail.push({
+          ts: occurredAt,
+          type: typeof rawEvidence.eventType === 'string' ? rawEvidence.eventType : null,
+          path: input.requestPath ? String(input.requestPath).slice(0, 120) : null,
+          sub: input.subscriberRef ? String(input.subscriberRef).slice(0, 48) : null,
+        });
+        let overflowCount = 0;
+        if (trail.length > 250) {
+          overflowCount = trail.length - 250;
+          trail = [...trail.slice(0, 50), ...trail.slice(-200)];
+        }
+        const nextSha256 = computeEvidenceSha256({
+          prevSha256: existingGroup.evidence_sha256,
+          groupKey: resolvedGroupKey,
+          occurrenceCount: nextCount,
+          occurredAt,
+          methodCode: input.methodCode,
+          ipHash,
+          deviceFingerprint: input.deviceFingerprint || null,
+          requestPath: input.requestPath || null,
+        });
+
+        let updatedRawJson = existingGroup.raw_evidence_json || '{}';
+        if (overflowCount > 0) {
+          const prevRaw = safeParseJsonObj(existingGroup.raw_evidence_json);
+          updatedRawJson = JSON.stringify({
+            ...prevRaw,
+            omittedMiddleTrailEntries: Number(prevRaw.omittedMiddleTrailEntries || 0) + overflowCount,
+            hashChainedProofVerified: true,
+          });
+        }
+
+        const serializedTrail = JSON.stringify(trail);
+        db.prepare(
+          `UPDATE legal_forensic_incidents
+           SET occurrence_count = ?,
+               last_occurred_at = ?,
+               replay_trail_json = ?,
+               raw_evidence_json = ?,
+               evidence_sha256 = ?
+           WHERE id = ?`
+        ).run(nextCount, occurredAt, serializedTrail, updatedRawJson, nextSha256, existingGroup.id);
+
+        const rowForSync = db
+          .prepare('SELECT * FROM legal_forensic_incidents WHERE id = ?')
+          .get(existingGroup.id) as Record<string, unknown> | undefined;
+        if (rowForSync) {
+          queueIncrementalPostgresRow('legal_forensic_incidents', rowForSync);
+        }
+        return existingGroup.id;
+      }
+    }
+
+    const initialTrail =
+      resolvedGroupKey !== null
+        ? JSON.stringify([
+            {
+              ts: occurredAt,
+              type: typeof rawEvidence.eventType === 'string' ? rawEvidence.eventType : null,
+              path: input.requestPath ? String(input.requestPath).slice(0, 120) : null,
+              sub: input.subscriberRef ? String(input.subscriberRef).slice(0, 48) : null,
+            },
+          ])
+        : '[]';
 
     const evidenceSha256 = computeEvidenceSha256({
       id,
@@ -229,8 +331,9 @@ export function recordForensicIncident(input: RecordForensicIncidentInput): stri
         method_code, severity, action_taken, cause, reason, financial_impact_minor, currency,
         ip_masked, ip_hash, country_claimed, country_detected, isp_or_asn, browser_timezone, browser_locale,
         latency_ms, webrtc_leak, user_agent, device_fingerprint, referrer_host, request_path, http_status,
-        headers_snapshot_json, raw_evidence_json, evidence_sha256, legal_status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?)
+        headers_snapshot_json, raw_evidence_json, evidence_sha256, legal_status,
+        group_key, occurrence_count, last_occurred_at, replay_trail_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, 1, ?, ?, ?)
     `).run(
       id,
       occurredAt,
@@ -272,8 +375,20 @@ export function recordForensicIncident(input: RecordForensicIncidentInput): stri
       JSON.stringify(headersSnapshot),
       JSON.stringify(rawEvidence),
       evidenceSha256,
+      resolvedGroupKey,
+      occurredAt,
+      initialTrail,
       now
     );
+
+    if (severity === 'low') {
+      const rowForSync = db
+        .prepare('SELECT * FROM legal_forensic_incidents WHERE id = ?')
+        .get(id) as Record<string, unknown> | undefined;
+      if (rowForSync) {
+        queueIncrementalPostgresRow('legal_forensic_incidents', rowForSync);
+      }
+    }
 
     if (resolvedUserId) {
       db.prepare(`
@@ -350,6 +465,10 @@ export interface LegalForensicIncidentView {
   legalNote: string | null;
   judgedBy: string | null;
   judgedAt: string | null;
+  groupKey?: string | null;
+  occurrenceCount?: number;
+  lastOccurredAt?: string | null;
+  replayTrail?: Array<{ ts: string; type?: string | null; path?: string | null; sub?: string | null }>;
   isLegacyHydrated?: boolean;
   city?: string | null;
   district?: string | null;
@@ -490,6 +609,17 @@ function loadUnifiedIncidents(): LegalForensicIncidentView[] {
       legalNote: r.legal_note ? String(r.legal_note) : null,
       judgedBy: r.judged_by ? String(r.judged_by) : null,
       judgedAt: r.judged_at ? String(r.judged_at) : null,
+      groupKey: r.group_key ? String(r.group_key) : null,
+      occurrenceCount: Math.max(1, Number(r.occurrence_count || 1)),
+      lastOccurredAt: r.last_occurred_at ? String(r.last_occurred_at) : occurredAt,
+      replayTrail: (() => {
+        try {
+          const parsed = JSON.parse(String(r.replay_trail_json || '[]'));
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      })(),
       city: typeof rawEv.city === 'string' ? rawEv.city : null,
       district: typeof rawEv.district === 'string' ? rawEv.district : null,
       region: typeof rawEv.region === 'string' ? rawEv.region : null,

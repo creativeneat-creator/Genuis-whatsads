@@ -17,6 +17,7 @@ import {
 import {
   evaluateAdvancedAntiVpnSignals,
   getAntiVpnSettings,
+  isMobileCarrierNetwork,
 } from '../security/geoRisk.service.ts';
 import { recordForensicIncident } from '../security/forensicDossier.service.ts';
 import {
@@ -25,6 +26,114 @@ import {
 } from '../finance/multiCountryPricing.service.ts';
 
 const BOT_UA_REGEX = /(bot|crawler|spider|headless|phantom|selenium|puppeteer|playwright|curl|wget|python-requests|httpclient)/i;
+const LINK_PREVIEW_UA_REGEX = /^(?:WhatsApp\/\d)|(?:facebookexternalhit|facebot|telegrambot|twitterbot|slackbot|discordbot|linkedinbot|pinterestbot|snapchat)/i;
+
+export function isLinkPreviewBot(userAgent?: string | null): boolean {
+  const ua = String(userAgent || '').trim();
+  if (!ua) return false;
+  if (LINK_PREVIEW_UA_REGEX.test(ua)) return true;
+  if (/whatsapp\//i.test(ua) && !/mozilla\/5\.0/i.test(ua) && !/applewebkit/i.test(ua)) {
+    return true;
+  }
+  return false;
+}
+
+export function getTrackingLinkPreviewInfo(code: string): {
+  found: boolean;
+  title: string;
+  destinationUrl: string;
+} | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT tl.destination_url, c.title
+       FROM tracking_links tl
+       JOIN campaigns c ON c.id = tl.campaign_id
+       WHERE tl.code = ?`
+    )
+    .get(code) as { destination_url: string; title: string } | undefined;
+  if (!row) return null;
+  return { found: true, title: row.title || 'Offre WhatsAds', destinationUrl: row.destination_url };
+}
+
+export function buildClickTransitionGateHtml(params: {
+  code: string;
+  campaignTitle?: string | null;
+}): string {
+  const safeCode = String(params.code || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const titleSafe = String(params.campaignTitle || 'Redirection WhatsAds').replace(/[<>&"']/g, '');
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>${titleSafe}</title>
+  <noscript><meta http-equiv="refresh" content="0;url=/t/${safeCode}?direct=1" /></noscript>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif}
+    .box{text-align:center;padding:24px}
+    .sp{width:28px;height:28px;border:3px solid #334155;border-top-color:#10b981;border-radius:50%;animation:r .7s linear infinite;margin:0 auto 12px}
+    @keyframes r{to{transform:rotate(360deg)}}
+  </style>
+</head>
+<body>
+  <div class="box"><div class="sp"></div><div style="font-size:13px;opacity:.85">Redirection sécurisée...</div></div>
+  <script>
+  (function(){
+    var code=${JSON.stringify(safeCode)};
+    var directUrl='/t/'+code+'?direct=1';
+    var done=false;
+    var timer=setTimeout(function(){if(!done){done=true;window.location.replace(directUrl);}},650);
+    try{
+      var lid='';
+      try{
+        lid=localStorage.getItem('__wa_lid')||'';
+        if(!lid){
+          lid=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():('wa_'+Math.random().toString(36).slice(2)+Date.now().toString(36));
+          localStorage.setItem('__wa_lid',lid);
+        }
+      }catch(e){}
+      var gl='';
+      try{
+        var c=document.createElement('canvas');
+        var ctx=c.getContext('webgl')||c.getContext('experimental-webgl');
+        if(ctx){
+          var dbg=ctx.getExtension('WEBGL_debug_renderer_info');
+          gl=dbg?String(ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL)||''):String(ctx.getParameter(ctx.RENDERER)||'');
+        }
+      }catch(e){}
+      var payload={
+        lid:lid,
+        scr:(screen.width||0)+'x'+(screen.height||0)+'x'+(screen.availHeight||0)+'@'+(window.devicePixelRatio||1),
+        hw:(navigator.hardwareConcurrency||0)+'x'+(navigator.deviceMemory||0),
+        tz:(Intl&&Intl.DateTimeFormat)?(Intl.DateTimeFormat().resolvedOptions().timeZone||''):'',
+        lang:(navigator.languages&&navigator.languages.length)?navigator.languages.join(','):(navigator.language||''),
+        touch:navigator.maxTouchPoints||0,
+        gl:gl.slice(0,80),
+        rtt:Math.round(performance.now())
+      };
+      fetch('/t/'+code+'/go',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        credentials:'same-origin',
+        body:JSON.stringify(payload)
+      }).then(function(r){return r.json();}).then(function(d){
+        if(done)return;
+        done=true;
+        clearTimeout(timer);
+        window.location.replace((d&&d.destinationUrl)?d.destinationUrl:directUrl);
+      }).catch(function(){
+        if(!done){done=true;clearTimeout(timer);window.location.replace(directUrl);}
+      });
+    }catch(e){
+      if(!done){done=true;clearTimeout(timer);window.location.replace(directUrl);}
+    }
+  })();
+  </script>
+</body>
+</html>`;
+}
 
 export async function createTrackingLink(params: {
   campaignId: string;
@@ -187,6 +296,8 @@ export function recordTrackingEvent(params: {
   countryCode?: string | null;
   explicitSource?: string | null;
   variantId?: string | null;
+  visitorToken?: string | null;
+  deviceSig?: string | null;
   metadata?: Record<string, unknown>;
 }) {
   const db = getDb();
@@ -297,20 +408,45 @@ export function recordTrackingEvent(params: {
 
   const ipHash = createHash('sha256').update(params.ip || 'unknown').digest('hex').slice(0, 24);
   const uaHash = createHash('sha256').update(params.userAgent || 'unknown').digest('hex').slice(0, 24);
-  const subscriberRef = `SUB-${ipHash.slice(0, 10)}`;
-  const hourBucket = new Date().toISOString().slice(0, 13);
-  const idemKey =
-    params.idempotencyKey ||
-    (params.eventType === 'click'
-      ? `click_${link.id}_${ipHash}_${uaHash}_${hourBucket}`
-      : params.eventType === 'impression'
-      ? `imp_${link.id}_${ipHash}_${uaHash}_${hourBucket}`
-      : `${params.eventType}_${link.id}_${randomUUID()}`);
-
   const metaTz = typeof params.metadata?.browserTimezone === 'string' ? params.metadata.browserTimezone : null;
   const metaLocale = typeof params.metadata?.browserLocale === 'string' ? params.metadata.browserLocale : null;
   const metaLatency = typeof params.metadata?.latencyMs === 'number' ? params.metadata.latencyMs : null;
   const metaWebrtc = Boolean(params.metadata?.webrtcLeak);
+
+  const cleanVisitorToken = params.visitorToken ? String(params.visitorToken).trim() : '';
+  const vidHash = cleanVisitorToken
+    ? createHash('sha256').update(cleanVisitorToken).digest('hex').slice(0, 24)
+    : null;
+
+  const chModel = params.headers?.['sec-ch-ua-model'] ? String(params.headers['sec-ch-ua-model']).trim() : '';
+  const chPlatformVer = params.headers?.['sec-ch-ua-platform-version']
+    ? String(params.headers['sec-ch-ua-platform-version']).trim()
+    : '';
+  const acceptLang = params.headers?.['accept-language'] ? String(params.headers['accept-language']).trim() : '';
+  const cleanDeviceSigInput = params.deviceSig ? String(params.deviceSig).trim() : '';
+  const richEntropy = [cleanDeviceSigInput, chModel, chPlatformVer, acceptLang, metaTz, metaLocale].filter(Boolean);
+
+  const deviceSigHash = vidHash
+    ? vidHash
+    : cleanDeviceSigInput
+    ? createHash('sha256').update(`${params.userAgent || ''}|${cleanDeviceSigInput}`).digest('hex').slice(0, 24)
+    : richEntropy.length > 0
+    ? createHash('sha256').update(`${params.userAgent || ''}|${richEntropy.join('|')}`).digest('hex').slice(0, 24)
+    : uaHash;
+
+  const subscriberRef =
+    vidHash || deviceSigHash !== uaHash ? `SUB-${deviceSigHash.slice(0, 10)}` : `SUB-${ipHash.slice(0, 10)}`;
+  const hourBucket = new Date().toISOString().slice(0, 13);
+  const idemPrefix = params.eventType === 'impression' ? 'imp' : 'click';
+  const idemKey =
+    params.idempotencyKey ||
+    (params.eventType === 'click' || params.eventType === 'impression'
+      ? vidHash
+        ? `${idemPrefix}_${link.id}_vid_${vidHash}_${hourBucket}`
+        : deviceSigHash !== uaHash
+        ? `${idemPrefix}_${link.id}_${ipHash}_${deviceSigHash}_${hourBucket}`
+        : `${idemPrefix}_${link.id}_${ipHash}_${uaHash}_${hourBucket}`
+      : `${params.eventType}_${link.id}_${randomUUID()}`);
 
   const existing = db.prepare('SELECT id, status FROM tracking_events WHERE idempotency_key = ?').get(idemKey) as
     | { id: string; status: string }
@@ -343,7 +479,7 @@ export function recordTrackingEvent(params: {
       latencyMs: metaLatency,
       webrtcLeak: metaWebrtc,
       userAgent: params.userAgent,
-      deviceFingerprint: uaHash,
+      deviceFingerprint: deviceSigHash,
       referrerHost: telemetry.referrerHost,
       requestPath: `/t/${params.trackingCode}`,
       httpStatus: 200,
@@ -351,6 +487,7 @@ export function recordTrackingEvent(params: {
       rawEvidence: {
         originalEventId: existing.id,
         eventType: params.eventType,
+        cgnatAwareKey: Boolean(vidHash || deviceSigHash !== uaHash),
         continent: telemetry.continent,
         region: telemetry.region,
         city: telemetry.city,
@@ -386,6 +523,11 @@ export function recordTrackingEvent(params: {
     claimedCountryCode: params.countryCode || null,
   });
   const isVpnFlagged = !isBot && antiVpnSettings.enabled && antiVpnSettings.blockTrackingPayouts && vpnCheck.isVpnOrProxy;
+  const isCgnatMobile =
+    !isVpnFlagged &&
+    isMobileCarrierNetwork(vpnCheck.ispOrOrg, telemetry.connectionType, params.headers) &&
+    (vidHash !== null || deviceSigHash !== uaHash);
+
   let status: 'validated' | 'rejected' | 'pending' = 'validated';
   let rejectionReason: string | null = null;
   let forensicMethodCode = 'CLEAN';
@@ -407,20 +549,48 @@ export function recordTrackingEvent(params: {
     forensicMethodCode = 'CAMPAIGN_INACTIVE_HIT';
     forensicCause = 'Tentative de capture sur campagne non active';
   } else {
-    // Burst check: cap excessive automated bursts per IP on same campaign in 10 minutes
+    const windowIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
     const burstThreshold = params.eventType === 'impression' ? 25 : 8;
-    const recentCount = db
-      .prepare(`SELECT COUNT(*) as cnt FROM tracking_events WHERE campaign_id = ? AND ip_hash = ? AND event_type = ? AND created_at >= ?`)
-      .get(campaign.id, ipHash, params.eventType, new Date(Date.now() - 10 * 60 * 1000).toISOString()) as { cnt: number };
+    if (isCgnatMobile) {
+      // CGNAT mobile network: enforce per-device burst cap strictly while allowing up to 60 distinct phones per shared carrier IP in 10 min
+      const perDeviceCount = db
+        .prepare(
+          `SELECT COUNT(*) as cnt FROM tracking_events
+           WHERE campaign_id = ? AND ip_hash = ? AND COALESCE(device_sig_hash, ua_hash) = ? AND event_type = ? AND created_at >= ?`
+        )
+        .get(campaign.id, ipHash, deviceSigHash, params.eventType, windowIso) as { cnt: number };
+      const sharedCarrierCeiling = params.eventType === 'impression' ? 150 : 60;
+      const sharedIpCount = db
+        .prepare(`SELECT COUNT(*) as cnt FROM tracking_events WHERE campaign_id = ? AND ip_hash = ? AND event_type = ? AND created_at >= ?`)
+        .get(campaign.id, ipHash, params.eventType, windowIso) as { cnt: number };
 
-    if (recentCount.cnt >= burstThreshold) {
-      status = 'rejected';
-      rejectionReason =
-        params.eventType === 'impression'
-          ? 'Fréquence anormale d’impressions détectée (protection anti-fraude).'
-          : 'Fréquence anormale détectée (protection anti-fraude clics répétés).';
-      forensicMethodCode = 'BURST_CLUSTER_FLOOD';
-      forensicCause = `Rafale excessive (${recentCount.cnt} événements en 10 min)`;
+      if (perDeviceCount.cnt >= burstThreshold || sharedIpCount.cnt >= sharedCarrierCeiling) {
+        status = 'rejected';
+        rejectionReason =
+          params.eventType === 'impression'
+            ? 'Fréquence anormale d’impressions détectée (protection anti-fraude).'
+            : 'Fréquence anormale détectée (protection anti-fraude clics répétés).';
+        forensicMethodCode = 'BURST_CLUSTER_FLOOD';
+        forensicCause =
+          perDeviceCount.cnt >= burstThreshold
+            ? `Rafale excessive appareil (${perDeviceCount.cnt} événements en 10 min)`
+            : `Plafond de sécurité IP CGNAT dépassé (${sharedIpCount.cnt} événements en 10 min)`;
+      }
+    } else {
+      // Standard / non-CGNAT burst check per IP on same campaign in 10 minutes
+      const recentCount = db
+        .prepare(`SELECT COUNT(*) as cnt FROM tracking_events WHERE campaign_id = ? AND ip_hash = ? AND event_type = ? AND created_at >= ?`)
+        .get(campaign.id, ipHash, params.eventType, windowIso) as { cnt: number };
+
+      if (recentCount.cnt >= burstThreshold) {
+        status = 'rejected';
+        rejectionReason =
+          params.eventType === 'impression'
+            ? 'Fréquence anormale d’impressions détectée (protection anti-fraude).'
+            : 'Fréquence anormale détectée (protection anti-fraude clics répétés).';
+        forensicMethodCode = 'BURST_CLUSTER_FLOOD';
+        forensicCause = `Rafale excessive (${recentCount.cnt} événements en 10 min)`;
+      }
     }
   }
 
@@ -539,12 +709,12 @@ export function recordTrackingEvent(params: {
       .prepare(`
         INSERT INTO tracking_events (
           id, idempotency_key, tracking_link_id, campaign_id, publisher_id, variant_id, event_type, status,
-          rejection_reason, ip_hash, ua_hash,
+          rejection_reason, ip_hash, ua_hash, device_sig_hash,
           continent, country_code, region, city, district, latitude, longitude,
           device_type, os_name, browser_name, connection_type, traffic_source, referrer_host,
           is_bot_flagged, attribution_model, conversion_value_minor, payout_minor, commission_minor,
           metadata_json, created_at, validated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         eventId,
@@ -558,6 +728,7 @@ export function recordTrackingEvent(params: {
         rejectionReason,
         ipHash,
         uaHash,
+        deviceSigHash,
         telemetry.continent,
         telemetry.countryCode,
         telemetry.region,
@@ -579,6 +750,7 @@ export function recordTrackingEvent(params: {
         JSON.stringify({
           ...(params.metadata || {}),
           subscriberRef,
+          cgnatMobileCarrier: isCgnatMobile,
           publisherId: link.publisher_id || null,
           publisherName: publisherRow?.public_name || null,
           ispOrAsn: vpnCheck.ispOrOrg,
@@ -689,7 +861,7 @@ export function recordTrackingEvent(params: {
       latencyMs: vpnCheck.latencyMs,
       webrtcLeak: vpnCheck.webrtcLeak,
       userAgent: params.userAgent,
-      deviceFingerprint: uaHash,
+      deviceFingerprint: deviceSigHash,
       referrerHost: telemetry.referrerHost,
       requestPath: `/t/${params.trackingCode}`,
       httpStatus: 200,

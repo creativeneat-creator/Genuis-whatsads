@@ -1,3 +1,4 @@
+import './testEnvSetup.ts';
 import assert from 'node:assert';
 import { randomUUID } from 'node:crypto';
 import express from 'express';
@@ -28,6 +29,13 @@ import { analyzeProofMedia, evaluateTemporalFreshnessAndClock } from '../server/
 import { buildPngChunk, encodePngRgb } from '../server/modules/worth/pngForensics.ts';
 import { submitAndEvaluateWorthProof } from '../server/modules/worth/evidenceEngine.service.ts';
 import { ALL_TABLES_ORDER } from '../server/db/sync.service.ts';
+import { ensureUserWallet } from '../server/modules/identity/auth.service.ts';
+import {
+  CANONICAL_TEST_ACCOUNT_IDS,
+  purgeAutomatedTestArtifacts,
+  seedTemporaryTestAccounts,
+} from '../server/modules/identity/testAccounts.seed.ts';
+import { verifyLedgerIntegrity } from '../server/modules/finance/ledger.service.ts';
 
 console.log('🧪 Starting Multi-Country Weighted Pricing, Anti-VPN & Legal Forensics Tests...');
 
@@ -686,6 +694,198 @@ const gaHtml = renderCalibrationPageHtml({
 });
 assert.ok(gaHtml.includes('Kévin Ondo') && gaHtml.includes('Libreville') && !/Bons Plans/i.test(gaHtml), 'Public calibration page must localize name/city without Bons Plans');
 console.log('✅ Test 10 Passed: Dynamic cultural localization (Gabon, China, legacy cleanup) verified.');
+
+// 11. Test African Mobile CGNAT Deduplication & Anti-Burst Protection
+const cgnatAdvUserId = randomUUID();
+const cgnatPubUserId = randomUUID();
+const cgnatPubId = randomUUID();
+const cgnatCampId = randomUUID();
+const cgnatResId = randomUUID();
+
+db.prepare(`
+  INSERT INTO users (id, email, password_hash, role, full_name, country_code, email_verified, phone_verified, status, created_at, updated_at)
+  VALUES (?, ?, 'hash', 'advertiser', 'Annonceur CGNAT BJ', 'BJ', 1, 1, 'active', ?, ?)
+`).run(cgnatAdvUserId, `adv-cgnat-${suffix}@whatsads.test`, now, now);
+ensureUserWallet('advertiser', cgnatAdvUserId, 'XOF');
+db.prepare("UPDATE wallets SET available_minor = 50000, reserved_minor = 20000 WHERE owner_id = ?").run(cgnatAdvUserId);
+
+db.prepare(`
+  INSERT INTO users (id, email, password_hash, role, full_name, country_code, email_verified, phone_verified, status, created_at, updated_at)
+  VALUES (?, ?, 'hash', 'publisher', 'Éditeur CGNAT MTN', 'BJ', 1, 1, 'active', ?, ?)
+`).run(cgnatPubUserId, `pub-cgnat-${suffix}@whatsads.test`, now, now);
+ensureUserWallet('publisher', cgnatPubUserId, 'XOF');
+db.prepare(`
+  INSERT INTO publisher_profiles (
+    id, user_id, public_name, country_code, declared_audience_size, trust_score, verification_status, created_at, updated_at
+  ) VALUES (?, ?, 'Éditeur CGNAT MTN', 'BJ', 1200, 88, 'verified', ?, ?)
+`).run(cgnatPubId, cgnatPubUserId, now, now);
+
+db.prepare(`
+  INSERT INTO campaigns (
+    id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency,
+    budget_total_minor, budget_spent_minor, unit_price_minor, commission_bps,
+    country_code, targeting_json, targeting_summary, creative_json,
+    status, moderation_status, created_at, updated_at
+  ) VALUES (?, ?, 'Campagne CPC CGNAT MTN', 'express', 'traffic', 'CPC', 'whatsapp_status', 'XOF', 20000, 0, 50, 1500, 'BJ', '{}', 'BJ', '{}', 'active', 'approved', ?, ?)
+`).run(cgnatCampId, cgnatAdvUserId, now, now);
+
+db.prepare(`
+  INSERT INTO reservations (id, campaign_id, publisher_id, channel_type, allocated_budget_minor, status, created_at, updated_at)
+  VALUES (?, ?, ?, 'whatsapp_status', 20000, 'accepted', ?, ?)
+`).run(cgnatResId, cgnatCampId, cgnatPubId, now, now);
+
+const cgnatLink = await createTrackingLink({
+  campaignId: cgnatCampId,
+  reservationId: cgnatResId,
+  publisherId: cgnatPubId,
+  destinationUrl: 'https://example.org/cgnat',
+  appBaseUrl: 'http://localhost:3000',
+});
+
+const sharedMtnIp = '197.234.221.45';
+const genericWaUa = 'Mozilla/5.0 (Linux; Android 13; TECNO CK6) AppleWebKit/537.36 WhatsApp/2.24.18';
+const mtnHeaders = {
+  'cf-ipcountry': 'BJ',
+  'x-isp-org': 'MTN Benin',
+};
+
+const hitA1 = await recordTrackingEvent({
+  trackingCode: cgnatLink.code,
+  eventType: 'click',
+  ip: sharedMtnIp,
+  userAgent: genericWaUa,
+  headers: mtnHeaders,
+  countryCode: 'BJ',
+  visitorToken: `vid_mtn_a_${suffix}`,
+  deviceSig: 'sig_tecno_a',
+});
+assert.strictEqual(hitA1.status, 'validated');
+assert.strictEqual(hitA1.deduplicated, false);
+
+// Second real subscriber behind same MTN CGNAT IP + identical phone model UA
+const hitB1 = await recordTrackingEvent({
+  trackingCode: cgnatLink.code,
+  eventType: 'click',
+  ip: sharedMtnIp,
+  userAgent: genericWaUa,
+  headers: mtnHeaders,
+  countryCode: 'BJ',
+  visitorToken: `vid_mtn_b_${suffix}`,
+  deviceSig: 'sig_tecno_b',
+});
+assert.strictEqual(hitB1.status, 'validated', 'Distinct CGNAT subscriber must validate');
+assert.strictEqual(hitB1.deduplicated, false, 'Distinct CGNAT subscriber must NOT be wrongly deduplicated');
+
+// 9 additional distinct subscribers behind the same MTN CGNAT IP should ALL validate (CGNAT ceiling is 60, not 8)
+for (let i = 0; i < 9; i++) {
+  const res = await recordTrackingEvent({
+    trackingCode: cgnatLink.code,
+    eventType: 'click',
+    ip: sharedMtnIp,
+    userAgent: genericWaUa,
+    headers: mtnHeaders,
+    countryCode: 'BJ',
+    visitorToken: `vid_mtn_crowd_${i}_${suffix}`,
+    deviceSig: `sig_tecno_crowd_${i}`,
+  });
+  assert.strictEqual(res.status, 'validated', `Distinct CGNAT subscriber #${i} must pass CGNAT ceiling`);
+}
+
+// Same single phone spoofing fresh cookies (same deviceSigHash without visitorToken) hitting > 8 times must trigger BURST_CLUSTER_FLOOD
+let spamRejected = false;
+for (let k = 0; k < 10; k++) {
+  const spamRes = await recordTrackingEvent({
+    trackingCode: cgnatLink.code,
+    eventType: 'click',
+    ip: sharedMtnIp,
+    userAgent: genericWaUa,
+    headers: mtnHeaders,
+    countryCode: 'BJ',
+    deviceSig: 'sig_spam_single_device',
+    idempotencyKey: `spam_cookie_reset_${suffix}_${k}`,
+  });
+  if (spamRes.status === 'rejected') {
+    spamRejected = true;
+  }
+}
+assert.strictEqual(spamRejected, true, 'Single device exceeding 8 clicks/10min on CGNAT must still trigger burst block');
+console.log('✅ Test 11 Passed: CGNAT mobile deduplication & per-device burst protection verified.');
+
+// 12. Test Low-Severity Hash-Chained Forensic Proof Grouping
+const hitA2 = await recordTrackingEvent({
+  trackingCode: cgnatLink.code,
+  eventType: 'click',
+  ip: sharedMtnIp,
+  userAgent: genericWaUa,
+  headers: mtnHeaders,
+  countryCode: 'BJ',
+  visitorToken: `vid_mtn_a_${suffix}`,
+  deviceSig: 'sig_tecno_a',
+});
+const hitA3 = await recordTrackingEvent({
+  trackingCode: cgnatLink.code,
+  eventType: 'click',
+  ip: sharedMtnIp,
+  userAgent: genericWaUa,
+  headers: mtnHeaders,
+  countryCode: 'BJ',
+  visitorToken: `vid_mtn_a_${suffix}`,
+  deviceSig: 'sig_tecno_a',
+});
+assert.strictEqual(hitA2.deduplicated, true);
+assert.strictEqual(hitA3.deduplicated, true);
+
+const groupedLowRows = db
+  .prepare(
+    `SELECT id, severity, method_code, group_key, occurrence_count, replay_trail_json, evidence_sha256
+     FROM legal_forensic_incidents
+     WHERE campaign_id = ? AND method_code = 'DUPLICATE_REPLAY_IGNORED'`
+  )
+  .all(cgnatCampId) as Array<{
+  id: string;
+  severity: string;
+  method_code: string;
+  group_key: string | null;
+  occurrence_count: number;
+  replay_trail_json: string;
+  evidence_sha256: string;
+}>;
+assert.strictEqual(groupedLowRows.length, 1, 'Low-severity duplicate replays in same hour must compact into 1 grouped legal row');
+assert.strictEqual(groupedLowRows[0].occurrence_count, 2, 'Grouped incident must count every replay occurrence');
+const trailArr = JSON.parse(groupedLowRows[0].replay_trail_json || '[]') as Array<{ ts: string }>;
+assert.strictEqual(trailArr.length, 2, 'Replay trail JSON must retain timestamps of all occurrences');
+assert.strictEqual(groupedLowRows[0].evidence_sha256.length, 64, 'Chained SHA-256 digest must be stored');
+console.log('✅ Test 12 Passed: Low-severity forensic proof grouping + hash-chaining verified.');
+
+// 13. Test purgeAutomatedTestArtifacts preserves 4 canonical @whatsads.test demo accounts while cleaning test pollution
+seedTemporaryTestAccounts();
+const pollutedUserId = randomUUID();
+const pollutedPubId = randomUUID();
+db.prepare(`
+  INSERT INTO users (id, email, password_hash, role, full_name, country_code, email_verified, phone_verified, status, created_at, updated_at)
+  VALUES (?, ?, 'hash', 'publisher', 'Editeur pub_mix_polluted', 'BJ', 1, 1, 'active', ?, ?)
+`).run(pollutedUserId, `polluted-${suffix}@whatsads.local`, now, now);
+ensureUserWallet('publisher', pollutedUserId, 'XOF');
+db.prepare(`
+  INSERT INTO publisher_profiles (
+    id, user_id, public_name, country_code, declared_audience_size, trust_score, verification_status, created_at, updated_at
+  ) VALUES (?, ?, 'Editeur pub_mix_polluted', 'BJ', 900, 85, 'verified', ?, ?)
+`).run(pollutedPubId, pollutedUserId, now, now);
+
+const purgeRes = purgeAutomatedTestArtifacts();
+assert.ok(purgeRes.deletedUsers >= 1, 'Purge must remove polluted test accounts');
+assert.ok(purgeRes.deletedPublishers >= 1, 'Purge must remove polluted Editeur pub_mix_* profiles');
+
+const stillPolluted = db.prepare('SELECT id FROM users WHERE id = ?').get(pollutedUserId);
+assert.strictEqual(stillPolluted, undefined, 'Polluted user must no longer exist');
+
+for (const canonicalId of CANONICAL_TEST_ACCOUNT_IDS) {
+  const kept = db.prepare('SELECT id FROM users WHERE id = ?').get(canonicalId);
+  assert.ok(kept, `Canonical demo account ${canonicalId} must be preserved`);
+}
+const ledgerCheck = verifyLedgerIntegrity();
+assert.strictEqual(ledgerCheck.balanced, true, 'Double-entry ledger must stay balanced after automated test artifact purge');
+console.log('✅ Test 13 Passed: Automated test artifact purge cleans pollution while preserving the 4 demo accounts and ledger balance.');
 
 console.log('🎉 ALL FORENSICS & WEIGHTED PRICING TESTS PASSED!');
 await terminateOcrWorker();

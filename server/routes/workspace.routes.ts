@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getDb } from '../db/client.ts';
 import {
+  deleteRemoteAutomatedTestArtifacts,
   deleteRemotePostgresRow,
   deleteRemoteTestAccounts,
   getDatabaseInventory,
@@ -26,7 +27,7 @@ import {
   querySeoColdLogsFromSupabase,
   sendJsonWithEtag,
 } from '../db/supabaseCache.service.ts';
-import { purgeTemporaryTestAccounts } from '../modules/identity/testAccounts.seed.ts';
+import { purgeAutomatedTestArtifacts, purgeTemporaryTestAccounts } from '../modules/identity/testAccounts.seed.ts';
 import { authenticateSession, requireCapability, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { DEFAULT_ROLE_CAPABILITIES } from '../modules/identity/roleCapabilities.ts';
 import { getCampaignEscrowBreakdown, settleWorthDocumentedViews, verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
@@ -2462,6 +2463,27 @@ workspaceRouter.delete('/admin/test-accounts', authenticateSession, requireRoles
   }
 });
 
+// Admin 1-Click Purge of Automated Test Artifacts while preserving the 4 canonical @whatsads.test demo accounts
+workspaceRouter.delete('/admin/test-artifacts', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
+  try {
+    const result = purgeAutomatedTestArtifacts();
+    syncReferenceAggregates(false);
+    void deleteRemoteAutomatedTestArtifacts();
+    invalidateSessionCache();
+    invalidateDynamicConfigCache();
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_PURGE_TEST_ARTIFACTS',
+      targetType: 'database',
+      details: result,
+    });
+    res.json({ purged: true, ...result, inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur purge résidus de test.' });
+  }
+});
+
 // Pricing Rules Matrix CRUD (Multi-Criteria Engine Configuration + Agency Rate Option)
 workspaceRouter.get('/admin/pricing-rules', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
   try {
@@ -2697,28 +2719,472 @@ workspaceRouter.put(
   }
 );
 
-// Admin 30-Day Real Analytics & Conversion Funnel
+// Admin 30-Day Real Analytics, Dual Conversion Funnel, Acquisition, Fraud Savings & Operational Radar
 workspaceRouter.get('/admin/analytics/time-series', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
   try {
     await ensureOperationalTablesFreshFromSupabase(
       'admin_analytics_ts',
-      ['publisher_profiles', 'reservations', 'tracking_events'],
+      [
+        'publisher_profiles',
+        'campaigns',
+        'reservations',
+        'tracking_events',
+        'worth_proofs',
+        'worth_decisions',
+        'ledger_transactions',
+        'ledger_entries',
+        'genuis_analytics_events',
+        'legal_forensic_incidents',
+        'payouts',
+      ],
       20_000
     );
     const db = getDb();
 
-    const reachTotal = (db.prepare('SELECT COALESCE(SUM(declared_audience_size), 0) as s FROM publisher_profiles').get() as { s: number }).s;
-    const reportedViewsTotal = (db.prepare("SELECT COALESCE(SUM(reported_views), 0) as s FROM reservations WHERE status IN ('accepted', 'published_declared', 'completed')").get() as { s: number }).s;
-    const trackedImpressionsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'impression' AND status = 'validated'").get() as { c: number }).c;
-    const verifiedViewsTotal =
-      (db.prepare("SELECT COALESCE(SUM(verified_views), 0) as s FROM reservations WHERE status IN ('accepted', 'published_declared', 'completed')").get() as { s: number }).s +
-      trackedImpressionsTotal;
-    const clicksTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click'").get() as { c: number }).c;
-    const validClicksTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click' AND status = 'validated'").get() as { c: number }).c;
-    const leadsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'lead' AND status = 'validated'").get() as { c: number }).c;
-    const conversionsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'conversion' AND status = 'validated'").get() as { c: number }).c;
-    const fraudBlockedTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE is_bot_flagged = 1 OR status = 'rejected'").get() as { c: number }).c;
+    const directoryReachTotal = (
+      db.prepare('SELECT COALESCE(SUM(declared_audience_size), 0) as s FROM publisher_profiles').get() as { s: number }
+    ).s;
+    const activeCampaignReach = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(pp.declared_audience_size), 0) as s
+           FROM publisher_profiles pp
+           WHERE pp.id IN (
+             SELECT DISTINCT publisher_id
+             FROM reservations
+             WHERE status IN ('accepted', 'published_declared', 'completed')
+           )`
+        )
+        .get() as { s: number }
+    ).s;
+    const reportedViewsTotal = (
+      db
+        .prepare(
+          "SELECT COALESCE(SUM(reported_views), 0) as s FROM reservations WHERE status IN ('accepted', 'published_declared', 'completed')"
+        )
+        .get() as { s: number }
+    ).s;
+    const trackedImpressionsTotal = (
+      db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'impression' AND status = 'validated'").get() as {
+        c: number;
+      }
+    ).c;
+    const reservationVerifiedViews = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(
+             CASE
+               WHEN r.verified_views > 0 THEN r.verified_views
+               ELSE COALESCE((
+                 SELECT SUM(wp.validated_billable_views)
+                 FROM worth_proofs wp
+                 WHERE wp.reservation_id = r.id AND wp.decision_code IN ('A', 'B', 'C')
+               ), 0)
+             END
+           ), 0) as s
+           FROM reservations r
+           WHERE r.status IN ('accepted', 'published_declared', 'completed')`
+        )
+        .get() as { s: number }
+    ).s;
+    const verifiedViewsTotal = reservationVerifiedViews + trackedImpressionsTotal;
+    const clicksTotal = (
+      db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click'").get() as { c: number }
+    ).c;
+    const validClicksTotal = (
+      db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click' AND status = 'validated'").get() as {
+        c: number;
+      }
+    ).c;
+    const leadsTotal = (
+      db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'lead' AND status = 'validated'").get() as {
+        c: number;
+      }
+    ).c;
+    const conversionsTotal = (
+      db
+        .prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'conversion' AND status = 'validated'")
+        .get() as { c: number }
+    ).c;
+    const fraudBlockedTotal = (
+      db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE is_bot_flagged = 1 OR status = 'rejected'").get() as {
+        c: number;
+      }
+    ).c;
 
+    // Dual Funnel: Notoriété P3 (CPV/CPM/CPD/FORFAIT) vs Performance P4 (CPC/CPL/CPA/HYBRIDE)
+    const buildModelGroupFunnel = (models: string[]) => {
+      const placeholders = models.map(() => '?').join(', ');
+      const campRow = db
+        .prepare(
+          `SELECT COUNT(*) as c FROM campaigns WHERE UPPER(billing_model) IN (${placeholders}) AND status IN ('active', 'completed', 'paused')`
+        )
+        .get(...models) as { c: number };
+      const resRow = db
+        .prepare(
+          `SELECT
+             COUNT(*) as total_res,
+             COUNT(CASE WHEN r.status IN ('published_declared', 'completed') THEN 1 END) as published_res,
+             COALESCE(SUM(CASE WHEN r.status IN ('accepted', 'published_declared', 'completed') THEN r.reported_views ELSE 0 END), 0) as reported_views,
+             COALESCE(SUM(CASE WHEN r.status IN ('accepted', 'published_declared', 'completed') THEN
+               CASE WHEN r.verified_views > 0 THEN r.verified_views ELSE COALESCE((
+                 SELECT SUM(wp.validated_billable_views) FROM worth_proofs wp WHERE wp.reservation_id = r.id AND wp.decision_code IN ('A','B','C')
+               ), 0) END
+             ELSE 0 END), 0) as verified_views
+           FROM reservations r
+           JOIN campaigns c ON c.id = r.campaign_id
+           WHERE UPPER(c.billing_model) IN (${placeholders})`
+        )
+        .get(...models) as {
+        total_res: number;
+        published_res: number;
+        reported_views: number;
+        verified_views: number;
+      };
+      const reachRow = db
+        .prepare(
+          `SELECT COALESCE(SUM(pp.declared_audience_size), 0) as reach
+           FROM publisher_profiles pp
+           WHERE pp.id IN (
+             SELECT DISTINCT r.publisher_id
+             FROM reservations r
+             JOIN campaigns c ON c.id = r.campaign_id
+             WHERE UPPER(c.billing_model) IN (${placeholders})
+               AND r.status IN ('accepted', 'published_declared', 'completed')
+           )`
+        )
+        .get(...models) as { reach: number };
+      const evRow = db
+        .prepare(
+          `SELECT
+             COUNT(CASE WHEN te.event_type = 'impression' AND te.status = 'validated' THEN 1 END) as impressions,
+             COUNT(CASE WHEN te.event_type = 'click' THEN 1 END) as clicks,
+             COUNT(CASE WHEN te.event_type = 'click' AND te.status = 'validated' THEN 1 END) as valid_clicks,
+             COUNT(CASE WHEN te.event_type = 'lead' AND te.status = 'validated' THEN 1 END) as leads,
+             COUNT(CASE WHEN te.event_type = 'conversion' AND te.status = 'validated' THEN 1 END) as conversions,
+             COUNT(CASE WHEN te.is_bot_flagged = 1 OR te.status = 'rejected' THEN 1 END) as fraud_blocked,
+             COALESCE(SUM(CASE WHEN te.event_type = 'conversion' AND te.status = 'validated' THEN te.conversion_value_minor ELSE 0 END), 0) as revenue_minor,
+             COALESCE(SUM(CASE WHEN te.status = 'validated' THEN te.payout_minor + te.commission_minor ELSE 0 END), 0) as track_settled_minor
+           FROM tracking_events te
+           JOIN campaigns c ON c.id = te.campaign_id
+           WHERE UPPER(c.billing_model) IN (${placeholders})`
+        )
+        .get(...models) as {
+        impressions: number;
+        clicks: number;
+        valid_clicks: number;
+        leads: number;
+        conversions: number;
+        fraud_blocked: number;
+        revenue_minor: number;
+        track_settled_minor: number;
+      };
+      const worthSettled = (
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(wd.gross_settlement_minor), 0) as s
+             FROM worth_decisions wd
+             JOIN worth_proofs wp ON wp.id = wd.proof_id
+             JOIN campaigns c ON c.id = wp.campaign_id
+             WHERE UPPER(c.billing_model) IN (${placeholders})`
+          )
+          .get(...models) as { s: number }
+      ).s;
+      const ledgerSettled = (
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(le.amount_minor), 0) as s
+             FROM ledger_transactions lt
+             JOIN ledger_entries le ON le.transaction_id = lt.id
+             JOIN reservations r ON r.id = lt.reference_id
+             JOIN campaigns c ON c.id = r.campaign_id
+             WHERE lt.tx_type IN ('FORFAIT_RESERVATION_SETTLEMENT', 'CPD_DAILY_SETTLEMENT')
+               AND lt.reference_type = 'reservation'
+               AND le.bucket = 'spent_minor'
+               AND le.direction = 'CREDIT'
+               AND UPPER(c.billing_model) IN (${placeholders})`
+          )
+          .get(...models) as { s: number }
+      ).s;
+
+      return {
+        campaignsCount: campRow.c || 0,
+        reservationsCount: resRow.total_res || 0,
+        publishedCount: resRow.published_res || 0,
+        reach: Math.max(reachRow.reach || 0, resRow.reported_views || 0),
+        reportedViews: resRow.reported_views || 0,
+        verifiedViews: (resRow.verified_views || 0) + (evRow.impressions || 0),
+        clicks: evRow.clicks || 0,
+        validClicks: evRow.valid_clicks || 0,
+        leads: evRow.leads || 0,
+        conversions: evRow.conversions || 0,
+        fraudBlocked: evRow.fraud_blocked || 0,
+        revenueMinor: evRow.revenue_minor || 0,
+        settledMinor: (evRow.track_settled_minor || 0) + (worthSettled || 0) + (ledgerSettled || 0),
+      };
+    };
+
+    const awarenessFunnel = buildModelGroupFunnel(['CPV', 'CPM', 'CPD', 'FORFAIT']);
+    const performanceFunnel = buildModelGroupFunnel(['CPC', 'CPL', 'CPA', 'HYBRIDE']);
+
+    // Platform Acquisition Funnel (Plateforme)
+    const acqVisitors = (
+      db.prepare('SELECT COUNT(DISTINCT COALESCE(session_hash, id)) as c FROM genuis_analytics_events').get() as {
+        c: number;
+      }
+    ).c;
+    const acqAuthViews = (
+      db
+        .prepare("SELECT COUNT(*) as c FROM genuis_analytics_events WHERE event_type IN ('auth_view', 'cta_click')")
+        .get() as { c: number }
+    ).c;
+    const acqRegisteredUsers = (
+      db
+        .prepare("SELECT COUNT(*) as c FROM users WHERE status = 'active' AND role IN ('advertiser', 'publisher', 'agency')")
+        .get() as { c: number }
+    ).c;
+    const acqVerifiedPublishers = (
+      db.prepare("SELECT COUNT(*) as c FROM publisher_profiles WHERE verification_status = 'verified'").get() as {
+        c: number;
+      }
+    ).c;
+    const acqFundedAdvertisers = (
+      db
+        .prepare(
+          "SELECT COUNT(DISTINCT owner_id) as c FROM wallets WHERE owner_type IN ('advertiser', 'agency') AND (available_minor + reserved_minor + spent_minor) > 0"
+        )
+        .get() as { c: number }
+    ).c;
+    const acqActiveCampaigns = (
+      db.prepare("SELECT COUNT(*) as c FROM campaigns WHERE status IN ('active', 'completed', 'paused')").get() as {
+        c: number;
+      }
+    ).c;
+
+    // Anti-fraud leak breakdown & escrow savings
+    const botFlagged = (
+      db.prepare('SELECT COUNT(*) as c FROM tracking_events WHERE is_bot_flagged = 1').get() as { c: number }
+    ).c;
+    const vpnOrProxyBlocked = (
+      db
+        .prepare(
+          "SELECT COUNT(*) as c FROM tracking_events WHERE status = 'rejected' AND (UPPER(COALESCE(rejection_reason, '')) LIKE '%VPN%' OR UPPER(COALESCE(rejection_reason, '')) LIKE '%PROXY%' OR UPPER(COALESCE(rejection_reason, '')) LIKE '%GEO%' OR UPPER(COALESCE(rejection_reason, '')) LIKE '%DATACENTER%')"
+        )
+        .get() as { c: number }
+    ).c;
+    const burstBlocked = (
+      db
+        .prepare(
+          "SELECT COUNT(*) as c FROM tracking_events WHERE status = 'rejected' AND UPPER(COALESCE(rejection_reason, '')) LIKE '%BURST%'"
+        )
+        .get() as { c: number }
+    ).c;
+    const duplicateReplays =
+      (
+        db
+          .prepare(
+            "SELECT COALESCE(SUM(COALESCE(occurrence_count, 1)), 0) as c FROM legal_forensic_incidents WHERE method_code = 'DUPLICATE_REPLAY_IGNORED'"
+          )
+          .get() as { c: number }
+      ).c +
+      (
+        db
+          .prepare(
+            "SELECT COUNT(*) as c FROM tracking_events WHERE status = 'rejected' AND UPPER(COALESCE(rejection_reason, '')) LIKE '%DUPLICATE%'"
+          )
+          .get() as { c: number }
+      ).c;
+    const worthRejectedProofs = (
+      db.prepare("SELECT COUNT(*) as c FROM worth_proofs WHERE decision_code IN ('E', 'F')").get() as { c: number }
+    ).c;
+    const blockedClickSavingsMinor = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(c.unit_price_minor), 0) as s
+           FROM tracking_events te
+           JOIN campaigns c ON c.id = te.campaign_id
+           WHERE (te.is_bot_flagged = 1 OR te.status = 'rejected')
+             AND UPPER(c.billing_model) IN ('CPC', 'CPL', 'CPA', 'HYBRIDE')`
+        )
+        .get() as { s: number }
+    ).s;
+    const rejectedWorthSavingsMinor = (
+      db
+        .prepare(
+          `SELECT COALESCE(SUM(wp.declared_views_count * c.unit_price_minor), 0) as s
+           FROM worth_proofs wp
+           JOIN campaigns c ON c.id = wp.campaign_id
+           WHERE wp.decision_code IN ('E', 'F') AND UPPER(c.billing_model) IN ('CPV', 'CPM')`
+        )
+        .get() as { s: number }
+    ).s;
+
+    // All 8 Billing Models Breakdown
+    const ALL_MODELS = ['CPV', 'CPM', 'CPC', 'CPL', 'CPA', 'CPD', 'FORFAIT', 'HYBRIDE'];
+    const billingModelBreakdown = ALL_MODELS.map((model) => {
+      const m = buildModelGroupFunnel([model]);
+      return {
+        model,
+        ...m,
+      };
+    });
+
+    // Operational Velocity Metrics
+    const avgPublishDelayRow = db
+      .prepare(
+        `SELECT AVG((julianday(published_declared_at) - julianday(created_at)) * 24.0) as avg_h
+         FROM reservations
+         WHERE published_declared_at IS NOT NULL AND published_declared_at != ''`
+      )
+      .get() as { avg_h: number | null };
+    const avgFirstClickRow = db
+      .prepare(
+        `SELECT AVG(first_delay_h) as avg_h
+         FROM (
+           SELECT (julianday(MIN(te.created_at)) - julianday(r.published_declared_at)) * 24.0 as first_delay_h
+           FROM reservations r
+           JOIN tracking_events te ON te.campaign_id = r.campaign_id AND te.publisher_id = r.publisher_id
+           WHERE r.published_declared_at IS NOT NULL AND te.status = 'validated' AND te.event_type = 'click'
+           GROUP BY r.id
+           HAVING first_delay_h >= 0
+         )`
+      )
+      .get() as { avg_h: number | null };
+    const avgPayoutHoursRow = db
+      .prepare(
+        `SELECT AVG((julianday(updated_at) - julianday(created_at)) * 24.0) as avg_h
+         FROM payouts
+         WHERE status = 'completed'`
+      )
+      .get() as { avg_h: number | null };
+    const pendingPayoutsCount = (
+      db.prepare("SELECT COUNT(*) as c FROM payouts WHERE status IN ('requested', 'first_approved', 'processing')").get() as {
+        c: number;
+      }
+    ).c;
+
+    // Golden Hours Heatmap (00..23)
+    const hourRows = db
+      .prepare(
+        `SELECT
+           substr(created_at, 12, 2) as h,
+           COUNT(CASE WHEN event_type = 'click' THEN 1 END) as clicks,
+           COUNT(CASE WHEN event_type = 'lead' THEN 1 END) as leads,
+           COUNT(CASE WHEN event_type = 'conversion' THEN 1 END) as conversions
+         FROM tracking_events
+         WHERE status = 'validated' AND length(created_at) >= 13
+         GROUP BY h`
+      )
+      .all() as Array<{ h: string; clicks: number; leads: number; conversions: number }>;
+    const hourMap = new Map(hourRows.map((r) => [r.h, r]));
+    const goldenHoursHeatmap = Array.from({ length: 24 }, (_, idx) => {
+      const hStr = String(idx).padStart(2, '0');
+      const row = hourMap.get(hStr);
+      const clicks = row?.clicks || 0;
+      const leads = row?.leads || 0;
+      const conversions = row?.conversions || 0;
+      return {
+        hour: idx,
+        label: `${hStr}h`,
+        clicks,
+        leads,
+        conversions,
+        totalInteractions: clicks + leads + conversions,
+      };
+    });
+
+    // Automated Anomaly Radar (real database alerts)
+    const anomalies: Array<{
+      id: string;
+      severity: 'high' | 'medium' | 'info';
+      title: string;
+      detail: string;
+      metricValue: string;
+    }> = [];
+
+    const outlierCtrRes = db
+      .prepare(
+        `SELECT r.id, c.title, pp.public_name, r.reported_views,
+                (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = r.campaign_id AND te.publisher_id = r.publisher_id AND te.event_type = 'click' AND te.status = 'validated') as valid_clicks
+         FROM reservations r
+         JOIN campaigns c ON c.id = r.campaign_id
+         JOIN publisher_profiles pp ON pp.id = r.publisher_id
+         WHERE r.status IN ('published_declared', 'completed') AND r.reported_views > 0
+         ORDER BY valid_clicks DESC
+         LIMIT 5`
+      )
+      .all() as Array<{ id: string; title: string; public_name: string; reported_views: number; valid_clicks: number }>;
+    for (const r of outlierCtrRes) {
+      if (r.valid_clicks >= 5 && r.valid_clicks / Math.max(1, r.reported_views) > 0.35) {
+        const ctr = ((r.valid_clicks / r.reported_views) * 100).toFixed(1);
+        anomalies.push({
+          id: `ctr_${r.id}`,
+          severity: 'high',
+          title: `CTR atypique sur "${r.title}"`,
+          detail: `Éditeur ${r.public_name} : ${r.valid_clicks} clics validés pour ${r.reported_views} vues déclarées.`,
+          metricValue: `${ctr}% CTR`,
+        });
+      }
+    }
+
+    const zeroClickHighViews = db
+      .prepare(
+        `SELECT r.id, c.title, pp.public_name, r.reported_views
+         FROM reservations r
+         JOIN campaigns c ON c.id = r.campaign_id
+         JOIN publisher_profiles pp ON pp.id = r.publisher_id
+         WHERE r.status IN ('published_declared', 'completed')
+           AND r.reported_views >= 200
+           AND NOT EXISTS (
+             SELECT 1 FROM tracking_events te
+             WHERE te.campaign_id = r.campaign_id AND te.publisher_id = r.publisher_id AND te.status = 'validated'
+           )
+         LIMIT 3`
+      )
+      .all() as Array<{ id: string; title: string; public_name: string; reported_views: number }>;
+    for (const z of zeroClickHighViews) {
+      anomalies.push({
+        id: `noclick_${z.id}`,
+        severity: 'medium',
+        title: `Audience élevée sans clic traçable`,
+        detail: `"${z.title}" (${z.public_name}) affiche ${z.reported_views} vues mais 0 clic validé.`,
+        metricValue: `${z.reported_views} vues / 0 clic`,
+      });
+    }
+
+    const openCasesCount = (
+      db.prepare("SELECT COUNT(*) as c FROM worth_cases WHERE status IN ('open', 'investigating', 'appealed')").get() as {
+        c: number;
+      }
+    ).c;
+    if (openCasesCount > 0) {
+      anomalies.push({
+        id: 'worth_open_cases',
+        severity: 'high',
+        title: `${openCasesCount} dossier(s) WORTH en arbitrage`,
+        detail: `Preuves visuelles en file de contrôle ou contestation éditeur nécessitant revue admin.`,
+        metricValue: `${openCasesCount} cas`,
+      });
+    }
+
+    const agingPayoutsCount = (
+      db
+        .prepare(
+          "SELECT COUNT(*) as c FROM payouts WHERE status IN ('requested', 'first_approved') AND (julianday('now') - julianday(created_at)) * 24.0 > 24.0"
+        )
+        .get() as { c: number }
+    ).c;
+    if (agingPayoutsCount > 0) {
+      anomalies.push({
+        id: 'aging_payouts',
+        severity: 'medium',
+        title: `Retraits éditeurs hors SLA 24h`,
+        detail: `${agingPayoutsCount} demande(s) de paiement dépassent le délai cible de 24h.`,
+        metricValue: `${agingPayoutsCount} SLA > 24h`,
+      });
+    }
+
+    // 30-day Time Series covering ALL 8 billing models
     const days: Array<{
       date: string;
       label: string;
@@ -2726,7 +3192,10 @@ workspaceRouter.get('/admin/analytics/time-series', authenticateSession, require
       revenueMinor: number;
       clicks: number;
       validClicks: number;
+      leads: number;
+      impressions: number;
       conversions: number;
+      fraudBlocked: number;
     }> = [];
 
     const now = new Date();
@@ -2735,36 +3204,74 @@ workspaceRouter.get('/admin/analytics/time-series', authenticateSession, require
       const dateStr = d.toISOString().slice(0, 10);
       const label = d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
 
-      const dayStats = db.prepare(`
-        SELECT
-          COUNT(CASE WHEN event_type = 'click' THEN 1 END) as clicks,
-          COUNT(CASE WHEN event_type = 'click' AND status = 'validated' THEN 1 END) as valid_clicks,
-          COUNT(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN 1 END) as conversions,
-          COALESCE(SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN conversion_value_minor ELSE 0 END), 0) as rev
-        FROM tracking_events
-        WHERE created_at LIKE ?
-      `).get(`${dateStr}%`) as { clicks: number; valid_clicks: number; conversions: number; rev: number };
+      const dayStats = db
+        .prepare(
+          `SELECT
+             COUNT(CASE WHEN event_type = 'impression' AND status = 'validated' THEN 1 END) as impressions,
+             COUNT(CASE WHEN event_type = 'click' THEN 1 END) as clicks,
+             COUNT(CASE WHEN event_type = 'click' AND status = 'validated' THEN 1 END) as valid_clicks,
+             COUNT(CASE WHEN event_type = 'lead' AND status = 'validated' THEN 1 END) as leads,
+             COUNT(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN 1 END) as conversions,
+             COUNT(CASE WHEN is_bot_flagged = 1 OR status = 'rejected' THEN 1 END) as fraud_blocked,
+             COALESCE(SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN conversion_value_minor ELSE 0 END), 0) as rev,
+             COALESCE(SUM(CASE WHEN status = 'validated' THEN payout_minor + commission_minor ELSE 0 END), 0) as track_spend
+           FROM tracking_events
+           WHERE created_at LIKE ?`
+        )
+        .get(`${dateStr}%`) as {
+        impressions: number;
+        clicks: number;
+        valid_clicks: number;
+        leads: number;
+        conversions: number;
+        fraud_blocked: number;
+        rev: number;
+        track_spend: number;
+      };
 
-      const daySpend = db.prepare(`
-        SELECT COALESCE(SUM(payout_minor), 0) as spent
-        FROM tracking_events
-        WHERE status = 'validated' AND created_at LIKE ?
-      `).get(`${dateStr}%`) as { spent: number };
+      const worthDaySpend = (
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(gross_settlement_minor), 0) as spent
+             FROM worth_decisions
+             WHERE decided_at LIKE ?`
+          )
+          .get(`${dateStr}%`) as { spent: number }
+      ).spent;
+
+      const ledgerDaySpend = (
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(le.amount_minor), 0) as spent
+             FROM ledger_transactions lt
+             JOIN ledger_entries le ON le.transaction_id = lt.id
+             WHERE lt.tx_type IN ('FORFAIT_RESERVATION_SETTLEMENT', 'CPD_DAILY_SETTLEMENT')
+               AND le.bucket = 'spent_minor'
+               AND le.direction = 'CREDIT'
+               AND lt.created_at LIKE ?`
+          )
+          .get(`${dateStr}%`) as { spent: number }
+      ).spent;
 
       days.push({
         date: dateStr,
         label,
-        spendMinor: daySpend.spent || 0,
+        spendMinor: (dayStats.track_spend || 0) + (worthDaySpend || 0) + (ledgerDaySpend || 0),
         revenueMinor: dayStats.rev || 0,
         clicks: dayStats.clicks || 0,
         validClicks: dayStats.valid_clicks || 0,
+        leads: dayStats.leads || 0,
+        impressions: dayStats.impressions || 0,
         conversions: dayStats.conversions || 0,
+        fraudBlocked: dayStats.fraud_blocked || 0,
       });
     }
 
     res.json({
       funnel: {
-        reach: reachTotal,
+        reach: Math.max(activeCampaignReach, reportedViewsTotal),
+        directoryReach: directoryReachTotal,
+        activeCampaignReach,
         reportedViews: reportedViewsTotal,
         verifiedViews: verifiedViewsTotal,
         clicks: clicksTotal,
@@ -2773,6 +3280,33 @@ workspaceRouter.get('/admin/analytics/time-series', authenticateSession, require
         conversions: conversionsTotal,
         fraudBlocked: fraudBlockedTotal,
       },
+      awarenessFunnel,
+      performanceFunnel,
+      acquisitionFunnel: {
+        visitors: acqVisitors,
+        authViews: acqAuthViews,
+        registeredUsers: acqRegisteredUsers,
+        verifiedPublishers: acqVerifiedPublishers,
+        fundedAdvertisers: acqFundedAdvertisers,
+        activeCampaigns: acqActiveCampaigns,
+      },
+      leakAndSavings: {
+        botFlagged,
+        vpnOrProxyBlocked,
+        burstBlocked,
+        duplicateReplays,
+        worthRejectedProofs,
+        savedBudgetMinor: (blockedClickSavingsMinor || 0) + (rejectedWorthSavingsMinor || 0),
+      },
+      billingModelBreakdown,
+      velocityMetrics: {
+        avgPublishDelayHours: avgPublishDelayRow.avg_h != null ? Number(avgPublishDelayRow.avg_h.toFixed(1)) : null,
+        avgTimeToFirstClickHours: avgFirstClickRow.avg_h != null ? Number(avgFirstClickRow.avg_h.toFixed(1)) : null,
+        avgPayoutProcessingHours: avgPayoutHoursRow.avg_h != null ? Number(avgPayoutHoursRow.avg_h.toFixed(1)) : null,
+        pendingPayoutsCount,
+      },
+      goldenHoursHeatmap,
+      anomalies,
       days,
     });
   } catch (err: unknown) {

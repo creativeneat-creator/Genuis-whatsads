@@ -1849,7 +1849,7 @@ export function evaluateAdvisorMessage(input: {
         return {
           reply:
             "**Espace Agence & Gestion Multi-Marques WhatsAds :**\n\n" +
-            "• **Portefeuille centralisé & Sous-comptes** : Créez les fiches de vos clients annonceurs, fixez des plafonds budgétaires (`budget_cap_minor`) avec alertes 80 % / 100 % et générez des **rapports publics certifiés en marque blanche** sans exposer vos marges.\n" +
+            "• **Portefeuille centralisé & Sous-comptes** : Créez les fiches de vos clients annonceurs, fixez des plafonds budgétaires (`budget_cap_minor`) avec alertes 80 % / 100 % (campagnes CPV/CPM dès 1 000 vues) et générez des **rapports publics certifiés en marque blanche** sans exposer vos marges.\n" +
             "• **ROI, Anti-Fraude & A/B Testing 80/20** : Démontrez les clics bots/VPN filtrés à 0 F dans le Cockpit Spectateurs, lancez 2 variantes créatives automatiques et branchez le suivi CAPI / postback.\n" +
             "• **Honoraires bps & Délégation sécurisée** : Automatisez vos commissions bps et factures mensuelles groupées tout en cloisonnant les comptes TikTok/YouTube/Meta de chaque client.",
           escalatedToHuman: false,

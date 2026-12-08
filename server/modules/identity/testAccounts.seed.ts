@@ -260,6 +260,13 @@ export function seedTemporaryTestAccounts(): void {
   );
 }
 
+export const CANONICAL_TEST_ACCOUNT_IDS = [
+  'tmp_test_adv_user',
+  'tmp_test_pub_user',
+  'tmp_test_agy_user',
+  'tmp_test_adm_user',
+] as const;
+
 export function getActiveTemporaryTestAccounts(): TemporaryTestAccountInfo[] {
   if (process.env.DISABLE_TEST_ACCOUNTS === 'true') return [];
   const db = getDb();
@@ -273,6 +280,237 @@ export function getActiveTemporaryTestAccounts(): TemporaryTestAccountInfo[] {
     .all() as Array<{ email: string }>;
   const existingEmails = new Set(rows.map((r) => r.email));
   return TEMPORARY_TEST_ACCOUNTS.filter((a) => existingEmails.has(a.email));
+}
+
+export function purgeAutomatedTestArtifacts(options?: { onlyIfNotAlreadyPurged?: boolean }): {
+  skipped?: boolean;
+  deletedUsers: number;
+  deletedPublishers: number;
+  deletedCampaigns: number;
+  deletedTransactions: number;
+} {
+  const db = getDb();
+  if (options?.onlyIfNotAlreadyPurged) {
+    const done = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'automated_test_artifacts_purged_v1'")
+      .get() as { value: string } | undefined;
+    if (done?.value === 'true') {
+      return {
+        skipped: true,
+        deletedUsers: 0,
+        deletedPublishers: 0,
+        deletedCampaigns: 0,
+        deletedTransactions: 0,
+      };
+    }
+  }
+
+  const now = new Date().toISOString();
+  const protectedIds = [...CANONICAL_TEST_ACCOUNT_IDS, 'super_admin_asthedio'];
+  const protectedPlaceholders = protectedIds.map(() => '?').join(', ');
+
+  return withTransaction((database) => {
+    const testUserRows = database
+      .prepare(
+        `SELECT id FROM users
+         WHERE id NOT IN (${protectedPlaceholders})
+           AND (
+             LOWER(email) LIKE '%@whatsads.local'
+             OR LOWER(email) LIKE '%@test.local'
+             OR LOWER(email) LIKE '%@example.com'
+             OR LOWER(email) LIKE '%@whatsads.test'
+             OR id = 'test-heavy-doc-user'
+           )`
+      )
+      .all(...protectedIds) as Array<{ id: string }>;
+    const testUserIds = testUserRows.map((r) => r.id);
+
+    const testPubRows = database
+      .prepare(
+        `SELECT id FROM publisher_profiles
+         WHERE id != 'tmp_test_pub_prof'
+           AND (
+             public_name LIKE 'Editeur pub_mix_%'
+             OR public_name LIKE 'Editeur pub_rej_%'
+             OR public_name LIKE 'Editeur pub_prop%'
+             OR public_name LIKE 'Ring Pub %'
+             ${testUserIds.length > 0 ? `OR user_id IN (${testUserIds.map(() => '?').join(', ')})` : ''}
+           )`
+      )
+      .all(...testUserIds) as Array<{ id: string }>;
+    const testPubIds = Array.from(new Set(testPubRows.map((r) => r.id)));
+
+    const testCampRows =
+      testUserIds.length > 0
+        ? (database
+            .prepare(
+              `SELECT id FROM campaigns WHERE advertiser_user_id IN (${testUserIds.map(() => '?').join(', ')})`
+            )
+            .all(...testUserIds) as Array<{ id: string }>)
+        : [];
+    const testCampIds = testCampRows.map((r) => r.id);
+
+    const testWalletIds =
+      testUserIds.length > 0
+        ? (database
+            .prepare(`SELECT id FROM wallets WHERE owner_id IN (${testUserIds.map(() => '?').join(', ')})`)
+            .all(...testUserIds) as Array<{ id: string }>).map((r) => r.id)
+        : [];
+
+    const txIdSet = new Set<string>();
+    if (testWalletIds.length > 0) {
+      const wPh = testWalletIds.map(() => '?').join(', ');
+      const rows = database
+        .prepare(`SELECT DISTINCT transaction_id FROM ledger_entries WHERE wallet_id IN (${wPh})`)
+        .all(...testWalletIds) as Array<{ transaction_id: string }>;
+      for (const r of rows) txIdSet.add(r.transaction_id);
+    }
+    if (testCampIds.length > 0) {
+      const cPh = testCampIds.map(() => '?').join(', ');
+      const rows = database
+        .prepare(`SELECT id FROM ledger_transactions WHERE reference_id IN (${cPh})`)
+        .all(...testCampIds) as Array<{ id: string }>;
+      for (const r of rows) txIdSet.add(r.id);
+    }
+
+    const delIn = (table: string, col: string, ids: string[]) => {
+      if (ids.length === 0) return 0;
+      const ph = ids.map(() => '?').join(', ');
+      const res = database.prepare(`DELETE FROM "${table}" WHERE "${col}" IN (${ph})`).run(...ids);
+      return Number(res.changes || 0);
+    };
+
+    const txIds = Array.from(txIdSet);
+    delIn('ledger_entries', 'transaction_id', txIds);
+    const deletedTransactions = delIn('ledger_transactions', 'id', txIds);
+
+    // Delete WORTH & channel proof children
+    delIn('worth_audit_logs', 'actor_user_id', testUserIds);
+    delIn('worth_cases', 'campaign_id', testCampIds);
+    delIn('worth_cases', 'publisher_id', testPubIds);
+    delIn('worth_decisions', 'proof_id', []);
+    if (testCampIds.length > 0 || testPubIds.length > 0) {
+      const conds: string[] = [];
+      const args: string[] = [];
+      if (testCampIds.length > 0) {
+        conds.push(`campaign_id IN (${testCampIds.map(() => '?').join(', ')})`);
+        args.push(...testCampIds);
+      }
+      if (testPubIds.length > 0) {
+        conds.push(`publisher_id IN (${testPubIds.map(() => '?').join(', ')})`);
+        args.push(...testPubIds);
+      }
+      const proofRows = database
+        .prepare(`SELECT id FROM worth_proofs WHERE ${conds.join(' OR ')}`)
+        .all(...args) as Array<{ id: string }>;
+      const proofIds = proofRows.map((r) => r.id);
+      delIn('worth_cases', 'proof_id', proofIds);
+      delIn('worth_decisions', 'proof_id', proofIds);
+      delIn('worth_evidence_scores', 'proof_id', proofIds);
+      delIn('worth_risk_signals', 'proof_id', proofIds);
+      delIn('worth_counter_observations', 'proof_id', proofIds);
+      delIn('worth_proof_analysis', 'proof_id', proofIds);
+      delIn('worth_proofs', 'id', proofIds);
+    }
+
+    delIn('worth_risk_signals', 'campaign_id', testCampIds);
+    delIn('worth_risk_signals', 'publisher_id', testPubIds);
+    delIn('worth_counter_observations', 'campaign_id', testCampIds);
+    delIn('worth_counter_observations', 'publisher_id', testPubIds);
+    delIn('worth_challenges', 'publisher_id', testPubIds);
+    delIn('worth_proof_sessions', 'campaign_id', testCampIds);
+    delIn('worth_proof_sessions', 'publisher_id', testPubIds);
+    delIn('worth_device_attestations', 'user_id', testUserIds);
+    delIn('worth_watermark_registry', 'campaign_id', testCampIds);
+    delIn('worth_watermark_registry', 'publisher_id', testPubIds);
+    delIn('worth_media_variants', 'campaign_id', testCampIds);
+    delIn('worth_media_variants', 'publisher_id', testPubIds);
+    delIn('worth_campaign_profiles', 'campaign_id', testCampIds);
+
+    delIn('tiktok_attribution_events', 'campaign_id', testCampIds);
+    delIn('tiktok_fraud_signals', 'campaign_id', testCampIds);
+    delIn('tiktok_metric_snapshots', 'campaign_id', testCampIds);
+    delIn('tiktok_video_associations', 'campaign_id', testCampIds);
+    delIn('tiktok_connected_accounts', 'user_id', testUserIds);
+    delIn('youtube_action_protections', 'user_id', testUserIds);
+    delIn('youtube_action_protections', 'campaign_id', testCampIds);
+
+    delIn('disputes', 'campaign_id', testCampIds);
+    delIn('disputes', 'opened_by_user_id', testUserIds);
+    delIn('fraud_alerts', 'campaign_id', testCampIds);
+    delIn('fraud_alerts', 'user_id', testUserIds);
+    delIn('legal_forensic_incidents', 'campaign_id', testCampIds);
+    delIn('legal_forensic_incidents', 'user_id', testUserIds);
+    delIn('legal_user_dossiers', 'user_id', testUserIds);
+
+    delIn('tracking_events', 'campaign_id', testCampIds);
+    delIn('tracking_events', 'publisher_id', testPubIds);
+    delIn('tracking_links', 'campaign_id', testCampIds);
+    delIn('tracking_links', 'publisher_id', testPubIds);
+    delIn('conversion_postback_configs', 'advertiser_user_id', testUserIds);
+    delIn('conversion_postback_configs', 'campaign_id', testCampIds);
+    delIn('campaign_ab_variants', 'campaign_id', testCampIds);
+    delIn('forecasts', 'campaign_id', testCampIds);
+    delIn('forecasts', 'user_id', testUserIds);
+    const deletedResCamp = delIn('reservations', 'campaign_id', testCampIds);
+    const deletedResPub = delIn('reservations', 'publisher_id', testPubIds);
+    const deletedReservations = deletedResCamp + deletedResPub;
+    delIn('invoices', 'campaign_id', testCampIds);
+    delIn('invoices', 'user_id', testUserIds);
+    delIn('agency_invoices', 'agency_user_id', testUserIds);
+    const deletedCampaigns = delIn('campaigns', 'id', testCampIds);
+    delIn('campaign_drafts', 'user_id', testUserIds);
+    delIn('agency_clients', 'owner_user_id', testUserIds);
+
+    delIn('payments', 'user_id', testUserIds);
+    delIn('payouts', 'user_id', testUserIds);
+    delIn('payouts', 'publisher_id', testPubIds);
+    delIn('wallets', 'id', testWalletIds);
+
+    delIn('reputation_history', 'publisher_id', testPubIds);
+    delIn('publisher_channels', 'publisher_id', testPubIds);
+    const deletedPublishers = delIn('publisher_profiles', 'id', testPubIds);
+    delIn('advertiser_profiles', 'user_id', testUserIds);
+    delIn('organization_members', 'user_id', testUserIds);
+    delIn('organizations', 'owner_user_id', testUserIds);
+    delIn('media_assets', 'owner_user_id', testUserIds);
+    delIn('notifications', 'user_id', testUserIds);
+    delIn('notification_preferences', 'user_id', testUserIds);
+    delIn('support_tickets', 'user_id', testUserIds);
+    delIn('referrals', 'referrer_user_id', testUserIds);
+    delIn('referrals', 'referred_user_id', testUserIds);
+    delIn('oauth_accounts', 'user_id', testUserIds);
+    delIn('push_subscriptions', 'user_id', testUserIds);
+    delIn('webauthn_credentials', 'user_id', testUserIds);
+    delIn('webauthn_challenges', 'user_id', testUserIds);
+    delIn('consents', 'user_id', testUserIds);
+    delIn('otp_challenges', 'user_id', testUserIds);
+    delIn('sessions', 'user_id', testUserIds);
+    delIn('community_challenge_claims', 'user_id', testUserIds);
+    delIn('community_reward_redemptions', 'user_id', testUserIds);
+    delIn('community_user_certifications', 'user_id', testUserIds);
+    delIn('community_profiles', 'user_id', testUserIds);
+    delIn('audit_logs', 'actor_user_id', testUserIds);
+    delIn('ai_cache_logs', 'user_id', testUserIds);
+
+    const deletedUsers = delIn('users', 'id', testUserIds);
+
+    database
+      .prepare(
+        `INSERT INTO system_settings (key, value, updated_at)
+         VALUES ('automated_test_artifacts_purged_v1', 'true', ?)
+         ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at`
+      )
+      .run(now);
+
+    return {
+      deletedUsers,
+      deletedPublishers,
+      deletedCampaigns,
+      deletedReservations,
+      deletedTransactions,
+    };
+  });
 }
 
 export function purgeTemporaryTestAccounts(): { deletedUsers: number } {

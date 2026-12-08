@@ -1,3 +1,4 @@
+import './testEnvSetup.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHmac } from 'node:crypto';

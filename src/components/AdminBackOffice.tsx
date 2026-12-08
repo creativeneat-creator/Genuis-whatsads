@@ -72,8 +72,8 @@ import type {
   PublisherTierKey,
   YouTubePackConfig,
 } from '../types/whatsads.ts';
-import { TimeSeriesChart, type TimeSeriesDay } from './analytics/TimeSeriesChart.tsx';
-import { FunnelChart, type FunnelMetrics } from './analytics/FunnelChart.tsx';
+import { TimeSeriesChart } from './analytics/TimeSeriesChart.tsx';
+import { FunnelChart, type AdminAnalyticsTimeSeriesResponse } from './analytics/FunnelChart.tsx';
 import { UserInspectorModal } from './UserInspectorModal.tsx';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
 import { SmartFilterBar, matchesSmartQuery } from './SmartFilterBar.tsx';
@@ -544,7 +544,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
   });
 
   // Time-Series & Conversion Funnel state
-  const [timeSeriesData, setTimeSeriesData] = useState<{ funnel: FunnelMetrics; days: TimeSeriesDay[] } | null>(null);
+  const [timeSeriesData, setTimeSeriesData] = useState<AdminAnalyticsTimeSeriesResponse | null>(null);
   const [viewProofAdjustments, setViewProofAdjustments] = useState<Record<string, string>>({});
   const [verifyingViewId, setVerifyingViewId] = useState<string | null>(null);
 
@@ -931,7 +931,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
         }
       })
       .catch(() => {});
-    apiRequest<{ funnel: FunnelMetrics; days: TimeSeriesDay[] }>('/api/v1/admin/analytics/time-series')
+    apiRequest<AdminAnalyticsTimeSeriesResponse>('/api/v1/admin/analytics/time-series')
       .then(setTimeSeriesData)
       .catch(() => {});
     apiRequest<{ tips: TipItem[] }>('/api/v1/admin/tips')
@@ -2025,11 +2025,43 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
     });
   };
 
+  const purgeTestArtifacts = () => {
+    askConfirm({
+      title: 'Purger les résidus de tests automatisés',
+      message:
+        'Supprimer les comptes pollués (@whatsads.local, Editeur pub_mix_*, Editeur pub_rej_*) et leurs campagnes/réservations de test tout en conservant les 4 comptes démo officiels (Éditeur, Annonceur, Agence, Super Admin) ?',
+      confirmLabel: 'Purger les résidus de test',
+      danger: false,
+      onConfirm: async () => {
+        setErr(null);
+        setMsg(null);
+        try {
+          const res = await apiRequest<{
+            deletedUsers: number;
+            deletedCampaigns: number;
+            deletedReservations: number;
+            inventory: DatabaseInventoryPayload;
+          }>('/api/v1/admin/test-artifacts', {
+            method: 'DELETE',
+          });
+          setDbInventory(res.inventory);
+          setMsg(
+            `Purge terminée : ${res.deletedUsers} compte(s) pollué(s), ${res.deletedCampaigns} campagne(s) et ${res.deletedReservations} réservation(s) de test supprimés. Les 4 comptes démo officiels ont été conservés.`
+          );
+          loadAdmin();
+        } catch (e2: unknown) {
+          setErr(e2 instanceof Error ? e2.message : 'Impossible de purger les résidus de test.');
+        }
+      },
+    });
+  };
+
   const purgeTestAccounts = () => {
     askConfirm({
-      title: 'Purger les comptes de test',
-      message: 'Supprimer définitivement tous les comptes temporaires @whatsads.test de la base ?',
-      confirmLabel: 'Purger les comptes test',
+      title: 'Supprimer les 4 comptes démo @whatsads.test',
+      message:
+        'Attention : ceci supprime définitivement les 4 comptes démo @whatsads.test (Éditeur, Annonceur, Agence, Super Admin test). Le compte Super Admin réel est conservé.',
+      confirmLabel: 'Supprimer les 4 comptes démo',
       danger: true,
       onConfirm: async () => {
         setErr(null);
@@ -2702,6 +2734,8 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
           </div>
 
           <FunnelChart
+            analytics={timeSeriesData}
+            currency={defaultCurrency}
             metrics={
               timeSeriesData?.funnel || {
                 reach: 0,
@@ -7114,6 +7148,14 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={purgeTestArtifacts}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold rounded-2xl"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Purger résidus de tests (garder 4 comptes démo)
+              </button>
               {data.users.some((u) => u.email.endsWith('@whatsads.test')) && (
                 <button
                   type="button"
@@ -7121,7 +7163,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2.5 border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold rounded-2xl"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  Supprimer les comptes test
+                  Supprimer les 4 comptes démo
                 </button>
               )}
               <button

@@ -1,3 +1,4 @@
+import './testEnvSetup.ts';
 import assert from 'node:assert';
 import { deflateRawSync } from 'node:zlib';
 import { ALL_TABLES_ORDER } from '../server/db/sync.service.ts';

@@ -577,6 +577,13 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     ALTER TABLE reservations ADD COLUMN IF NOT EXISTS ugc_draft_auto_approve_at TIMESTAMPTZ;
     ALTER TABLE reservations ADD COLUMN IF NOT EXISTS tiktok_comment_code TEXT;
     ALTER TABLE reservations ADD COLUMN IF NOT EXISTS tiktok_comment_leads INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE legal_forensic_incidents ADD COLUMN IF NOT EXISTS group_key TEXT;
+    ALTER TABLE legal_forensic_incidents ADD COLUMN IF NOT EXISTS occurrence_count INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE legal_forensic_incidents ADD COLUMN IF NOT EXISTS last_occurred_at TIMESTAMPTZ;
+    ALTER TABLE legal_forensic_incidents ADD COLUMN IF NOT EXISTS replay_trail_json TEXT NOT NULL DEFAULT '[]';
+    CREATE INDEX IF NOT EXISTS idx_legal_forensics_group ON legal_forensic_incidents(group_key);
+    ALTER TABLE tracking_events ADD COLUMN IF NOT EXISTS device_sig_hash TEXT;
+    CREATE INDEX IF NOT EXISTS idx_tracking_events_cgnat ON tracking_events(campaign_id, ip_hash, device_sig_hash, event_type, created_at);
   `);
   await activeClient.query(`
     DO $$
@@ -692,7 +699,7 @@ let fullOperationalSyncPending = false;
 let resyncRequestedWhileActive = false;
 const pendingDirtyTables = new Set<string>();
 
-type AppendLogTable = 'genuis_analytics_events' | 'seo_bot_crawl_logs' | 'audit_logs';
+type AppendLogTable = 'genuis_analytics_events' | 'seo_bot_crawl_logs' | 'audit_logs' | 'legal_forensic_incidents';
 const pendingAppendRows: Array<{ table: AppendLogTable; row: Record<string, unknown> }> = [];
 let appendFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -758,8 +765,14 @@ export async function flushIncrementalPostgresRows(): Promise<void> {
   try {
     await withPgClientRetry(async (activeClient) => {
       await ensurePostgresSchemaOnce(activeClient);
-      for (const [tableName, rows] of byTable.entries()) {
-        if (rows.length === 0) continue;
+      for (const [tableName, rawRows] of byTable.entries()) {
+        if (rawRows.length === 0) continue;
+        // Deduplicate by id within the same batch (keep latest update) so ON CONFLICT DO UPDATE never hits the same row twice
+        const byId = new Map<string, Record<string, unknown>>();
+        for (const r of rawRows) {
+          byId.set(String(r.id), r);
+        }
+        const rows = Array.from(byId.values());
         const sampleKeys = Object.keys(rows[0]);
         const meta = await getCachedPgTableMeta(activeClient, tableName, sampleKeys);
         if (meta.colNames.length === 0) continue;
@@ -783,8 +796,16 @@ export async function flushIncrementalPostgresRows(): Promise<void> {
           }
           tuples.push(`(${placeholders.join(', ')})`);
         }
+        const conflictSql =
+          tableName === 'legal_forensic_incidents'
+            ? `ON CONFLICT ("id") DO UPDATE SET
+                 "occurrence_count" = COALESCE(EXCLUDED."occurrence_count", "legal_forensic_incidents"."occurrence_count"),
+                 "last_occurred_at" = COALESCE(EXCLUDED."last_occurred_at", "legal_forensic_incidents"."last_occurred_at"),
+                 "replay_trail_json" = COALESCE(EXCLUDED."replay_trail_json", "legal_forensic_incidents"."replay_trail_json"),
+                 "evidence_sha256" = EXCLUDED."evidence_sha256"`
+            : `ON CONFLICT ("id") DO NOTHING`;
         await activeClient.query(
-          `INSERT INTO "${tableName}" (${quotedCols}) VALUES ${tuples.join(', ')} ON CONFLICT ("id") DO NOTHING`,
+          `INSERT INTO "${tableName}" (${quotedCols}) VALUES ${tuples.join(', ')} ${conflictSql}`,
           values
         );
       }
@@ -1227,6 +1248,168 @@ export async function deleteRemotePostgresRow(tableName: string, rowId: string):
     await recordPushedTablesVersionFromPg([tableName]).catch(() => {});
   } catch (err) {
     console.warn(`Remote DELETE sync skipped (${tableName}/${rowId}):`, err instanceof Error ? err.message : err);
+  }
+}
+
+export async function deleteRemoteAutomatedTestArtifacts(): Promise<void> {
+  if (!getPgPool()) return;
+  try {
+    await withPgClientRetry(async (activeClient) => {
+      await activeClient.query('BEGIN');
+      try {
+        const usersRes = await activeClient.query(`
+          SELECT id FROM users
+          WHERE id NOT IN ('tmp_test_adv_user', 'tmp_test_pub_user', 'tmp_test_agy_user', 'tmp_test_adm_user', 'super_admin_asthedio')
+            AND (
+              LOWER(email) LIKE '%@whatsads.local'
+              OR LOWER(email) LIKE '%@test.local'
+              OR LOWER(email) LIKE '%@example.com'
+              OR LOWER(email) LIKE '%@whatsads.test'
+              OR id = 'test-heavy-doc-user'
+            )
+        `);
+        const userIds = usersRes.rows.map((r) => String(r.id));
+        const pubsRes = await activeClient.query(
+          `SELECT id FROM publisher_profiles
+           WHERE id != 'tmp_test_pub_prof'
+             AND (
+               public_name LIKE 'Editeur pub_mix_%'
+               OR public_name LIKE 'Editeur pub_rej_%'
+               OR public_name LIKE 'Editeur pub_prop%'
+               OR public_name LIKE 'Ring Pub %'
+               OR user_id = ANY($1::text[])
+             )`,
+          [userIds]
+        );
+        const pubIds = pubsRes.rows.map((r) => String(r.id));
+
+        const campsRes = await activeClient.query(
+          `SELECT id FROM campaigns WHERE advertiser_user_id = ANY($1::text[])`,
+          [userIds]
+        );
+        const campIds = campsRes.rows.map((r) => String(r.id));
+
+        const walletRes = await activeClient.query(
+          `SELECT id FROM wallets WHERE owner_id = ANY($1::text[])`,
+          [userIds]
+        );
+        const walletIds = walletRes.rows.map((r) => String(r.id));
+
+        if (walletIds.length > 0 || campIds.length > 0) {
+          const txRes = await activeClient.query(
+            `SELECT DISTINCT transaction_id FROM ledger_entries WHERE wallet_id = ANY($1::text[])
+             UNION
+             SELECT id FROM ledger_transactions WHERE reference_id = ANY($2::text[])`,
+            [walletIds, campIds]
+          );
+          const txIds = txRes.rows.map((r) => String(r.transaction_id || r.id)).filter(Boolean);
+          if (txIds.length > 0) {
+            await activeClient.query(`DELETE FROM ledger_entries WHERE transaction_id = ANY($1::text[])`, [txIds]);
+            await activeClient.query(`DELETE FROM ledger_transactions WHERE id = ANY($1::text[])`, [txIds]);
+          }
+        }
+
+        if (campIds.length > 0 || pubIds.length > 0) {
+          await activeClient.query(
+            `DELETE FROM worth_cases WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_decisions WHERE proof_id IN (SELECT id FROM worth_proofs WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[]))`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_evidence_scores WHERE proof_id IN (SELECT id FROM worth_proofs WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[]))`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_risk_signals WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_counter_observations WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_proof_analysis WHERE proof_id IN (SELECT id FROM worth_proofs WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[]))`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_proofs WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_challenges WHERE publisher_id = ANY($1::text[])`,
+            [pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_proof_sessions WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_watermark_registry WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM worth_media_variants WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM tracking_events WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM tracking_links WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+          await activeClient.query(
+            `DELETE FROM reservations WHERE campaign_id = ANY($1::text[]) OR publisher_id = ANY($2::text[])`,
+            [campIds, pubIds]
+          );
+        }
+        if (campIds.length > 0) {
+          await activeClient.query(`DELETE FROM worth_campaign_profiles WHERE campaign_id = ANY($1::text[])`, [campIds]);
+          await activeClient.query(`DELETE FROM disputes WHERE campaign_id = ANY($1::text[])`, [campIds]);
+          await activeClient.query(`DELETE FROM invoices WHERE campaign_id = ANY($1::text[])`, [campIds]);
+          await activeClient.query(`DELETE FROM forecasts WHERE campaign_id = ANY($1::text[])`, [campIds]);
+          await activeClient.query(`DELETE FROM legal_forensic_incidents WHERE campaign_id = ANY($1::text[])`, [campIds]);
+          await activeClient.query(`DELETE FROM fraud_alerts WHERE campaign_id = ANY($1::text[])`, [campIds]);
+          await activeClient.query(`DELETE FROM campaigns WHERE id = ANY($1::text[])`, [campIds]);
+        }
+        if (walletIds.length > 0) {
+          await activeClient.query(`DELETE FROM wallets WHERE id = ANY($1::text[])`, [walletIds]);
+        }
+        if (pubIds.length > 0) {
+          await activeClient.query(`DELETE FROM payouts WHERE publisher_id = ANY($1::text[])`, [pubIds]);
+          await activeClient.query(`DELETE FROM reputation_history WHERE publisher_id = ANY($1::text[])`, [pubIds]);
+          await activeClient.query(`DELETE FROM publisher_channels WHERE publisher_id = ANY($1::text[])`, [pubIds]);
+          await activeClient.query(`DELETE FROM publisher_profiles WHERE id = ANY($1::text[])`, [pubIds]);
+        }
+        if (userIds.length > 0) {
+          await activeClient.query(`DELETE FROM payouts WHERE user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM payments WHERE user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM disputes WHERE opened_by_user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM advertiser_profiles WHERE user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM organization_members WHERE user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM organizations WHERE owner_user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM media_assets WHERE owner_user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM notifications WHERE user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM notification_preferences WHERE user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM support_tickets WHERE user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM referrals WHERE referrer_user_id = ANY($1::text[]) OR referred_user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM audit_logs WHERE actor_user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM worth_audit_logs WHERE actor_user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM legal_forensic_incidents WHERE user_id = ANY($1::text[])`, [userIds]);
+          await activeClient.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [userIds]);
+        }
+        await activeClient.query('COMMIT');
+      } catch (err) {
+        await activeClient.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    }, 2);
+  } catch (err) {
+    console.warn('Remote automated test artifacts cleanup skipped:', err instanceof Error ? err.message : err);
   }
 }
 

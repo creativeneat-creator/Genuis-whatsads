@@ -77,6 +77,10 @@ interface LegalForensicIncidentView {
   legalNote: string | null;
   judgedBy: string | null;
   judgedAt: string | null;
+  groupKey?: string | null;
+  occurrenceCount?: number;
+  lastOccurredAt?: string | null;
+  replayTrail?: Array<{ ts: string; type?: string | null; path?: string | null; sub?: string | null }>;
   isLegacyHydrated?: boolean;
   city?: string | null;
   district?: string | null;
@@ -819,10 +823,15 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
                         <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-900 border border-rose-200 font-mono text-[10px]">
                           {inc.methodCode}
                         </span>
-                        <div className="mt-1">
+                        <div className="mt-1 flex items-center gap-1.5">
                           <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${SEVERITY_BADGES[inc.severity] || SEVERITY_BADGES.medium}`}>
                             {inc.severity.toUpperCase()}
                           </span>
+                          {(inc.occurrenceCount || 1) > 1 && (
+                            <span className="font-mono text-[10px] font-bold text-slate-700">
+                              ×{inc.occurrenceCount}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 max-w-xs">
@@ -1048,11 +1057,21 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
             </div>
 
             <div className="space-y-2 text-xs">
-              <div className="font-bold text-slate-800">En-têtes HTTP &amp; Payload Forensique (Assainis)</div>
+              <div className="font-bold text-slate-800">
+                En-têtes HTTP &amp; Payload Forensique (Assainis)
+                {(inspectedIncident.occurrenceCount || 1) > 1 && (
+                  <span className="ml-2 font-mono text-[11px] text-emerald-700">
+                    · ×{inspectedIncident.occurrenceCount} occurrences chaînées SHA-256
+                  </span>
+                )}
+              </div>
               <pre className="p-3 rounded-2xl bg-slate-900 text-emerald-300 text-[11px] overflow-x-auto max-h-56">
                 {JSON.stringify(
                   {
                     evidenceSha256: inspectedIncident.evidenceSha256,
+                    occurrenceCount: inspectedIncident.occurrenceCount ?? 1,
+                    lastOccurredAt: inspectedIncident.lastOccurredAt ?? inspectedIncident.occurredAt,
+                    replayTrail: inspectedIncident.replayTrail ?? [],
                     userAgent: inspectedIncident.userAgent,
                     referrerHost: inspectedIncident.referrerHost,
                     headersSnapshot: inspectedIncident.headersSnapshot,

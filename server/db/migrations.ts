@@ -1769,5 +1769,14 @@ export function runMigrations(): void {
   try { db.exec('ALTER TABLE tips_and_tricks ADD COLUMN copy_template TEXT'); } catch {}
   try { db.exec('ALTER TABLE tips_and_tricks ADD COLUMN pinned_priority_until TEXT'); } catch {}
   try { db.exec('ALTER TABLE tips_and_tricks ADD COLUMN updated_at TEXT'); } catch {}
+
+  // Idempotent column extensions for low-severity hash-chained forensic grouping & CGNAT device tracking
+  try { db.exec('ALTER TABLE legal_forensic_incidents ADD COLUMN group_key TEXT'); } catch {}
+  try { db.exec('ALTER TABLE legal_forensic_incidents ADD COLUMN occurrence_count INTEGER NOT NULL DEFAULT 1'); } catch {}
+  try { db.exec('ALTER TABLE legal_forensic_incidents ADD COLUMN last_occurred_at TEXT'); } catch {}
+  try { db.exec("ALTER TABLE legal_forensic_incidents ADD COLUMN replay_trail_json TEXT NOT NULL DEFAULT '[]'"); } catch {}
+  try { db.exec('CREATE INDEX IF NOT EXISTS idx_legal_forensics_group ON legal_forensic_incidents(group_key)'); } catch {}
+  try { db.exec('ALTER TABLE tracking_events ADD COLUMN device_sig_hash TEXT'); } catch {}
+  try { db.exec('CREATE INDEX IF NOT EXISTS idx_tracking_events_cgnat ON tracking_events(campaign_id, ip_hash, device_sig_hash, event_type, created_at)'); } catch {}
 }
 

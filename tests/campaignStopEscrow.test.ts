@@ -1,3 +1,4 @@
+import './testEnvSetup.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import express from 'express';

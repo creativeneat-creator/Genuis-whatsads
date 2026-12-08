@@ -45,7 +45,13 @@ import {
   calculateYouTubeProrataBreakdown,
   normalizeYouTubePackId,
 } from '../modules/youtube/youtubePricing.service.ts';
-import { schedulePostgresAutoSync } from '../db/sync.service.ts';
+import { deleteRemotePostgresRow, schedulePostgresTablesSync } from '../db/sync.service.ts';
+import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+  fetchSingleMediaAssetFromSupabase,
+  invalidatePublicTrustCache,
+} from '../db/supabaseCache.service.ts';
 import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
 import { autoApproveExpiredTikTokDrafts } from '../modules/tiktok/tiktokUgc.service.ts';
 import type { CreativeData, TargetingGroup } from '../../src/types/whatsads.ts';
@@ -53,12 +59,17 @@ import type { CreativeData, TargetingGroup } from '../../src/types/whatsads.ts';
 export const campaignsRouter = Router();
 
 // Auto-save / retrieve campaign draft
-campaignsRouter.get('/drafts', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT id, mode, current_step, payload_json, updated_at FROM campaign_drafts WHERE user_id = ? ORDER BY updated_at DESC')
-    .all(req.user!.id);
-  res.json({ drafts: rows.map((r: Record<string, unknown>) => ({ ...r, payload: JSON.parse(String(r.payload_json)) })) });
+campaignsRouter.get('/drafts', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('campaign_drafts', ['campaign_drafts'], 15_000);
+    const db = getDb();
+    const rows = db
+      .prepare('SELECT id, mode, current_step, payload_json, updated_at FROM campaign_drafts WHERE user_id = ? ORDER BY updated_at DESC')
+      .all(req.user!.id);
+    res.json({ drafts: rows.map((r: Record<string, unknown>) => ({ ...r, payload: JSON.parse(String(r.payload_json)) })) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture brouillons.' });
+  }
 });
 
 campaignsRouter.put('/drafts/:draftId', authenticateSession, (req: AuthRequest, res) => {
@@ -80,13 +91,19 @@ campaignsRouter.put('/drafts/:draftId', authenticateSession, (req: AuthRequest, 
     ON CONFLICT(id) DO UPDATE SET mode = excluded.mode, current_step = excluded.current_step, payload_json = excluded.payload_json, updated_at = excluded.updated_at
   `).run(req.params.draftId, req.user!.id, mode || 'express', Number(currentStep || 1), JSON.stringify(payload || {}), now);
 
+  schedulePostgresTablesSync(['campaign_drafts'], 200);
   res.json({ saved: true, updatedAt: now });
 });
 
-campaignsRouter.delete('/drafts/:draftId', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  db.prepare('DELETE FROM campaign_drafts WHERE id = ? AND user_id = ?').run(req.params.draftId, req.user!.id);
-  res.json({ deleted: true });
+campaignsRouter.delete('/drafts/:draftId', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const db = getDb();
+    db.prepare('DELETE FROM campaign_drafts WHERE id = ? AND user_id = ?').run(req.params.draftId, req.user!.id);
+    await deleteRemotePostgresRow('campaign_drafts', req.params.draftId);
+    res.json({ deleted: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression brouillon.' });
+  }
 });
 
 // Cloudflare R2 signature & media validation
@@ -185,6 +202,8 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
       now
     );
 
+    schedulePostgresTablesSync(['media_assets'], 200);
+
     res.status(201).json({
       id: assetId,
       provider: 'cloudflare_r2',
@@ -207,11 +226,22 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
 campaignsRouter.get('/media/asset/:id', async (req, res) => {
   try {
     const db = getDb();
-    const asset = db
+    let asset = db
       .prepare('SELECT data_base64, mime_type, public_id, provider, resource_type FROM media_assets WHERE id = ?')
       .get(req.params.id) as
       | { data_base64: string | null; mime_type: string; public_id: string; provider: string; resource_type: string }
       | undefined;
+
+    if (!asset) {
+      const fetched = await fetchSingleMediaAssetFromSupabase(req.params.id);
+      if (fetched) {
+        asset = db
+          .prepare('SELECT data_base64, mime_type, public_id, provider, resource_type FROM media_assets WHERE id = ?')
+          .get(req.params.id) as
+          | { data_base64: string | null; mime_type: string; public_id: string; provider: string; resource_type: string }
+          | undefined;
+      }
+    }
 
     if (!asset) {
       res.status(404).json({ error: 'Média introuvable.' });
@@ -254,6 +284,7 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
 // Smart Creative Studio (Server-side @google/genai with cache & quota)
 campaignsRouter.post('/studio/assist', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureDynamicConfigFreshFromSupabase();
     const { taskType, headline, bodyText, brandName, objective, language, destinationUrl } = req.body ?? {};
     const result = await runSmartCreativeStudio({
       userId: req.user!.id,
@@ -273,14 +304,20 @@ campaignsRouter.post('/studio/assist', authenticateSession, async (req: AuthRequ
 });
 
 // Validate targeting rules & privacy threshold
-campaignsRouter.post('/targeting/validate', authenticateSession, (req, res) => {
-  const { countryCode, targeting } = req.body ?? {};
-  const result = validateTargeting(String(countryCode || 'BJ'), targeting as TargetingGroup);
-  res.json(result);
+campaignsRouter.post('/targeting/validate', authenticateSession, async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const { countryCode, targeting } = req.body ?? {};
+    const result = validateTargeting(String(countryCode || 'BJ'), targeting as TargetingGroup);
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur validation ciblage.' });
+  }
 });
 
 // Resolve best matching Admin Pricing Rule (country, region, city, age, gender, interest, channel, billing, agency, publisherTier)
 campaignsRouter.post('/pricing/resolve', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
   const { applyTierPriceMultiplier, getPublisherTierMap, resolveEffectiveTierConfig } = await import(
     '../modules/reputation/tiers.service.ts'
   );
@@ -489,72 +526,85 @@ campaignsRouter.post('/pricing/resolve', authenticateSession, async (req: AuthRe
 });
 
 // Generate Campaign Forecast before payment
-campaignsRouter.post('/forecast', authenticateSession, (req: AuthRequest, res) => {
-  const { countryCode, channelType, billingModel, budgetMinor, unitPriceMinor, currency, avgOrderValueMinor, campaignId, targeting } = req.body ?? {};
-  const result = generateCampaignForecast({
-    userId: req.user!.id,
-    campaignId,
-    countryCode: String(countryCode || 'BJ'),
-    channelType: channelType || 'whatsapp_status',
-    billingModel: billingModel || 'CPC',
-    budgetMinor: Math.max(0, Math.round(Number(budgetMinor || 0))),
-    unitPriceMinor: Math.max(0.1, Math.round(Number(unitPriceMinor || 25) * 100) / 100),
-    currency: String(currency || 'XOF'),
-    avgOrderValueMinor: avgOrderValueMinor ? Math.round(Number(avgOrderValueMinor)) : undefined,
-    targeting: targeting as TargetingGroup | undefined,
-  });
-  res.json(result);
+campaignsRouter.post('/forecast', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase('campaign_forecast', ['publisher_profiles', 'campaigns'], 20_000);
+    const { countryCode, channelType, billingModel, budgetMinor, unitPriceMinor, currency, avgOrderValueMinor, campaignId, targeting } = req.body ?? {};
+    const result = generateCampaignForecast({
+      userId: req.user!.id,
+      campaignId,
+      countryCode: String(countryCode || 'BJ'),
+      channelType: channelType || 'whatsapp_status',
+      billingModel: billingModel || 'CPC',
+      budgetMinor: Math.max(0, Math.round(Number(budgetMinor || 0))),
+      unitPriceMinor: Math.max(0.1, Math.round(Number(unitPriceMinor || 25) * 100) / 100),
+      currency: String(currency || 'XOF'),
+      avgOrderValueMinor: avgOrderValueMinor ? Math.round(Number(avgOrderValueMinor)) : undefined,
+      targeting: targeting as TargetingGroup | undefined,
+    });
+    schedulePostgresTablesSync(['forecasts'], 250);
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur calcul prévisionnel.' });
+  }
 });
 
 // Revenue Simulators (Zero wallet/ledger side effects - powered by real admin and network data)
-campaignsRouter.post('/simulate/advertiser', (req, res) => {
-  const body = req.body ?? {};
-  const result = simulateAdvertiserProfitability({
-    budgetMinor: Number(body.budgetMinor || 0),
-    unitPriceMinor: body.unitPriceMinor !== undefined ? Number(body.unitPriceMinor) : undefined,
-    productSalePriceMinor: Number(body.productSalePriceMinor || 5000),
-    marginPercent: Number(body.marginPercent || 35),
-    conversionRatePercent: Number(body.conversionRatePercent || 2.5),
-    leadRatePercent: Number(body.leadRatePercent || 8),
-    billingModel: body.billingModel ? String(body.billingModel) : 'CPV',
-    channelType: body.channelType ? String(body.channelType) : 'whatsapp_status',
-    countryCode: body.countryCode ? String(body.countryCode) : 'BJ',
-    targetCountries: Array.isArray(body.targetCountries) ? body.targetCountries.map(String) : undefined,
-    billingCurrency: body.billingCurrency ? String(body.billingCurrency) : undefined,
-    billingCountryCode: body.billingCountryCode ? String(body.billingCountryCode) : undefined,
-    interests: Array.isArray(body.interests) ? body.interests.map(String) : undefined,
-    category: body.category ? String(body.category) : undefined,
-    language: body.language ? String(body.language) : undefined,
-    languages: Array.isArray(body.languages) ? body.languages.map(String) : undefined,
-    ageBracket: body.ageBracket ? String(body.ageBracket) : undefined,
-    city: body.city ? String(body.city) : undefined,
-    objective: body.objective ? String(body.objective) : undefined,
-    creativeFormat: body.creativeFormat ? String(body.creativeFormat) : undefined,
-    durationDays: body.durationDays !== undefined ? Number(body.durationDays) : undefined,
-    autoRenew24h: body.autoRenew24h !== undefined ? Boolean(body.autoRenew24h) : undefined,
-    isFlashBrief: body.isFlashBrief !== undefined ? Boolean(body.isFlashBrief) : undefined,
-    isLocalBusiness: body.isLocalBusiness !== undefined ? Boolean(body.isLocalBusiness) : undefined,
-    isLiveCampaign: body.isLiveCampaign !== undefined ? Boolean(body.isLiveCampaign) : undefined,
-    retargetingEnabled: body.retargetingEnabled !== undefined ? Boolean(body.retargetingEnabled) : undefined,
-    abEnabled: body.abEnabled !== undefined ? Boolean(body.abEnabled) : undefined,
-    worthSchedulePreset: body.worthSchedulePreset ? String(body.worthSchedulePreset) : undefined,
-    maxBillableViewsCap: body.maxBillableViewsCap !== undefined && body.maxBillableViewsCap !== '' ? Number(body.maxBillableViewsCap) : undefined,
-    ecomPlatform: body.ecomPlatform ? String(body.ecomPlatform) : undefined,
-    youtubePack: body.youtubePack ? String(body.youtubePack) : undefined,
-    youtubeActionType: body.youtubeActionType ? String(body.youtubeActionType) : undefined,
-    targetViews: body.targetViews !== undefined ? Number(body.targetViews) : undefined,
-    targetSubscribers: body.targetSubscribers !== undefined ? Number(body.targetSubscribers) : undefined,
-    targetFollowers: body.targetFollowers !== undefined ? Number(body.targetFollowers) : undefined,
-    targetLikes: body.targetLikes !== undefined ? Number(body.targetLikes) : undefined,
-    targetComments: body.targetComments !== undefined ? Number(body.targetComments) : undefined,
-    tiktokBioLink: body.tiktokBioLink !== undefined ? Boolean(body.tiktokBioLink) : undefined,
-    tiktokQrOverlay: body.tiktokQrOverlay !== undefined ? Boolean(body.tiktokQrOverlay) : undefined,
-    syncGoalsToBudget: body.syncGoalsToBudget !== undefined ? Boolean(body.syncGoalsToBudget) : undefined,
-  });
-  res.json(result);
+campaignsRouter.post('/simulate/advertiser', async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const body = req.body ?? {};
+    const result = simulateAdvertiserProfitability({
+      budgetMinor: Number(body.budgetMinor || 0),
+      unitPriceMinor: body.unitPriceMinor !== undefined ? Number(body.unitPriceMinor) : undefined,
+      productSalePriceMinor: Number(body.productSalePriceMinor || 5000),
+      marginPercent: Number(body.marginPercent || 35),
+      conversionRatePercent: Number(body.conversionRatePercent || 2.5),
+      leadRatePercent: Number(body.leadRatePercent || 8),
+      billingModel: body.billingModel ? String(body.billingModel) : 'CPV',
+      channelType: body.channelType ? String(body.channelType) : 'whatsapp_status',
+      countryCode: body.countryCode ? String(body.countryCode) : 'BJ',
+      targetCountries: Array.isArray(body.targetCountries) ? body.targetCountries.map(String) : undefined,
+      billingCurrency: body.billingCurrency ? String(body.billingCurrency) : undefined,
+      billingCountryCode: body.billingCountryCode ? String(body.billingCountryCode) : undefined,
+      interests: Array.isArray(body.interests) ? body.interests.map(String) : undefined,
+      category: body.category ? String(body.category) : undefined,
+      language: body.language ? String(body.language) : undefined,
+      languages: Array.isArray(body.languages) ? body.languages.map(String) : undefined,
+      ageBracket: body.ageBracket ? String(body.ageBracket) : undefined,
+      city: body.city ? String(body.city) : undefined,
+      objective: body.objective ? String(body.objective) : undefined,
+      creativeFormat: body.creativeFormat ? String(body.creativeFormat) : undefined,
+      durationDays: body.durationDays !== undefined ? Number(body.durationDays) : undefined,
+      autoRenew24h: body.autoRenew24h !== undefined ? Boolean(body.autoRenew24h) : undefined,
+      isFlashBrief: body.isFlashBrief !== undefined ? Boolean(body.isFlashBrief) : undefined,
+      isLocalBusiness: body.isLocalBusiness !== undefined ? Boolean(body.isLocalBusiness) : undefined,
+      isLiveCampaign: body.isLiveCampaign !== undefined ? Boolean(body.isLiveCampaign) : undefined,
+      retargetingEnabled: body.retargetingEnabled !== undefined ? Boolean(body.retargetingEnabled) : undefined,
+      abEnabled: body.abEnabled !== undefined ? Boolean(body.abEnabled) : undefined,
+      worthSchedulePreset: body.worthSchedulePreset ? String(body.worthSchedulePreset) : undefined,
+      maxBillableViewsCap: body.maxBillableViewsCap !== undefined && body.maxBillableViewsCap !== '' ? Number(body.maxBillableViewsCap) : undefined,
+      ecomPlatform: body.ecomPlatform ? String(body.ecomPlatform) : undefined,
+      youtubePack: body.youtubePack ? String(body.youtubePack) : undefined,
+      youtubeActionType: body.youtubeActionType ? String(body.youtubeActionType) : undefined,
+      targetViews: body.targetViews !== undefined ? Number(body.targetViews) : undefined,
+      targetSubscribers: body.targetSubscribers !== undefined ? Number(body.targetSubscribers) : undefined,
+      targetFollowers: body.targetFollowers !== undefined ? Number(body.targetFollowers) : undefined,
+      targetLikes: body.targetLikes !== undefined ? Number(body.targetLikes) : undefined,
+      targetComments: body.targetComments !== undefined ? Number(body.targetComments) : undefined,
+      tiktokBioLink: body.tiktokBioLink !== undefined ? Boolean(body.tiktokBioLink) : undefined,
+      tiktokQrOverlay: body.tiktokQrOverlay !== undefined ? Boolean(body.tiktokQrOverlay) : undefined,
+      syncGoalsToBudget: body.syncGoalsToBudget !== undefined ? Boolean(body.syncGoalsToBudget) : undefined,
+    });
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur simulateur annonceur.' });
+  }
 });
 
 campaignsRouter.post('/simulate/publisher', async (req, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
   const body = req.body ?? {};
   const { applyTierPriceMultiplier, getPublisherTierMap, resolveEffectiveTierConfig } = await import(
     '../modules/reputation/tiers.service.ts'
@@ -619,75 +669,91 @@ campaignsRouter.post('/simulate/publisher', async (req, res) => {
 });
 
 // List user's campaigns (strict ownership isolation)
-campaignsRouter.get('/', authenticateSession, (req: AuthRequest, res) => {
-  processCampaignAutoRenewals();
-  const db = getDb();
-  const rows = db
-    .prepare(`
-      SELECT c.*,
-        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'click' AND te.status = 'validated') as valid_clicks,
-        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'lead' AND te.status = 'validated') as valid_leads,
-        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'conversion' AND te.status = 'validated') as valid_conversions,
-        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.status = 'rejected') as blocked_fraud_events,
-        (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated') as tracked_impressions,
-        COALESCE((SELECT SUM(r.reported_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) as reported_views,
-        COALESCE((SELECT SUM(r.verified_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) + (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated') as verified_views,
-        MAX(
-          COALESCE((SELECT SUM(CASE WHEN COALESCE(r.reported_views, 0) > 0 THEN r.reported_views ELSE COALESCE(pp.declared_audience_size, 0) END) FROM reservations r JOIN publisher_profiles pp ON pp.id = r.publisher_id WHERE r.campaign_id = c.id AND r.status IN ('published_declared', 'completed')), 0),
-          (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated')
-        ) as estimated_views
-      FROM campaigns c
-      WHERE c.advertiser_user_id = ?
-      ORDER BY c.created_at DESC
-    `)
-    .all(req.user!.id) as Array<Record<string, unknown>>;
+campaignsRouter.get('/', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaigns_list',
+      ['campaigns', 'reservations', 'tracking_events', 'publisher_profiles', 'worth_cases', 'campaign_ab_variants'],
+      15_000
+    );
+    processCampaignAutoRenewals();
+    const db = getDb();
+    const rows = db
+      .prepare(`
+        SELECT c.*,
+          (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'click' AND te.status = 'validated') as valid_clicks,
+          (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'lead' AND te.status = 'validated') as valid_leads,
+          (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'conversion' AND te.status = 'validated') as valid_conversions,
+          (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.status = 'rejected') as blocked_fraud_events,
+          (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated') as tracked_impressions,
+          COALESCE((SELECT SUM(r.reported_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) as reported_views,
+          COALESCE((SELECT SUM(r.verified_views) FROM reservations r WHERE r.campaign_id = c.id AND r.status IN ('accepted', 'published_declared', 'completed')), 0) + (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated') as verified_views,
+          MAX(
+            COALESCE((SELECT SUM(CASE WHEN COALESCE(r.reported_views, 0) > 0 THEN r.reported_views ELSE COALESCE(pp.declared_audience_size, 0) END) FROM reservations r JOIN publisher_profiles pp ON pp.id = r.publisher_id WHERE r.campaign_id = c.id AND r.status IN ('published_declared', 'completed')), 0),
+            (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'impression' AND te.status = 'validated')
+          ) as estimated_views
+        FROM campaigns c
+        WHERE c.advertiser_user_id = ?
+        ORDER BY c.created_at DESC
+      `)
+      .all(req.user!.id) as Array<Record<string, unknown>>;
 
-  res.json({
-    campaigns: rows.map((r) => ({
-      ...r,
-      targeting: JSON.parse(String(r.targeting_json || '{}')),
-      creative: JSON.parse(String(r.creative_json || '{}')),
-      variants: JSON.parse(String(r.variants_json || '[]')),
-      collectiveGoal: (() => {
-        const cg = getCampaignCollectiveGoalState(String(r.id));
-        if (!cg) return null;
-        return {
-          isViewGoal: cg.isViewGoal,
-          targetViews: cg.targetViews,
-          totalVerifiedViews: cg.totalVerifiedViews,
-          remainingViews: cg.remainingViews,
-          progressPercent: cg.progressPercent,
-          activePublishersCount: cg.totalParticipatingPublishers,
-          engagedPublishersCount: cg.engagedPublishersCount,
-          pendingSiblingsCount: cg.pendingSiblingsCount,
-          solidarityHoldActive: cg.solidarityHoldActive,
-          solidarityRatio: cg.solidarityRatio,
-          graceHours: cg.graceHours,
-          graceHoursRemaining: cg.graceHoursRemaining,
-          gracePolicyLabel: cg.gracePolicyLabel,
-          durationDays: cg.durationDays,
-        };
-      })(),
-      escrowSummary: (() => {
-        const eb = getCampaignEscrowBreakdown(String(r.id));
-        if (!eb) return null;
-        return {
-          escrowRemainingMinor: eb.escrowRemainingMinor,
-          lockedCommitmentMinor: eb.lockedCommitmentMinor,
-          releasableNowMinor: eb.releasableNowMinor,
-          alreadyReleasedMinor: eb.alreadyReleasedMinor,
-          acceptedOrPublishedCount: eb.acceptedOrPublishedCount,
-          openWorthCasesCount: eb.openWorthCasesCount,
-          pendingViewsReservationsCount: eb.pendingViewsReservationsCount,
-        };
-      })(),
-    })),
-  });
+    res.json({
+      campaigns: rows.map((r) => ({
+        ...r,
+        targeting: JSON.parse(String(r.targeting_json || '{}')),
+        creative: JSON.parse(String(r.creative_json || '{}')),
+        variants: JSON.parse(String(r.variants_json || '[]')),
+        collectiveGoal: (() => {
+          const cg = getCampaignCollectiveGoalState(String(r.id));
+          if (!cg) return null;
+          return {
+            isViewGoal: cg.isViewGoal,
+            targetViews: cg.targetViews,
+            totalVerifiedViews: cg.totalVerifiedViews,
+            remainingViews: cg.remainingViews,
+            progressPercent: cg.progressPercent,
+            activePublishersCount: cg.totalParticipatingPublishers,
+            engagedPublishersCount: cg.engagedPublishersCount,
+            pendingSiblingsCount: cg.pendingSiblingsCount,
+            solidarityHoldActive: cg.solidarityHoldActive,
+            solidarityRatio: cg.solidarityRatio,
+            graceHours: cg.graceHours,
+            graceHoursRemaining: cg.graceHoursRemaining,
+            gracePolicyLabel: cg.gracePolicyLabel,
+            durationDays: cg.durationDays,
+          };
+        })(),
+        escrowSummary: (() => {
+          const eb = getCampaignEscrowBreakdown(String(r.id));
+          if (!eb) return null;
+          return {
+            escrowRemainingMinor: eb.escrowRemainingMinor,
+            lockedCommitmentMinor: eb.lockedCommitmentMinor,
+            releasableNowMinor: eb.releasableNowMinor,
+            alreadyReleasedMinor: eb.alreadyReleasedMinor,
+            acceptedOrPublishedCount: eb.acceptedOrPublishedCount,
+            openWorthCasesCount: eb.openWorthCasesCount,
+            pendingViewsReservationsCount: eb.pendingViewsReservationsCount,
+          };
+        })(),
+      })),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement campagnes.' });
+  }
 });
 
 // Create & launch campaign (Express 3 min or Advanced 15 steps)
 campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agency', 'super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaign_create_deps',
+      ['agency_clients', 'wallets', 'publisher_profiles', 'publisher_channels', 'brand_safety_rules'],
+      10_000
+    );
     const body = req.body ?? {};
     const title = String(body.title || '').trim();
     const mode = body.mode === 'advanced' ? 'advanced' : 'express';
@@ -1121,7 +1187,6 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
           now
         );
     });
-    schedulePostgresAutoSync(200);
 
     // Generate default campaign Tracking WhatsAds link + QR code + 1x1 impression pixel
     const appBaseUrl = resolvePublicBaseUrl(req);
@@ -1260,6 +1325,25 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
       details: { budgetTotalMinor, billingModel, channelType, isFlashBrief: Boolean(body.isFlashBrief) },
     });
 
+    schedulePostgresTablesSync(
+      [
+        'campaigns',
+        'campaign_ab_variants',
+        'worth_campaign_profiles',
+        'tracking_links',
+        'reservations',
+        'wallets',
+        'ledger_transactions',
+        'ledger_entries',
+        'notifications',
+        'community_profiles',
+        'referrals',
+        'worth_proof_sessions',
+      ],
+      200
+    );
+    invalidatePublicTrustCache();
+
     res.status(201).json({
       campaignId,
       status,
@@ -1274,95 +1358,123 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
 });
 
 // Forecast vs Reality comparison for a specific campaign
-campaignsRouter.get('/:campaignId/forecast-reality', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const camp = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(req.params.campaignId) as
-    | { id: string; advertiser_user_id: string; budget_spent_minor: number }
-    | undefined;
+campaignsRouter.get('/:campaignId/forecast-reality', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaign_forecast_reality',
+      ['campaigns', 'forecasts', 'tracking_events', 'reservations', 'publisher_profiles'],
+      15_000
+    );
+    const db = getDb();
+    const camp = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+      | { id: string; advertiser_user_id: string; budget_spent_minor: number }
+      | undefined;
 
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
-    res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
-    return;
+    if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+      res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
+      return;
+    }
+
+    const initialForecast = db
+      .prepare('SELECT payload_json, created_at FROM forecasts WHERE campaign_id = ? ORDER BY created_at ASC LIMIT 1')
+      .get(camp.id) as { payload_json: string; created_at: string } | undefined;
+
+    const actuals = db
+      .prepare(`
+        SELECT
+          SUM(CASE WHEN event_type = 'impression' AND status = 'validated' THEN 1 ELSE 0 END) as impressions,
+          SUM(CASE WHEN event_type = 'click' AND status = 'validated' THEN 1 ELSE 0 END) as clicks,
+          SUM(CASE WHEN event_type = 'lead' AND status = 'validated' THEN 1 ELSE 0 END) as leads,
+          SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN 1 ELSE 0 END) as conversions,
+          COALESCE(SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN conversion_value_minor ELSE 0 END), 0) as revenue_minor
+        FROM tracking_events WHERE campaign_id = ?
+      `)
+      .get(camp.id) as { impressions: number; clicks: number; leads: number; conversions: number; revenue_minor: number };
+
+    const viewsSummary = db
+      .prepare(`
+        SELECT
+          COALESCE(SUM(r.reported_views), 0) as reported_views,
+          COALESCE(SUM(r.verified_views), 0) as verified_views,
+          COALESCE(SUM(CASE WHEN COALESCE(r.reported_views, 0) > 0 THEN r.reported_views ELSE COALESCE(pp.declared_audience_size, 0) END), 0) as estimated_views
+        FROM reservations r
+        LEFT JOIN publisher_profiles pp ON pp.id = r.publisher_id
+        WHERE r.campaign_id = ? AND r.status IN ('accepted', 'published_declared', 'completed')
+      `)
+      .get(camp.id) as { reported_views: number; verified_views: number; estimated_views: number };
+
+    const trackedImpressions = actuals.impressions || 0;
+    res.json({
+      campaignId: camp.id,
+      initialForecast: initialForecast ? JSON.parse(initialForecast.payload_json) : null,
+      actualResults: {
+        impressions: trackedImpressions,
+        clicks: actuals.clicks || 0,
+        leads: actuals.leads || 0,
+        conversions: actuals.conversions || 0,
+        reportedViews: viewsSummary?.reported_views || 0,
+        verifiedViews: (viewsSummary?.verified_views || 0) + trackedImpressions,
+        estimatedViews: Math.max(viewsSummary?.estimated_views || 0, trackedImpressions),
+        spendMinor: camp.budget_spent_minor,
+        revenueMinor: actuals.revenue_minor || 0,
+      },
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement prévisionnel vs réel.' });
   }
-
-  const initialForecast = db
-    .prepare('SELECT payload_json, created_at FROM forecasts WHERE campaign_id = ? ORDER BY created_at ASC LIMIT 1')
-    .get(camp.id) as { payload_json: string; created_at: string } | undefined;
-
-  const actuals = db
-    .prepare(`
-      SELECT
-        SUM(CASE WHEN event_type = 'impression' AND status = 'validated' THEN 1 ELSE 0 END) as impressions,
-        SUM(CASE WHEN event_type = 'click' AND status = 'validated' THEN 1 ELSE 0 END) as clicks,
-        SUM(CASE WHEN event_type = 'lead' AND status = 'validated' THEN 1 ELSE 0 END) as leads,
-        SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN 1 ELSE 0 END) as conversions,
-        COALESCE(SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN conversion_value_minor ELSE 0 END), 0) as revenue_minor
-      FROM tracking_events WHERE campaign_id = ?
-    `)
-    .get(camp.id) as { impressions: number; clicks: number; leads: number; conversions: number; revenue_minor: number };
-
-  const viewsSummary = db
-    .prepare(`
-      SELECT
-        COALESCE(SUM(r.reported_views), 0) as reported_views,
-        COALESCE(SUM(r.verified_views), 0) as verified_views,
-        COALESCE(SUM(CASE WHEN COALESCE(r.reported_views, 0) > 0 THEN r.reported_views ELSE COALESCE(pp.declared_audience_size, 0) END), 0) as estimated_views
-      FROM reservations r
-      LEFT JOIN publisher_profiles pp ON pp.id = r.publisher_id
-      WHERE r.campaign_id = ? AND r.status IN ('accepted', 'published_declared', 'completed')
-    `)
-    .get(camp.id) as { reported_views: number; verified_views: number; estimated_views: number };
-
-  const trackedImpressions = actuals.impressions || 0;
-  res.json({
-    campaignId: camp.id,
-    initialForecast: initialForecast ? JSON.parse(initialForecast.payload_json) : null,
-    actualResults: {
-      impressions: trackedImpressions,
-      clicks: actuals.clicks || 0,
-      leads: actuals.leads || 0,
-      conversions: actuals.conversions || 0,
-      reportedViews: viewsSummary?.reported_views || 0,
-      verifiedViews: (viewsSummary?.verified_views || 0) + trackedImpressions,
-      estimatedViews: Math.max(viewsSummary?.estimated_views || 0, trackedImpressions),
-      spendMinor: camp.budget_spent_minor,
-      revenueMinor: actuals.revenue_minor || 0,
-    },
-  });
 });
 
 // Tracking links & events for a campaign
-campaignsRouter.get('/:campaignId/tracking', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const camp = db.prepare('SELECT advertiser_user_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
-    | { advertiser_user_id: string }
-    | undefined;
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
-    res.status(404).json({ error: 'Campagne introuvable.' });
-    return;
-  }
+campaignsRouter.get('/:campaignId/tracking', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaign_tracking',
+      ['campaigns', 'tracking_links', 'tracking_events'],
+      15_000
+    );
+    const db = getDb();
+    const camp = db.prepare('SELECT advertiser_user_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+      | { advertiser_user_id: string }
+      | undefined;
+    if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
 
-  const links = db.prepare('SELECT * FROM tracking_links WHERE campaign_id = ?').all(req.params.campaignId);
-  const events = db
-    .prepare('SELECT id, event_type, status, rejection_reason, attribution_model, conversion_value_minor, payout_minor, created_at FROM tracking_events WHERE campaign_id = ? ORDER BY created_at DESC LIMIT 100')
-    .all(req.params.campaignId);
-  res.json({ links, events });
+    const links = db.prepare('SELECT * FROM tracking_links WHERE campaign_id = ?').all(req.params.campaignId);
+    const events = db
+      .prepare('SELECT id, event_type, status, rejection_reason, attribution_model, conversion_value_minor, payout_minor, created_at FROM tracking_events WHERE campaign_id = ? ORDER BY created_at DESC LIMIT 100')
+      .all(req.params.campaignId);
+    res.json({ links, events });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur tracking campagne.' });
+  }
 });
 
 // Live escrow & locked commitments breakdown before stopping a campaign
-campaignsRouter.get('/:campaignId/escrow-status', authenticateSession, (req: AuthRequest, res) => {
-  const breakdown = getCampaignEscrowBreakdown(req.params.campaignId);
-  const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
-  if (!breakdown || (breakdown.advertiserUserId !== req.user!.id && !isAdminActor)) {
-    res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
-    return;
+campaignsRouter.get('/:campaignId/escrow-status', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaign_escrow_status',
+      ['campaigns', 'reservations', 'worth_cases', 'wallets', 'ledger_transactions', 'ledger_entries'],
+      10_000
+    );
+    const breakdown = getCampaignEscrowBreakdown(req.params.campaignId);
+    const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
+    if (!breakdown || (breakdown.advertiserUserId !== req.user!.id && !isAdminActor)) {
+      res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
+      return;
+    }
+    res.json(breakdown);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur séquestre campagne.' });
   }
-  res.json(breakdown);
 });
 
 // Definitive Stop with Strict Escrow Protection (only unaccepted/uncommitted escrow is returned to available_minor)
-campaignsRouter.post('/:campaignId/stop', authenticateSession, (req: AuthRequest, res) => {
+campaignsRouter.post('/:campaignId/stop', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('campaign_stop', ['campaigns', 'reservations', 'wallets'], 5_000);
     const db = getDb();
     const camp = db
       .prepare('SELECT id, advertiser_user_id FROM campaigns WHERE id = ?')
@@ -1380,7 +1492,11 @@ campaignsRouter.post('/:campaignId/stop', authenticateSession, (req: AuthRequest
       actorRole: req.user!.role,
       reason,
     });
-    schedulePostgresAutoSync(200);
+    schedulePostgresTablesSync(
+      ['campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'worth_cases', 'notifications'],
+      200
+    );
+    invalidatePublicTrustCache();
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de l’arrêt de la campagne.' });
@@ -1388,8 +1504,10 @@ campaignsRouter.post('/:campaignId/stop', authenticateSession, (req: AuthRequest
 });
 
 // Pause / Resume / Stop campaign
-campaignsRouter.patch('/:campaignId/status', authenticateSession, (req: AuthRequest, res) => {
-  const { status } = req.body ?? {};
+campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const { status } = req.body ?? {};
   if (!['active', 'paused', 'completed', 'cancelled', 'stopped'].includes(status)) {
     res.status(400).json({ error: 'Statut invalide.' });
     return;
@@ -1423,7 +1541,11 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, (req: AuthRequ
       actorUserId: req.user!.id,
       actorRole: req.user!.role,
     });
-    schedulePostgresAutoSync(200);
+    schedulePostgresTablesSync(
+      ['campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'worth_cases', 'notifications'],
+      200
+    );
+    invalidatePublicTrustCache();
     res.json({ updated: true, status: result.finalStatus, ...result });
     return;
   }
@@ -1487,74 +1609,98 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, (req: AuthRequ
       }
     }
   }
+  schedulePostgresTablesSync(['campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries'], 200);
+  invalidatePublicTrustCache();
   res.json({ updated: true, status });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour statut campagne.' });
+  }
 });
 
 // Ethical Retargeting Audiences (engaged clickers/leads by country & channel without PII)
-campaignsRouter.get('/retargeting-audiences', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const campaigns = db
-    .prepare(`
-      SELECT c.id, c.title, c.channel_type, c.country_code, c.status, c.created_at,
-             COUNT(CASE WHEN te.event_type IN ('click', 'lead', 'conversion') AND te.status = 'validated' THEN 1 END) as engaged_count,
-             GROUP_CONCAT(DISTINCT CASE WHEN te.status = 'validated' THEN te.country_code END) as countries_csv
-      FROM campaigns c
-      LEFT JOIN tracking_events te ON te.campaign_id = c.id
-      WHERE c.advertiser_user_id = ?
-      GROUP BY c.id
-      HAVING engaged_count > 0 OR c.status IN ('active', 'completed')
-      ORDER BY engaged_count DESC, c.created_at DESC
-      LIMIT 25
-    `)
-    .all(req.user!.id) as Array<{
-    id: string;
-    title: string;
-    channel_type: string;
-    country_code: string;
-    status: string;
-    created_at: string;
-    engaged_count: number;
-    countries_csv: string | null;
-  }>;
+campaignsRouter.get('/retargeting-audiences', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaign_retargeting',
+      ['campaigns', 'tracking_events'],
+      20_000
+    );
+    const db = getDb();
+    const campaigns = db
+      .prepare(`
+        SELECT c.id, c.title, c.channel_type, c.country_code, c.status, c.created_at,
+               COUNT(CASE WHEN te.event_type IN ('click', 'lead', 'conversion') AND te.status = 'validated' THEN 1 END) as engaged_count,
+               GROUP_CONCAT(DISTINCT CASE WHEN te.status = 'validated' THEN te.country_code END) as countries_csv
+        FROM campaigns c
+        LEFT JOIN tracking_events te ON te.campaign_id = c.id
+        WHERE c.advertiser_user_id = ?
+        GROUP BY c.id
+        HAVING engaged_count > 0 OR c.status IN ('active', 'completed')
+        ORDER BY engaged_count DESC, c.created_at DESC
+        LIMIT 25
+      `)
+      .all(req.user!.id) as Array<{
+      id: string;
+      title: string;
+      channel_type: string;
+      country_code: string;
+      status: string;
+      created_at: string;
+      engaged_count: number;
+      countries_csv: string | null;
+    }>;
 
-  res.json({
-    audiences: campaigns.map((c) => ({
-      campaignId: c.id,
-      campaignTitle: c.title,
-      channelType: c.channel_type,
-      countryCode: c.country_code,
-      status: c.status,
-      engagedAudienceSize: Number(c.engaged_count || 0),
-      countries: c.countries_csv ? c.countries_csv.split(',').filter(Boolean) : [c.country_code],
-      createdAt: c.created_at,
-    })),
-  });
+    res.json({
+      audiences: campaigns.map((c) => ({
+        campaignId: c.id,
+        campaignTitle: c.title,
+        channelType: c.channel_type,
+        countryCode: c.country_code,
+        status: c.status,
+        engagedAudienceSize: Number(c.engaged_count || 0),
+        countries: c.countries_csv ? c.countries_csv.split(',').filter(Boolean) : [c.country_code],
+        createdAt: c.created_at,
+      })),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur audiences retargeting.' });
+  }
 });
 
 // A/B Variants breakdown & 80% Winner Allocation
-campaignsRouter.get('/:campaignId/ab-variants', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const camp = db
-    .prepare('SELECT id, advertiser_user_id, ab_test_enabled, ab_auto_allocate, ab_winner_variant_id FROM campaigns WHERE id = ?')
-    .get(req.params.campaignId) as
-    | { id: string; advertiser_user_id: string; ab_test_enabled: number; ab_auto_allocate: number; ab_winner_variant_id: string | null }
-    | undefined;
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
-    res.status(404).json({ error: 'Campagne introuvable.' });
-    return;
+campaignsRouter.get('/:campaignId/ab-variants', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaign_ab_variants',
+      ['campaigns', 'campaign_ab_variants'],
+      15_000
+    );
+    const db = getDb();
+    const camp = db
+      .prepare('SELECT id, advertiser_user_id, ab_test_enabled, ab_auto_allocate, ab_winner_variant_id FROM campaigns WHERE id = ?')
+      .get(req.params.campaignId) as
+      | { id: string; advertiser_user_id: string; ab_test_enabled: number; ab_auto_allocate: number; ab_winner_variant_id: string | null }
+      | undefined;
+    if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+    const variants = db
+      .prepare('SELECT * FROM campaign_ab_variants WHERE campaign_id = ? ORDER BY variant_label ASC')
+      .all(camp.id);
+    res.json({
+      abTestEnabled: camp.ab_test_enabled === 1,
+      abAutoAllocate: camp.ab_auto_allocate === 1,
+      winnerVariantId: camp.ab_winner_variant_id,
+      variants,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement variantes A/B.' });
   }
-  const variants = db
-    .prepare('SELECT * FROM campaign_ab_variants WHERE campaign_id = ? ORDER BY variant_label ASC')
-    .all(camp.id);
-  res.json({
-    abTestEnabled: camp.ab_test_enabled === 1,
-    abAutoAllocate: camp.ab_auto_allocate === 1,
-    winnerVariantId: camp.ab_winner_variant_id,
-    variants,
-  });
 });
 
-campaignsRouter.post('/:campaignId/ab-variants/evaluate', authenticateSession, (req: AuthRequest, res) => {
+campaignsRouter.post('/:campaignId/ab-variants/evaluate', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureOperationalTablesFreshFromSupabase('ab_eval', ['campaigns', 'campaign_ab_variants', 'tracking_events'], 5_000);
   const db = getDb();
   const camp = db.prepare('SELECT id, advertiser_user_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
     | { id: string; advertiser_user_id: string }
@@ -1564,55 +1710,66 @@ campaignsRouter.post('/:campaignId/ab-variants/evaluate', authenticateSession, (
     return;
   }
   const result = evaluateCampaignAbVariants(camp.id);
+  schedulePostgresTablesSync(['campaign_ab_variants', 'campaigns'], 200);
   res.json(result);
 });
 
 // eCommerce & WhatsApp Catalog CAPI Connector Kit
-campaignsRouter.get('/:campaignId/capi-kit', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const camp = db
-    .prepare('SELECT id, title, advertiser_user_id, currency, creative_json, ecommerce_config_json FROM campaigns WHERE id = ?')
-    .get(req.params.campaignId) as
-    | { id: string; title: string; advertiser_user_id: string; currency: string; creative_json: string; ecommerce_config_json: string | null }
-    | undefined;
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
-    res.status(404).json({ error: 'Campagne introuvable.' });
-    return;
+campaignsRouter.get('/:campaignId/capi-kit', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaign_capi_kit',
+      ['campaigns', 'tracking_links'],
+      15_000
+    );
+    const db = getDb();
+    const camp = db
+      .prepare('SELECT id, title, advertiser_user_id, currency, creative_json, ecommerce_config_json FROM campaigns WHERE id = ?')
+      .get(req.params.campaignId) as
+      | { id: string; title: string; advertiser_user_id: string; currency: string; creative_json: string; ecommerce_config_json: string | null }
+      | undefined;
+    if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+
+    const link = db
+      .prepare('SELECT code, destination_url FROM tracking_links WHERE campaign_id = ? ORDER BY created_at ASC LIMIT 1')
+      .get(camp.id) as { code: string; destination_url: string } | undefined;
+
+    const appBaseUrl = resolvePublicBaseUrl(req);
+    const trackingCode = link?.code || 'demo';
+    const endpoint = `${appBaseUrl}/api/v1/tracking/postback`;
+    const secret = process.env.TRACKING_POSTBACK_SECRET?.trim() || 'whatsads_capi_hmac_secret';
+
+    const samplePayload = JSON.stringify({
+      trackingCode,
+      eventType: 'conversion',
+      externalOrderId: 'ORDER-1042',
+      conversionValueMinor: 15000,
+      attributionModel: 'last_click',
+      source: 'whatsapp_catalog',
+    });
+    const sampleSignature = createHmac('sha256', secret).update(samplePayload).digest('hex');
+
+    res.json({
+      campaignId: camp.id,
+      trackingCode,
+      capiEndpoint: endpoint,
+      signatureHeader: 'X-WhatsAds-Signature',
+      samplePayload: JSON.parse(samplePayload),
+      sampleHmacSignature: sampleSignature,
+      ecommerceConfig: camp.ecommerce_config_json ? JSON.parse(camp.ecommerce_config_json) : null,
+      snippets: {
+        whatsappCatalog: `${appBaseUrl}/t/${trackingCode}?utm_source=whatsapp_catalog`,
+        shopifyWebhook: `POST ${endpoint}\nHeaders: { "Content-Type": "application/json", "X-WhatsAds-Signature": "<hmac_sha256_hex>" }\nBody: ${samplePayload}`,
+        woocommerceHook: `add_action('woocommerce_thankyou', function($order_id) {\n  // POST ${endpoint} avec trackingCode="${trackingCode}" et eventType="conversion"\n});`,
+      },
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur kit CAPI.' });
   }
-
-  const link = db
-    .prepare('SELECT code, destination_url FROM tracking_links WHERE campaign_id = ? ORDER BY created_at ASC LIMIT 1')
-    .get(camp.id) as { code: string; destination_url: string } | undefined;
-
-  const appBaseUrl = resolvePublicBaseUrl(req);
-  const trackingCode = link?.code || 'demo';
-  const endpoint = `${appBaseUrl}/api/v1/tracking/postback`;
-  const secret = process.env.TRACKING_POSTBACK_SECRET?.trim() || 'whatsads_capi_hmac_secret';
-
-  const samplePayload = JSON.stringify({
-    trackingCode,
-    eventType: 'conversion',
-    externalOrderId: 'ORDER-1042',
-    conversionValueMinor: 15000,
-    attributionModel: 'last_click',
-    source: 'whatsapp_catalog',
-  });
-  const sampleSignature = createHmac('sha256', secret).update(samplePayload).digest('hex');
-
-  res.json({
-    campaignId: camp.id,
-    trackingCode,
-    capiEndpoint: endpoint,
-    signatureHeader: 'X-WhatsAds-Signature',
-    samplePayload: JSON.parse(samplePayload),
-    sampleHmacSignature: sampleSignature,
-    ecommerceConfig: camp.ecommerce_config_json ? JSON.parse(camp.ecommerce_config_json) : null,
-    snippets: {
-      whatsappCatalog: `${appBaseUrl}/t/${trackingCode}?utm_source=whatsapp_catalog`,
-      shopifyWebhook: `POST ${endpoint}\nHeaders: { "Content-Type": "application/json", "X-WhatsAds-Signature": "<hmac_sha256_hex>" }\nBody: ${samplePayload}`,
-      woocommerceHook: `add_action('woocommerce_thankyou', function($order_id) {\n  // POST ${endpoint} avec trackingCode="${trackingCode}" et eventType="conversion"\n});`,
-    },
-  });
 });
 
 campaignsRouter.post('/:campaignId/capi-test', authenticateSession, (req: AuthRequest, res) => {
@@ -1643,52 +1800,65 @@ campaignsRouter.post('/:campaignId/capi-test', authenticateSession, (req: AuthRe
     explicitSource: String(req.body?.source || 'whatsapp_catalog'),
     metadata: { capiTest: true, catalogPlatform: req.body?.platform || 'whatsapp_catalog' },
   });
+  schedulePostgresTablesSync(
+    ['tracking_events', 'tracking_links', 'campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries'],
+    200
+  );
   res.json({ ok: true, ...result });
 });
 
 // TikTok Creator UGC Drafts & Pinned-Comment Code Attribution
-campaignsRouter.get('/:campaignId/tiktok-ugc', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const camp = db
-    .prepare('SELECT id, advertiser_user_id, channel_type, creative_json FROM campaigns WHERE id = ?')
-    .get(req.params.campaignId) as
-    | { id: string; advertiser_user_id: string; channel_type: string; creative_json: string }
-    | undefined;
+campaignsRouter.get('/:campaignId/tiktok-ugc', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaign_tiktok_ugc',
+      ['campaigns', 'reservations', 'publisher_profiles', 'tracking_events'],
+      15_000
+    );
+    const db = getDb();
+    const camp = db
+      .prepare('SELECT id, advertiser_user_id, channel_type, creative_json FROM campaigns WHERE id = ?')
+      .get(req.params.campaignId) as
+      | { id: string; advertiser_user_id: string; channel_type: string; creative_json: string }
+      | undefined;
 
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
-    res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
-    return;
+    if (!camp || (camp.advertiser_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
+      res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
+      return;
+    }
+
+    autoApproveExpiredTikTokDrafts(db, { campaignId: camp.id });
+
+    const creative = JSON.parse(camp.creative_json || '{}') as CreativeData;
+    const rows = db
+      .prepare(`
+        SELECT r.id as reservation_id, r.status, r.ugc_draft_status, r.ugc_draft_video_url, r.ugc_draft_note,
+               r.ugc_draft_submitted_at, r.ugc_draft_reviewed_at, r.ugc_draft_auto_approve_at,
+               r.tiktok_comment_code, COALESCE(r.tiktok_comment_leads, 0) as tiktok_comment_leads,
+               r.reported_views, pp.public_name, pp.city,
+               (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = r.campaign_id AND te.publisher_id = r.publisher_id AND te.event_type = 'click' AND te.status = 'validated') as validated_clicks
+        FROM reservations r
+        JOIN publisher_profiles pp ON pp.id = r.publisher_id
+        WHERE r.campaign_id = ? AND r.status != 'rejected'
+        ORDER BY CASE WHEN r.ugc_draft_status = 'submitted' THEN 0 ELSE 1 END, r.updated_at DESC
+      `)
+      .all(camp.id) as Array<Record<string, unknown>>;
+
+    res.json({
+      campaignId: camp.id,
+      channelType: camp.channel_type,
+      briefMode: creative.tiktokBriefMode === 'creator_ugc' ? 'creator_ugc' : 'ready_video',
+      ugcFormat: creative.tiktokUgcFormat || 'face_cam',
+      ugcDurationSec: creative.tiktokUgcDurationSec || 20,
+      ugcConditions: creative.tiktokUgcConditions || '',
+      requirePreApproval: Boolean(creative.tiktokUgcRequirePreApproval),
+      whatsappBridgeEnabled: creative.tiktokWhatsappBridge !== false,
+      commentCodeEnabled: creative.tiktokEnableCommentCode !== false,
+      creators: rows,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur TikTok UGC.' });
   }
-
-  autoApproveExpiredTikTokDrafts(db, { campaignId: camp.id });
-
-  const creative = JSON.parse(camp.creative_json || '{}') as CreativeData;
-  const rows = db
-    .prepare(`
-      SELECT r.id as reservation_id, r.status, r.ugc_draft_status, r.ugc_draft_video_url, r.ugc_draft_note,
-             r.ugc_draft_submitted_at, r.ugc_draft_reviewed_at, r.ugc_draft_auto_approve_at,
-             r.tiktok_comment_code, COALESCE(r.tiktok_comment_leads, 0) as tiktok_comment_leads,
-             r.reported_views, pp.public_name, pp.city,
-             (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = r.campaign_id AND te.publisher_id = r.publisher_id AND te.event_type = 'click' AND te.status = 'validated') as validated_clicks
-      FROM reservations r
-      JOIN publisher_profiles pp ON pp.id = r.publisher_id
-      WHERE r.campaign_id = ? AND r.status != 'rejected'
-      ORDER BY CASE WHEN r.ugc_draft_status = 'submitted' THEN 0 ELSE 1 END, r.updated_at DESC
-    `)
-    .all(camp.id) as Array<Record<string, unknown>>;
-
-  res.json({
-    campaignId: camp.id,
-    channelType: camp.channel_type,
-    briefMode: creative.tiktokBriefMode === 'creator_ugc' ? 'creator_ugc' : 'ready_video',
-    ugcFormat: creative.tiktokUgcFormat || 'face_cam',
-    ugcDurationSec: creative.tiktokUgcDurationSec || 20,
-    ugcConditions: creative.tiktokUgcConditions || '',
-    requirePreApproval: Boolean(creative.tiktokUgcRequirePreApproval),
-    whatsappBridgeEnabled: creative.tiktokWhatsappBridge !== false,
-    commentCodeEnabled: creative.tiktokEnableCommentCode !== false,
-    creators: rows,
-  });
 });
 
 campaignsRouter.post('/:campaignId/tiktok-ugc/:reservationId/review', authenticateSession, (req: AuthRequest, res) => {
@@ -1750,6 +1920,7 @@ campaignsRouter.post('/:campaignId/tiktok-ugc/:reservationId/review', authentica
     linkView: 'campaigns',
   });
 
+  schedulePostgresTablesSync(['reservations', 'notifications'], 200);
   res.json({
     ok: true,
     ugcDraftStatus: nextStatus,
@@ -1808,6 +1979,7 @@ campaignsRouter.post('/:campaignId/tiktok-ugc/confirm-comment-code', authenticat
     channel: 'in_app',
   });
 
+  schedulePostgresTablesSync(['reservations', 'notifications'], 200);
   res.json({
     ok: true,
     reservationId: reservation.id,

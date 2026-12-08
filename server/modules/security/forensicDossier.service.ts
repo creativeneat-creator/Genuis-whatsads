@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { getDb, withTransaction } from '../../db/client.ts';
-import { schedulePostgresAutoSync } from '../../db/sync.service.ts';
+import { invalidateSessionCache } from '../../db/supabaseCache.service.ts';
+import { queueIncrementalPostgresRow, schedulePostgresTablesSync } from '../../db/sync.service.ts';
 
 export type ForensicActorType =
   | 'publisher'
@@ -1238,6 +1239,16 @@ export function judgeLegalIncidentOrDossier(params: {
   const judgedByLabel = params.actorEmail ? `${params.actorEmail} (${params.actorUserId.slice(0, 8)})` : params.actorUserId;
   const note = params.legalNote ? String(params.legalNote).trim().slice(0, 1200) : null;
 
+  const auditId = randomUUID();
+  const auditTargetType = params.userId ? 'legal_user_dossier' : 'legal_forensic_incident';
+  const auditTargetId = params.userId || params.incidentId || 'unknown';
+  const auditDetailsJson = JSON.stringify({
+    legalStatus: params.legalStatus,
+    legalRiskLevel: params.legalRiskLevel,
+    accountAction: params.accountAction || 'none',
+    note,
+  });
+
   withTransaction((database) => {
     if (params.incidentId) {
       database
@@ -1295,22 +1306,24 @@ export function judgeLegalIncidentOrDossier(params: {
         INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, details_json, created_at)
         VALUES (?, ?, 'legal_compliance', 'LEGAL_FORENSIC_JUDGMENT', ?, ?, ?, ?)
       `)
-      .run(
-        randomUUID(),
-        params.actorUserId,
-        params.userId ? 'legal_user_dossier' : 'legal_forensic_incident',
-        params.userId || params.incidentId || 'unknown',
-        JSON.stringify({
-          legalStatus: params.legalStatus,
-          legalRiskLevel: params.legalRiskLevel,
-          accountAction: params.accountAction || 'none',
-          note,
-        }),
-        now
-      );
+      .run(auditId, params.actorUserId, auditTargetType, auditTargetId, auditDetailsJson, now);
   });
 
-  schedulePostgresAutoSync(150);
+  if (params.userId && (params.accountAction === 'suspend' || params.accountAction === 'ban' || params.accountAction === 'reactivate')) {
+    invalidateSessionCache(undefined, params.userId);
+  }
+  queueIncrementalPostgresRow('audit_logs', {
+    id: auditId,
+    actor_user_id: params.actorUserId,
+    actor_role: 'legal_compliance',
+    action: 'LEGAL_FORENSIC_JUDGMENT',
+    target_type: auditTargetType,
+    target_id: auditTargetId,
+    details_json: auditDetailsJson,
+    ip_address: null,
+    created_at: now,
+  });
+  schedulePostgresTablesSync(['legal_forensic_incidents', 'legal_user_dossiers', 'users', 'sessions'], 200);
   return {
     updated: true,
     legalStatus: params.legalStatus,

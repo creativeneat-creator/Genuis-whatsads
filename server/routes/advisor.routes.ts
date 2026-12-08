@@ -24,7 +24,13 @@ import {
   broadcastToAdminSockets,
   sendNotification,
 } from '../modules/notifications/notifications.service.ts';
-import { schedulePostgresAutoSync } from '../db/sync.service.ts';
+import { schedulePostgresTablesSync, syncTablesToPostgresNow } from '../db/sync.service.ts';
+import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+  ensureUserSessionFreshFromSupabase,
+  invalidateDynamicConfigCache,
+} from '../db/supabaseCache.service.ts';
 import type { UserRole } from '../../src/types/whatsads.ts';
 
 export const advisorRouter = Router();
@@ -52,15 +58,17 @@ interface VisitorChatPayload {
  * Resolves either an authenticated WhatsAds user (from Bearer/cookie session)
  * or a persistent guest visitor tracked via X-WhatsAds-Visitor-Id.
  */
-function resolveUserOrVisitor(req: Request): {
+async function resolveUserOrVisitor(req: Request): Promise<{
   userId: string;
   isVisitor: boolean;
   role: string;
   fullName: string;
-} {
+}> {
   const { token: rawToken } = extractSessionTokenFromRequest(req);
   if (rawToken) {
     try {
+      const tokenHash = hashToken(rawToken);
+      await ensureUserSessionFreshFromSupabase(tokenHash);
       const db = getDb();
       const row = db
         .prepare(`
@@ -69,7 +77,7 @@ function resolveUserOrVisitor(req: Request): {
           JOIN users u ON u.id = s.user_id
           WHERE s.token_hash = ?
         `)
-        .get(hashToken(rawToken)) as
+        .get(tokenHash) as
         | {
             expires_at: string;
             revoked_at: string | null;
@@ -166,7 +174,7 @@ function notifyAdminsForEscalation(params: {
 }
 
 // 1. Post a new message into the Advisor Live Chat (authenticated users -> support_tickets, guests -> contact_messages)
-advisorRouter.post('/chat', (req: Request, res: Response): void => {
+advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> => {
   try {
     const { message, ticketId } = req.body as { message?: string; ticketId?: string };
     const rawMsg = String(message || '').trim();
@@ -175,7 +183,15 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
       return;
     }
 
-    const { userId, isVisitor, role, fullName } = resolveUserOrVisitor(req);
+    const { userId, isVisitor, role, fullName } = await resolveUserOrVisitor(req);
+    await Promise.all([
+      ensureDynamicConfigFreshFromSupabase(),
+      ensureOperationalTablesFreshFromSupabase(
+        isVisitor ? 'advisor_visitor_msgs' : 'advisor_tickets',
+        [isVisitor ? 'contact_messages' : 'support_tickets'],
+        10_000
+      ),
+    ]);
     const db = getDb();
     const now = new Date().toISOString();
 
@@ -236,6 +252,7 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
           createdAt: now,
         });
 
+        schedulePostgresTablesSync(['contact_messages'], 200);
         res.json({
           ticketId: currentId,
           visitorId: userId,
@@ -297,7 +314,7 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
         });
       }
 
-      schedulePostgresAutoSync();
+      schedulePostgresTablesSync(['contact_messages'], 200);
       res.json({
         ticketId: currentId,
         visitorId: userId,
@@ -374,6 +391,7 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
         createdAt: now,
       });
 
+      schedulePostgresTablesSync(['support_tickets'], 200);
       res.json({
         ticketId: currentTicketId,
         messages: conversation,
@@ -424,7 +442,7 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
       });
     }
 
-    schedulePostgresAutoSync();
+    schedulePostgresTablesSync(['support_tickets'], 200);
 
     res.json({
       ticketId: currentTicketId,
@@ -443,9 +461,17 @@ advisorRouter.post('/chat', (req: Request, res: Response): void => {
 });
 
 // 2. Get current active conversation for signed-in user or guest visitor
-advisorRouter.get('/my-session', (req: Request, res: Response): void => {
+advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { userId, isVisitor, role, fullName } = resolveUserOrVisitor(req);
+    const { userId, isVisitor, role, fullName } = await resolveUserOrVisitor(req);
+    await Promise.all([
+      ensureDynamicConfigFreshFromSupabase(),
+      ensureOperationalTablesFreshFromSupabase(
+        isVisitor ? 'advisor_visitor_msgs' : 'advisor_tickets',
+        [isVisitor ? 'contact_messages' : 'support_tickets'],
+        10_000
+      ),
+    ]);
     const db = getDb();
 
     if (isVisitor) {
@@ -510,8 +536,13 @@ advisorRouter.get(
   '/admin/conversations',
   authenticateSession,
   requireRoles(...ADVISOR_ADMIN_ROLES),
-  (_req: AuthRequest, res: Response): void => {
+  async (_req: AuthRequest, res: Response): Promise<void> => {
     try {
+      await ensureOperationalTablesFreshFromSupabase(
+        'advisor_admin_inbox',
+        ['support_tickets', 'contact_messages', 'users'],
+        10_000
+      );
       const db = getDb();
       const ticketRows = db
         .prepare(`
@@ -619,8 +650,13 @@ advisorRouter.get(
   '/admin/conversation/:id',
   authenticateSession,
   requireRoles(...ADVISOR_ADMIN_ROLES),
-  (req: AuthRequest, res: Response): void => {
+  async (req: AuthRequest, res: Response): Promise<void> => {
     try {
+      await ensureOperationalTablesFreshFromSupabase(
+        'advisor_admin_inbox',
+        ['support_tickets', 'contact_messages', 'users'],
+        10_000
+      );
       const db = getDb();
       const row = db
         .prepare(`
@@ -648,6 +684,7 @@ advisorRouter.get(
 
       if (row) {
         db.prepare('UPDATE support_tickets SET unread_admin = 0 WHERE id = ?').run(row.id);
+        schedulePostgresTablesSync(['support_tickets'], 300);
         let messages: AdvisorMessage[] = [];
         try {
           if (row.conversation_json) messages = JSON.parse(row.conversation_json) as AdvisorMessage[];
@@ -687,6 +724,7 @@ advisorRouter.get(
       if (parsed.unreadAdmin) {
         parsed.unreadAdmin = false;
         db.prepare('UPDATE contact_messages SET message = ? WHERE id = ?').run(JSON.stringify(parsed), visitorRow.id);
+        schedulePostgresTablesSync(['contact_messages'], 300);
       }
 
       res.json({
@@ -716,7 +754,7 @@ advisorRouter.post(
   '/admin/take-over',
   authenticateSession,
   requireRoles(...ADVISOR_ADMIN_ROLES),
-  (req: AuthRequest, res: Response): void => {
+  async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const { ticketId } = req.body as { ticketId: string };
       if (!ticketId) {
@@ -724,6 +762,11 @@ advisorRouter.post(
         return;
       }
 
+      await ensureOperationalTablesFreshFromSupabase(
+        'advisor_admin_inbox',
+        ['support_tickets', 'contact_messages'],
+        5_000
+      );
       const db = getDb();
       const now = new Date().toISOString();
       const takeoverMsg: AdvisorMessage = {
@@ -757,7 +800,7 @@ advisorRouter.post(
           agentName: req.user!.fullName,
           message: takeoverMsg,
         });
-        schedulePostgresAutoSync();
+        schedulePostgresTablesSync(['support_tickets'], 200);
         res.json({ ok: true, messages });
         return;
       }
@@ -792,7 +835,7 @@ advisorRouter.post(
         message: takeoverMsg,
       });
 
-      schedulePostgresAutoSync();
+      schedulePostgresTablesSync(['contact_messages'], 200);
       res.json({ ok: true, messages: parsed.conversation });
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur prise de relais.' });
@@ -805,7 +848,7 @@ advisorRouter.post(
   '/admin/reply',
   authenticateSession,
   requireRoles(...ADVISOR_ADMIN_ROLES),
-  (req: AuthRequest, res: Response): void => {
+  async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const { ticketId, reply } = req.body as { ticketId: string; reply: string };
       const cleanReply = String(reply || '').trim();
@@ -814,6 +857,11 @@ advisorRouter.post(
         return;
       }
 
+      await ensureOperationalTablesFreshFromSupabase(
+        'advisor_admin_inbox',
+        ['support_tickets', 'contact_messages'],
+        5_000
+      );
       const db = getDb();
       const now = new Date().toISOString();
       const newMsg: AdvisorMessage = {
@@ -847,7 +895,7 @@ advisorRouter.post(
           message: newMsg,
           createdAt: now,
         });
-        schedulePostgresAutoSync();
+        schedulePostgresTablesSync(['support_tickets'], 200);
         res.json({ ok: true, messages });
         return;
       }
@@ -877,7 +925,7 @@ advisorRouter.post(
         createdAt: now,
       });
 
-      schedulePostgresAutoSync();
+      schedulePostgresTablesSync(['contact_messages'], 200);
       res.json({ ok: true, messages: parsed.conversation });
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur envoi réponse.' });
@@ -890,9 +938,14 @@ advisorRouter.post(
   '/admin/release-to-bot',
   authenticateSession,
   requireRoles(...ADVISOR_ADMIN_ROLES),
-  (req: AuthRequest, res: Response): void => {
+  async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const { ticketId } = req.body as { ticketId: string };
+      await ensureOperationalTablesFreshFromSupabase(
+        'advisor_admin_inbox',
+        ['support_tickets', 'contact_messages'],
+        5_000
+      );
       const db = getDb();
       const now = new Date().toISOString();
       const handoffMsg: AdvisorMessage = {
@@ -925,7 +978,7 @@ advisorRouter.post(
           ticketId,
           message: handoffMsg,
         });
-        schedulePostgresAutoSync();
+        schedulePostgresTablesSync(['support_tickets'], 200);
         res.json({ ok: true, messages });
         return;
       }
@@ -959,7 +1012,7 @@ advisorRouter.post(
         message: handoffMsg,
       });
 
-      schedulePostgresAutoSync();
+      schedulePostgresTablesSync(['contact_messages'], 200);
       res.json({ ok: true, messages: parsed.conversation });
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur retour bot.' });
@@ -1081,7 +1134,9 @@ advisorRouter.post(
       });
 
       const extractedText = extractDocumentTextFromBase64(filename, fileBase64).slice(0, 50000);
-      schedulePostgresAutoSync();
+      if (cloudflareInfo.offloaded) {
+        await syncTablesToPostgresNow(['media_assets']);
+      }
 
       res.json({
         ok: true,
@@ -1192,7 +1247,8 @@ advisorRouter.post(
         now
       );
 
-      schedulePostgresAutoSync();
+      invalidateDynamicConfigCache(['faq_items']);
+      await syncTablesToPostgresNow(['faq_items', 'media_assets']);
 
       res.json({
         ok: true,
@@ -1218,8 +1274,9 @@ advisorRouter.get(
   '/admin/knowledge',
   authenticateSession,
   requireRoles(...ADVISOR_ADMIN_ROLES),
-  (_req: AuthRequest, res: Response): void => {
+  async (_req: AuthRequest, res: Response): Promise<void> => {
     try {
+      await ensureDynamicConfigFreshFromSupabase();
       const db = getDb();
       const items = db
         .prepare(`
@@ -1242,13 +1299,16 @@ advisorRouter.delete(
   '/admin/knowledge/:id',
   authenticateSession,
   requireRoles(...ADVISOR_ADMIN_ROLES),
-  (req: AuthRequest, res: Response): void => {
+  async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const db = getDb();
-      db.prepare("UPDATE faq_items SET active = 0 WHERE id = ? AND category = 'advisor_knowledge'").run(
+      const now = new Date().toISOString();
+      db.prepare("UPDATE faq_items SET active = 0, updated_at = ? WHERE id = ? AND category = 'advisor_knowledge'").run(
+        now,
         req.params.id
       );
-      schedulePostgresAutoSync();
+      invalidateDynamicConfigCache(['faq_items']);
+      await syncTablesToPostgresNow(['faq_items']);
       res.json({ ok: true });
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression.' });

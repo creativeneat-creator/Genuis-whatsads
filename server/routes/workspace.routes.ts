@@ -7,11 +7,25 @@ import {
   deleteRemotePostgresRow,
   deleteRemoteTestAccounts,
   getDatabaseInventory,
-  schedulePostgresAutoSync,
+  queueIncrementalPostgresRow,
+  schedulePostgresTablesSync,
   syncDatabaseToPostgres,
   syncReferenceAggregates,
   syncTablesToPostgresNow,
 } from '../db/sync.service.ts';
+import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureMarketplaceFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+  ensureReferenceAndGeoFreshFromSupabase,
+  getCachedPublicTrustCounters,
+  invalidateDynamicConfigCache,
+  invalidateSessionCache,
+  queryDatabaseInventoryFromSupabase,
+  queryGenuisAnalyticsFromSupabase,
+  querySeoColdLogsFromSupabase,
+  sendJsonWithEtag,
+} from '../db/supabaseCache.service.ts';
 import { purgeTemporaryTestAccounts } from '../modules/identity/testAccounts.seed.ts';
 import { authenticateSession, requireCapability, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { DEFAULT_ROLE_CAPABILITIES } from '../modules/identity/roleCapabilities.ts';
@@ -39,7 +53,7 @@ import {
 } from '../modules/tracking/telemetry.service.ts';
 import { getUserPayoutPreference, parsePaymentMethodRow, upsertUserPayoutPreference } from '../modules/finance/payments.service.ts';
 import { computePublisherTrustScore } from '../modules/reputation/reputation.service.ts';
-import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
+import { invalidateSiteSettingsRamCache, resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
 import {
   checkAndAutoCloseCampaignIfGoalReached,
   getAdaptiveSolidarityPolicyMatrix,
@@ -130,16 +144,21 @@ import {
 export const workspaceRouter = Router();
 
 // Public Reference Endpoints (Countries, Compliance, Geography, Zero-Fake Live Platform Counters)
-workspaceRouter.get('/reference/countries', (_req, res) => {
-  const db = getDb();
-  const countries = db.prepare('SELECT * FROM countries_compliance ORDER BY country_name ASC').all();
-  res.json({
-    countries: countries.map((c: Record<string, unknown>) => ({
-      ...c,
-      feexpayMethods: JSON.parse(String(c.feexpay_methods_json || '[]')),
-      restrictedSectors: JSON.parse(String(c.restricted_sectors_json || '[]')),
-    })),
-  });
+workspaceRouter.get('/reference/countries', async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const db = getDb();
+    const countries = db.prepare('SELECT * FROM countries_compliance ORDER BY country_name ASC').all();
+    sendJsonWithEtag(req, res, {
+      countries: countries.map((c: Record<string, unknown>) => ({
+        ...c,
+        feexpayMethods: JSON.parse(String(c.feexpay_methods_json || '[]')),
+        restrictedSectors: JSON.parse(String(c.restricted_sectors_json || '[]')),
+      })),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture pays.' });
+  }
 });
 
 export interface CountryAvailabilityItem {
@@ -244,46 +263,72 @@ function getCountryAvailabilityMap(): Record<string, CountryAvailabilityItem> {
   return map;
 }
 
-workspaceRouter.get('/reference/country-availability', (_req, res) => {
-  res.json({
-    countryAvailability: getCountryAvailabilityMap(),
-    dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
-  });
+workspaceRouter.get('/reference/country-availability', async (req, res) => {
+  try {
+    await Promise.all([ensureDynamicConfigFreshFromSupabase(), ensureMarketplaceFreshFromSupabase()]);
+    sendJsonWithEtag(req, res, {
+      countryAvailability: getCountryAvailabilityMap(),
+      dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture pays.' });
+  }
 });
 
-workspaceRouter.get('/reference/language-availability', (_req, res) => {
-  res.json({
-    languageAvailability: getLanguageAvailabilityMap(),
-    dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
-  });
+workspaceRouter.get('/reference/language-availability', async (req, res) => {
+  try {
+    await ensureMarketplaceFreshFromSupabase();
+    sendJsonWithEtag(req, res, {
+      languageAvailability: getLanguageAvailabilityMap(),
+      dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture langues.' });
+  }
 });
 
-workspaceRouter.get('/reference/geo', (req, res) => {
-  const db = getDb();
-  const { countryCode } = req.query;
-  const rows = countryCode
-    ? db.prepare('SELECT * FROM geo_locations WHERE country_code = ? ORDER BY level, name').all(String(countryCode).toUpperCase())
-    : db.prepare('SELECT * FROM geo_locations ORDER BY country_code, level, name').all();
-  res.json({ locations: rows });
+workspaceRouter.get('/reference/geo', async (req, res) => {
+  try {
+    await ensureReferenceAndGeoFreshFromSupabase();
+    const db = getDb();
+    const { countryCode } = req.query;
+    const rows = countryCode
+      ? db.prepare('SELECT * FROM geo_locations WHERE country_code = ? ORDER BY level, name').all(String(countryCode).toUpperCase())
+      : db.prepare('SELECT * FROM geo_locations ORDER BY country_code, level, name').all();
+    sendJsonWithEtag(req, res, { locations: rows });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture géographie.' });
+  }
 });
 
-workspaceRouter.get('/reference/platform-summary', (_req, res) => {
-  const db = getDb();
-  const countriesCount = (db.prepare('SELECT COUNT(*) as cnt FROM countries_compliance').get() as { cnt: number }).cnt;
-  const publishersCount = (db.prepare('SELECT COUNT(*) as cnt FROM publisher_profiles').get() as { cnt: number }).cnt;
-  const activeCampaignsCount = (db.prepare("SELECT COUNT(*) as cnt FROM campaigns WHERE status = 'active'").get() as { cnt: number }).cnt;
-  const validatedEventsCount = (db.prepare("SELECT COUNT(*) as cnt FROM tracking_events WHERE status = 'validated'").get() as { cnt: number }).cnt;
+workspaceRouter.get('/reference/platform-summary', async (req, res) => {
+  try {
+    await Promise.all([
+      ensureDynamicConfigFreshFromSupabase(),
+      ensureMarketplaceFreshFromSupabase(),
+      ensureOperationalTablesFreshFromSupabase('platform_summary', ['campaigns', 'tracking_events'], 30_000),
+    ]);
+    const db = getDb();
+    const countriesCount = (db.prepare('SELECT COUNT(*) as cnt FROM countries_compliance').get() as { cnt: number }).cnt;
+    const publishersCount = (db.prepare('SELECT COUNT(*) as cnt FROM publisher_profiles').get() as { cnt: number }).cnt;
+    const activeCampaignsCount = (db.prepare("SELECT COUNT(*) as cnt FROM campaigns WHERE status = 'active'").get() as { cnt: number }).cnt;
+    const validatedEventsCount = (db.prepare("SELECT COUNT(*) as cnt FROM tracking_events WHERE status = 'validated'").get() as { cnt: number }).cnt;
 
-  res.json({
-    countriesCount,
-    publishersCount,
-    activeCampaignsCount,
-    validatedEventsCount,
-    dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
-  });
+    sendJsonWithEtag(req, res, {
+      countriesCount,
+      publishersCount,
+      activeCampaignsCount,
+      validatedEventsCount,
+      dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture résumé.' });
+  }
 });
 
 workspaceRouter.get('/reference/simulator-benchmarks', async (req, res) => {
+  try {
+  await Promise.all([ensureDynamicConfigFreshFromSupabase(), ensureMarketplaceFreshFromSupabase()]);
   const db = getDb();
   const targetCountryRaw = req.query.country ? String(req.query.country).toUpperCase().trim().slice(0, 2) : '';
   const requestedBillingCountry = req.query.billingCountry
@@ -423,7 +468,7 @@ workspaceRouter.get('/reference/simulator-benchmarks', async (req, res) => {
     .get() as { cnt: number };
   const pioneerSlotsUsed = Number(usedRow?.cnt || 0);
 
-  res.json({
+  sendJsonWithEtag(req, res, {
     rules,
     channelStats,
     billingModels,
@@ -467,41 +512,60 @@ workspaceRouter.get('/reference/simulator-benchmarks', async (req, res) => {
     languageAvailability: getLanguageAvailabilityMap(),
     dataPolicy: 'REAL_ADMIN_PRICING_AND_NETWORK_STATS',
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur simulateur.' });
+  }
 });
 
-workspaceRouter.get('/reference/youtube-config', (req, res) => {
-  const currency = req.query.currency ? String(req.query.currency).toUpperCase() : 'XOF';
-  res.json({
-    youtubeConfig: getYouTubeAdminConfig(currency),
-    protectionRules: getYouTubeProtectionRules(),
-  });
+workspaceRouter.get('/reference/youtube-config', async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const currency = req.query.currency ? String(req.query.currency).toUpperCase() : 'XOF';
+    sendJsonWithEtag(req, res, {
+      youtubeConfig: getYouTubeAdminConfig(currency),
+      protectionRules: getYouTubeProtectionRules(),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur configuration YouTube.' });
+  }
 });
 
-workspaceRouter.get('/reference/channel-status', (_req, res) => {
-  const db = getDb();
-  const rows = db
-    .prepare("SELECT key, value FROM system_settings WHERE key LIKE 'killswitch_%'")
-    .all() as Array<{ key: string; value: string }>;
-  const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
-  res.json({
-    campaignsLaunchPaused: map.killswitch_campaigns_launch === 'true',
-    feexpayPaused: map.killswitch_feexpay === 'true',
-    payoutsPaused: map.killswitch_payouts === 'true',
-    pausedChannels: {
-      whatsapp_status: map.killswitch_whatsapp_status === 'true',
-      whatsapp_channel: map.killswitch_whatsapp_channel === 'true',
-      tiktok: map.killswitch_tiktok === 'true',
-      youtube: map.killswitch_youtube === 'true',
-      facebook: map.killswitch_facebook === 'true',
-      instagram: map.killswitch_instagram === 'true',
-      telegram: map.killswitch_telegram === 'true',
-      web_partner: map.killswitch_web_partner === 'true',
-    },
-  });
+workspaceRouter.get('/reference/channel-status', async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const db = getDb();
+    const rows = db
+      .prepare("SELECT key, value FROM system_settings WHERE key LIKE 'killswitch_%'")
+      .all() as Array<{ key: string; value: string }>;
+    const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    sendJsonWithEtag(req, res, {
+      campaignsLaunchPaused: map.killswitch_campaigns_launch === 'true',
+      feexpayPaused: map.killswitch_feexpay === 'true',
+      payoutsPaused: map.killswitch_payouts === 'true',
+      pausedChannels: {
+        whatsapp_status: map.killswitch_whatsapp_status === 'true',
+        whatsapp_channel: map.killswitch_whatsapp_channel === 'true',
+        tiktok: map.killswitch_tiktok === 'true',
+        youtube: map.killswitch_youtube === 'true',
+        facebook: map.killswitch_facebook === 'true',
+        instagram: map.killswitch_instagram === 'true',
+        telegram: map.killswitch_telegram === 'true',
+        web_partner: map.killswitch_web_partner === 'true',
+      },
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut canaux.' });
+  }
 });
 
 // Agency Multi-Client Center & Financial Configuration
-workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agency', 'super_admin'), async (req: AuthRequest, res) => {
+  try {
+  await ensureOperationalTablesFreshFromSupabase(
+    'agency_overview',
+    ['organizations', 'organization_members', 'agency_clients', 'campaigns', 'reservations', 'wallets', 'agency_invoices'],
+    15_000
+  );
   const db = getDb();
   let orgs = db
     .prepare(`
@@ -526,6 +590,7 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
       VALUES (?, ?, ?, 'owner', '[]', 'active', ?)
     `).run(randomUUID(), newOrgId, req.user!.id, now);
     orgs = db.prepare('SELECT * FROM organizations WHERE id = ?').all(newOrgId) as Array<Record<string, unknown>>;
+    schedulePostgresTablesSync(['organizations', 'organization_members'], 250);
   }
 
   const primaryOrg = orgs[0];
@@ -673,10 +738,14 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
       currency: String(wallet?.currency || primaryOrg?.default_currency || 'XOF'),
     },
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement espace agence.' });
+  }
 });
 
 // Agency Per-Client & Per-Spectator Real-Time Analytics (strictly scoped to agency clients/campaigns)
-workspaceRouter.get('/agency/spectators-analytics', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+workspaceRouter.get('/agency/spectators-analytics', authenticateSession, requireRoles('agency', 'super_admin'), async (req: AuthRequest, res) => {
+  await ensureOperationalTablesFreshFromSupabase('agency_spectators', ['campaigns', 'tracking_events', 'agency_clients'], 15_000);
   const { clientId, campaignId, publisherId, countryCode, status, windowMinutes } = req.query;
   const isAdmin = ADMIN_ROLES.includes(req.user!.role);
   const data = getAgencySpectatorsAnalytics({
@@ -693,7 +762,8 @@ workspaceRouter.get('/agency/spectators-analytics', authenticateSession, require
 });
 
 // Agency Proforma & Grouped Monthly Invoices
-workspaceRouter.get('/agency/invoices', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+workspaceRouter.get('/agency/invoices', authenticateSession, requireRoles('agency', 'super_admin'), async (req: AuthRequest, res) => {
+  await ensureOperationalTablesFreshFromSupabase('agency_invoices', ['agency_invoices', 'agency_clients', 'organizations'], 15_000);
   const db = getDb();
   const rows = db
     .prepare(`
@@ -806,6 +876,8 @@ workspaceRouter.post('/agency/invoices/generate', authenticateSession, requireRo
     now
   );
 
+  schedulePostgresTablesSync(['agency_invoices'], 300);
+
   res.status(201).json({
     id,
     invoiceNumber,
@@ -849,21 +921,27 @@ workspaceRouter.put('/agency/financial-settings', authenticateSession, requireRo
     targetId: orgMember.organization_id,
     details: { clientFeeBps: safeFeeBps },
   });
+  schedulePostgresTablesSync(['organizations', 'audit_logs'], 300);
   res.json({ updated: true, clientFeeBps: safeFeeBps });
 });
 
-workspaceRouter.get('/agency/clients', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
-  const db = getDb();
-  const rows = db.prepare(`
-    SELECT ac.id, ac.name, ac.company_name, ac.country_code, ac.currency, ac.billing_mode,
-           ac.budget_cap_minor, ac.custom_fee_bps, ac.share_token, ac.share_active, ac.status,
-           COALESCE(o.client_fee_bps, 1000) as default_fee_bps
-    FROM agency_clients ac
-    LEFT JOIN organizations o ON o.id = ac.organization_id
-    WHERE ac.owner_user_id = ?
-    ORDER BY ac.name ASC
-  `).all(req.user!.id);
-  res.json({ clients: rows });
+workspaceRouter.get('/agency/clients', authenticateSession, requireRoles('agency', 'super_admin'), async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('agency_clients', ['agency_clients', 'organizations'], 15_000);
+    const db = getDb();
+    const rows = db.prepare(`
+      SELECT ac.id, ac.name, ac.company_name, ac.country_code, ac.currency, ac.billing_mode,
+             ac.budget_cap_minor, ac.custom_fee_bps, ac.share_token, ac.share_active, ac.status,
+             COALESCE(o.client_fee_bps, 1000) as default_fee_bps
+      FROM agency_clients ac
+      LEFT JOIN organizations o ON o.id = ac.organization_id
+      WHERE ac.owner_user_id = ?
+      ORDER BY ac.name ASC
+    `).all(req.user!.id);
+    res.json({ clients: rows });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture clients agence.' });
+  }
 });
 
 workspaceRouter.post('/agency/clients', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
@@ -942,6 +1020,7 @@ workspaceRouter.post('/agency/clients', authenticateSession, requireRoles('agenc
     details: { name, billingMode, budgetCapMinor },
   });
 
+  schedulePostgresTablesSync(['agency_clients', 'audit_logs'], 300);
   res.status(201).json({ id, shareToken, created: true });
 });
 
@@ -1000,6 +1079,7 @@ workspaceRouter.put('/agency/clients/:id', authenticateSession, requireRoles('ag
     existing.id
   );
 
+  schedulePostgresTablesSync(['agency_clients'], 300);
   res.json({ updated: true });
 });
 
@@ -1018,10 +1098,11 @@ workspaceRouter.post('/agency/clients/:id/rotate-token', authenticateSession, re
     new Date().toISOString(),
     existing.id
   );
+  schedulePostgresTablesSync(['agency_clients'], 300);
   res.json({ shareToken: newToken });
 });
 
-workspaceRouter.delete('/agency/clients/:id', authenticateSession, requireRoles('agency', 'super_admin'), (req: AuthRequest, res) => {
+workspaceRouter.delete('/agency/clients/:id', authenticateSession, requireRoles('agency', 'super_admin'), async (req: AuthRequest, res) => {
   const db = getDb();
   const existing = db.prepare('SELECT id, owner_user_id FROM agency_clients WHERE id = ?').get(req.params.id) as
     | { id: string; owner_user_id: string }
@@ -1032,12 +1113,19 @@ workspaceRouter.delete('/agency/clients/:id', authenticateSession, requireRoles(
   }
   db.prepare('UPDATE campaigns SET client_id = NULL WHERE client_id = ?').run(existing.id);
   db.prepare('DELETE FROM agency_clients WHERE id = ?').run(existing.id);
-  void deleteRemotePostgresRow('agency_clients', existing.id);
+  await deleteRemotePostgresRow('agency_clients', existing.id);
+  schedulePostgresTablesSync(['campaigns'], 300);
   res.json({ deleted: true });
 });
 
 // Public Read-Only Client Live Tracking Portal (No auth required, strictly scoped & anonymized)
-workspaceRouter.get('/public/client-report/:shareToken', (req, res) => {
+workspaceRouter.get('/public/client-report/:shareToken', async (req, res) => {
+  try {
+  await ensureOperationalTablesFreshFromSupabase(
+    'client_report',
+    ['agency_clients', 'organizations', 'campaigns', 'reservations'],
+    15_000
+  );
   const token = String(req.params.shareToken || '').trim();
   if (!token || token.length < 16) {
     res.status(404).json({ error: 'Lien de suivi client invalide.' });
@@ -1137,7 +1225,7 @@ workspaceRouter.get('/public/client-report/:shareToken', (req, res) => {
       .sort((a, b) => b.count - a.count)
       .slice(0, 8);
 
-  res.json({
+  sendJsonWithEtag(req, res, {
     client: {
       name: String(client.name),
       companyName: client.company_name ? String(client.company_name) : null,
@@ -1173,6 +1261,9 @@ workspaceRouter.get('/public/client-report/:shareToken', (req, res) => {
     },
     generatedAt: new Date().toISOString(),
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement rapport client.' });
+  }
 });
 
 workspaceRouter.post('/agency/members', authenticateSession, requireRoles('agency'), (req: AuthRequest, res) => {
@@ -1205,29 +1296,35 @@ workspaceRouter.post('/agency/members', authenticateSession, requireRoles('agenc
     JSON.stringify(Array.isArray(clientScope) ? clientScope : []),
     new Date().toISOString()
   );
+  schedulePostgresTablesSync(['organization_members'], 300);
   res.status(201).json({ added: true });
 });
 
 // Notifications (Zero Firebase)
-workspaceRouter.get('/notifications', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const items = db
-    .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50')
-    .all(req.user!.id) as Array<{ read_at: string | null }>;
-  const prefsRow = db
-    .prepare('SELECT in_app, email, sms, web_push, marketing, updated_at FROM notification_preferences WHERE user_id = ?')
-    .get(req.user!.id) as
-    | { in_app: number; email: number; sms: number; web_push: number; marketing: number; updated_at?: string }
-    | undefined;
-  const preferences = prefsRow ?? {
-    in_app: 1,
-    email: 1,
-    sms: 0,
-    web_push: 1,
-    marketing: 0,
-  };
-  const unreadCount = items.filter((i) => !i.read_at).length;
-  res.json({ notifications: items, unreadCount, preferences });
+workspaceRouter.get('/notifications', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('notifications', ['notifications', 'notification_preferences'], 10_000);
+    const db = getDb();
+    const items = db
+      .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50')
+      .all(req.user!.id) as Array<{ read_at: string | null }>;
+    const prefsRow = db
+      .prepare('SELECT in_app, email, sms, web_push, marketing, updated_at FROM notification_preferences WHERE user_id = ?')
+      .get(req.user!.id) as
+      | { in_app: number; email: number; sms: number; web_push: number; marketing: number; updated_at?: string }
+      | undefined;
+    const preferences = prefsRow ?? {
+      in_app: 1,
+      email: 1,
+      sms: 0,
+      web_push: 1,
+      marketing: 0,
+    };
+    const unreadCount = items.filter((i) => !i.read_at).length;
+    res.json({ notifications: items, unreadCount, preferences });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture notifications.' });
+  }
 });
 
 workspaceRouter.post('/notifications/read-all', authenticateSession, (req: AuthRequest, res) => {
@@ -1236,6 +1333,7 @@ workspaceRouter.post('/notifications/read-all', authenticateSession, (req: AuthR
   const info = db
     .prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL')
     .run(now, req.user!.id);
+  schedulePostgresTablesSync(['notifications'], 300);
   res.json({ updated: true, readCount: Number(info.changes || 0) });
 });
 
@@ -1246,6 +1344,7 @@ workspaceRouter.post('/notifications/:id/read', authenticateSession, (req: AuthR
     req.params.id,
     req.user!.id
   );
+  schedulePostgresTablesSync(['notifications'], 300);
   res.json({ read: true });
 });
 
@@ -1271,6 +1370,7 @@ workspaceRouter.put('/notifications/preferences', authenticateSession, (req: Aut
     marketing ? 1 : 0,
     new Date().toISOString()
   );
+  schedulePostgresTablesSync(['notification_preferences'], 300);
   res.json({ updated: true });
 });
 
@@ -1297,23 +1397,30 @@ workspaceRouter.post('/notifications/push/subscribe', authenticateSession, (req:
     authSecret,
     userAgent: req.headers['user-agent']?.slice(0, 180) || null,
   });
+  schedulePostgresTablesSync(['push_subscriptions'], 300);
   res.status(201).json({ subscribed: true, ...saved });
 });
 
 workspaceRouter.delete('/notifications/push/subscribe', authenticateSession, (req: AuthRequest, res) => {
   const endpoint = req.body?.endpoint ? String(req.body.endpoint) : null;
   const removed = removePushSubscription(req.user!.id, endpoint);
+  schedulePostgresTablesSync(['push_subscriptions'], 300);
   res.json({ unsubscribed: true, removed });
 });
 
 // Support Tickets
-workspaceRouter.get('/support/tickets', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
-  const rows = isAdmin
-    ? db.prepare('SELECT * FROM support_tickets ORDER BY created_at DESC LIMIT 100').all()
-    : db.prepare('SELECT * FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC').all(req.user!.id);
-  res.json({ tickets: rows });
+workspaceRouter.get('/support/tickets', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('support_tickets', ['support_tickets'], 15_000);
+    const db = getDb();
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const rows = isAdmin
+      ? db.prepare('SELECT * FROM support_tickets ORDER BY created_at DESC LIMIT 100').all()
+      : db.prepare('SELECT * FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC').all(req.user!.id);
+    res.json({ tickets: rows });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture tickets.' });
+  }
 });
 
 workspaceRouter.post('/support/tickets', authenticateSession, (req: AuthRequest, res) => {
@@ -1329,11 +1436,21 @@ workspaceRouter.post('/support/tickets', authenticateSession, (req: AuthRequest,
     INSERT INTO support_tickets (id, user_id, subject, category, message, status, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, 'open', ?, ?)
   `).run(id, req.user!.id, String(subject), String(category || 'general'), String(message), now, now);
+  schedulePostgresTablesSync(['support_tickets'], 300);
   res.status(201).json({ id, status: 'open' });
 });
 
 // Exhaustive Back-Office Web Admin Console
-workspaceRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+workspaceRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+  await Promise.all([
+    ensureDynamicConfigFreshFromSupabase(),
+    ensureOperationalTablesFreshFromSupabase(
+      'admin_overview',
+      ['users', 'publisher_profiles', 'campaigns', 'reservations', 'payouts', 'disputes', 'fraud_alerts', 'audit_logs', 'brand_safety_rules'],
+      10_000
+    ),
+  ]);
   const db = getDb();
   const users = db.prepare(`
     SELECT u.id, u.email, u.role, u.full_name, u.country_code, u.email_verified, u.mfa_enabled,
@@ -1498,6 +1615,9 @@ workspaceRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMI
     geoTruthTelemetry: getAdminGeoTruthTelemetry(),
     bi: { byCountry: biByCountry, byChannel: biByChannel },
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement admin.' });
+  }
 });
 
 // Admin verify or reject publisher reported views for a reservation
@@ -1671,6 +1791,10 @@ workspaceRouter.post(
       },
     });
 
+    schedulePostgresTablesSync(
+      ['reservations', 'campaigns', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications', 'audit_logs'],
+      200
+    );
     res.json({
       updated: true,
       viewsVerificationStatus: normalizedDecision,
@@ -1682,6 +1806,7 @@ workspaceRouter.post(
 
 // Admin update global system settings
 workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), async (req: AuthRequest, res) => {
+  try {
   const settings = req.body ?? {};
   const db = getDb();
   const now = new Date().toISOString();
@@ -1735,12 +1860,19 @@ workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_
     targetType: 'system_settings',
     details: redactedDetails,
   });
+  invalidateSiteSettingsRamCache();
+  invalidateDynamicConfigCache(['system_settings', 'pricing_rules', 'countries_compliance']);
   await syncTablesToPostgresNow(['system_settings', 'pricing_rules', 'countries_compliance']);
   res.json({ updated: true, fxRates: getAdminFxRates(), geoTruthTelemetry: getAdminGeoTruthTelemetry() });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour paramètres.' });
+  }
 });
 
 // Admin Emergency Kill-Switches & Treasury Variance Circuit Breaker
-workspaceRouter.get('/admin/emergency-controls', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
+workspaceRouter.get('/admin/emergency-controls', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+  await ensureDynamicConfigFreshFromSupabase();
   const db = getDb();
   const rows = db
     .prepare("SELECT key, value FROM system_settings WHERE key LIKE 'killswitch_%' OR key = 'treasury_alert_threshold_fcfa'")
@@ -1772,6 +1904,9 @@ workspaceRouter.get('/admin/emergency-controls', authenticateSession, requireRol
       status: ledgerIntegrity.balanced ? 'OPTIMAL' : 'CRITICAL_VARIANCE',
     },
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur contrôles d’urgence.' });
+  }
 });
 
 const ALLOWED_KILLSWITCH_KEYS = new Set([
@@ -1789,6 +1924,7 @@ const ALLOWED_KILLSWITCH_KEYS = new Set([
 ]);
 
 workspaceRouter.put('/admin/emergency-controls', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
+  try {
   const db = getDb();
   const b = (req.body?.controls ?? {}) as Record<string, unknown>;
   const now = new Date().toISOString();
@@ -1816,15 +1952,22 @@ workspaceRouter.put('/admin/emergency-controls', authenticateSession, requireRol
     targetType: 'system_settings',
     details: applied,
   });
+  invalidateSiteSettingsRamCache();
+  invalidateDynamicConfigCache(['system_settings']);
   await syncTablesToPostgresNow(['system_settings']);
   res.json({ updated: true, controls: applied });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour contrôles.' });
+  }
 });
 
 
 // Role capabilities defaults imported from ../modules/identity/roleCapabilities.ts
 
 // Admin fetch roles & capabilities definitions
-workspaceRouter.get('/admin/roles-capabilities', authenticateSession, requireRoles(...ADMIN_ROLES), (_req: AuthRequest, res) => {
+workspaceRouter.get('/admin/roles-capabilities', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req: AuthRequest, res) => {
+  try {
+  await ensureDynamicConfigFreshFromSupabase();
   const db = getDb();
   const rows = db.prepare("SELECT key, value FROM system_settings WHERE key LIKE 'role_caps_%'").all() as Array<{ key: string; value: string }>;
   const overrides: Record<string, Record<string, boolean>> = {};
@@ -1850,10 +1993,14 @@ workspaceRouter.get('/admin/roles-capabilities', authenticateSession, requireRol
   }
 
   res.json({ roles: result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture rôles.' });
+  }
 });
 
 // Admin update capabilities for a specific role
 workspaceRouter.put('/admin/roles-capabilities/:role', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
+  try {
   const role = String(req.params.role || '').trim();
   if (!Object.prototype.hasOwnProperty.call(DEFAULT_ROLE_CAPABILITIES, role)) {
     res.status(400).json({ error: `Rôle inconnu : ${role}` });
@@ -1882,13 +2029,20 @@ workspaceRouter.put('/admin/roles-capabilities/:role', authenticateSession, requ
     details: { role, capabilities },
   });
 
+  invalidateSiteSettingsRamCache();
+  invalidateDynamicConfigCache(['system_settings']);
   await syncTablesToPostgresNow(['system_settings']);
 
   res.json({ updated: true, role, capabilities });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour rôle.' });
+  }
 });
 
 // User preferred currency endpoints
-workspaceRouter.get('/auth/preferred-currency', authenticateSession, (req: AuthRequest, res) => {
+workspaceRouter.get('/auth/preferred-currency', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+  await ensureDynamicConfigFreshFromSupabase();
   const db = getDb();
   const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(`user_currency_${req.user!.id}`) as { value: string } | undefined;
   let currency = row?.value;
@@ -1904,6 +2058,9 @@ workspaceRouter.get('/auth/preferred-currency', authenticateSession, (req: AuthR
     else currency = 'XOF';
   }
   res.json({ currency });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture devise.' });
+  }
 });
 
 workspaceRouter.put('/auth/preferred-currency', authenticateSession, (req: AuthRequest, res) => {
@@ -1922,6 +2079,8 @@ workspaceRouter.put('/auth/preferred-currency', authenticateSession, (req: AuthR
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(`user_currency_${req.user!.id}`, currency, now);
 
+  invalidateDynamicConfigCache(['system_settings']);
+  schedulePostgresTablesSync(['system_settings'], 250);
   res.json({ updated: true, currency });
 });
 
@@ -1966,6 +2125,7 @@ workspaceRouter.post('/admin/campaigns/:id/moderate', authenticateSession, requi
     targetId: req.params.id,
     details: { moderationStatus, note, reasons },
   });
+  schedulePostgresTablesSync(['campaigns', 'notifications', 'audit_logs'], 250);
   res.json({ updated: true, moderationStatus });
 });
 
@@ -2076,8 +2236,12 @@ workspaceRouter.post('/admin/users/:id/action', authenticateSession, requireCapa
     if (kycStatus) db.prepare('UPDATE users SET kyc_status = ?, updated_at = ? WHERE id = ?').run(String(kycStatus), now, userId);
   }
 
-  // Schedule background sync to PostgreSQL / Supabase
-  schedulePostgresAutoSync(200);
+  // Schedule targeted background sync to PostgreSQL / Supabase & invalidate cached session
+  invalidateSessionCache(undefined, userId);
+  schedulePostgresTablesSync(
+    ['users', 'publisher_profiles', 'advertiser_profiles', 'organizations', 'organization_members', 'wallets', 'audit_logs'],
+    200
+  );
 
   logAudit({
     actorUserId: req.user!.id,
@@ -2091,7 +2255,13 @@ workspaceRouter.post('/admin/users/:id/action', authenticateSession, requireCapa
 });
 
 // Admin 360° deep user dossier
-workspaceRouter.get('/admin/users/:id/dossier', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
+workspaceRouter.get('/admin/users/:id/dossier', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+  await ensureOperationalTablesFreshFromSupabase(
+    'admin_user_dossier',
+    ['users', 'publisher_profiles', 'publisher_channels', 'advertiser_profiles', 'organizations', 'organization_members', 'wallets', 'campaigns', 'reservations', 'payouts', 'audit_logs', 'fraud_alerts'],
+    10_000
+  );
   const db = getDb();
   const userId = req.params.id;
   const user = db.prepare('SELECT id, email, phone, role, full_name, country_code, preferred_language, email_verified, phone_verified, mfa_enabled, kyc_status, status, created_at, updated_at FROM users WHERE id = ?').get(userId) as Record<string, unknown> | undefined;
@@ -2195,12 +2365,16 @@ workspaceRouter.get('/admin/users/:id/dossier', authenticateSession, requireRole
     auditLogs,
     fraudAlerts,
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement dossier utilisateur.' });
+  }
 });
 
 workspaceRouter.delete('/admin/users/:id', authenticateSession, requireRoles('super_admin'), (req: AuthRequest, res) => {
   const db = getDb();
   const userId = req.params.id;
   db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  invalidateSessionCache(undefined, userId);
   void deleteRemotePostgresRow('users', userId);
   logAudit({
     actorUserId: req.user!.id,
@@ -2209,6 +2383,7 @@ workspaceRouter.delete('/admin/users/:id', authenticateSession, requireRoles('su
     targetType: 'user',
     targetId: userId,
   });
+  schedulePostgresTablesSync(['audit_logs'], 300);
   res.json({ deleted: true });
 });
 
@@ -2225,18 +2400,24 @@ workspaceRouter.post('/admin/brand-safety', authenticateSession, requireRoles('s
     INSERT INTO brand_safety_rules (id, rule_type, pattern, reason, active, created_at)
     VALUES (?, ?, ?, ?, 1, ?)
   `).run(id, String(ruleType || 'blocked_keyword'), String(pattern), String(reason), new Date().toISOString());
+  schedulePostgresTablesSync(['brand_safety_rules'], 250);
   res.status(201).json({ id });
 });
 
 // Admin Database Inventory (41 Enterprise Tables + Real Row Counts + Integrations Status)
-workspaceRouter.get('/admin/database-inventory', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  res.json(getDatabaseInventory());
+workspaceRouter.get('/admin/database-inventory', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    res.json(await queryDatabaseInventoryFromSupabase(getDatabaseInventory()));
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur inventaire base de données.' });
+  }
 });
 
 // Admin Trigger Full Data & PostgreSQL/Supabase Synchronization
 workspaceRouter.post('/admin/database-sync', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), async (req: AuthRequest, res) => {
   try {
     const result = await syncDatabaseToPostgres();
+    invalidateDynamicConfigCache();
     logAudit({
       actorUserId: req.user!.id,
       actorRole: req.user!.role,
@@ -2246,7 +2427,7 @@ workspaceRouter.post('/admin/database-sync', authenticateSession, requireRoles('
     });
     res.json({
       syncResult: result,
-      inventory: getDatabaseInventory(),
+      inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()),
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lors de la synchronisation base de données.' });
@@ -2261,94 +2442,110 @@ workspaceRouter.get('/admin/postgresql-schema', authenticateSession, requireRole
 });
 
 // Admin 1-Click Purge of Temporary Test Accounts (before production launch)
-workspaceRouter.delete('/admin/test-accounts', authenticateSession, requireRoles('super_admin', 'ops_admin'), (req: AuthRequest, res) => {
-  const result = purgeTemporaryTestAccounts();
-  syncReferenceAggregates(false);
-  void deleteRemoteTestAccounts();
-  logAudit({
-    actorUserId: req.user!.id,
-    actorRole: req.user!.role,
-    action: 'ADMIN_PURGE_TEST_ACCOUNTS',
-    targetType: 'users',
-    details: result,
-  });
-  res.json({ purged: true, ...result, inventory: getDatabaseInventory() });
+workspaceRouter.delete('/admin/test-accounts', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
+  try {
+    const result = purgeTemporaryTestAccounts();
+    syncReferenceAggregates(false);
+    void deleteRemoteTestAccounts();
+    invalidateSessionCache();
+    invalidateDynamicConfigCache();
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_PURGE_TEST_ACCOUNTS',
+      targetType: 'users',
+      details: result,
+    });
+    res.json({ purged: true, ...result, inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur purge comptes de test.' });
+  }
 });
 
 // Pricing Rules Matrix CRUD (Multi-Criteria Engine Configuration + Agency Rate Option)
-workspaceRouter.get('/admin/pricing-rules', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  const db = getDb();
-  const rules = db.prepare('SELECT * FROM pricing_rules ORDER BY country_code ASC, is_agency_rate DESC, channel_type ASC, billing_model ASC').all();
-  res.json({ rules });
+workspaceRouter.get('/admin/pricing-rules', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const db = getDb();
+    const rules = db.prepare('SELECT * FROM pricing_rules ORDER BY country_code ASC, is_agency_rate DESC, channel_type ASC, billing_model ASC').all();
+    res.json({ rules });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture règles tarifaires.' });
+  }
 });
 
 workspaceRouter.post('/admin/pricing-rules', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
-  const {
-    countryCode,
-    region,
-    city,
-    ageBracket,
-    gender,
-    interest,
-    channelType,
-    billingModel,
-    minRateMinor,
-    recommendedRateMinor,
-    maxRateMinor,
-    isAgencyRate,
-    agencyPriceMinor,
-    currency,
-    taxRatePercent,
-  } = req.body ?? {};
-  if (!countryCode || !channelType || !billingModel || minRateMinor === undefined) {
-    res.status(400).json({ error: 'Champs obligatoires manquants pour la règle de prix.' });
-    return;
-  }
-  const db = getDb();
-  const id = randomUUID();
-  const now = new Date().toISOString();
-  const isAg = Boolean(isAgencyRate) ? 1 : 0;
-  const agPrice =
-    isAg && agencyPriceMinor !== undefined && agencyPriceMinor !== null && String(agencyPriceMinor) !== ''
-      ? Math.max(0, Math.round(Number(agencyPriceMinor)))
-      : null;
+  try {
+    const {
+      countryCode,
+      region,
+      city,
+      ageBracket,
+      gender,
+      interest,
+      channelType,
+      billingModel,
+      minRateMinor,
+      recommendedRateMinor,
+      maxRateMinor,
+      isAgencyRate,
+      agencyPriceMinor,
+      currency,
+      taxRatePercent,
+    } = req.body ?? {};
+    if (!countryCode || !channelType || !billingModel || minRateMinor === undefined) {
+      res.status(400).json({ error: 'Champs obligatoires manquants pour la règle de prix.' });
+      return;
+    }
+    const db = getDb();
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const isAg = Boolean(isAgencyRate) ? 1 : 0;
+    const agPrice =
+      isAg && agencyPriceMinor !== undefined && agencyPriceMinor !== null && String(agencyPriceMinor) !== ''
+        ? Math.max(0, Math.round(Number(agencyPriceMinor)))
+        : null;
 
-  db.prepare(`
-    INSERT INTO pricing_rules (
-      id, country_code, region, city, age_bracket, gender, interest,
-      channel_type, billing_model, min_rate_minor, recommended_rate_minor, max_rate_minor,
-      is_agency_rate, agency_price_minor, currency, tax_rate_percent, active, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-  `).run(
-    id,
-    String(countryCode).toUpperCase(),
-    String(region || 'ALL').trim() || 'ALL',
-    String(city || 'ALL').trim() || 'ALL',
-    String(ageBracket || 'ALL').trim() || 'ALL',
-    String(gender || 'ALL').trim() || 'ALL',
-    String(interest || 'ALL').trim() || 'ALL',
-    String(channelType),
-    String(billingModel).toLowerCase(),
-    Number(minRateMinor),
-    Number(recommendedRateMinor || minRateMinor),
-    Number(maxRateMinor || minRateMinor * 5),
-    isAg,
-    agPrice,
-    String(currency || 'XOF').toUpperCase(),
-    Number(taxRatePercent || 0),
-    now,
-    now
-  );
-  logAudit({
-    actorUserId: req.user!.id,
-    actorRole: req.user!.role,
-    action: 'ADMIN_PRICING_RULE_CREATED',
-    targetType: 'pricing_rule',
-    targetId: id,
-    details: req.body,
-  });
-  await syncTablesToPostgresNow(['pricing_rules']);
-  res.status(201).json({ id, created: true });
+    db.prepare(`
+      INSERT INTO pricing_rules (
+        id, country_code, region, city, age_bracket, gender, interest,
+        channel_type, billing_model, min_rate_minor, recommended_rate_minor, max_rate_minor,
+        is_agency_rate, agency_price_minor, currency, tax_rate_percent, active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(
+      id,
+      String(countryCode).toUpperCase(),
+      String(region || 'ALL').trim() || 'ALL',
+      String(city || 'ALL').trim() || 'ALL',
+      String(ageBracket || 'ALL').trim() || 'ALL',
+      String(gender || 'ALL').trim() || 'ALL',
+      String(interest || 'ALL').trim() || 'ALL',
+      String(channelType),
+      String(billingModel).toLowerCase(),
+      Number(minRateMinor),
+      Number(recommendedRateMinor || minRateMinor),
+      Number(maxRateMinor || minRateMinor * 5),
+      isAg,
+      agPrice,
+      String(currency || 'XOF').toUpperCase(),
+      Number(taxRatePercent || 0),
+      now,
+      now
+    );
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_PRICING_RULE_CREATED',
+      targetType: 'pricing_rule',
+      targetId: id,
+      details: req.body,
+    });
+    invalidateDynamicConfigCache(['pricing_rules']);
+    await syncTablesToPostgresNow(['pricing_rules']);
+    res.status(201).json({ id, created: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur création règle tarifaire.' });
+  }
 });
 
 workspaceRouter.put('/admin/pricing-rules/:id', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
@@ -2424,27 +2621,38 @@ workspaceRouter.put('/admin/pricing-rules/:id', authenticateSession, requireCapa
     targetId: req.params.id,
     details: req.body,
   });
+  invalidateDynamicConfigCache(['pricing_rules']);
   await syncTablesToPostgresNow(['pricing_rules']);
   res.json({ updated: true });
 });
 
 workspaceRouter.delete('/admin/pricing-rules/:id', authenticateSession, requireCapability('manage_pricing_matrix', 'super_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
-  const db = getDb();
-  db.prepare('DELETE FROM pricing_rules WHERE id = ?').run(req.params.id);
-  await deleteRemotePostgresRow('pricing_rules', req.params.id);
-  logAudit({
-    actorUserId: req.user!.id,
-    actorRole: req.user!.role,
-    action: 'ADMIN_PRICING_RULE_DELETED',
-    targetType: 'pricing_rule',
-    targetId: req.params.id,
-  });
-  res.json({ deleted: true });
+  try {
+    const db = getDb();
+    db.prepare('DELETE FROM pricing_rules WHERE id = ?').run(req.params.id);
+    invalidateDynamicConfigCache(['pricing_rules']);
+    await deleteRemotePostgresRow('pricing_rules', req.params.id);
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_PRICING_RULE_DELETED',
+      targetType: 'pricing_rule',
+      targetId: req.params.id,
+    });
+    res.json({ deleted: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression règle tarifaire.' });
+  }
 });
 
-workspaceRouter.get('/admin/currency-policies', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  const { policies, list } = getCurrencyPricingPolicies();
-  res.json({ policies, list });
+workspaceRouter.get('/admin/currency-policies', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const { policies, list } = getCurrencyPricingPolicies();
+    res.json({ policies, list });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement politiques de devises.' });
+  }
 });
 
 workspaceRouter.put(
@@ -2452,149 +2660,174 @@ workspaceRouter.put(
   authenticateSession,
   requireCapability('manage_pricing_matrix', 'super_admin', 'ops_admin', 'finance_admin', 'financier'),
   async (req: AuthRequest, res) => {
-    const currency = String(req.params.currency || '').toUpperCase().trim();
-    const b = req.body ?? {};
-    const updated = updateCurrencyPricingPolicy(
-      currency,
-      {
-        minCpvMinor: b.minCpvMinor !== undefined ? Number(b.minCpvMinor) : undefined,
-        minCpmMinor: b.minCpmMinor !== undefined ? Number(b.minCpmMinor) : undefined,
-        minPublisherNetCpvMinor:
-          b.minPublisherNetCpvMinor !== undefined ? Number(b.minPublisherNetCpvMinor) : undefined,
-        minCpcMinor: b.minCpcMinor !== undefined ? Number(b.minCpcMinor) : undefined,
-        minCpdMinor: b.minCpdMinor !== undefined ? Number(b.minCpdMinor) : undefined,
-        promoMinPayoutMinor: b.promoMinPayoutMinor !== undefined ? Number(b.promoMinPayoutMinor) : undefined,
-        standardMinPayoutMinor: b.standardMinPayoutMinor !== undefined ? Number(b.standardMinPayoutMinor) : undefined,
-        fastTrackMaxMinor: b.fastTrackMaxMinor !== undefined ? Number(b.fastTrackMaxMinor) : undefined,
-        sampleBudgetMinor: b.sampleBudgetMinor !== undefined ? Number(b.sampleBudgetMinor) : undefined,
-      },
-      { syncMatchingPricingRules: b.syncMatchingPricingRules !== false }
-    );
-    logAudit({
-      actorUserId: req.user!.id,
-      actorRole: req.user!.role,
-      action: 'ADMIN_CURRENCY_POLICY_UPDATED',
-      targetType: 'system_settings',
-      targetId: updated.currency,
-      details: { ...updated },
-    });
-    await syncTablesToPostgresNow(['system_settings', 'pricing_rules', 'countries_compliance']);
-    res.json({ policy: updated });
+    try {
+      const currency = String(req.params.currency || '').toUpperCase().trim();
+      const b = req.body ?? {};
+      const updated = updateCurrencyPricingPolicy(
+        currency,
+        {
+          minCpvMinor: b.minCpvMinor !== undefined ? Number(b.minCpvMinor) : undefined,
+          minCpmMinor: b.minCpmMinor !== undefined ? Number(b.minCpmMinor) : undefined,
+          minPublisherNetCpvMinor:
+            b.minPublisherNetCpvMinor !== undefined ? Number(b.minPublisherNetCpvMinor) : undefined,
+          minCpcMinor: b.minCpcMinor !== undefined ? Number(b.minCpcMinor) : undefined,
+          minCpdMinor: b.minCpdMinor !== undefined ? Number(b.minCpdMinor) : undefined,
+          promoMinPayoutMinor: b.promoMinPayoutMinor !== undefined ? Number(b.promoMinPayoutMinor) : undefined,
+          standardMinPayoutMinor: b.standardMinPayoutMinor !== undefined ? Number(b.standardMinPayoutMinor) : undefined,
+          fastTrackMaxMinor: b.fastTrackMaxMinor !== undefined ? Number(b.fastTrackMaxMinor) : undefined,
+          sampleBudgetMinor: b.sampleBudgetMinor !== undefined ? Number(b.sampleBudgetMinor) : undefined,
+        },
+        { syncMatchingPricingRules: b.syncMatchingPricingRules !== false }
+      );
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_CURRENCY_POLICY_UPDATED',
+        targetType: 'system_settings',
+        targetId: updated.currency,
+        details: { ...updated },
+      });
+      invalidateSiteSettingsRamCache();
+      invalidateDynamicConfigCache(['system_settings', 'pricing_rules', 'countries_compliance']);
+      await syncTablesToPostgresNow(['system_settings', 'pricing_rules', 'countries_compliance']);
+      res.json({ policy: updated });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour politique de devise.' });
+    }
   }
 );
 
 // Admin 30-Day Real Analytics & Conversion Funnel
-workspaceRouter.get('/admin/analytics/time-series', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  const db = getDb();
+workspaceRouter.get('/admin/analytics/time-series', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'admin_analytics_ts',
+      ['publisher_profiles', 'reservations', 'tracking_events'],
+      20_000
+    );
+    const db = getDb();
 
-  const reachTotal = (db.prepare('SELECT COALESCE(SUM(declared_audience_size), 0) as s FROM publisher_profiles').get() as { s: number }).s;
-  const reportedViewsTotal = (db.prepare("SELECT COALESCE(SUM(reported_views), 0) as s FROM reservations WHERE status IN ('accepted', 'published_declared', 'completed')").get() as { s: number }).s;
-  const trackedImpressionsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'impression' AND status = 'validated'").get() as { c: number }).c;
-  const verifiedViewsTotal =
-    (db.prepare("SELECT COALESCE(SUM(verified_views), 0) as s FROM reservations WHERE status IN ('accepted', 'published_declared', 'completed')").get() as { s: number }).s +
-    trackedImpressionsTotal;
-  const clicksTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click'").get() as { c: number }).c;
-  const validClicksTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click' AND status = 'validated'").get() as { c: number }).c;
-  const leadsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'lead' AND status = 'validated'").get() as { c: number }).c;
-  const conversionsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'conversion' AND status = 'validated'").get() as { c: number }).c;
-  const fraudBlockedTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE is_bot_flagged = 1 OR status = 'rejected'").get() as { c: number }).c;
+    const reachTotal = (db.prepare('SELECT COALESCE(SUM(declared_audience_size), 0) as s FROM publisher_profiles').get() as { s: number }).s;
+    const reportedViewsTotal = (db.prepare("SELECT COALESCE(SUM(reported_views), 0) as s FROM reservations WHERE status IN ('accepted', 'published_declared', 'completed')").get() as { s: number }).s;
+    const trackedImpressionsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'impression' AND status = 'validated'").get() as { c: number }).c;
+    const verifiedViewsTotal =
+      (db.prepare("SELECT COALESCE(SUM(verified_views), 0) as s FROM reservations WHERE status IN ('accepted', 'published_declared', 'completed')").get() as { s: number }).s +
+      trackedImpressionsTotal;
+    const clicksTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click'").get() as { c: number }).c;
+    const validClicksTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'click' AND status = 'validated'").get() as { c: number }).c;
+    const leadsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'lead' AND status = 'validated'").get() as { c: number }).c;
+    const conversionsTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE event_type = 'conversion' AND status = 'validated'").get() as { c: number }).c;
+    const fraudBlockedTotal = (db.prepare("SELECT COUNT(*) as c FROM tracking_events WHERE is_bot_flagged = 1 OR status = 'rejected'").get() as { c: number }).c;
 
-  const days: Array<{
-    date: string;
-    label: string;
-    spendMinor: number;
-    revenueMinor: number;
-    clicks: number;
-    validClicks: number;
-    conversions: number;
-  }> = [];
+    const days: Array<{
+      date: string;
+      label: string;
+      spendMinor: number;
+      revenueMinor: number;
+      clicks: number;
+      validClicks: number;
+      conversions: number;
+    }> = [];
 
-  const now = new Date();
-  for (let i = 29; i >= 0; i--) {
-    const d = new Date(now.getTime() - i * 24 * 3600 * 1000);
-    const dateStr = d.toISOString().slice(0, 10);
-    const label = d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
+    const now = new Date();
+    for (let i = 29; i >= 0; i--) {
+      const d = new Date(now.getTime() - i * 24 * 3600 * 1000);
+      const dateStr = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
 
-    const dayStats = db.prepare(`
-      SELECT
-        COUNT(CASE WHEN event_type = 'click' THEN 1 END) as clicks,
-        COUNT(CASE WHEN event_type = 'click' AND status = 'validated' THEN 1 END) as valid_clicks,
-        COUNT(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN 1 END) as conversions,
-        COALESCE(SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN conversion_value_minor ELSE 0 END), 0) as rev
-      FROM tracking_events
-      WHERE created_at LIKE ?
-    `).get(`${dateStr}%`) as { clicks: number; valid_clicks: number; conversions: number; rev: number };
+      const dayStats = db.prepare(`
+        SELECT
+          COUNT(CASE WHEN event_type = 'click' THEN 1 END) as clicks,
+          COUNT(CASE WHEN event_type = 'click' AND status = 'validated' THEN 1 END) as valid_clicks,
+          COUNT(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN 1 END) as conversions,
+          COALESCE(SUM(CASE WHEN event_type = 'conversion' AND status = 'validated' THEN conversion_value_minor ELSE 0 END), 0) as rev
+        FROM tracking_events
+        WHERE created_at LIKE ?
+      `).get(`${dateStr}%`) as { clicks: number; valid_clicks: number; conversions: number; rev: number };
 
-    const daySpend = db.prepare(`
-      SELECT COALESCE(SUM(payout_minor), 0) as spent
-      FROM tracking_events
-      WHERE status = 'validated' AND created_at LIKE ?
-    `).get(`${dateStr}%`) as { spent: number };
+      const daySpend = db.prepare(`
+        SELECT COALESCE(SUM(payout_minor), 0) as spent
+        FROM tracking_events
+        WHERE status = 'validated' AND created_at LIKE ?
+      `).get(`${dateStr}%`) as { spent: number };
 
-    days.push({
-      date: dateStr,
-      label,
-      spendMinor: daySpend.spent || 0,
-      revenueMinor: dayStats.rev || 0,
-      clicks: dayStats.clicks || 0,
-      validClicks: dayStats.valid_clicks || 0,
-      conversions: dayStats.conversions || 0,
+      days.push({
+        date: dateStr,
+        label,
+        spendMinor: daySpend.spent || 0,
+        revenueMinor: dayStats.rev || 0,
+        clicks: dayStats.clicks || 0,
+        validClicks: dayStats.valid_clicks || 0,
+        conversions: dayStats.conversions || 0,
+      });
+    }
+
+    res.json({
+      funnel: {
+        reach: reachTotal,
+        reportedViews: reportedViewsTotal,
+        verifiedViews: verifiedViewsTotal,
+        clicks: clicksTotal,
+        validClicks: validClicksTotal,
+        leads: leadsTotal,
+        conversions: conversionsTotal,
+        fraudBlocked: fraudBlockedTotal,
+      },
+      days,
     });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytique.' });
   }
-
-  res.json({
-    funnel: {
-      reach: reachTotal,
-      reportedViews: reportedViewsTotal,
-      verifiedViews: verifiedViewsTotal,
-      clicks: clicksTotal,
-      validClicks: validClicksTotal,
-      leads: leadsTotal,
-      conversions: conversionsTotal,
-      fraudBlocked: fraudBlockedTotal,
-    },
-    days,
-  });
 });
 
 // Advertiser Profile Management & Brand Configuration
-workspaceRouter.get('/advertiser/profile', authenticateSession, requireRoles('advertiser', 'agency', 'super_admin'), (req: AuthRequest, res) => {
-  const db = getDb();
-  let profile = db.prepare('SELECT * FROM advertiser_profiles WHERE user_id = ?').get(req.user!.id) as Record<string, unknown> | undefined;
-  if (!profile) {
-    const id = randomUUID();
-    const now = new Date().toISOString();
-    db.prepare(`
-      INSERT INTO advertiser_profiles (id, user_id, company_name, sector, brand_color, country_code, created_at, updated_at)
-      VALUES (?, ?, ?, 'Commerce', '#059669', ?, ?, ?)
-    `).run(id, req.user!.id, req.user!.fullName || 'Entreprise', req.user!.countryCode || 'BJ', now, now);
-    profile = db.prepare('SELECT * FROM advertiser_profiles WHERE user_id = ?').get(req.user!.id) as Record<string, unknown>;
+workspaceRouter.get('/advertiser/profile', authenticateSession, requireRoles('advertiser', 'agency', 'super_admin'), async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `advertiser_profile:${req.user!.id}`,
+      ['advertiser_profiles', 'users', 'organizations', 'organization_members'],
+      15_000
+    );
+    const db = getDb();
+    let profile = db.prepare('SELECT * FROM advertiser_profiles WHERE user_id = ?').get(req.user!.id) as Record<string, unknown> | undefined;
+    if (!profile) {
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO advertiser_profiles (id, user_id, company_name, sector, brand_color, country_code, created_at, updated_at)
+        VALUES (?, ?, ?, 'Commerce', '#059669', ?, ?, ?)
+      `).run(id, req.user!.id, req.user!.fullName || 'Entreprise', req.user!.countryCode || 'BJ', now, now);
+      profile = db.prepare('SELECT * FROM advertiser_profiles WHERE user_id = ?').get(req.user!.id) as Record<string, unknown>;
+      schedulePostgresTablesSync(['advertiser_profiles'], 200);
+    }
+
+    const userRow = db
+      .prepare('SELECT id, full_name, email, phone, country_code FROM users WHERE id = ?')
+      .get(req.user!.id) as { id: string; full_name: string; email: string; phone: string | null; country_code: string } | undefined;
+
+    const org = db.prepare(`
+      SELECT o.*, om.member_role FROM organizations o
+      JOIN organization_members om ON om.organization_id = o.id
+      WHERE om.user_id = ? LIMIT 1
+    `).get(req.user!.id);
+
+    res.json({
+      profile,
+      payoutPreference: getUserPayoutPreference(req.user!.id),
+      user: userRow
+        ? {
+            id: userRow.id,
+            fullName: userRow.full_name,
+            email: userRow.email,
+            phone: userRow.phone,
+            countryCode: userRow.country_code,
+          }
+        : null,
+      organization: org || null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement profil annonceur.' });
   }
-
-  const userRow = db
-    .prepare('SELECT id, full_name, email, phone, country_code FROM users WHERE id = ?')
-    .get(req.user!.id) as { id: string; full_name: string; email: string; phone: string | null; country_code: string } | undefined;
-
-  const org = db.prepare(`
-    SELECT o.*, om.member_role FROM organizations o
-    JOIN organization_members om ON om.organization_id = o.id
-    WHERE om.user_id = ? LIMIT 1
-  `).get(req.user!.id);
-
-  res.json({
-    profile,
-    payoutPreference: getUserPayoutPreference(req.user!.id),
-    user: userRow
-      ? {
-          id: userRow.id,
-          fullName: userRow.full_name,
-          email: userRow.email,
-          phone: userRow.phone,
-          countryCode: userRow.country_code,
-        }
-      : null,
-    organization: org || null,
-  });
 });
 
 workspaceRouter.put('/advertiser/profile', authenticateSession, requireRoles('advertiser', 'agency', 'super_admin'), (req: AuthRequest, res) => {
@@ -2653,6 +2886,8 @@ workspaceRouter.put('/advertiser/profile', authenticateSession, requireRoles('ad
     now
   );
 
+  invalidateSessionCache(undefined, req.user!.id);
+  schedulePostgresTablesSync(['users', 'advertiser_profiles'], 150);
   res.json({ updated: true, payoutPreference: getUserPayoutPreference(req.user!.id) });
 });
 
@@ -2700,6 +2935,7 @@ workspaceRouter.put('/advertiser/campaigns/:id/resubmit', authenticateSession, r
     targetId: camp.id,
   });
 
+  schedulePostgresTablesSync(['campaigns'], 150);
   res.json({ resubmitted: true, status: 'draft', moderationStatus: 'pending_review' });
 });
 
@@ -2812,6 +3048,7 @@ workspaceRouter.put('/agency/organization', authenticateSession, requireRoles('a
     details: { name, countryCode: cleanCountryCode, city, clientFeeBps: safeFeeBps },
   });
 
+  schedulePostgresTablesSync(['organizations'], 150);
   res.json({ updated: true });
 });
 
@@ -2899,54 +3136,64 @@ function dispatchTipNotifications(
   return targetUsers.length;
 }
 
-workspaceRouter.get('/tips', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const role = req.user!.role;
-  const tips = db
-    .prepare(
+workspaceRouter.get('/tips', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const db = getDb();
+    const role = req.user!.role;
+    const tips = db
+      .prepare(
+        `
+        SELECT * FROM tips_and_tricks
+        WHERE active = 1 AND (target_role = 'all' OR target_role = ? OR ? LIKE '%' || target_role || '%')
+        ORDER BY created_at DESC
       `
-      SELECT * FROM tips_and_tricks
-      WHERE active = 1 AND (target_role = 'all' OR target_role = ? OR ? LIKE '%' || target_role || '%')
-      ORDER BY created_at DESC
-    `
-    )
-    .all(role, role) as unknown as TipRow[];
+      )
+      .all(role, role) as unknown as TipRow[];
 
-  const nowMs = Date.now();
-  const priorityTips = tips
-    .filter((t) => {
-      if (!t.pinned_priority_until) return false;
-      const untilMs = Date.parse(t.pinned_priority_until);
-      return Number.isFinite(untilMs) && untilMs > nowMs;
-    })
-    .sort((a, b) => {
-      const createdDiff = Date.parse(b.created_at) - Date.parse(a.created_at);
-      if (Number.isFinite(createdDiff) && createdDiff !== 0) return createdDiff;
-      return Date.parse(b.pinned_priority_until || '') - Date.parse(a.pinned_priority_until || '');
-    });
+    const nowMs = Date.now();
+    const priorityTips = tips
+      .filter((t) => {
+        if (!t.pinned_priority_until) return false;
+        const untilMs = Date.parse(t.pinned_priority_until);
+        return Number.isFinite(untilMs) && untilMs > nowMs;
+      })
+      .sort((a, b) => {
+        const createdDiff = Date.parse(b.created_at) - Date.parse(a.created_at);
+        if (Number.isFinite(createdDiff) && createdDiff !== 0) return createdDiff;
+        return Date.parse(b.pinned_priority_until || '') - Date.parse(a.pinned_priority_until || '');
+      });
 
-  let pinnedTip: TipRow | null = null;
-  let isPriorityPinned = false;
-  let priorityRemainingSeconds = 0;
+    let pinnedTip: TipRow | null = null;
+    let isPriorityPinned = false;
+    let priorityRemainingSeconds = 0;
 
-  if (priorityTips.length > 0) {
-    pinnedTip = priorityTips[0];
-    isPriorityPinned = true;
-    priorityRemainingSeconds = Math.max(
-      0,
-      Math.floor((Date.parse(pinnedTip.pinned_priority_until!) - nowMs) / 1000)
-    );
-  } else if (tips.length > 0) {
-    pinnedTip = tips[Math.floor(Math.random() * tips.length)];
+    if (priorityTips.length > 0) {
+      pinnedTip = priorityTips[0];
+      isPriorityPinned = true;
+      priorityRemainingSeconds = Math.max(
+        0,
+        Math.floor((Date.parse(pinnedTip.pinned_priority_until!) - nowMs) / 1000)
+      );
+    } else if (tips.length > 0) {
+      pinnedTip = tips[Math.floor(Math.random() * tips.length)];
+    }
+
+    res.json({ tips, pinnedTip, isPriorityPinned, priorityRemainingSeconds });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement astuces.' });
   }
-
-  res.json({ tips, pinnedTip, isPriorityPinned, priorityRemainingSeconds });
 });
 
-workspaceRouter.get('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), (_req: AuthRequest, res) => {
-  const db = getDb();
-  const tips = db.prepare('SELECT * FROM tips_and_tricks ORDER BY active DESC, created_at DESC').all();
-  res.json({ tips });
+workspaceRouter.get('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (_req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const db = getDb();
+    const tips = db.prepare('SELECT * FROM tips_and_tricks ORDER BY active DESC, created_at DESC').all();
+    res.json({ tips });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement astuces admin.' });
+  }
 });
 
 workspaceRouter.post('/admin/tips', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
@@ -3023,7 +3270,9 @@ workspaceRouter.post('/admin/tips', authenticateSession, requireRoles('super_adm
     targetId: tipId,
   });
 
+  invalidateDynamicConfigCache(['tips_and_tricks']);
   await syncTablesToPostgresNow(['tips_and_tricks']);
+  schedulePostgresTablesSync(['notifications'], 200);
   res.json({ created: true, tipId, notifiedCount, pinnedPriorityUntil });
 });
 
@@ -3140,7 +3389,9 @@ workspaceRouter.put('/admin/tips/:id', authenticateSession, requireRoles('super_
     targetId: req.params.id,
   });
 
+  invalidateDynamicConfigCache(['tips_and_tricks']);
   await syncTablesToPostgresNow(['tips_and_tricks']);
+  if (notifiedCount > 0) schedulePostgresTablesSync(['notifications'], 200);
   res.json({ updated: true, notifiedCount, pinnedPriorityUntil: nextPinnedPriorityUntil });
 });
 
@@ -3165,6 +3416,7 @@ workspaceRouter.patch('/admin/tips/:id/toggle', authenticateSession, requireRole
     targetId: req.params.id,
   });
 
+  invalidateDynamicConfigCache(['tips_and_tricks']);
   await syncTablesToPostgresNow(['tips_and_tricks']);
   res.json({ id: req.params.id, active: Boolean(nextActive) });
 });
@@ -3172,6 +3424,7 @@ workspaceRouter.patch('/admin/tips/:id/toggle', authenticateSession, requireRole
 workspaceRouter.delete('/admin/tips/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
   const db = getDb();
   db.prepare('DELETE FROM tips_and_tricks WHERE id = ?').run(req.params.id);
+  invalidateDynamicConfigCache(['tips_and_tricks']);
   await deleteRemotePostgresRow('tips_and_tricks', req.params.id);
   logAudit({
     actorUserId: req.user!.id,
@@ -3184,34 +3437,53 @@ workspaceRouter.delete('/admin/tips/:id', authenticateSession, requireRoles('sup
 });
 
 // Admin Publishers Contacts & Geographic / WhatsApp Audience Directory
-workspaceRouter.get('/admin/publishers-contacts', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  res.json(getAdminPublishersContacts());
+workspaceRouter.get('/admin/publishers-contacts', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'admin_publishers_contacts',
+      ['publisher_profiles', 'publisher_channels', 'users', 'tracking_events', 'reservations'],
+      20_000
+    );
+    res.json(getAdminPublishersContacts());
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement répertoire éditeurs.' });
+  }
 });
 
 // Public / reference app download links
-workspaceRouter.get('/reference/app-links', (req, res) => {
-  const db = getDb();
-  const settingsRows = db.prepare("SELECT key, value FROM system_settings WHERE key LIKE 'app_download_%'").all() as Array<{ key: string; value: string }>;
-  const links: Record<string, string> = {
-    apk_url: '#',
-    playstore_url: '#',
-    appstore_url: '#',
-  };
-  for (const r of settingsRows) {
-    if (r.key === 'app_download_apk_url') links.apk_url = r.value;
-    if (r.key === 'app_download_playstore_url') links.playstore_url = r.value;
-    if (r.key === 'app_download_appstore_url') links.appstore_url = r.value;
+workspaceRouter.get('/reference/app-links', async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const db = getDb();
+    const settingsRows = db.prepare("SELECT key, value FROM system_settings WHERE key LIKE 'app_download_%'").all() as Array<{ key: string; value: string }>;
+    const links: Record<string, string> = {
+      apk_url: '#',
+      playstore_url: '#',
+      appstore_url: '#',
+    };
+    for (const r of settingsRows) {
+      if (r.key === 'app_download_apk_url') links.apk_url = r.value;
+      if (r.key === 'app_download_playstore_url') links.playstore_url = r.value;
+      if (r.key === 'app_download_appstore_url') links.appstore_url = r.value;
+    }
+    sendJsonWithEtag(req, res, links);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur liens application.' });
   }
-  res.json(links);
 });
 
 // Admin Advertiser Payment Methods CRUD
-workspaceRouter.get('/admin/payment-methods', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM advertiser_payment_methods ORDER BY sort_order ASC, created_at DESC')
-    .all() as Array<Record<string, unknown>>;
-  res.json({ paymentMethods: rows.map(parsePaymentMethodRow) });
+workspaceRouter.get('/admin/payment-methods', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const db = getDb();
+    const rows = db
+      .prepare('SELECT * FROM advertiser_payment_methods ORDER BY sort_order ASC, created_at DESC')
+      .all() as Array<Record<string, unknown>>;
+    res.json({ paymentMethods: rows.map(parsePaymentMethodRow) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement modes de paiement.' });
+  }
 });
 
 workspaceRouter.post('/admin/payment-methods', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'ops_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
@@ -3278,6 +3550,7 @@ workspaceRouter.post('/admin/payment-methods', authenticateSession, requireCapab
       details: { name, provider_type: b.provider_type },
     });
 
+    invalidateDynamicConfigCache(['advertiser_payment_methods']);
     await syncTablesToPostgresNow(['advertiser_payment_methods']);
     const created = db.prepare('SELECT * FROM advertiser_payment_methods WHERE id = ?').get(id) as Record<string, unknown>;
     res.status(201).json({ paymentMethod: parsePaymentMethodRow(created) });
@@ -3368,6 +3641,7 @@ workspaceRouter.put('/admin/payment-methods/:id', authenticateSession, requireCa
       details: b,
     });
 
+    invalidateDynamicConfigCache(['advertiser_payment_methods']);
     await syncTablesToPostgresNow(['advertiser_payment_methods']);
     const updated = db.prepare('SELECT * FROM advertiser_payment_methods WHERE id = ?').get(req.params.id) as Record<string, unknown>;
     res.json({ paymentMethod: parsePaymentMethodRow(updated) });
@@ -3377,94 +3651,109 @@ workspaceRouter.put('/admin/payment-methods/:id', authenticateSession, requireCa
 });
 
 workspaceRouter.delete('/admin/payment-methods/:id', authenticateSession, requireCapability('manage_payment_methods', 'super_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
-  const db = getDb();
-  db.prepare('DELETE FROM advertiser_payment_methods WHERE id = ?').run(req.params.id);
-  await deleteRemotePostgresRow('advertiser_payment_methods', req.params.id);
-  logAudit({
-    actorUserId: req.user!.id,
-    actorRole: req.user!.role,
-    action: 'ADMIN_PAYMENT_METHOD_DELETED',
-    targetType: 'advertiser_payment_method',
-    targetId: req.params.id,
-  });
-  res.json({ deleted: true });
+  try {
+    const db = getDb();
+    db.prepare('DELETE FROM advertiser_payment_methods WHERE id = ?').run(req.params.id);
+    invalidateDynamicConfigCache(['advertiser_payment_methods']);
+    await deleteRemotePostgresRow('advertiser_payment_methods', req.params.id);
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_PAYMENT_METHOD_DELETED',
+      targetType: 'advertiser_payment_method',
+      targetId: req.params.id,
+    });
+    res.json({ deleted: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression mode de paiement.' });
+  }
 });
 
 // Admin Publisher Tiers & Influencer Technical Verification
-workspaceRouter.get('/admin/publisher-tiers', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  const db = getDb();
-  const tiers = listPublisherTierConfigs(false);
-  const tierMap = getPublisherTierMap();
+workspaceRouter.get('/admin/publisher-tiers', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'admin_publisher_tiers',
+      ['publisher_profiles', 'publisher_channels', 'users', 'reservations'],
+      15_000
+    );
+    const db = getDb();
+    const tiers = listPublisherTierConfigs(false);
+    const tierMap = getPublisherTierMap();
 
-  const rows = db
-    .prepare(`
-      SELECT pp.id, pp.user_id, pp.public_name, pp.avatar_url, pp.country_code, pp.city, pp.bio,
-             pp.declared_audience_size, pp.calibration_clicks, pp.trust_score, pp.verification_status,
-             COALESCE(pp.publisher_tier, 'standard') as publisher_tier,
-             COALESCE(pp.influencer_status, 'none') as influencer_status,
-             pp.influencer_requested_tier, pp.influencer_evidence_json,
-             pp.influencer_requested_at, pp.influencer_reviewed_at, pp.influencer_reviewed_by, pp.influencer_review_note,
-             u.full_name, u.email, u.kyc_status, u.email_verified, u.created_at as user_created_at
-      FROM publisher_profiles pp
-      JOIN users u ON u.id = pp.user_id
-      ORDER BY
-        CASE COALESCE(pp.influencer_status, 'none')
-          WHEN 'pending_review' THEN 0
-          WHEN 'approved' THEN 1
-          WHEN 'rejected' THEN 2
-          ELSE 3
-        END,
-        pp.influencer_requested_at DESC,
-        pp.trust_score DESC
-    `)
-    .all() as Array<Record<string, unknown>>;
+    const rows = db
+      .prepare(`
+        SELECT pp.id, pp.user_id, pp.public_name, pp.avatar_url, pp.country_code, pp.city, pp.bio,
+               pp.declared_audience_size, pp.calibration_clicks, pp.trust_score, pp.verification_status,
+               COALESCE(pp.publisher_tier, 'standard') as publisher_tier,
+               COALESCE(pp.influencer_status, 'none') as influencer_status,
+               pp.influencer_requested_tier, pp.influencer_evidence_json,
+               pp.influencer_requested_at, pp.influencer_reviewed_at, pp.influencer_reviewed_by, pp.influencer_review_note,
+               u.full_name, u.email, u.kyc_status, u.email_verified, u.created_at as user_created_at
+        FROM publisher_profiles pp
+        JOIN users u ON u.id = pp.user_id
+        ORDER BY
+          CASE COALESCE(pp.influencer_status, 'none')
+            WHEN 'pending_review' THEN 0
+            WHEN 'approved' THEN 1
+            WHEN 'rejected' THEN 2
+            ELSE 3
+          END,
+          pp.influencer_requested_at DESC,
+          pp.trust_score DESC
+      `)
+      .all() as Array<Record<string, unknown>>;
 
-  const applications = rows.map((r) => {
-    const pubId = String(r.id);
-    const channels = db
-      .prepare('SELECT id, channel_type, handle_or_name, declared_reach FROM publisher_channels WHERE publisher_id = ? AND active = 1')
-      .all(pubId);
-    const currentTierCfg = resolveEffectiveTierConfig(r.publisher_tier, tierMap);
-    const targetKey = (r.influencer_requested_tier || (r.publisher_tier !== 'standard' ? r.publisher_tier : 'influencer')) as
-      | 'standard'
-      | 'creator'
-      | 'influencer';
-    const targetTierCfg = resolveEffectiveTierConfig(targetKey, tierMap);
-    const eligibility = evaluatePublisherEligibility(pubId, targetTierCfg);
+    const applications = rows.map((r) => {
+      const pubId = String(r.id);
+      const channels = db
+        .prepare('SELECT id, channel_type, handle_or_name, declared_reach FROM publisher_channels WHERE publisher_id = ? AND active = 1')
+        .all(pubId);
+      const currentTierCfg = resolveEffectiveTierConfig(r.publisher_tier, tierMap);
+      const targetKey = (r.influencer_requested_tier || (r.publisher_tier !== 'standard' ? r.publisher_tier : 'influencer')) as
+        | 'standard'
+        | 'creator'
+        | 'influencer';
+      const targetTierCfg = resolveEffectiveTierConfig(targetKey, tierMap);
+      const eligibility = evaluatePublisherEligibility(pubId, targetTierCfg);
 
-    return {
-      publisherId: pubId,
-      userId: String(r.user_id),
-      publicName: String(r.public_name),
-      fullName: String(r.full_name),
-      email: String(r.email),
-      avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
-      countryCode: String(r.country_code),
-      city: r.city ? String(r.city) : null,
-      bio: r.bio ? String(r.bio) : null,
-      kycStatus: String(r.kyc_status),
-      emailVerified: Number(r.email_verified || 0) === 1,
-      verificationStatus: String(r.verification_status),
-      declaredAudienceSize: Number(r.declared_audience_size || 0),
-      calibrationClicks: Number(r.calibration_clicks || 0),
-      trustScore: Number(r.trust_score || 50),
-      channelsCount: channels.length,
-      channels,
-      publisherTier: currentTierCfg.tierKey,
-      publisherTierLabel: currentTierCfg.label,
-      tierPricePercent: currentTierCfg.pricePercent,
-      influencerStatus: normalizeInfluencerStatus(r.influencer_status),
-      requestedTier: r.influencer_requested_tier ? String(r.influencer_requested_tier) : null,
-      evidence: safeParseInfluencerEvidence(r.influencer_evidence_json),
-      requestedAt: r.influencer_requested_at ? String(r.influencer_requested_at) : null,
-      reviewedAt: r.influencer_reviewed_at ? String(r.influencer_reviewed_at) : null,
-      reviewedBy: r.influencer_reviewed_by ? String(r.influencer_reviewed_by) : null,
-      reviewNote: r.influencer_review_note ? String(r.influencer_review_note) : null,
-      eligibility,
-    };
-  });
+      return {
+        publisherId: pubId,
+        userId: String(r.user_id),
+        publicName: String(r.public_name),
+        fullName: String(r.full_name),
+        email: String(r.email),
+        avatarUrl: r.avatar_url ? String(r.avatar_url) : null,
+        countryCode: String(r.country_code),
+        city: r.city ? String(r.city) : null,
+        bio: r.bio ? String(r.bio) : null,
+        kycStatus: String(r.kyc_status),
+        emailVerified: Number(r.email_verified || 0) === 1,
+        verificationStatus: String(r.verification_status),
+        declaredAudienceSize: Number(r.declared_audience_size || 0),
+        calibrationClicks: Number(r.calibration_clicks || 0),
+        trustScore: Number(r.trust_score || 50),
+        channelsCount: channels.length,
+        channels,
+        publisherTier: currentTierCfg.tierKey,
+        publisherTierLabel: currentTierCfg.label,
+        tierPricePercent: currentTierCfg.pricePercent,
+        influencerStatus: normalizeInfluencerStatus(r.influencer_status),
+        requestedTier: r.influencer_requested_tier ? String(r.influencer_requested_tier) : null,
+        evidence: safeParseInfluencerEvidence(r.influencer_evidence_json),
+        requestedAt: r.influencer_requested_at ? String(r.influencer_requested_at) : null,
+        reviewedAt: r.influencer_reviewed_at ? String(r.influencer_reviewed_at) : null,
+        reviewedBy: r.influencer_reviewed_by ? String(r.influencer_reviewed_by) : null,
+        reviewNote: r.influencer_review_note ? String(r.influencer_review_note) : null,
+        eligibility,
+      };
+    });
 
-  res.json({ tiers, applications });
+    res.json({ tiers, applications });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement paliers éditeurs.' });
+  }
 });
 
 workspaceRouter.put('/admin/publisher-tiers/:tierKey', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), async (req: AuthRequest, res) => {
@@ -3536,6 +3825,7 @@ workspaceRouter.put('/admin/publisher-tiers/:tierKey', authenticateSession, requ
     details: b,
   });
 
+  invalidateDynamicConfigCache(['publisher_tier_configs']);
   await syncTablesToPostgresNow(['publisher_tier_configs']);
   res.json({ updated: true, tiers: listPublisherTierConfigs(false) });
 });
@@ -3634,6 +3924,9 @@ workspaceRouter.post(
       details: { decision, nextTier, nextInfluencerStatus, note },
     });
 
+    invalidateSessionCache(undefined, String(pub.user_id));
+    schedulePostgresTablesSync(['publisher_profiles', 'notifications', 'reputation_history'], 150);
+
     res.json({
       decided: true,
       publisherId: req.params.publisherId,
@@ -3650,65 +3943,64 @@ workspaceRouter.post(
 // ============================================================
 
 workspaceRouter.get('/public/site-config', async (req, res) => {
-  const db = getDb();
-  const config = getPublicSiteConfig();
-  const requestedCountry = req.query.country ? String(req.query.country).toUpperCase().trim().slice(0, 2) : '';
-  const requestedCurrency = req.query.currency ? String(req.query.currency).toUpperCase().trim() : '';
-  const browserTz = req.query.tz ? String(req.query.tz).trim() : '';
-  const browserLocale = req.query.locale ? String(req.query.locale).trim() : '';
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const config = getPublicSiteConfig();
+    const requestedCountry = req.query.country ? String(req.query.country).toUpperCase().trim().slice(0, 2) : '';
+    const requestedCurrency = req.query.currency ? String(req.query.currency).toUpperCase().trim() : '';
+    const browserTz = req.query.tz ? String(req.query.tz).trim() : '';
+    const browserLocale = req.query.locale ? String(req.query.locale).trim() : '';
 
-  const geoTruth = await resolveGeoTruthBillingCountry({
-    ipAddress: extractClientIp(req),
-    headers: req.headers,
-    browserTimezone: browserTz || null,
-    browserLocale: browserLocale || null,
-    skipExternalLookup: Boolean(req.query.skipExternal),
-  });
+    const geoTruth = await resolveGeoTruthBillingCountry({
+      ipAddress: extractClientIp(req),
+      headers: req.headers,
+      browserTimezone: browserTz || null,
+      browserLocale: browserLocale || null,
+      skipExternalLookup: Boolean(req.query.skipExternal),
+    });
 
-  const detectedCountry = requestedCountry || geoTruth.billingCountryCode || detectCountryFromHeaders(req.headers) || 'BJ';
-  const pricing = resolvePublicPricingSnapshot({
-    countryCode: detectedCountry,
-    currencyOverride: requestedCurrency || undefined,
-  });
-  const ledger = verifyLedgerIntegrity();
-  const blockedEvents = (
-    db.prepare("SELECT COUNT(*) as cnt FROM tracking_events WHERE status = 'rejected' OR is_bot_flagged = 1").get() as {
-      cnt: number;
-    }
-  ).cnt;
-  const activeChannels = (
-    db.prepare('SELECT COUNT(*) as cnt FROM publisher_channels WHERE active = 1').get() as { cnt: number }
-  ).cnt;
-  const campaignsTotal = (db.prepare('SELECT COUNT(*) as cnt FROM campaigns').get() as { cnt: number }).cnt;
+    const detectedCountry = requestedCountry || geoTruth.billingCountryCode || detectCountryFromHeaders(req.headers) || 'BJ';
+    const pricing = resolvePublicPricingSnapshot({
+      countryCode: detectedCountry,
+      currencyOverride: requestedCurrency || undefined,
+    });
+    const trustCounters = await getCachedPublicTrustCounters();
+    const legalContent = getDynamicLegalContent();
 
-  const legalContent = getDynamicLegalContent();
-
-  res.json({
-    config,
-    pricing,
-    billingGeo: {
-      billingCountryCode: pricing.countryCode,
-      billingCurrency: normalizeCurrencyCode(pricing.currency),
-    },
-    faqs: getPublicFaqItems(pricing),
-    legalContent,
-    trust: {
-      ledgerBalanced: ledger.balanced,
-      ledgerTransactionsCount: ledger.transactionCount,
-      fraudBlockedCount: Number(blockedEvents || 0),
-      activeChannelsCount: Number(activeChannels || 0),
-      campaignsTotal: Number(campaignsTotal || 0),
-      zeroContactExport: true,
-      supportedCountriesCount: COUNTRY_PREFIX_CATALOG.length,
-      supportedCurrenciesList: SUPPORTED_CURRENCIES.map((c) => c.code).join(', '),
-      billingModelsCount: 8,
-      supportedChannelsCount: legalContent.supportedChannels.length,
-    },
-  });
+    sendJsonWithEtag(req, res, {
+      config,
+      pricing,
+      billingGeo: {
+        billingCountryCode: pricing.countryCode,
+        billingCurrency: normalizeCurrencyCode(pricing.currency),
+      },
+      faqs: getPublicFaqItems(pricing),
+      legalContent,
+      trust: {
+        ledgerBalanced: trustCounters.ledgerBalanced,
+        ledgerTransactionsCount: trustCounters.ledgerTransactionsCount,
+        fraudBlockedCount: trustCounters.fraudBlockedCount,
+        activeChannelsCount: trustCounters.activeChannelsCount,
+        campaignsTotal: trustCounters.campaignsTotal,
+        zeroContactExport: true,
+        supportedCountriesCount: COUNTRY_PREFIX_CATALOG.length,
+        supportedCurrenciesList: SUPPORTED_CURRENCIES.map((c) => c.code).join(', '),
+        billingModelsCount: 8,
+        supportedChannelsCount: legalContent.supportedChannels.length,
+      },
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement configuration publique.' });
+  }
 });
 
-workspaceRouter.get('/public/legal-content', (_req, res) => {
-  res.json({ content: getDynamicLegalContent() });
+workspaceRouter.get('/public/legal-content', async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    sendJsonWithEtag(req, res, { content: getDynamicLegalContent() });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement contenu légal.' });
+  }
 });
 
 workspaceRouter.post('/public/faqs/:id/feedback', (req, res) => {
@@ -3722,6 +4014,8 @@ workspaceRouter.post('/public/faqs/:id/feedback', (req, res) => {
     res.status(404).json({ error: 'Question FAQ introuvable.' });
     return;
   }
+  invalidateDynamicConfigCache(['faq_items']);
+  schedulePostgresTablesSync(['faq_items'], 1000);
   res.json({ recorded: true });
 });
 
@@ -3760,17 +4054,32 @@ workspaceRouter.post('/public/contact', (req, res) => {
   const siteCfg = getPublicSiteConfig();
   if (siteCfg.genuisAnalyticsEnabled) {
     const dayKey = now.slice(0, 10);
+    const analyticsId = randomUUID();
+    const analyticsCountry = detectCountryFromHeaders(req.headers) || 'BJ';
+    const analyticsDevice = /mobile|android|iphone/i.test(String(req.headers['user-agent'] || '')) ? 'mobile' : 'desktop';
+    const analyticsSession = hashToken(`${req.ip || ''}:${req.headers['user-agent'] || ''}:${dayKey}`).slice(0, 24);
+    const analyticsReferrer = req.headers.host || null;
     db.prepare(`
       INSERT INTO genuis_analytics_events (id, event_type, page_path, referrer_host, country_code, device_type, session_hash, created_at)
       VALUES (?, 'contact_submit', '/?page=contact', ?, ?, ?, ?, ?)
     `).run(
-      randomUUID(),
-      req.headers.host || null,
-      detectCountryFromHeaders(req.headers) || 'BJ',
-      /mobile|android|iphone/i.test(String(req.headers['user-agent'] || '')) ? 'mobile' : 'desktop',
-      hashToken(`${req.ip || ''}:${req.headers['user-agent'] || ''}:${dayKey}`).slice(0, 24),
+      analyticsId,
+      analyticsReferrer,
+      analyticsCountry,
+      analyticsDevice,
+      analyticsSession,
       now
     );
+    queueIncrementalPostgresRow('genuis_analytics_events', {
+      id: analyticsId,
+      event_type: 'contact_submit',
+      page_path: '/?page=contact',
+      referrer_host: analyticsReferrer,
+      country_code: analyticsCountry,
+      device_type: analyticsDevice,
+      session_hash: analyticsSession,
+      created_at: now,
+    });
   }
 
   // Notify admins in-app
@@ -3795,6 +4104,8 @@ workspaceRouter.post('/public/contact', (req, res) => {
       text: `Nom : ${name}\nEmail : ${email}\nTéléphone : ${phone || 'Non fourni'}\nSujet : ${topic}\n\nMessage :\n${message}`,
     });
   }
+
+  schedulePostgresTablesSync(['contact_messages', 'notifications'], 200);
 
   res.status(201).json({
     submitted: true,
@@ -3853,6 +4164,7 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
   const utmMedium = b.utmMedium ? String(b.utmMedium).trim().slice(0, 80) : null;
   const utmCampaign = b.utmCampaign ? String(b.utmCampaign).trim().slice(0, 80) : null;
   const userRole = b.userRole ? String(b.userRole).trim().slice(0, 40) : null;
+  const eventId = randomUUID();
 
   const db = getDb();
   db.prepare(`
@@ -3863,7 +4175,7 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
       utm_source, utm_medium, utm_campaign, user_role
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    randomUUID(),
+    eventId,
     eventType,
     pagePath,
     geoUa.referrerHost,
@@ -3890,6 +4202,34 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
     userRole
   );
 
+  queueIncrementalPostgresRow('genuis_analytics_events', {
+    id: eventId,
+    event_type: eventType,
+    page_path: pagePath,
+    referrer_host: geoUa.referrerHost,
+    country_code: geoUa.countryCode,
+    device_type: geoUa.deviceType,
+    session_hash: sessionHash,
+    created_at: now,
+    city: geoUa.city,
+    region: geoUa.region,
+    os_name: geoUa.osName,
+    browser_name: geoUa.browserName,
+    traffic_source: geoUa.trafficSource,
+    duration_ms: durationMs,
+    scroll_depth: scrollDepth,
+    service_tag: serviceTag,
+    previous_path: previousPath,
+    lcp_ms: lcpMs,
+    inp_ms: inpMs,
+    cls_score: clsScore,
+    ttfb_ms: ttfbMs,
+    utm_source: utmSource,
+    utm_medium: utmMedium,
+    utm_campaign: utmCampaign,
+    user_role: userRole,
+  });
+
   res.status(201).json({ tracked: true });
 });
 
@@ -3897,41 +4237,57 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
 // ADMIN SITE SETTINGS, GENUIS SEO, GENUIS ANALYTICS, SMTP & OTP
 // ============================================================
 
-workspaceRouter.get('/admin/site-settings', authenticateSession, requireRoles('super_admin', 'ops_admin'), (_req, res) => {
-  res.json({ settings: getAdminSiteSettings() });
+workspaceRouter.get('/admin/site-settings', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    res.json({ settings: getAdminSiteSettings() });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement paramètres site.' });
+  }
 });
 
 workspaceRouter.put('/admin/site-settings', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
-  const updated = saveAdminSiteSettings(req.body ?? {}, { markAdminCustomized: true });
   try {
-    runDailySeoAudit('admin_settings_update');
-  } catch {
-    // non-blocking
+    const updated = saveAdminSiteSettings(req.body ?? {}, { markAdminCustomized: true });
+    try {
+      runDailySeoAudit('admin_settings_update');
+    } catch {
+      // non-blocking
+    }
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_SITE_SETTINGS_UPDATED',
+      targetType: 'system_settings',
+      details: {
+        siteName: updated.siteName,
+        seoTitle: updated.seoTitle,
+        googleAnalyticsId: updated.googleAnalyticsId,
+        genuisAnalyticsEnabled: updated.genuisAnalyticsEnabled,
+        smtpEnabled: updated.smtpEnabled,
+        otpLength: updated.otpLength,
+      },
+    });
+    invalidateSiteSettingsRamCache();
+    invalidateDynamicConfigCache(['system_settings', 'seo_daily_audits']);
+    await syncTablesToPostgresNow(['system_settings', 'seo_daily_audits']);
+    res.json({ updated: true, settings: updated });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur sauvegarde paramètres site.' });
   }
-  logAudit({
-    actorUserId: req.user!.id,
-    actorRole: req.user!.role,
-    action: 'ADMIN_SITE_SETTINGS_UPDATED',
-    targetType: 'system_settings',
-    details: {
-      siteName: updated.siteName,
-      seoTitle: updated.seoTitle,
-      googleAnalyticsId: updated.googleAnalyticsId,
-      genuisAnalyticsEnabled: updated.genuisAnalyticsEnabled,
-      smtpEnabled: updated.smtpEnabled,
-      otpLength: updated.otpLength,
-    },
-  });
-  await syncTablesToPostgresNow(['system_settings', 'seo_daily_audits']);
-  res.json({ updated: true, settings: updated });
 });
 
 workspaceRouter.get(
   '/admin/legal-content',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (_req, res) => {
-    res.json({ content: getDynamicLegalContent() });
+  async (_req, res) => {
+    try {
+      await ensureDynamicConfigFreshFromSupabase();
+      res.json({ content: getDynamicLegalContent() });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement contenu légal.' });
+    }
   }
 );
 
@@ -3940,22 +4296,28 @@ workspaceRouter.put(
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
   async (req: AuthRequest, res) => {
-    const updated = saveDynamicLegalContent(req.body ?? {}, { markAdminCustomized: true });
-    logAudit({
-      actorUserId: req.user!.id,
-      actorRole: req.user!.role,
-      action: 'ADMIN_LEGAL_CONTENT_UPDATED',
-      targetType: 'system_settings',
-      details: {
-        privacyArticlesCount: updated.privacyArticles?.length,
-        publisherRulesCount: updated.publisherRules?.length,
-        advertiserRulesCount: updated.advertiserRules?.length,
-        agencyRulesCount: updated.agencyRules?.length,
-        tenClausesCount: updated.tenClauses?.length,
-      },
-    });
-    await syncTablesToPostgresNow(['system_settings']);
-    res.json({ updated: true, content: updated });
+    try {
+      const updated = saveDynamicLegalContent(req.body ?? {}, { markAdminCustomized: true });
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_LEGAL_CONTENT_UPDATED',
+        targetType: 'system_settings',
+        details: {
+          privacyArticlesCount: updated.privacyArticles?.length,
+          publisherRulesCount: updated.publisherRules?.length,
+          advertiserRulesCount: updated.advertiserRules?.length,
+          agencyRulesCount: updated.agencyRules?.length,
+          tenClausesCount: updated.tenClauses?.length,
+        },
+      });
+      invalidateSiteSettingsRamCache();
+      invalidateDynamicConfigCache(['system_settings']);
+      await syncTablesToPostgresNow(['system_settings']);
+      res.json({ updated: true, content: updated });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur sauvegarde contenu légal.' });
+    }
   }
 );
 
@@ -4042,10 +4404,17 @@ workspaceRouter.get(
   '/admin/site-settings/genuis-analytics',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (_req, res) => {
-    const db = getDb();
-    const since7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-    const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  async (_req, res) => {
+    try {
+      const since7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const pgAnalytics = await queryGenuisAnalyticsFromSupabase(since7d, since30d);
+      if (pgAnalytics) {
+        res.json(pgAnalytics);
+        return;
+      }
+
+      const db = getDb();
 
     const summary7d = db
       .prepare(`
@@ -4211,6 +4580,9 @@ workspaceRouter.get(
       dailyTrend,
       contactMessages,
     });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement analytique.' });
+    }
   }
 );
 
@@ -4226,6 +4598,7 @@ workspaceRouter.patch(
     }
     const db = getDb();
     db.prepare('UPDATE contact_messages SET status = ? WHERE id = ?').run(status, req.params.id);
+    schedulePostgresTablesSync(['contact_messages'], 200);
     res.json({ updated: true, status });
   }
 );
@@ -4308,6 +4681,8 @@ workspaceRouter.post(
       details: { targetUserId: targetUser.id, purpose, channel, deliverEmail, emailDelivered, deliverSms, smsDelivered },
     });
 
+    schedulePostgresTablesSync(['otp_challenges', 'notifications'], 150);
+
     res.status(201).json({
       challengeId,
       otpCode,
@@ -4329,8 +4704,13 @@ workspaceRouter.post(
 // ADMIN DYNAMIC FAQ MANAGEMENT
 // ============================================================
 
-workspaceRouter.get('/admin/faqs', authenticateSession, requireRoles('super_admin', 'ops_admin'), (_req, res) => {
-  res.json({ faqs: getAdminFaqItems() });
+workspaceRouter.get('/admin/faqs', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    res.json({ faqs: getAdminFaqItems() });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement FAQ.' });
+  }
 });
 
 workspaceRouter.post('/admin/faqs', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
@@ -4344,6 +4724,7 @@ workspaceRouter.post('/admin/faqs', authenticateSession, requireRoles('super_adm
       targetId: created.id,
       details: { category: created.category, question: created.question.slice(0, 100) },
     });
+    invalidateDynamicConfigCache(['faq_items']);
     await syncTablesToPostgresNow(['faq_items']);
     res.status(201).json({ faq: created });
   } catch (err: unknown) {
@@ -4362,6 +4743,7 @@ workspaceRouter.put('/admin/faqs/:id', authenticateSession, requireRoles('super_
       targetId: updated.id,
       details: { category: updated.category, active: updated.active },
     });
+    invalidateDynamicConfigCache(['faq_items']);
     await syncTablesToPostgresNow(['faq_items']);
     res.json({ faq: updated });
   } catch (err: unknown) {
@@ -4370,147 +4752,163 @@ workspaceRouter.put('/admin/faqs/:id', authenticateSession, requireRoles('super_
 });
 
 workspaceRouter.delete('/admin/faqs/:id', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
-  const deleted = deleteFaqItem(String(req.params.id));
-  if (!deleted) {
-    res.status(404).json({ error: 'Question FAQ introuvable.' });
-    return;
+  try {
+    const deleted = deleteFaqItem(String(req.params.id));
+    if (!deleted) {
+      res.status(404).json({ error: 'Question FAQ introuvable.' });
+      return;
+    }
+    invalidateDynamicConfigCache(['faq_items']);
+    await deleteRemotePostgresRow('faq_items', String(req.params.id));
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_FAQ_DELETED',
+      targetType: 'faq_item',
+      targetId: String(req.params.id),
+    });
+    res.json({ deleted: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression question FAQ.' });
   }
-  await deleteRemotePostgresRow('faq_items', String(req.params.id));
-  logAudit({
-    actorUserId: req.user!.id,
-    actorRole: req.user!.role,
-    action: 'ADMIN_FAQ_DELETED',
-    targetType: 'faq_item',
-    targetId: String(req.params.id),
-  });
-  res.json({ deleted: true });
 });
 
 // ============================================================
 // ADMIN SOVEREIGN SEO WAR ROOM, KEYWORD RADAR, COMPETITORS, BOT LOGS & GA4 COMPARATOR
 // ============================================================
 
-workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('super_admin', 'ops_admin'), (_req, res) => {
-  const db = getDb();
-  const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  const keywords = db
-    .prepare('SELECT * FROM seo_keywords_radar ORDER BY opportunity_score DESC, last_checked_at DESC LIMIT 80')
-    .all();
-  const competitors = db
-    .prepare('SELECT * FROM seo_competitors ORDER BY created_at DESC LIMIT 25')
-    .all();
-  const audits = db
-    .prepare('SELECT * FROM seo_daily_audits ORDER BY audit_date DESC LIMIT 14')
-    .all() as Array<Record<string, unknown>>;
-  const botCrawls = db
-    .prepare('SELECT * FROM seo_bot_crawl_logs ORDER BY created_at DESC LIMIT 40')
-    .all();
-  const botStats = db
-    .prepare(`
-      SELECT bot_name as botName, COUNT(*) as hits, MAX(created_at) as lastSeen
-      FROM seo_bot_crawl_logs
-      WHERE created_at >= ?
-      GROUP BY bot_name
-      ORDER BY hits DESC
-    `)
-    .all(since30d);
+workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'admin_seo_war_room',
+      ['seo_keywords_radar', 'seo_competitors', 'seo_daily_audits', 'publisher_profiles', 'ga4_comparison_snapshots'],
+      15_000
+    );
+    const db = getDb();
+    const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const keywords = db
+      .prepare('SELECT * FROM seo_keywords_radar ORDER BY opportunity_score DESC, last_checked_at DESC LIMIT 80')
+      .all();
+    const competitors = db
+      .prepare('SELECT * FROM seo_competitors ORDER BY created_at DESC LIMIT 25')
+      .all();
+    const audits = db
+      .prepare('SELECT * FROM seo_daily_audits ORDER BY audit_date DESC LIMIT 14')
+      .all() as Array<Record<string, unknown>>;
+    const botCrawls = db
+      .prepare('SELECT * FROM seo_bot_crawl_logs ORDER BY created_at DESC LIMIT 40')
+      .all();
+    const botStats = db
+      .prepare(`
+        SELECT bot_name as botName, COUNT(*) as hits, MAX(created_at) as lastSeen
+        FROM seo_bot_crawl_logs
+        WHERE created_at >= ?
+        GROUP BY bot_name
+        ORDER BY hits DESC
+      `)
+      .all(since30d);
 
-  const ga4Snapshots = db
-    .prepare('SELECT * FROM ga4_comparison_snapshots ORDER BY created_at DESC LIMIT 8')
-    .all();
+    const ga4Snapshots = db
+      .prepare('SELECT * FROM ga4_comparison_snapshots ORDER BY created_at DESC LIMIT 8')
+      .all();
 
-  const { comparison, decisions, vitals7d } = buildGa4ComparisonAndDecisions();
+    const { comparison, decisions, vitals7d } = buildGa4ComparisonAndDecisions();
 
-  const showcaseCreators = db
-    .prepare(`
-      SELECT id, public_name as publicName, public_slug as publicSlug, country_code as countryCode, city,
-             trust_score as trustScore, COALESCE(showcase_views, 0) as showcaseViews,
-             COALESCE(badge_embed_count, 0) as badgeEmbedCount,
-             COALESCE(public_showcase_enabled, 1) as showcaseEnabled
-      FROM publisher_profiles
-      ORDER BY (COALESCE(showcase_views, 0) + COALESCE(badge_embed_count, 0)) DESC, trust_score DESC
-      LIMIT 30
-    `)
-    .all();
+    const showcaseCreators = db
+      .prepare(`
+        SELECT id, public_name as publicName, public_slug as publicSlug, country_code as countryCode, city,
+               trust_score as trustScore, COALESCE(showcase_views, 0) as showcaseViews,
+               COALESCE(badge_embed_count, 0) as badgeEmbedCount,
+               COALESCE(public_showcase_enabled, 1) as showcaseEnabled
+        FROM publisher_profiles
+        ORDER BY (COALESCE(showcase_views, 0) + COALESCE(badge_embed_count, 0)) DESC, trust_score DESC
+        LIMIT 30
+      `)
+      .all();
 
-  const faqMisses = db
-    .prepare(`
-      SELECT page_path as query, COUNT(*) as count, MAX(created_at) as lastAskedAt
-      FROM genuis_analytics_events
-      WHERE event_type = 'faq_miss' AND created_at >= ?
-      GROUP BY page_path
-      ORDER BY count DESC
-      LIMIT 15
-    `)
-    .all(since30d);
+    const faqMisses = db
+      .prepare(`
+        SELECT page_path as query, COUNT(*) as count, MAX(created_at) as lastAskedAt
+        FROM genuis_analytics_events
+        WHERE event_type = 'faq_miss' AND created_at >= ?
+        GROUP BY page_path
+        ORDER BY count DESC
+        LIMIT 15
+      `)
+      .all(since30d);
 
-  const topCities = db
-    .prepare(`
-      SELECT COALESCE(city, 'Cotonou') as city, COALESCE(country_code, 'BJ') as countryCode,
-             COUNT(*) as hits,
-             ROUND(AVG(CASE WHEN duration_ms > 0 THEN duration_ms / 1000.0 END), 1) as avgDwellSec
-      FROM genuis_analytics_events
-      WHERE created_at >= ?
-      GROUP BY city, country_code
-      ORDER BY hits DESC
-      LIMIT 12
-    `)
-    .all(since30d);
+    const topCities = db
+      .prepare(`
+        SELECT COALESCE(city, 'Cotonou') as city, COALESCE(country_code, 'BJ') as countryCode,
+               COUNT(*) as hits,
+               ROUND(AVG(CASE WHEN duration_ms > 0 THEN duration_ms / 1000.0 END), 1) as avgDwellSec
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY city, country_code
+        ORDER BY hits DESC
+        LIMIT 12
+      `)
+      .all(since30d);
 
-  const topServices = db
-    .prepare(`
-      SELECT COALESCE(service_tag, page_path) as serviceTag, COUNT(*) as hits,
-             ROUND(AVG(CASE WHEN duration_ms > 0 THEN duration_ms / 1000.0 END), 1) as avgDwellSec,
-             ROUND(AVG(CASE WHEN scroll_depth > 0 THEN scroll_depth END), 0) as avgScrollPct
-      FROM genuis_analytics_events
-      WHERE created_at >= ?
-      GROUP BY COALESCE(service_tag, page_path)
-      ORDER BY hits DESC
-      LIMIT 12
-    `)
-    .all(since30d);
+    const topServices = db
+      .prepare(`
+        SELECT COALESCE(service_tag, page_path) as serviceTag, COUNT(*) as hits,
+               ROUND(AVG(CASE WHEN duration_ms > 0 THEN duration_ms / 1000.0 END), 1) as avgDwellSec,
+               ROUND(AVG(CASE WHEN scroll_depth > 0 THEN scroll_depth END), 0) as avgScrollPct
+        FROM genuis_analytics_events
+        WHERE created_at >= ?
+        GROUP BY COALESCE(service_tag, page_path)
+        ORDER BY hits DESC
+        LIMIT 12
+      `)
+      .all(since30d);
 
-  const navigationFlows = db
-    .prepare(`
-      SELECT previous_path as fromPath, page_path as toPath, COUNT(*) as transitions
-      FROM genuis_analytics_events
-      WHERE created_at >= ? AND previous_path IS NOT NULL AND LENGTH(previous_path) > 0 AND previous_path != page_path
-      GROUP BY previous_path, page_path
-      ORDER BY transitions DESC
-      LIMIT 12
-    `)
-    .all(since30d);
+    const navigationFlows = db
+      .prepare(`
+        SELECT previous_path as fromPath, page_path as toPath, COUNT(*) as transitions
+        FROM genuis_analytics_events
+        WHERE created_at >= ? AND previous_path IS NOT NULL AND LENGTH(previous_path) > 0 AND previous_path != page_path
+        GROUP BY previous_path, page_path
+        ORDER BY transitions DESC
+        LIMIT 12
+      `)
+      .all(since30d);
 
-  const activeFaqRow = db.prepare('SELECT COUNT(*) as cnt FROM faq_items WHERE active = 1').get() as { cnt: number };
+    const activeFaqRow = db.prepare('SELECT COUNT(*) as cnt FROM faq_items WHERE active = 1').get() as { cnt: number };
+    const coldSeo = await querySeoColdLogsFromSupabase(since30d);
 
-  res.json({
-    keywords,
-    competitors,
-    audits: audits.map((a) => ({
-      ...a,
-      ga4Comparison: JSON.parse(String(a.ga4_comparison_json || '{}')),
-      autoDecisions: JSON.parse(String(a.auto_decisions_json || '[]')),
-      checks: JSON.parse(String(a.checks_json || '[]')),
-    })),
-    liveChecks: buildAuditChecksWithProposals(),
-    autoPilotEnabled: isSeoAutoPilotEnabled(),
-    activeFaqCount: Number(activeFaqRow?.cnt || 0),
-    botCrawls,
-    botStats,
-    ga4Snapshots,
-    liveComparison: comparison,
-    liveDecisions: decisions,
-    vitals7d,
-    showcaseCreators,
-    faqMisses,
-    topCities,
-    topServices,
-    navigationFlows,
-    indexNowKey: getIndexNowKey(),
-    programmaticPagesCount: SEO_PRIORITY_COUNTRIES.length * SEO_CHANNEL_CATALOG.length,
-    channelsCatalog: SEO_CHANNEL_CATALOG,
-    gscConfig: getGscAdminConfig(),
-  });
+    res.json({
+      keywords,
+      competitors,
+      audits: audits.map((a) => ({
+        ...a,
+        ga4Comparison: JSON.parse(String(a.ga4_comparison_json || '{}')),
+        autoDecisions: JSON.parse(String(a.auto_decisions_json || '[]')),
+        checks: JSON.parse(String(a.checks_json || '[]')),
+      })),
+      liveChecks: buildAuditChecksWithProposals(),
+      autoPilotEnabled: isSeoAutoPilotEnabled(),
+      activeFaqCount: Number(activeFaqRow?.cnt || 0),
+      botCrawls: coldSeo?.botCrawls ?? botCrawls,
+      botStats: coldSeo?.botStats ?? botStats,
+      ga4Snapshots,
+      liveComparison: comparison,
+      liveDecisions: decisions,
+      vitals7d,
+      showcaseCreators,
+      faqMisses: coldSeo?.faqMisses ?? faqMisses,
+      topCities: coldSeo?.topCities?.length ? coldSeo.topCities : topCities,
+      topServices,
+      navigationFlows,
+      indexNowKey: getIndexNowKey(),
+      programmaticPagesCount: SEO_PRIORITY_COUNTRIES.length * SEO_CHANNEL_CATALOG.length,
+      channelsCatalog: SEO_CHANNEL_CATALOG,
+      gscConfig: getGscAdminConfig(),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement SEO War Room.' });
+  }
 });
 
 workspaceRouter.post(
@@ -4574,6 +4972,7 @@ workspaceRouter.post(
         targetId: created.faqId,
         details: { keywordId: req.params.id, question: created.question, published: created.published },
       });
+      invalidateDynamicConfigCache(['faq_items']);
       await syncTablesToPostgresNow(['faq_items', 'seo_keywords_radar']);
       res.status(201).json(created);
     } catch (err: unknown) {
@@ -4604,6 +5003,8 @@ workspaceRouter.post(
         targetId: String(req.params.id),
         details: { target, status: result.status },
       });
+      invalidateSiteSettingsRamCache();
+      invalidateDynamicConfigCache(['system_settings']);
       await syncTablesToPostgresNow(['system_settings', 'seo_keywords_radar']);
       res.json(result);
     } catch (err: unknown) {
@@ -4616,8 +5017,13 @@ workspaceRouter.get(
   '/admin/seo/search-console',
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
-  (_req, res) => {
-    res.json({ config: getGscAdminConfig() });
+  async (_req, res) => {
+    try {
+      await ensureDynamicConfigFreshFromSupabase();
+      res.json({ config: getGscAdminConfig() });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement configuration GSC.' });
+    }
   }
 );
 
@@ -4635,6 +5041,8 @@ workspaceRouter.put(
         targetType: 'system_settings',
         details: { enabled: config.enabled, authMode: config.authMode, siteUrl: config.siteUrl },
       });
+      invalidateSiteSettingsRamCache();
+      invalidateDynamicConfigCache(['system_settings']);
       await syncTablesToPostgresNow(['system_settings']);
       res.json({ ok: true, config });
     } catch (err: unknown) {
@@ -4674,6 +5082,9 @@ workspaceRouter.post(
         targetType: 'seo_keywords_radar',
         details: { siteUrl: result.siteUrl, syncedRows: result.syncedRows, countriesCount: result.countriesCount },
       });
+      invalidateSiteSettingsRamCache();
+      invalidateDynamicConfigCache(['system_settings']);
+      schedulePostgresTablesSync(['seo_keywords_radar', 'system_settings'], 200);
       res.json({ ...result, config: getGscAdminConfig() });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Échec de synchronisation Search Console.' });
@@ -4701,6 +5112,7 @@ workspaceRouter.post(
         targetType: 'seo_keywords_radar',
         details: { sourceType: result.sourceType, importedCount: result.importedCount },
       });
+      schedulePostgresTablesSync(['seo_keywords_radar'], 200);
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Échec d’importation des volumes réels.' });
@@ -4754,6 +5166,7 @@ workspaceRouter.post(
   async (req: AuthRequest, res) => {
     try {
       const competitor = await crawlCompetitorSite(String(req.params.id));
+      schedulePostgresTablesSync(['seo_competitors'], 200);
       res.json({ competitor });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’analyser ce concurrent.' });
@@ -4786,6 +5199,7 @@ workspaceRouter.post(
       targetType: 'seo_daily_audits',
       details: { overallScore: audit.overall_score },
     });
+    schedulePostgresTablesSync(['seo_daily_audits'], 200);
     res.json({ audit });
   }
 );
@@ -4813,6 +5227,7 @@ workspaceRouter.post(
       targetType: 'ga4_comparison_snapshots',
       targetId: result.snapshotId,
     });
+    schedulePostgresTablesSync(['ga4_comparison_snapshots'], 200);
     res.status(201).json(result);
   }
 );
@@ -4831,6 +5246,8 @@ workspaceRouter.post(
       targetType: 'system_settings',
       details: result,
     });
+    invalidateDynamicConfigCache(['system_settings']);
+    schedulePostgresTablesSync(['system_settings'], 200);
     res.json(result);
   }
 );
@@ -4856,6 +5273,8 @@ workspaceRouter.post(
         targetId: result.checkKey,
         details: { mode: result.mode, overallScore: result.audit?.overall_score },
       });
+      invalidateSiteSettingsRamCache();
+      invalidateDynamicConfigCache(['system_settings', 'seo_daily_audits']);
       await syncTablesToPostgresNow(['system_settings', 'seo_daily_audits']);
       res.json(result);
     } catch (err: unknown) {
@@ -4878,6 +5297,8 @@ workspaceRouter.post(
       targetType: 'system_settings',
       details: { enabled },
     });
+    invalidateSiteSettingsRamCache();
+    invalidateDynamicConfigCache(['system_settings']);
     await syncTablesToPostgresNow(['system_settings']);
     res.json({ ok: true, autoPilotEnabled: enabled });
   }
@@ -4908,6 +5329,7 @@ workspaceRouter.post(
           targetType: 'seo_media',
           details: { optimizedCount: bulk.optimizedCount, totalSavedKb: bulk.totalSavedKb },
         });
+        schedulePostgresTablesSync(['media_assets'], 250);
         res.json(bulk);
         return;
       }
@@ -4947,6 +5369,9 @@ workspaceRouter.post(
           savedPercent: result.savedPercent,
         },
       });
+      if (sourceType === 'media_asset') {
+        schedulePostgresTablesSync(['media_assets'], 250);
+      }
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de la compression du média.' });
@@ -4959,19 +5384,28 @@ workspaceRouter.get(
   '/admin/legal-forensics',
   authenticateSession,
   requireRoles(...ADMIN_ROLES),
-  (req: AuthRequest, res) => {
-    const overview = listLegalForensicOverview({
-      q: typeof req.query.q === 'string' ? req.query.q : undefined,
-      channelType: typeof req.query.channelType === 'string' ? req.query.channelType : undefined,
-      actorType: typeof req.query.actorType === 'string' ? req.query.actorType : undefined,
-      methodCode: typeof req.query.methodCode === 'string' ? req.query.methodCode : undefined,
-      severity: typeof req.query.severity === 'string' ? req.query.severity : undefined,
-      legalStatus: typeof req.query.legalStatus === 'string' ? req.query.legalStatus : undefined,
-      campaignId: typeof req.query.campaignId === 'string' ? req.query.campaignId : undefined,
-      publisherId: typeof req.query.publisherId === 'string' ? req.query.publisherId : undefined,
-      spectatorStatus: typeof req.query.spectatorStatus === 'string' ? req.query.spectatorStatus : undefined,
-    });
-    res.json(overview);
+  async (req: AuthRequest, res) => {
+    try {
+      await ensureOperationalTablesFreshFromSupabase(
+        'admin_legal_forensics',
+        ['legal_forensic_incidents', 'legal_user_dossiers', 'users'],
+        15_000
+      );
+      const overview = listLegalForensicOverview({
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        channelType: typeof req.query.channelType === 'string' ? req.query.channelType : undefined,
+        actorType: typeof req.query.actorType === 'string' ? req.query.actorType : undefined,
+        methodCode: typeof req.query.methodCode === 'string' ? req.query.methodCode : undefined,
+        severity: typeof req.query.severity === 'string' ? req.query.severity : undefined,
+        legalStatus: typeof req.query.legalStatus === 'string' ? req.query.legalStatus : undefined,
+        campaignId: typeof req.query.campaignId === 'string' ? req.query.campaignId : undefined,
+        publisherId: typeof req.query.publisherId === 'string' ? req.query.publisherId : undefined,
+        spectatorStatus: typeof req.query.spectatorStatus === 'string' ? req.query.spectatorStatus : undefined,
+      });
+      res.json(overview);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement dossiers juridiques.' });
+    }
   }
 );
 
@@ -4979,8 +5413,13 @@ workspaceRouter.get(
   '/admin/legal-forensics/users/:userId',
   authenticateSession,
   requireRoles(...ADMIN_ROLES),
-  (req: AuthRequest, res) => {
+  async (req: AuthRequest, res) => {
     try {
+      await ensureOperationalTablesFreshFromSupabase(
+        'admin_legal_forensics',
+        ['legal_forensic_incidents', 'legal_user_dossiers', 'users'],
+        15_000
+      );
       const detail = getUserLegalDossierDetail(req.params.userId);
       res.json(detail);
     } catch (err: unknown) {
@@ -5021,6 +5460,13 @@ workspaceRouter.post(
         legalNote: typeof b.legalNote === 'string' ? b.legalNote : null,
         accountAction,
       });
+      if (typeof b.userId === 'string' && b.userId) {
+        invalidateSessionCache(undefined, b.userId);
+      }
+      schedulePostgresTablesSync(
+        ['legal_forensic_incidents', 'legal_user_dossiers', 'users', 'sessions'],
+        150
+      );
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur décision juridique.' });

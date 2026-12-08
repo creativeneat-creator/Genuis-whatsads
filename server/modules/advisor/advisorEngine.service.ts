@@ -1,4 +1,6 @@
 import { getDb } from '../../db/client.ts';
+import { getPublicSiteConfig } from '../site/siteConfig.service.ts';
+import { getUserPayoutPinRecord } from '../identity/auth.service.ts';
 
 export interface AdvisorQuickAction {
   label: string;
@@ -584,31 +586,24 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
 } {
   const db = getDb();
 
-  let siteName = 'WhatsAds';
-  let supportEmail = 'assistance@whatsads.com';
-  let supportPhone = '+2290140355823';
-  let supportAddress = 'Cotonou (BÉNIN)';
+  const siteCfg = getPublicSiteConfig();
+  const siteName = siteCfg.siteName;
+  const supportEmail = siteCfg.contactEmail;
+  const supportPhone = siteCfg.contactPhonePrimary;
+  const supportAddress = siteCfg.contactAddress;
   let ytMinWatchSeconds = 30;
   let ytRetentionDays = 30;
 
   try {
-    const settings = db
-      .prepare(
-        "SELECT key, value FROM system_settings WHERE key IN ('site_name', 'contact_email', 'contact_phone_primary', 'contact_address', 'youtube_protection_rules')"
-      )
-      .all() as Array<{ key: string; value: string }>;
-    for (const s of settings) {
-      if (s.key === 'site_name' && s.value) siteName = s.value;
-      if (s.key === 'contact_email' && s.value) supportEmail = s.value;
-      if (s.key === 'contact_phone_primary' && s.value) supportPhone = s.value;
-      if (s.key === 'contact_address' && s.value) supportAddress = s.value;
-      if (s.key === 'youtube_protection_rules' && s.value) {
-        try {
-          const parsed = JSON.parse(s.value) as { minWatchSeconds?: number; retentionDays?: number };
-          if (parsed.minWatchSeconds) ytMinWatchSeconds = Number(parsed.minWatchSeconds);
-          if (parsed.retentionDays) ytRetentionDays = Number(parsed.retentionDays);
-        } catch {}
-      }
+    const ytRow = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'youtube_protection_rules'")
+      .get() as { value: string } | undefined;
+    if (ytRow?.value) {
+      try {
+        const parsed = JSON.parse(ytRow.value) as { minWatchSeconds?: number; retentionDays?: number };
+        if (parsed.minWatchSeconds) ytMinWatchSeconds = Number(parsed.minWatchSeconds);
+        if (parsed.retentionDays) ytRetentionDays = Number(parsed.retentionDays);
+      } catch {}
     }
   } catch {}
 
@@ -629,9 +624,9 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
   let paymentNames = ['MTN Mobile Money', 'Moov Money', 'Orange Money', 'Wave', 'Virement bancaire', 'Visa / Mastercard'];
   try {
     const pmRows = db
-      .prepare('SELECT label FROM advertiser_payment_methods WHERE active = 1 ORDER BY sort_order ASC LIMIT 8')
-      .all() as Array<{ label: string }>;
-    if (pmRows.length > 0) paymentNames = pmRows.map((p) => p.label);
+      .prepare('SELECT name FROM advertiser_payment_methods WHERE active = 1 ORDER BY sort_order ASC LIMIT 8')
+      .all() as Array<{ name: string }>;
+    if (pmRows.length > 0) paymentNames = pmRows.map((p) => p.name);
   } catch {}
 
   const userBlockers: string[] = [];
@@ -641,7 +636,7 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
   if (userId && !userId.startsWith('visitor_')) {
     try {
       const u = db
-        .prepare('SELECT id, role, email_verified, phone_verified, kyc_status, payout_pin_hash, country_code FROM users WHERE id = ?')
+        .prepare('SELECT id, role, email_verified, phone_verified, kyc_status, country_code FROM users WHERE id = ?')
         .get(userId) as
         | {
             id: string;
@@ -649,7 +644,6 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
             email_verified: number;
             phone_verified: number;
             kyc_status: string;
-            payout_pin_hash: string | null;
             country_code: string;
           }
         | undefined;
@@ -661,13 +655,14 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
         if (u.phone_verified === 0 && (u.role === 'publisher' || role === 'publisher')) {
           userBlockers.push("Votre numéro mobile n'est pas encore certifié pour sécuriser vos retraits Mobile Money.");
         }
-        if (!u.payout_pin_hash) {
+        const pinRecord = getUserPayoutPinRecord(userId);
+        if (!pinRecord?.hash) {
           userTips.push("Activez votre Code PIN financier (4-6 chiffres, 0 SMS requis) dans l'onglet Sécurité pour approuver vos paiements encore plus vite.");
         }
 
         const wallet = db
-          .prepare('SELECT available_minor, held_minor, currency FROM wallets WHERE user_id = ? LIMIT 1')
-          .get(userId) as { available_minor: number; held_minor: number; currency: string } | undefined;
+          .prepare('SELECT available_minor, reserved_minor, pending_minor, currency FROM wallets WHERE owner_id = ? LIMIT 1')
+          .get(userId) as { available_minor: number; reserved_minor: number; pending_minor: number; currency: string } | undefined;
 
         if (u.role === 'advertiser' || u.role === 'agency') {
           const campCountRow = db
@@ -686,8 +681,8 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
           ownSummary = `Solde disponible : ${formatFr(avail)} ${wallet?.currency || 'XOF'} • Campagnes lancées : ${campCount}`;
         } else if (u.role === 'publisher') {
           const pub = db
-            .prepare('SELECT id, verified_status, avg_views_per_status FROM publisher_profiles WHERE user_id = ?')
-            .get(userId) as { id: string; verified_status: string; avg_views_per_status: number } | undefined;
+            .prepare('SELECT id, verification_status, declared_audience_size FROM publisher_profiles WHERE user_id = ?')
+            .get(userId) as { id: string; verification_status: string; declared_audience_size: number } | undefined;
           const chanCountRow = pub
             ? (db.prepare('SELECT COUNT(*) as c FROM publisher_channels WHERE publisher_id = ?').get(pub.id) as { c: number } | undefined)
             : { c: 0 };
@@ -695,7 +690,7 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
           if (chanCount === 0) {
             userBlockers.push("Aucun canal ou réseau social n'est encore connecté sur votre profil créateur. Ajoutez votre WhatsApp, TikTok, Instagram, Facebook ou YouTube pour recevoir des missions.");
           }
-          if (pub && pub.verified_status !== 'verified') {
+          if (pub && pub.verification_status !== 'verified') {
             userTips.push("Complétez le calibrage de votre audience pour obtenir le badge Créateur Certifié et accéder aux campagnes premium mieux rémunérées.");
           }
           ownSummary = `Solde retirable : ${formatFr(Number(wallet?.available_minor || 0))} ${wallet?.currency || 'XOF'} • Canaux connectés : ${chanCount}`;

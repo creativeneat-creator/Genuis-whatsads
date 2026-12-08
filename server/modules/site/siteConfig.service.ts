@@ -235,15 +235,26 @@ export function markSettingsAdminCustomized(dbKeys: string[]): void {
     VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(ADMIN_CUSTOMIZED_KEYS_SETTING, JSON.stringify(Array.from(existing).sort()), now);
+  invalidateSiteSettingsRamCache();
+}
+
+let cachedSystemSettingsMap: Record<string, string> | null = null;
+
+export function invalidateSiteSettingsRamCache(): void {
+  cachedSystemSettingsMap = null;
 }
 
 function loadSystemSettingsMap(): Record<string, string> {
+  if (cachedSystemSettingsMap) {
+    return cachedSystemSettingsMap;
+  }
   const db = getDb();
   const rows = db.prepare('SELECT key, value FROM system_settings').all() as Array<{ key: string; value: string }>;
   const map: Record<string, string> = {};
   for (const r of rows) {
     map[r.key] = r.value;
   }
+  cachedSystemSettingsMap = map;
   return map;
 }
 
@@ -660,6 +671,7 @@ export function saveAdminSiteSettings(
   if (shouldLock && modifiedKeys.length > 0) {
     markSettingsAdminCustomized(modifiedKeys);
   }
+  invalidateSiteSettingsRamCache();
 
   return getAdminSiteSettings();
 }
@@ -1502,6 +1514,7 @@ export function saveDynamicLegalContent(
   if (shouldLock && modifiedKeys.length > 0) {
     markSettingsAdminCustomized(modifiedKeys);
   }
+  invalidateSiteSettingsRamCache();
 
   return getDynamicLegalContent();
 }

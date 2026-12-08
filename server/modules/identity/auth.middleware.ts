@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { getDb } from '../../db/client.ts';
+import { ensureDynamicConfigFreshFromSupabase, ensureUserSessionFreshFromSupabase } from '../../db/supabaseCache.service.ts';
 import { hashToken } from './auth.service.ts';
 import { getEffectiveRoleCapabilities } from './roleCapabilities.ts';
 import type { UserRole } from '../../../src/types/whatsads.ts';
@@ -83,7 +84,7 @@ function isSameOriginCookieMutation(req: Request): boolean {
   }
 }
 
-export function authenticateSession(req: AuthRequest, res: Response, next: NextFunction): void {
+export async function authenticateSession(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
   const { token: rawToken, source } = extractSessionTokenFromRequest(req);
   if (!rawToken || !source) {
     res.status(401).json({ error: 'Authentification requise (session manquante).' });
@@ -99,95 +100,105 @@ export function authenticateSession(req: AuthRequest, res: Response, next: NextF
     return;
   }
 
-  const tokenHash = hashToken(rawToken);
-  const db = getDb();
-  const row = db
-    .prepare(`
-      SELECT s.id as session_id, s.expires_at, s.revoked_at, s.mfa_verified,
-             u.id, u.email, u.phone, u.role, u.full_name, u.country_code,
-             u.preferred_language, u.email_verified, u.phone_verified, u.mfa_enabled, u.kyc_status,
-             u.has_seen_onboarding, u.status
-      FROM sessions s
-      JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ?
-    `)
-    .get(tokenHash) as
-    | {
-        session_id: string;
-        expires_at: string;
-        revoked_at: string | null;
-        mfa_verified: number;
-        id: string;
-        email: string;
-        phone: string | null;
-        role: UserRole;
-        full_name: string;
-        country_code: string;
-        preferred_language: string;
-        email_verified: number;
-        phone_verified: number;
-        mfa_enabled: number;
-        kyc_status: string;
-        has_seen_onboarding: number | null;
-        status: string;
-      }
-    | undefined;
+  try {
+    const tokenHash = hashToken(rawToken);
+    await ensureUserSessionFreshFromSupabase(tokenHash);
 
-  if (!row || row.revoked_at || new Date(row.expires_at).getTime() < Date.now() || row.status !== 'active') {
-    res.status(401).json({ error: 'Session expirée ou révoquée.' });
-    return;
-  }
+    const db = getDb();
+    const row = db
+      .prepare(`
+        SELECT s.id as session_id, s.expires_at, s.revoked_at, s.mfa_verified,
+               u.id, u.email, u.phone, u.role, u.full_name, u.country_code,
+               u.preferred_language, u.email_verified, u.phone_verified, u.mfa_enabled, u.kyc_status,
+               u.has_seen_onboarding, u.status
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = ?
+      `)
+      .get(tokenHash) as
+      | {
+          session_id: string;
+          expires_at: string;
+          revoked_at: string | null;
+          mfa_verified: number;
+          id: string;
+          email: string;
+          phone: string | null;
+          role: UserRole;
+          full_name: string;
+          country_code: string;
+          preferred_language: string;
+          email_verified: number;
+          phone_verified: number;
+          mfa_enabled: number;
+          kyc_status: string;
+          has_seen_onboarding: number | null;
+          status: string;
+        }
+      | undefined;
 
-  if (row.mfa_enabled === 1 && row.mfa_verified !== 1) {
-    res.status(403).json({ error: 'Vérification MFA requise pour finaliser cette session.', mfaRequired: true });
-    return;
-  }
-
-  // Mandatory email or phone verification guard for non-admin accounts accessing protected API services
-  const isAccountVerified = row.email_verified === 1 || row.phone_verified === 1;
-  if (!isAccountVerified && !ADMIN_ROLES.includes(row.role)) {
-    const unverifiedAllowed =
-      req.baseUrl?.startsWith('/api/v1/auth') ||
-      req.originalUrl?.startsWith('/api/v1/auth') ||
-      req.path?.startsWith('/verify-otp') ||
-      req.path?.startsWith('/resend-otp') ||
-      req.path?.startsWith('/me') ||
-      req.path?.startsWith('/logout') ||
-      req.path?.startsWith('/onboarding-complete') ||
-      req.path?.startsWith('/preferred-currency') ||
-      req.originalUrl?.startsWith('/api/v1/site/config');
-
-    if (!unverifiedAllowed) {
-      res.status(403).json({
-        error: 'Vérification de votre compte obligatoire (par e-mail ou SMS) pour débloquer les services WhatsAds.',
-        verificationRequired: true,
-        emailVerificationRequired: true,
-      });
+    if (!row || row.revoked_at || new Date(row.expires_at).getTime() < Date.now() || row.status !== 'active') {
+      res.status(401).json({ error: 'Session expirée ou révoquée.' });
       return;
     }
+
+    if (row.mfa_enabled === 1 && row.mfa_verified !== 1) {
+      res.status(403).json({ error: 'Vérification MFA requise pour finaliser cette session.', mfaRequired: true });
+      return;
+    }
+
+    // Mandatory email or phone verification guard for non-admin accounts accessing protected API services
+    const isAccountVerified = row.email_verified === 1 || row.phone_verified === 1;
+    if (!isAccountVerified && !ADMIN_ROLES.includes(row.role)) {
+      const unverifiedAllowed =
+        req.baseUrl?.startsWith('/api/v1/auth') ||
+        req.originalUrl?.startsWith('/api/v1/auth') ||
+        req.path?.startsWith('/verify-otp') ||
+        req.path?.startsWith('/resend-otp') ||
+        req.path?.startsWith('/me') ||
+        req.path?.startsWith('/logout') ||
+        req.path?.startsWith('/onboarding-complete') ||
+        req.path?.startsWith('/preferred-currency') ||
+        req.originalUrl?.startsWith('/api/v1/site/config') ||
+        req.originalUrl?.startsWith('/api/v1/public/site-config') ||
+        req.originalUrl?.startsWith('/api/v1/site-config');
+
+      if (!unverifiedAllowed) {
+        res.status(403).json({
+          error: 'Vérification de votre compte obligatoire (par e-mail ou SMS) pour débloquer les services WhatsAds.',
+          verificationRequired: true,
+          emailVerificationRequired: true,
+        });
+        return;
+      }
+    }
+
+    let capabilities: Record<string, boolean> | undefined;
+    if (ADMIN_ROLES.includes(row.role)) {
+      await ensureDynamicConfigFreshFromSupabase();
+      capabilities = getEffectiveRoleCapabilities(row.role);
+    }
+
+    req.user = {
+      id: row.id,
+      email: row.email,
+      phone: row.phone,
+      role: row.role,
+      fullName: row.full_name,
+      countryCode: row.country_code,
+      preferredLanguage: row.preferred_language,
+      emailVerified: row.email_verified === 1,
+      phoneVerified: row.phone_verified === 1,
+      mfaEnabled: row.mfa_enabled === 1,
+      kycStatus: row.kyc_status,
+      hasSeenOnboarding: Boolean(row.has_seen_onboarding),
+      sessionId: row.session_id,
+      ...(capabilities ? { capabilities } : {}),
+    };
+    next();
+  } catch (err) {
+    next(err);
   }
-
-  const capabilities = ADMIN_ROLES.includes(row.role)
-    ? getEffectiveRoleCapabilities(row.role)
-    : undefined;
-
-  req.user = {
-    id: row.id,
-    email: row.email,
-    phone: row.phone,
-    role: row.role,
-    fullName: row.full_name,
-    countryCode: row.country_code,
-    preferredLanguage: row.preferred_language,
-    emailVerified: row.email_verified === 1,
-    phoneVerified: row.phone_verified === 1,
-    mfaEnabled: row.mfa_enabled === 1,
-    kycStatus: row.kyc_status,
-    hasSeenOnboarding: Boolean(row.has_seen_onboarding),
-    sessionId: row.session_id,
-    ...(capabilities ? { capabilities } : {}),
-  };
-  next();
 }
 
 export function requireRoles(...allowed: UserRole[]) {

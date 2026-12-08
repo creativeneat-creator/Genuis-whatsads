@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getDb, withTransaction } from '../../db/client.ts';
+import { queueIncrementalPostgresRow } from '../../db/sync.service.ts';
 import { logAudit } from '../audit/audit.service.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
 
@@ -135,6 +136,13 @@ export function recordPublisherAgreement(opts: {
 </html>
   `.trim();
 
+  const auditId = randomUUID();
+  const auditDetailsJson = JSON.stringify({
+    agreementId,
+    signerName: opts.signerName,
+    witnessHtmlLength: witnessHtml.length,
+  });
+
   withTransaction((database) => {
     database.prepare(`
       INSERT INTO consents (id, user_id, policy_type, policy_version, accepted, ip_address, recorded_at)
@@ -145,13 +153,25 @@ export function recordPublisherAgreement(opts: {
       INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, details_json, ip_address, created_at)
       VALUES (?, ?, 'publisher', 'PUBLISHER_APPROVED_CAMPAIGN_TERMS', 'campaign', ?, ?, ?, ?)
     `).run(
-      randomUUID(),
+      auditId,
       opts.userId,
       opts.campaignId,
-      JSON.stringify({ agreementId, signerName: opts.signerName, witnessHtmlLength: witnessHtml.length }),
+      auditDetailsJson,
       opts.ipAddress || null,
       recordedAt
     );
+  });
+
+  queueIncrementalPostgresRow('audit_logs', {
+    id: auditId,
+    actor_user_id: opts.userId,
+    actor_role: 'publisher',
+    action: 'PUBLISHER_APPROVED_CAMPAIGN_TERMS',
+    target_type: 'campaign',
+    target_id: opts.campaignId,
+    details_json: auditDetailsJson,
+    ip_address: opts.ipAddress || null,
+    created_at: recordedAt,
   });
 
   return { agreementId, witnessHtml, recordedAt };

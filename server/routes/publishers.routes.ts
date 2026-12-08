@@ -2,7 +2,15 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
 import { getDb, withTransaction } from '../db/client.ts';
-import { syncReferenceAggregates } from '../db/sync.service.ts';
+import { deleteRemotePostgresRow, schedulePostgresTablesSync, syncReferenceAggregates } from '../db/sync.service.ts';
+import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureMarketplaceFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+  invalidateDynamicConfigCache,
+  refreshPublicCreatorFromSupabaseIfNeeded,
+  sendJsonWithEtag,
+} from '../db/supabaseCache.service.ts';
 import { authenticateSession, requireRoles, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { computePublisherTrustScore, matchPublishersForCampaign } from '../modules/reputation/reputation.service.ts';
 import { evaluatePublisherVerifiedBadge } from '../modules/reputation/verification.service.ts';
@@ -58,18 +66,29 @@ import type { CreativeData } from '../../src/types/whatsads.ts';
 export const publishersRouter = Router();
 
 // Public non-PII creator showcase endpoint
-publishersRouter.get('/public/:slug', (req, res) => {
-  const creator = getPublicCreatorBySlug(String(req.params.slug), true);
-  if (!creator) {
-    res.status(404).json({ error: 'Vitrine créateur introuvable ou désactivée.' });
-    return;
+publishersRouter.get('/public/:slug', async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await refreshPublicCreatorFromSupabaseIfNeeded(String(req.params.slug));
+    const creator = getPublicCreatorBySlug(String(req.params.slug), true);
+    if (!creator) {
+      res.status(404).json({ error: 'Vitrine créateur introuvable ou désactivée.' });
+      return;
+    }
+    sendJsonWithEtag(req, res, { creator });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement vitrine créateur.' });
   }
-  res.json({ creator });
 });
 
 // Public / Authenticated Publisher Tier Catalog & Eligibility Rules (Universal + Specific)
-publishersRouter.get('/tiers', (_req, res) => {
-  res.json({ tiers: listPublisherTierConfigs(true) });
+publishersRouter.get('/tiers', async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    sendJsonWithEtag(req, res, { tiers: listPublisherTierConfigs(true) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement paliers.' });
+  }
 });
 
 // Public 1-tap country & district confirmation from WhatsApp Calibration Status landing page
@@ -145,6 +164,7 @@ publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
           vpnRiskScore: vpnCheck.riskScore,
         },
       });
+      schedulePostgresTablesSync(['legal_forensic_incidents', 'legal_user_dossiers'], 250);
       res.json({ ok: true, calibrated: false });
       return;
     }
@@ -171,6 +191,7 @@ publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
     } catch {
       // non-blocking trust refresh
     }
+    schedulePostgresTablesSync(['publisher_profiles', 'reputation_history'], 250);
     res.json({ ok: true, ...result });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur de calibrage.' });
@@ -178,11 +199,14 @@ publishersRouter.post('/calibrate/:token/confirm', (req, res) => {
 });
 
 // Public/Authenticated Marketplace (never exposes private PII like email/phone/street address)
-publishersRouter.get('/marketplace', (req, res) => {
-  const { countryCode, city, channelType, language, category, interest, publisherTier, verifiedOnly, minTrustScore } =
-    req.query;
-  const db = getDb();
-  const tierMap = getPublisherTierMap();
+publishersRouter.get('/marketplace', async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureMarketplaceFreshFromSupabase();
+    const { countryCode, city, channelType, language, category, interest, publisherTier, verifiedOnly, minTrustScore } =
+      req.query;
+    const db = getDb();
+    const tierMap = getPublisherTierMap();
 
   let sql = `
     SELECT id, public_name, avatar_url, bio, country_code, region, city, district,
@@ -293,7 +317,10 @@ publishersRouter.get('/marketplace', (req, res) => {
       return true;
     });
 
-  res.json({ publishers: filtered, tiers: Array.from(tierMap.values()) });
+  sendJsonWithEtag(req, res, { publishers: filtered, tiers: Array.from(tierMap.values()) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement marketplace éditeurs.' });
+  }
 });
 
 // Smart Matching recommendations for an advertiser
@@ -313,16 +340,32 @@ publishersRouter.post('/match', authenticateSession, (req, res) => {
 
 // Publisher own profile + channels + Trust Score breakdown
 publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'super_admin'), async (req: AuthRequest, res) => {
-  processCampaignAutoRenewals();
-  const db = getDb();
-  const profile = db.prepare('SELECT * FROM publisher_profiles WHERE user_id = ?').get(req.user!.id) as
-    | Record<string, unknown>
-    | undefined;
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      `publisher_me:${req.user!.id}`,
+      [
+        'publisher_profiles',
+        'publisher_channels',
+        'reservations',
+        'campaigns',
+        'tracking_events',
+        'reputation_history',
+        'wallets',
+        'payouts',
+      ],
+      15_000
+    );
+    processCampaignAutoRenewals();
+    const db = getDb();
+    const profile = db.prepare('SELECT * FROM publisher_profiles WHERE user_id = ?').get(req.user!.id) as
+      | Record<string, unknown>
+      | undefined;
 
-  if (!profile) {
-    res.status(404).json({ error: 'Profil éditeur introuvable.' });
-    return;
-  }
+    if (!profile) {
+      res.status(404).json({ error: 'Profil éditeur introuvable.' });
+      return;
+    }
 
   const calibrationToken = ensurePublisherCalibrationToken(String(profile.id));
   const appBaseUrl = resolvePublicBaseUrl(req);
@@ -701,18 +744,27 @@ publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'supe
       };
     })),
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement espace éditeur.' });
+  }
 });
 
 // Interactive Weekly Slots Planner (8h-12h, 12h-18h, 18h-22h)
-publishersRouter.get('/slots-planner', authenticateSession, requireRoles('publisher', 'super_admin'), (req: AuthRequest, res) => {
-  const db = getDb();
-  const profile = db
-    .prepare('SELECT id, availability_slots_per_day FROM publisher_profiles WHERE user_id = ?')
-    .get(req.user!.id) as { id: string; availability_slots_per_day: number } | undefined;
-  if (!profile) {
-    res.status(404).json({ error: 'Profil éditeur introuvable.' });
-    return;
-  }
+publishersRouter.get('/slots-planner', authenticateSession, requireRoles('publisher', 'super_admin'), async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `publisher_slots:${req.user!.id}`,
+      ['publisher_profiles', 'reservations', 'campaigns'],
+      15_000
+    );
+    const db = getDb();
+    const profile = db
+      .prepare('SELECT id, availability_slots_per_day FROM publisher_profiles WHERE user_id = ?')
+      .get(req.user!.id) as { id: string; availability_slots_per_day: number } | undefined;
+    if (!profile) {
+      res.status(404).json({ error: 'Profil éditeur introuvable.' });
+      return;
+    }
 
   const reservations = db
     .prepare(`
@@ -767,6 +819,9 @@ publishersRouter.get('/slots-planner', authenticateSession, requireRoles('publis
     windows,
     days,
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement planning créneaux.' });
+  }
 });
 
 // Configure Publisher Auto-Payout (weekly Friday 18h automated withdrawal)
@@ -788,6 +843,8 @@ publishersRouter.put('/auto-payout', authenticateSession, requireRoles('publishe
     SET auto_payout_enabled = ?, auto_payout_day = ?, auto_payout_min_minor = ?, updated_at = ?
     WHERE user_id = ?
   `).run(enabled ? 1 : 0, cleanDay, cleanMin, now, req.user!.id);
+
+  schedulePostgresTablesSync(['publisher_profiles'], 200);
 
   res.json({
     updated: true,
@@ -883,6 +940,8 @@ publishersRouter.post('/me/influencer-apply', authenticateSession, requireRoles(
     details: { requestedTier, linksCount: socialLinks.length },
   });
 
+  schedulePostgresTablesSync(['publisher_profiles', 'notifications'], 150);
+
   res.status(201).json({
     applied: true,
     publisherTier: profile.publisher_tier || 'standard',
@@ -894,13 +953,22 @@ publishersRouter.post('/me/influencer-apply', authenticateSession, requireRoles(
 });
 
 // Publisher Contacts & Approved Ads Action Analytics (Global, WhatsApp, Actions per Contact Segment)
-publishersRouter.get('/me/contacts-analytics', authenticateSession, requireRoles('publisher'), (req: AuthRequest, res) => {
-  const analytics = getPublisherContactsAnalytics(req.user!.id);
-  if (!analytics) {
-    res.status(404).json({ error: 'Profil éditeur introuvable.' });
-    return;
+publishersRouter.get('/me/contacts-analytics', authenticateSession, requireRoles('publisher'), async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `publisher_contacts:${req.user!.id}`,
+      ['publisher_profiles', 'tracking_events', 'reservations', 'campaigns'],
+      15_000
+    );
+    const analytics = getPublisherContactsAnalytics(req.user!.id);
+    if (!analytics) {
+      res.status(404).json({ error: 'Profil éditeur introuvable.' });
+      return;
+    }
+    res.json(analytics);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement statistiques contacts.' });
   }
-  res.json(analytics);
 });
 
 // Update Publisher profile & targeting criteria (tarifs gérés exclusivement par l'Admin ; n'affecte JAMAIS les annonces actives en cours)
@@ -1013,6 +1081,11 @@ publishersRouter.put('/me', authenticateSession, requireRoles('publisher'), (req
 
   const trust = computePublisherTrustScore(profile.id);
   syncReferenceAggregates(false);
+  invalidateDynamicConfigCache(['publisher_profiles', 'publisher_channels']);
+  schedulePostgresTablesSync(
+    ['publisher_profiles', 'publisher_channels', 'reputation_history', 'countries_compliance'],
+    150
+  );
   res.json({ updated: true, trustScore: trust, activeReservationsPreserved, payoutPreference: getUserPayoutPreference(req.user!.id) });
 });
 
@@ -1184,6 +1257,12 @@ publishersRouter.post('/me/channels', authenticateSession, requireRoles('publish
     // Non-blocking opportunity unlock
   }
 
+  invalidateDynamicConfigCache(['publisher_profiles', 'publisher_channels']);
+  schedulePostgresTablesSync(
+    ['publisher_channels', 'publisher_profiles', 'reputation_history', 'reservations', 'notifications', 'countries_compliance'],
+    150
+  );
+
   res.status(201).json({
     id,
     reachSource: 'DECLARED_BY_PUBLISHER',
@@ -1249,55 +1328,68 @@ publishersRouter.put('/me/channels/:channelId', authenticateSession, requireRole
 
   const trust = computePublisherTrustScore(profile.id);
   syncReferenceAggregates(false);
+  invalidateDynamicConfigCache(['publisher_profiles', 'publisher_channels']);
+  schedulePostgresTablesSync(
+    ['publisher_channels', 'publisher_profiles', 'reputation_history', 'countries_compliance'],
+    150
+  );
   res.json({ updated: true, trustScore: trust });
 });
 
 // Delete publisher channel (fails if currently in use on active/pending reservations)
-publishersRouter.delete('/me/channels/:channelId', authenticateSession, requireRoles('publisher'), (req: AuthRequest, res) => {
-  const db = getDb();
-  const profile = db.prepare('SELECT id FROM publisher_profiles WHERE user_id = ?').get(req.user!.id) as
-    | { id: string }
-    | undefined;
-  if (!profile) {
-    res.status(404).json({ error: 'Profil éditeur introuvable.' });
-    return;
+publishersRouter.delete('/me/channels/:channelId', authenticateSession, requireRoles('publisher'), async (req: AuthRequest, res) => {
+  try {
+    const db = getDb();
+    const profile = db.prepare('SELECT id FROM publisher_profiles WHERE user_id = ?').get(req.user!.id) as
+      | { id: string }
+      | undefined;
+    if (!profile) {
+      res.status(404).json({ error: 'Profil éditeur introuvable.' });
+      return;
+    }
+
+    const channelRow = db.prepare('SELECT * FROM publisher_channels WHERE id = ? AND publisher_id = ?').get(req.params.channelId, profile.id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!channelRow) {
+      res.status(404).json({ error: 'Canal introuvable.' });
+      return;
+    }
+
+    // Check if channel is in use on active or pending reservations
+    const inUse = db.prepare(`
+      SELECT r.id
+      FROM reservations r
+      JOIN campaigns c ON c.id = r.campaign_id
+      WHERE r.publisher_id = ?
+        AND r.status IN ('proposed', 'accepted', 'published_declared')
+        AND c.channel_type = ?
+      LIMIT 1
+    `).get(profile.id, String(channelRow.channel_type));
+
+    if (inUse) {
+      res.status(400).json({
+        error: "Impossible de supprimer ce canal : il est actuellement en cours d'utilisation sur une annonce active ou en attente.",
+      });
+      return;
+    }
+
+    db.prepare('DELETE FROM publisher_channels WHERE id = ? AND publisher_id = ?').run(req.params.channelId, profile.id);
+
+    const trust = computePublisherTrustScore(profile.id);
+    syncReferenceAggregates(false);
+    invalidateDynamicConfigCache(['publisher_profiles', 'publisher_channels']);
+    await deleteRemotePostgresRow('publisher_channels', req.params.channelId);
+    schedulePostgresTablesSync(['publisher_profiles', 'reputation_history', 'countries_compliance'], 150);
+    res.json({ deleted: true, trustScore: trust });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression canal.' });
   }
-
-  const channelRow = db.prepare('SELECT * FROM publisher_channels WHERE id = ? AND publisher_id = ?').get(req.params.channelId, profile.id) as
-    | Record<string, unknown>
-    | undefined;
-  if (!channelRow) {
-    res.status(404).json({ error: 'Canal introuvable.' });
-    return;
-  }
-
-  // Check if channel is in use on active or pending reservations
-  const inUse = db.prepare(`
-    SELECT r.id
-    FROM reservations r
-    JOIN campaigns c ON c.id = r.campaign_id
-    WHERE r.publisher_id = ?
-      AND r.status IN ('proposed', 'accepted', 'published_declared')
-      AND c.channel_type = ?
-    LIMIT 1
-  `).get(profile.id, String(channelRow.channel_type));
-
-  if (inUse) {
-    res.status(400).json({
-      error: "Impossible de supprimer ce canal : il est actuellement en cours d'utilisation sur une annonce active ou en attente.",
-    });
-    return;
-  }
-
-  db.prepare('DELETE FROM publisher_channels WHERE id = ? AND publisher_id = ?').run(req.params.channelId, profile.id);
-
-  const trust = computePublisherTrustScore(profile.id);
-  syncReferenceAggregates(false);
-  res.json({ deleted: true, trustScore: trust });
 });
 
 // Accept / Reject campaign proposal -> generates Tracking WhatsAds link + Assisted WhatsApp Share Payload
 publishersRouter.post('/reservations/:reservationId/respond', authenticateSession, requireRoles('publisher'), async (req: AuthRequest, res) => {
+  await ensureOperationalTablesFreshFromSupabase('res_respond', ['reservations', 'campaigns', 'publisher_profiles'], 5_000);
   const { action, autoRenew } = req.body ?? {};
   const db = getDb();
   const profile = db.prepare('SELECT id, public_name, availability_slots_per_day FROM publisher_profiles WHERE user_id = ?').get(req.user!.id) as
@@ -1400,6 +1492,10 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
       }
     }
 
+    schedulePostgresTablesSync(
+      ['reservations', 'campaigns', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'],
+      150
+    );
     res.json({ status: 'rejected' });
     return;
   }
@@ -1559,6 +1655,11 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
     channel: 'in_app',
   });
 
+  schedulePostgresTablesSync(
+    ['reservations', 'tracking_links', 'worth_proof_sessions', 'worth_challenges', 'notifications'],
+    150
+  );
+
   res.json({ status: 'accepted', autoRenew: enableAutoRenew, assistedSharePayload: assistedPayload, trackingLink });
 });
 
@@ -1631,6 +1732,8 @@ publishersRouter.post('/reservations/:reservationId/tiktok-draft', authenticateS
     linkView: 'campaigns',
   });
 
+  schedulePostgresTablesSync(['reservations', 'notifications'], 150);
+
   res.json({
     ugcDraftStatus: 'submitted',
     ugcDraftVideoUrl: safeVideoUrl,
@@ -1640,7 +1743,8 @@ publishersRouter.post('/reservations/:reservationId/tiktok-draft', authenticateS
 });
 
 // Declare publication (Preuve d'Impact Hybride)
-publishersRouter.post('/reservations/:reservationId/declare-published', authenticateSession, requireRoles('publisher'), (req: AuthRequest, res) => {
+publishersRouter.post('/reservations/:reservationId/declare-published', authenticateSession, requireRoles('publisher'), async (req: AuthRequest, res) => {
+  await ensureOperationalTablesFreshFromSupabase('res_declare', ['reservations', 'campaigns'], 5_000);
   const { proofNote } = req.body ?? {};
   const db = getDb();
   const profile = db.prepare('SELECT id FROM publisher_profiles WHERE user_id = ?').get(req.user!.id) as
@@ -1707,6 +1811,11 @@ publishersRouter.post('/reservations/:reservationId/declare-published', authenti
     rewardReferralIfQualified(req.user!.id);
   } catch {}
 
+  schedulePostgresTablesSync(
+    ['reservations', 'publisher_profiles', 'reputation_history', 'community_profiles', 'referrals'],
+    150
+  );
+
   res.json({
     status: 'published_declared',
     publishedDeclaredAt: now,
@@ -1715,7 +1824,8 @@ publishersRouter.post('/reservations/:reservationId/declare-published', authenti
 });
 
 // Report observed campaign views (e.g. WhatsApp Status view count + Cloudflare R2 screenshot proof)
-publishersRouter.post('/reservations/:reservationId/report-views', authenticateSession, requireRoles('publisher'), (req: AuthRequest, res) => {
+publishersRouter.post('/reservations/:reservationId/report-views', authenticateSession, requireRoles('publisher'), async (req: AuthRequest, res) => {
+  await ensureOperationalTablesFreshFromSupabase('res_views', ['reservations', 'campaigns'], 5_000);
   const { reportedViews, viewsProofUrl, proofNote, publicVideoUrl } = req.body ?? {};
   const count = Math.round(Number(reportedViews));
   if (!Number.isFinite(count) || count <= 0 || count > 50_000_000) {
@@ -1808,6 +1918,8 @@ publishersRouter.post('/reservations/:reservationId/report-views', authenticateS
     channel: 'in_app',
   });
 
+  schedulePostgresTablesSync(['reservations', 'notifications'], 150);
+
   res.json({
     updated: true,
     reportedViews: count,
@@ -1846,6 +1958,7 @@ publishersRouter.post('/reservations/:reservationId/auto-renew', authenticateSes
   const enabled = Boolean(autoRenew);
   db.prepare('UPDATE reservations SET auto_renew = ?, last_renewed_at = COALESCE(last_renewed_at, ?), updated_at = ? WHERE id = ?')
     .run(enabled ? 1 : 0, enabled ? now : null, now, row.id);
+  schedulePostgresTablesSync(['reservations'], 150);
   res.json({ updated: true, autoRenew: enabled });
 });
 
@@ -1866,6 +1979,7 @@ publishersRouter.post('/me/contest-score', authenticateSession, requireRoles('pu
       String(reason || 'Demande de révision du score'),
       latest.id
     );
+    schedulePostgresTablesSync(['reputation_history'], 150);
   }
   res.json({ contested: true });
 });
@@ -1897,11 +2011,16 @@ publishersRouter.put('/me/showcase', authenticateSession, requireRoles('publishe
     }
   }
 
-  db.prepare('UPDATE publisher_profiles SET public_slug = ?, public_showcase_enabled = ? WHERE id = ?').run(
+  const now = new Date().toISOString();
+  db.prepare('UPDATE publisher_profiles SET public_slug = ?, public_showcase_enabled = ?, updated_at = ? WHERE id = ?').run(
     nextSlug,
     enabled ? 1 : 0,
+    now,
     profile.id
   );
+
+  invalidateDynamicConfigCache(['publisher_profiles']);
+  schedulePostgresTablesSync(['publisher_profiles'], 150);
 
   res.json({
     updated: true,

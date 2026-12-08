@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { schedulePostgresTablesSync } from '../db/sync.service.ts';
+import { ensureOperationalTablesFreshFromSupabase, sendJsonWithEtag } from '../db/supabaseCache.service.ts';
 import { authenticateSession, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { getWorldTrafficAnalytics, saveUserGeoMatrixPrefs } from '../modules/tracking/telemetry.service.ts';
 import { recordTrackingEvent, verifyPostbackSignature, verifyTrackingSharedSecret } from '../modules/tracking/tracking.service.ts';
@@ -7,8 +9,8 @@ import { recordForensicIncident } from '../modules/security/forensicDossier.serv
 export const trackingAndDocsRouter = Router();
 
 // OpenAPI 3.1 Specification for WhatsAds (/api/v1/openapi.json)
-trackingAndDocsRouter.get('/openapi.json', (_req, res) => {
-  res.json({
+trackingAndDocsRouter.get('/openapi.json', (req, res) => {
+  sendJsonWithEtag(req, res, {
     openapi: '3.1.0',
     info: {
       title: 'WhatsAds API',
@@ -46,27 +48,37 @@ trackingAndDocsRouter.get('/ping', (_req, res) => {
 });
 
 // Real-Time World Traffic Map & Multi-Dimensional Telemetry (Scoped by user role)
-trackingAndDocsRouter.get('/world-traffic', authenticateSession, (req: AuthRequest, res) => {
-  const { windowMinutes, eventType, status, countryCode, campaignId, clientId, trafficSource, publisherId } = req.query;
-  const data = getWorldTrafficAnalytics({
-    userId: req.user!.id,
-    role: req.user!.role,
-    windowMinutes: windowMinutes ? Number(windowMinutes) : undefined,
-    eventType: eventType ? String(eventType) : undefined,
-    status: status ? String(status) : undefined,
-    countryCode: countryCode ? String(countryCode) : undefined,
-    campaignId: campaignId ? String(campaignId) : undefined,
-    clientId: clientId ? String(clientId) : undefined,
-    trafficSource: trafficSource ? String(trafficSource) : undefined,
-    publisherId: publisherId ? String(publisherId) : undefined,
-  });
-  res.json(data);
+trackingAndDocsRouter.get('/world-traffic', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'world_traffic',
+      ['tracking_events', 'campaigns', 'publisher_profiles', 'agency_clients'],
+      15_000
+    );
+    const { windowMinutes, eventType, status, countryCode, campaignId, clientId, trafficSource, publisherId } = req.query;
+    const data = getWorldTrafficAnalytics({
+      userId: req.user!.id,
+      role: req.user!.role,
+      windowMinutes: windowMinutes ? Number(windowMinutes) : undefined,
+      eventType: eventType ? String(eventType) : undefined,
+      status: status ? String(status) : undefined,
+      countryCode: countryCode ? String(countryCode) : undefined,
+      campaignId: campaignId ? String(campaignId) : undefined,
+      clientId: clientId ? String(clientId) : undefined,
+      trafficSource: trafficSource ? String(trafficSource) : undefined,
+      publisherId: publisherId ? String(publisherId) : undefined,
+    });
+    res.json(data);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement carte trafic.' });
+  }
 });
 
 // Save Geo-Matrix Pro profile mode, active layers, and physical store/delivery anchor
 trackingAndDocsRouter.put('/geo-matrix-prefs', authenticateSession, (req: AuthRequest, res) => {
   try {
     const saved = saveUserGeoMatrixPrefs(req.user!.id, req.user!.role, req.body ?? {});
+    schedulePostgresTablesSync(['users', 'advertiser_profiles', 'publisher_profiles'], 200);
     res.json({ ok: true, geoMatrixPrefs: saved });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur sauvegarde Geo-Matrix.' });
@@ -88,6 +100,10 @@ trackingAndDocsRouter.post('/impression', (req, res) => {
       explicitSource: source ? String(source) : null,
       metadata: metadata || {},
     });
+    schedulePostgresTablesSync(
+      ['tracking_events', 'tracking_links', 'campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries'],
+      250
+    );
     res.status(201).json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur Tracking impression.' });
@@ -109,6 +125,10 @@ trackingAndDocsRouter.post('/lead', (req, res) => {
       explicitSource: source ? String(source) : null,
       metadata: metadata || {},
     });
+    schedulePostgresTablesSync(
+      ['tracking_events', 'tracking_links', 'campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'fraud_alerts', 'notifications'],
+      250
+    );
     res.status(201).json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur Tracking lead.' });
@@ -156,6 +176,10 @@ trackingAndDocsRouter.post('/postback', (req, res) => {
       explicitSource: source ? String(source) : null,
       metadata: metadata || {},
     });
+    schedulePostgresTablesSync(
+      ['tracking_events', 'tracking_links', 'campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'fraud_alerts', 'notifications'],
+      250
+    );
     res.status(201).json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur postback conversion.' });
@@ -231,6 +255,11 @@ trackingAndDocsRouter.post('/conversions/webhook', (req, res) => {
         ...(metadata || {}),
       },
     });
+
+    schedulePostgresTablesSync(
+      ['tracking_events', 'tracking_links', 'campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'fraud_alerts', 'notifications'],
+      250
+    );
 
     res.status(201).json({
       success: true,

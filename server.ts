@@ -10,10 +10,17 @@ import { seedTemporaryTestAccounts } from './server/modules/identity/testAccount
 import {
   flushPostgresSyncNow,
   restoreDatabaseFromPostgresIfNeeded,
-  schedulePostgresAutoSync,
+  schedulePostgresTablesSync,
   syncDatabaseToPostgres,
   syncReferenceAggregates,
 } from './server/db/sync.service.ts';
+import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+  ensureUserSessionFreshFromSupabase,
+  invalidatePublicTrustCache,
+  refreshPublicCreatorFromSupabaseIfNeeded,
+} from './server/db/supabaseCache.service.ts';
 import { getDb, repairDatabaseIfMalformed } from './server/db/client.ts';
 import { extractSessionTokenFromRequest } from './server/modules/identity/auth.middleware.ts';
 import { hashToken } from './server/modules/identity/auth.service.ts';
@@ -64,31 +71,57 @@ const TRANSPARENT_1X1_GIF = Buffer.from(
 async function initializePersistenceAndSeeds() {
   runMigrations();
   let restoreConnectionError = false;
+  let restoredFromRemote = false;
   if (process.env.DATABASE_URL?.trim()) {
     const restoreRes = await restoreDatabaseFromPostgresIfNeeded();
     restoreConnectionError = Boolean(restoreRes.connectionError);
+    restoredFromRemote = Boolean(restoreRes.restored);
     if (restoreRes.restored) {
       console.log(`[WhatsAds DB] ${restoreRes.reason}`);
     }
   }
   seedReferenceData();
   seedTemporaryTestAccounts();
-  syncReferenceAggregates(true);
+  const startupAgg = syncReferenceAggregates(true);
   try {
     getDb().exec('PRAGMA wal_checkpoint(PASSIVE);');
   } catch {}
-  processCampaignAutoRenewals();
+  const startupRenewed = processCampaignAutoRenewals();
   setInterval(() => {
     try {
       const renewed = processCampaignAutoRenewals();
-      if (renewed && (Number(renewed.renewedReservations || 0) > 0 || Number(renewed.expiredCampaigns || 0) > 0 || Number(renewed.settledCpdDays || 0) > 0)) {
-        schedulePostgresAutoSync();
+      if (
+        renewed &&
+        (Number(renewed.renewedReservations || 0) > 0 ||
+          Number(renewed.expiredCampaigns || 0) > 0 ||
+          Number(renewed.settledCpdDays || 0) > 0)
+      ) {
+        schedulePostgresTablesSync([
+          'campaigns',
+          'reservations',
+          'wallets',
+          'ledger_transactions',
+          'ledger_entries',
+          'publisher_profiles',
+          'advertiser_profiles',
+          'notifications',
+          'referrals',
+        ]);
+        invalidatePublicTrustCache();
       }
       inspectTreasuryAnomalies();
     } catch {}
     void processScheduledAutoPayouts()
       .then((res) => {
-        if (res.triggered > 0) schedulePostgresAutoSync();
+        if (res.triggered > 0) {
+          schedulePostgresTablesSync([
+            'payouts',
+            'wallets',
+            'ledger_transactions',
+            'ledger_entries',
+            'notifications',
+          ]);
+        }
       })
       .catch(() => {});
   }, 5 * 60 * 1000).unref();
@@ -98,9 +131,36 @@ async function initializePersistenceAndSeeds() {
     } catch {}
   }, 30 * 1000).unref();
   if (process.env.DATABASE_URL?.trim() && !restoreConnectionError) {
-    syncDatabaseToPostgres().catch((err) => {
-      console.warn('Startup PostgreSQL/Supabase sync deferred:', err instanceof Error ? err.message : err);
-    });
+    if (!restoredFromRemote) {
+      syncDatabaseToPostgres().catch((err) => {
+        console.warn('Startup PostgreSQL/Supabase sync deferred:', err instanceof Error ? err.message : err);
+      });
+    } else {
+      const startupDirty: string[] = [];
+      if (startupAgg.walletsEnsured > 0) startupDirty.push('wallets');
+      if (startupAgg.notificationPrefsEnsured > 0) startupDirty.push('notification_preferences');
+      if (
+        startupRenewed &&
+        (Number(startupRenewed.renewedReservations || 0) > 0 ||
+          Number(startupRenewed.expiredCampaigns || 0) > 0 ||
+          Number(startupRenewed.settledCpdDays || 0) > 0)
+      ) {
+        startupDirty.push(
+          'campaigns',
+          'reservations',
+          'wallets',
+          'ledger_transactions',
+          'ledger_entries',
+          'publisher_profiles',
+          'advertiser_profiles',
+          'notifications',
+          'referrals'
+        );
+      }
+      if (startupDirty.length > 0) {
+        schedulePostgresTablesSync(startupDirty, 1000);
+      }
+    }
   }
   try {
     ensureTodayAuditAndBaselineSeeds();
@@ -108,6 +168,7 @@ async function initializePersistenceAndSeeds() {
   setInterval(() => {
     try {
       runDailySeoAudit('daily_scheduler');
+      schedulePostgresTablesSync(['seo_daily_audits', 'seo_keywords_radar', 'seo_competitors'], 1000);
     } catch {}
   }, 24 * 60 * 60 * 1000).unref();
 }
@@ -190,24 +251,11 @@ function rateLimit(maxRequests: number, windowMs: number) {
   };
 }
 
-// Ensure API endpoints are never cached by browsers or intermediate proxies, and auto-sync mutations
-app.use('/api/v1', (req, res, next) => {
+// Ensure API endpoints are never cached by browsers or intermediate proxies by default (ETag routes override cleanly)
+app.use('/api/v1', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
-  if (
-    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
-    !req.path.startsWith('/admin/database-sync') &&
-    !req.path.includes('/pricing/resolve') &&
-    !req.path.includes('/targeting/validate') &&
-    !req.path.includes('/simulate/')
-  ) {
-    res.on('finish', () => {
-      if (res.statusCode < 400) {
-        schedulePostgresAutoSync();
-      }
-    });
-  }
   next();
 });
 
@@ -326,8 +374,13 @@ app.get('/api/v1/public/map-tiles/:style/:z/:x/:y.png', async (req, res) => {
 });
 
 // 3. Tracking WhatsAds Redirect Endpoint (/t/:code)
-app.get('/t/:code', rateLimit(30, 60_000), (req, res) => {
+app.get('/t/:code', rateLimit(30, 60_000), async (req, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `track_${req.params.code}`,
+      ['tracking_links', 'campaigns', 'reservations', 'publisher_profiles'],
+      10_000
+    );
     const detectedCountry = detectCountryFromHeaders(req.headers);
     const result = recordTrackingEvent({
       trackingCode: req.params.code,
@@ -351,7 +404,19 @@ app.get('/t/:code', rateLimit(30, 60_000), (req, res) => {
     }
 
     if (!result.deduplicated) {
-      schedulePostgresAutoSync();
+      schedulePostgresTablesSync([
+        'tracking_events',
+        'tracking_links',
+        'campaigns',
+        'reservations',
+        'publisher_profiles',
+        'wallets',
+        'ledger_transactions',
+        'ledger_entries',
+        'fraud_alerts',
+        'notifications',
+      ]);
+      invalidatePublicTrustCache();
     }
 
     if (req.query.format === 'json') {
@@ -365,8 +430,13 @@ app.get('/t/:code', rateLimit(30, 60_000), (req, res) => {
 });
 
 // 3a. Tracking WhatsAds Impression Pixel Endpoint (/i/:code.gif)
-app.get('/i/:code.gif', rateLimit(120, 60_000), (req, res) => {
+app.get('/i/:code.gif', rateLimit(120, 60_000), async (req, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `pixel_${req.params.code}`,
+      ['tracking_links', 'campaigns', 'reservations'],
+      10_000
+    );
     const detectedCountry = detectCountryFromHeaders(req.headers);
     const result = recordTrackingEvent({
       trackingCode: req.params.code,
@@ -377,7 +447,15 @@ app.get('/i/:code.gif', rateLimit(120, 60_000), (req, res) => {
       countryCode: detectedCountry,
     });
     if (!result.deduplicated) {
-      schedulePostgresAutoSync();
+      schedulePostgresTablesSync([
+        'tracking_events',
+        'tracking_links',
+        'campaigns',
+        'reservations',
+        'wallets',
+        'ledger_transactions',
+        'ledger_entries',
+      ]);
     }
   } catch {
     // Always return valid 1x1 transparent pixel even for expired/unknown codes
@@ -391,66 +469,91 @@ app.get('/i/:code.gif', rateLimit(120, 60_000), (req, res) => {
 });
 
 // 3b. WhatsApp Status Calibration Link Endpoint (/c/:token)
-app.get('/c/:token', rateLimit(40, 60_000), (req, res) => {
-  const detectedCountry = detectCountryFromHeaders(req.headers);
-  const pub = registerCalibrationVisit({
-    token: req.params.token,
-    ip: req.ip || '0.0.0.0',
-    userAgent: req.headers['user-agent'] || '',
-    detectedCountry,
-    headers: req.headers,
-  });
-
-  if (!pub) {
-    res.status(404).send('<html><body style="font-family:sans-serif;padding:32px;text-align:center;"><h2>Lien de calibrage WhatsAds introuvable.</h2></body></html>');
-    return;
-  }
-
-  schedulePostgresAutoSync();
-
-  if (req.query.format === 'json') {
-    res.json({ ok: true, publisherId: pub.id, detectedCountry });
-    return;
-  }
-
-  res
-    .status(200)
-    .type('html')
-    .send(
-      renderCalibrationPageHtml({
-        token: req.params.token,
-        publicName: pub.public_name,
-        city: pub.city,
-        publisherCountryCode: pub.country_code,
-        defaultCountryCode: detectedCountry || pub.country_code || 'BJ',
-      })
+app.get('/c/:token', rateLimit(40, 60_000), async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      `cal_${req.params.token}`,
+      ['publisher_profiles', 'publisher_channels'],
+      10_000
     );
+    const detectedCountry = detectCountryFromHeaders(req.headers);
+    const pub = registerCalibrationVisit({
+      token: req.params.token,
+      ip: req.ip || '0.0.0.0',
+      userAgent: req.headers['user-agent'] || '',
+      detectedCountry,
+      headers: req.headers,
+    });
+
+    if (!pub) {
+      res.status(404).send('<html><body style="font-family:sans-serif;padding:32px;text-align:center;"><h2>Lien de calibrage WhatsAds introuvable.</h2></body></html>');
+      return;
+    }
+
+    schedulePostgresTablesSync([
+      'publisher_profiles',
+      'reputation_history',
+      'worth_fraud_relations',
+      'legal_forensic_incidents',
+    ]);
+
+    if (req.query.format === 'json') {
+      res.json({ ok: true, publisherId: pub.id, detectedCountry });
+      return;
+    }
+
+    res
+      .status(200)
+      .type('html')
+      .send(
+        renderCalibrationPageHtml({
+          token: req.params.token,
+          publicName: pub.public_name,
+          city: pub.city,
+          publisherCountryCode: pub.country_code,
+          defaultCountryCode: detectedCountry || pub.country_code || 'BJ',
+        })
+      );
+  } catch {
+    res.status(500).send('<html><body style="font-family:sans-serif;padding:32px;text-align:center;"><h2>Erreur temporaire de calibrage.</h2></body></html>');
+  }
 });
 
 // Dynamic SEO endpoints (/robots.txt & /sitemap.xml) configured via Admin Site Settings
-app.get('/robots.txt', (req, res) => {
+app.get('/robots.txt', async (req, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
   const baseUrl = resolvePublicBaseUrl(req);
   res.type('text/plain; charset=utf-8').send(renderRobotsTxt(baseUrl));
 });
 
-app.get('/sitemap.xml', (req, res) => {
+app.get('/sitemap.xml', async (req, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase('seo_sitemap', ['publisher_profiles', 'organizations'], 30_000);
   const baseUrl = resolvePublicBaseUrl(req);
   res.type('application/xml; charset=utf-8').send(renderSitemapXml(baseUrl));
 });
 
 // IndexNow sovereign verification key file
-app.get('/:key.txt', (req, res, next) => {
-  const expectedKey = getIndexNowKey();
-  if (req.params.key === expectedKey) {
-    res.type('text/plain; charset=utf-8').send(expectedKey);
-    return;
+app.get('/:key.txt', async (req, res, next) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const expectedKey = getIndexNowKey();
+    if (req.params.key === expectedKey) {
+      res.type('text/plain; charset=utf-8').send(expectedKey);
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
   }
-  next();
 });
 
 // Programmatic Geo x Channel SEO Landing Pages (/pub/:country/:channel)
-app.get('/pub/:country/:channel', (req, res) => {
+app.get('/pub/:country/:channel', async (req, res) => {
   const start = Date.now();
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase('seo_geo_channel', ['publisher_profiles'], 30_000);
   const baseUrl = resolvePublicBaseUrl(req);
   const html = renderProgrammaticGeoChannelHtml({
     baseUrl,
@@ -477,11 +580,14 @@ app.get('/pub/:country/:channel', (req, res) => {
       userAgent: ua,
     });
   }
-  res.type('html; charset=utf-8').send(html);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(html);
 });
 
 // Embeddable SVG Certified Badge (/badge/:slug.svg)
-app.get('/badge/:slug.svg', (req, res) => {
+app.get('/badge/:slug.svg', async (req, res) => {
+  await refreshPublicCreatorFromSupabaseIfNeeded(req.params.slug);
+  await ensureOperationalTablesFreshFromSupabase('seo_badges', ['publisher_profiles', 'organizations'], 30_000);
   const svg = renderCertifiedBadgeSvg(String(req.params.slug || ''));
   if (!svg) {
     res.status(404).type('text/plain').send('Badge introuvable');
@@ -492,46 +598,59 @@ app.get('/badge/:slug.svg', (req, res) => {
 });
 
 // Public Creator Showcase SSR for Bots (/createur/:slug) -> falls through to SPA for interactive browsers
-app.get('/createur/:slug', (req, res, next) => {
-  const start = Date.now();
-  const ua = String(req.headers['user-agent'] || '');
-  const bot = detectSearchBot(ua);
-  if (!bot) {
-    next();
-    return;
+app.get('/createur/:slug', async (req, res, next) => {
+  try {
+    const start = Date.now();
+    const ua = String(req.headers['user-agent'] || '');
+    const bot = detectSearchBot(ua);
+    if (!bot) {
+      next();
+      return;
+    }
+    await ensureDynamicConfigFreshFromSupabase();
+    await refreshPublicCreatorFromSupabaseIfNeeded(req.params.slug);
+    const baseUrl = resolvePublicBaseUrl(req);
+    const html = renderCreatorShowcaseSsrHtml(baseUrl, String(req.params.slug || ''));
+    if (!html) {
+      logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 404, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
+      res.status(404).send('Vitrine introuvable.');
+      return;
+    }
+    logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 200, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    next(err);
   }
-  const baseUrl = resolvePublicBaseUrl(req);
-  const html = renderCreatorShowcaseSsrHtml(baseUrl, String(req.params.slug || ''));
-  if (!html) {
-    logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 404, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
-    res.status(404).send('Vitrine introuvable.');
-    return;
-  }
-  logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 200, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
-  res.type('html; charset=utf-8').send(html);
 });
 
 // Dynamic Bot SSR Middleware for Homepage & Public Views (Googlebot, Bingbot, WhatsApp, GPTBot, etc.)
-app.get('/', (req, res, next) => {
-  const ua = String(req.headers['user-agent'] || '');
-  const bot = detectSearchBot(ua);
-  if (!bot) {
-    next();
-    return;
+app.get('/', async (req, res, next) => {
+  try {
+    const ua = String(req.headers['user-agent'] || '');
+    const bot = detectSearchBot(ua);
+    if (!bot) {
+      next();
+      return;
+    }
+    await ensureDynamicConfigFreshFromSupabase();
+    const start = Date.now();
+    const baseUrl = resolvePublicBaseUrl(req);
+    const html = renderBotHomepageSsrHtml(baseUrl, req.originalUrl || '/');
+    logBotCrawl({
+      botName: bot,
+      path: req.originalUrl || '/',
+      countryCode: detectCountryFromHeaders(req.headers),
+      statusCode: 200,
+      renderMs: Date.now() - start,
+      renderedSsr: true,
+      userAgent: ua,
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    next(err);
   }
-  const start = Date.now();
-  const baseUrl = resolvePublicBaseUrl(req);
-  const html = renderBotHomepageSsrHtml(baseUrl, req.originalUrl || '/');
-  logBotCrawl({
-    botName: bot,
-    path: req.originalUrl || '/',
-    countryCode: detectCountryFromHeaders(req.headers),
-    statusCode: 200,
-    renderMs: Date.now() - start,
-    renderedSsr: true,
-    userAgent: ua,
-  });
-  res.type('html; charset=utf-8').send(html);
 });
 
 // Global sanitized API error handler with automated SQLite index self-repair
@@ -610,7 +729,7 @@ async function startServer() {
       // Ignore malformed upgrade URLs; Vite handles its own /__vite_ws upgrades
     }
   });
-  wss.on('connection', (ws, req) => {
+  wss.on('connection', async (ws, req) => {
     try {
       const url = new URL(req.url || '', 'http://localhost');
       const queryToken = url.searchParams.get('token');
@@ -631,6 +750,8 @@ async function startServer() {
         ws.close(4001, 'Token requis');
         return;
       }
+      const tokenHash = hashToken(token);
+      await ensureUserSessionFreshFromSupabase(tokenHash);
       const db = getDb();
       const session = db
         .prepare(`
@@ -639,7 +760,7 @@ async function startServer() {
           JOIN users u ON u.id = s.user_id
           WHERE s.token_hash = ?
         `)
-        .get(hashToken(token)) as
+        .get(tokenHash) as
         | {
             user_id: string;
             expires_at: string;
@@ -672,7 +793,12 @@ async function startServer() {
     }
   });
 
-  // 5. Vite Middleware in Dev / Static Serving in Production
+  // 5. Explicit 404 JSON for unhandled API routes (prevents falling through to SPA HTML)
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Route API introuvable.' });
+  });
+
+  // 6. Vite Middleware in Dev / Static Serving in Production
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

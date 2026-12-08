@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { getDb } from '../db/client.ts';
+import { schedulePostgresTablesSync } from '../db/sync.service.ts';
+import { ensureOperationalTablesFreshFromSupabase, sendJsonWithEtag } from '../db/supabaseCache.service.ts';
 import { authenticateSession, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import {
   claimCommunityChallenge,
@@ -16,8 +18,23 @@ import {
 export const communityRouter = Router();
 
 // Authenticated Community Dashboard (Profile, Challenges, Rewards, Certifications, Leaderboard, Referrals)
-communityRouter.get('/workspace', authenticateSession, (req: AuthRequest, res) => {
+communityRouter.get('/workspace', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'community_workspace',
+      [
+        'community_profiles',
+        'community_challenges',
+        'community_challenge_claims',
+        'community_rewards',
+        'community_reward_redemptions',
+        'community_certifications',
+        'community_user_certifications',
+        'referrals',
+        'publisher_profiles',
+      ],
+      15_000
+    );
     const data = getCommunityWorkspaceData(req.user!.id);
     res.json(data);
   } catch (err: unknown) {
@@ -26,22 +43,41 @@ communityRouter.get('/workspace', authenticateSession, (req: AuthRequest, res) =
 });
 
 // Filtered Leaderboard
-communityRouter.get('/leaderboard', authenticateSession, (req: AuthRequest, res) => {
-  const countryCode = req.query.countryCode ? String(req.query.countryCode) : undefined;
-  const channelType = req.query.channelType ? String(req.query.channelType) : undefined;
-  const limit = req.query.limit ? Number(req.query.limit) : 20;
-  res.json({ leaderboard: getCommunityLeaderboard({ countryCode, channelType, limit }) });
+communityRouter.get('/leaderboard', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'community_leaderboard',
+      ['community_profiles', 'publisher_profiles', 'users', 'publisher_channels'],
+      20_000
+    );
+    const countryCode = req.query.countryCode ? String(req.query.countryCode) : undefined;
+    const channelType = req.query.channelType ? String(req.query.channelType) : undefined;
+    const limit = req.query.limit ? Number(req.query.limit) : 20;
+    res.json({ leaderboard: getCommunityLeaderboard({ countryCode, channelType, limit }) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement classement.' });
+  }
 });
 
 // User Referrals Summary
-communityRouter.get('/referrals', authenticateSession, (req: AuthRequest, res) => {
-  res.json(getUserReferralSummary(req.user!.id));
+communityRouter.get('/referrals', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('community_referrals', ['referrals', 'users'], 15_000);
+    res.json(getUserReferralSummary(req.user!.id));
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement parrainages.' });
+  }
 });
 
 // Claim completed challenge
-communityRouter.post('/challenges/:id/claim', authenticateSession, (req: AuthRequest, res) => {
+communityRouter.post('/challenges/:id/claim', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('community_claim', ['community_profiles', 'community_challenge_claims', 'community_challenges', 'wallets'], 5_000);
     const result = claimCommunityChallenge(req.user!.id, req.params.id);
+    schedulePostgresTablesSync(
+      ['community_profiles', 'community_challenge_claims', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'],
+      200
+    );
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de réclamer ce défi.' });
@@ -49,9 +85,14 @@ communityRouter.post('/challenges/:id/claim', authenticateSession, (req: AuthReq
 });
 
 // Redeem XP reward
-communityRouter.post('/rewards/:id/redeem', authenticateSession, (req: AuthRequest, res) => {
+communityRouter.post('/rewards/:id/redeem', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('community_redeem', ['community_profiles', 'community_rewards', 'community_reward_redemptions', 'wallets'], 5_000);
     const result = redeemCommunityReward(req.user!.id, req.params.id);
+    schedulePostgresTablesSync(
+      ['community_profiles', 'community_reward_redemptions', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'],
+      200
+    );
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’échanger cette récompense.' });
@@ -66,6 +107,7 @@ communityRouter.post('/certifications/:id/submit', authenticateSession, (req: Au
       number
     >;
     const result = submitCertificationQuiz(req.user!.id, req.params.id, answers);
+    schedulePostgresTablesSync(['community_profiles', 'community_user_certifications', 'notifications'], 200);
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur validation certification.' });
@@ -73,18 +115,45 @@ communityRouter.post('/certifications/:id/submit', authenticateSession, (req: Au
 });
 
 // Public Certificate Verification
-communityRouter.get('/public/certificates/:code', (req, res) => {
-  const cert = verifyPublicCertificate(req.params.code);
-  if (!cert) {
-    res.status(404).json({ valid: false, error: 'Certificat WhatsAds introuvable ou invalide.' });
-    return;
+communityRouter.get('/public/certificates/:code', async (req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'public_certificates',
+      ['community_user_certifications', 'community_certifications', 'users', 'publisher_profiles'],
+      30_000
+    );
+    const cert = verifyPublicCertificate(req.params.code);
+    if (!cert) {
+      res.status(404).json({ valid: false, error: 'Certificat WhatsAds introuvable ou invalide.' });
+      return;
+    }
+    sendJsonWithEtag(req, res, cert);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vérification certificat.' });
   }
-  res.json(cert);
 });
 
 // Admin Community Management
-communityRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), (_req: AuthRequest, res) => {
-  res.json(getAdminCommunityOverview());
+communityRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'community_admin',
+      [
+        'community_challenges',
+        'community_rewards',
+        'community_certifications',
+        'community_challenge_claims',
+        'community_reward_redemptions',
+        'community_user_certifications',
+        'community_profiles',
+        'referrals',
+      ],
+      15_000
+    );
+    res.json(getAdminCommunityOverview());
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vue admin Community.' });
+  }
 });
 
 communityRouter.post('/admin/challenges', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
@@ -117,6 +186,7 @@ communityRouter.post('/admin/challenges', authenticateSession, requireRoles(...A
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?)
   `).run(id, code, title, description, category, metricKey, targetValue, rewardXp, rewardBonusMinor, period, now);
 
+  schedulePostgresTablesSync(['community_challenges'], 200);
   res.status(201).json({ id, code, created: true });
 });
 
@@ -131,5 +201,6 @@ communityRouter.patch('/admin/challenges/:id/toggle', authenticateSession, requi
   }
   const next = row.active === 1 ? 0 : 1;
   db.prepare('UPDATE community_challenges SET active = ? WHERE id = ?').run(next, req.params.id);
+  schedulePostgresTablesSync(['community_challenges'], 200);
   res.json({ id: req.params.id, active: next === 1 });
 });

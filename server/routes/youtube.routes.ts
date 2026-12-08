@@ -5,7 +5,12 @@ import { authenticateSession, requireRoles, ADMIN_ROLES, type AuthRequest } from
 import { clawbackPublisherRewardMinor } from '../modules/finance/ledger.service.ts';
 import { logWorthAudit } from '../modules/worth/policy.service.ts';
 import { sendNotification } from '../modules/notifications/notifications.service.ts';
-import { schedulePostgresAutoSync } from '../db/sync.service.ts';
+import { deleteRemotePostgresRow, schedulePostgresTablesSync } from '../db/sync.service.ts';
+import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+  invalidateDynamicConfigCache,
+} from '../db/supabaseCache.service.ts';
 import { recordForensicIncident } from '../modules/security/forensicDossier.service.ts';
 import {
   buildYouTubeAuthorizeUrl,
@@ -46,6 +51,12 @@ function escapeHtml(input: string): string {
 // 1. Publisher submits YouTube Proof-of-Watch (>= minWatchSeconds) or Engagement Action (subscribe/like/comment)
 youtubeRouter.post('/reservations/:reservationId/verify-action', authenticateSession, requireRoles('publisher'), async (req: AuthRequest, res) => {
   try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'youtube_verify_action',
+      ['publisher_profiles', 'reservations', 'campaigns'],
+      10_000
+    );
     const db = getDb();
     const ksYoutube = db
       .prepare("SELECT value FROM system_settings WHERE key = 'killswitch_youtube'")
@@ -214,7 +225,7 @@ youtubeRouter.post('/reservations/:reservationId/verify-action', authenticateSes
       },
     });
 
-    schedulePostgresAutoSync(200);
+    schedulePostgresTablesSync(['youtube_action_protections', 'worth_audit_logs'], 200);
 
     res.status(201).json({
       protectionId,
@@ -233,43 +244,52 @@ youtubeRouter.post('/reservations/:reservationId/verify-action', authenticateSes
 });
 
 // 2. Get YouTube 30-day action protections for a reservation
-youtubeRouter.get('/reservations/:reservationId/status', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+youtubeRouter.get('/reservations/:reservationId/status', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'youtube_status',
+      ['reservations', 'campaigns', 'publisher_profiles', 'youtube_action_protections'],
+      15_000
+    );
+    const db = getDb();
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
 
-  const resRow = db
-    .prepare(`
-      SELECT r.id, r.campaign_id, r.publisher_id, c.advertiser_user_id, pp.user_id as publisher_user_id
-      FROM reservations r
-      JOIN campaigns c ON c.id = r.campaign_id
-      JOIN publisher_profiles pp ON pp.id = r.publisher_id
-      WHERE r.id = ?
-    `)
-    .get(req.params.reservationId) as
-    | { id: string; campaign_id: string; publisher_id: string; advertiser_user_id: string; publisher_user_id: string }
-    | undefined;
+    const resRow = db
+      .prepare(`
+        SELECT r.id, r.campaign_id, r.publisher_id, c.advertiser_user_id, pp.user_id as publisher_user_id
+        FROM reservations r
+        JOIN campaigns c ON c.id = r.campaign_id
+        JOIN publisher_profiles pp ON pp.id = r.publisher_id
+        WHERE r.id = ?
+      `)
+      .get(req.params.reservationId) as
+      | { id: string; campaign_id: string; publisher_id: string; advertiser_user_id: string; publisher_user_id: string }
+      | undefined;
 
-  if (!resRow) {
-    res.status(404).json({ error: 'Réservation introuvable.' });
-    return;
+    if (!resRow) {
+      res.status(404).json({ error: 'Réservation introuvable.' });
+      return;
+    }
+
+    if (!isAdmin && resRow.publisher_user_id !== req.user!.id && resRow.advertiser_user_id !== req.user!.id) {
+      res.status(403).json({ error: 'Accès refusé.' });
+      return;
+    }
+
+    const protections = db
+      .prepare(`
+        SELECT id, action_type, watch_seconds, youtube_video_url, reward_minor, currency, status,
+               lock_until, clawed_back_minor, penalty_trust_delta, verified_at, checked_at
+        FROM youtube_action_protections
+        WHERE reservation_id = ?
+        ORDER BY created_at DESC
+      `)
+      .all(resRow.id);
+
+    res.json({ protections });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut protections YouTube.' });
   }
-
-  if (!isAdmin && resRow.publisher_user_id !== req.user!.id && resRow.advertiser_user_id !== req.user!.id) {
-    res.status(403).json({ error: 'Accès refusé.' });
-    return;
-  }
-
-  const protections = db
-    .prepare(`
-      SELECT id, action_type, watch_seconds, youtube_video_url, reward_minor, currency, status,
-             lock_until, clawed_back_minor, penalty_trust_delta, verified_at, checked_at
-      FROM youtube_action_protections
-      WHERE reservation_id = ?
-      ORDER BY created_at DESC
-    `)
-    .all(resRow.id);
-
-  res.json({ protections });
 });
 
 // 3. Admin / Anti-Cheat Sweep: Report YouTube Unsubscribe (< 30 days) -> Trust Downgrade + Gain Clawback
@@ -458,7 +478,24 @@ youtubeRouter.post(
         linkView: 'publisher',
       });
 
-      schedulePostgresAutoSync(200);
+      schedulePostgresTablesSync(
+        [
+          'youtube_action_protections',
+          'publisher_profiles',
+          'reputation_history',
+          'worth_risk_signals',
+          'fraud_alerts',
+          'worth_audit_logs',
+          'notifications',
+          'wallets',
+          'ledger_transactions',
+          'ledger_entries',
+          'legal_forensic_incidents',
+          'legal_user_dossiers',
+          'users',
+        ],
+        200
+      );
 
       res.json({
         penalized: true,
@@ -477,74 +514,88 @@ youtubeRouter.post(
 );
 
 // 4. Admin Overview of YouTube Campaigns, 30-day Locks & Anti-Unsubscribe Penalties
-youtubeRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  const db = getDb();
-  const protections = db
-    .prepare(`
-      SELECT yap.*, c.title as campaign_title, c.billing_model, pp.public_name as publisher_name, pp.trust_score
-      FROM youtube_action_protections yap
-      JOIN campaigns c ON c.id = yap.campaign_id
-      JOIN publisher_profiles pp ON pp.id = yap.publisher_id
-      ORDER BY yap.created_at DESC
-      LIMIT 100
-    `)
-    .all() as Array<Record<string, unknown>>;
+youtubeRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'youtube_admin_overview',
+      ['youtube_action_protections', 'campaigns', 'publisher_profiles'],
+      15_000
+    );
+    const db = getDb();
+    const protections = db
+      .prepare(`
+        SELECT yap.*, c.title as campaign_title, c.billing_model, pp.public_name as publisher_name, pp.trust_score
+        FROM youtube_action_protections yap
+        JOIN campaigns c ON c.id = yap.campaign_id
+        JOIN publisher_profiles pp ON pp.id = yap.publisher_id
+        ORDER BY yap.created_at DESC
+        LIMIT 100
+      `)
+      .all() as Array<Record<string, unknown>>;
 
-  const stats = db
-    .prepare(`
-      SELECT
-        COUNT(*) as total_actions,
-        SUM(CASE WHEN status = 'active_hold_30d' THEN 1 ELSE 0 END) as active_locks,
-        SUM(CASE WHEN status IN ('unsubscribed_penalized', 'clawed_back') THEN 1 ELSE 0 END) as penalized_count,
-        COALESCE(SUM(clawed_back_minor), 0) as total_clawed_back_minor
-      FROM youtube_action_protections
-    `)
-    .get() as {
-    total_actions: number;
-    active_locks: number;
-    penalized_count: number;
-    total_clawed_back_minor: number;
-  };
+    const stats = db
+      .prepare(`
+        SELECT
+          COUNT(*) as total_actions,
+          SUM(CASE WHEN status = 'active_hold_30d' THEN 1 ELSE 0 END) as active_locks,
+          SUM(CASE WHEN status IN ('unsubscribed_penalized', 'clawed_back') THEN 1 ELSE 0 END) as penalized_count,
+          COALESCE(SUM(clawed_back_minor), 0) as total_clawed_back_minor
+        FROM youtube_action_protections
+      `)
+      .get() as {
+      total_actions: number;
+      active_locks: number;
+      penalized_count: number;
+      total_clawed_back_minor: number;
+    };
 
-  const youtubeCampaigns = db
-    .prepare(`
-      SELECT id, title, billing_model, unit_price_minor, currency, budget_total_minor, budget_spent_minor, status, created_at
-      FROM campaigns
-      WHERE channel_type = 'youtube'
-      ORDER BY created_at DESC
-      LIMIT 40
-    `)
-    .all();
+    const youtubeCampaigns = db
+      .prepare(`
+        SELECT id, title, billing_model, unit_price_minor, currency, budget_total_minor, budget_spent_minor, status, created_at
+        FROM campaigns
+        WHERE channel_type = 'youtube'
+        ORDER BY created_at DESC
+        LIMIT 40
+      `)
+      .all();
 
-  res.json({
-    stats: {
-      totalActions: Number(stats?.total_actions || 0),
-      activeLocks: Number(stats?.active_locks || 0),
-      penalizedCount: Number(stats?.penalized_count || 0),
-      totalClawedBackMinor: Number(stats?.total_clawed_back_minor || 0),
-    },
-    protections,
-    campaigns: youtubeCampaigns,
-  });
+    res.json({
+      stats: {
+        totalActions: Number(stats?.total_actions || 0),
+        activeLocks: Number(stats?.active_locks || 0),
+        penalizedCount: Number(stats?.penalized_count || 0),
+        totalClawedBackMinor: Number(stats?.total_clawed_back_minor || 0),
+      },
+      protections,
+      campaigns: youtubeCampaigns,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vue admin YouTube.' });
+  }
 });
 
 // 5. Admin YouTube Configuration (Pricing, Packs, Protection Rules & Data API v3 Status)
-youtubeRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
-  const currency = typeof req.query.currency === 'string' ? req.query.currency : 'XOF';
-  const pricingConfig = getYouTubeAdminConfig(currency);
-  const protectionRules = getYouTubeProtectionRules();
-  const creds = getYouTubeApiCredentials();
+youtubeRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const currency = typeof req.query.currency === 'string' ? req.query.currency : 'XOF';
+    const pricingConfig = getYouTubeAdminConfig(currency);
+    const protectionRules = getYouTubeProtectionRules();
+    const creds = getYouTubeApiCredentials();
 
-  res.json({
-    pricingConfig,
-    protectionRules,
-    apiStatus: {
-      apiConfigured: creds.apiConfigured,
-      oauthConfigured: creds.oauthConfigured,
-      viaGoogleFallback: creds.viaGoogleFallback,
-      callbackUrl: creds.callbackUrl,
-    },
-  });
+    res.json({
+      pricingConfig,
+      protectionRules,
+      apiStatus: {
+        apiConfigured: creds.apiConfigured,
+        oauthConfigured: creds.oauthConfigured,
+        viaGoogleFallback: creds.viaGoogleFallback,
+        callbackUrl: creds.callbackUrl,
+      },
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur config admin YouTube.' });
+  }
 });
 
 // 6. Admin Test YouTube Data API v3 Key
@@ -553,13 +604,18 @@ youtubeRouter.post(
   authenticateSession,
   requireRoles(...ADMIN_ROLES),
   async (req: AuthRequest, res) => {
-    const apiKeyInput = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : undefined;
-    const result = await testYouTubeDataApiConnection(apiKeyInput || undefined);
-    if (!result.ok) {
-      res.status(400).json(result);
-      return;
+    try {
+      await ensureDynamicConfigFreshFromSupabase();
+      const apiKeyInput = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : undefined;
+      const result = await testYouTubeDataApiConnection(apiKeyInput || undefined);
+      if (!result.ok) {
+        res.status(400).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Erreur test API YouTube.' });
     }
-    res.json(result);
   }
 );
 
@@ -576,44 +632,56 @@ youtubeRouter.post(
       VALUES ('youtube_packs_json', ?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
     `).run(JSON.stringify(DEFAULT_YOUTUBE_PACKS), now);
-    schedulePostgresAutoSync(200);
+    invalidateDynamicConfigCache(['system_settings']);
+    schedulePostgresTablesSync(['system_settings'], 200);
     res.json({ reset: true, packs: DEFAULT_YOUTUBE_PACKS });
   }
 );
 
 // 8. YouTube OAuth Status, Connect URL, Callback, Disconnect & Channel Data API v3 Verification
-youtubeRouter.get('/oauth/status', authenticateSession, (req: AuthRequest, res) => {
-  const creds = getYouTubeApiCredentials();
-  const db = getDb();
-  const accounts = db
-    .prepare(
-      `SELECT id, provider_user_id as channel_id, email as channel_label, created_at
-       FROM oauth_accounts
-       WHERE user_id = ? AND provider = 'youtube'
-       ORDER BY created_at DESC`
-    )
-    .all(req.user!.id);
+youtubeRouter.get('/oauth/status', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase('youtube_oauth', ['oauth_accounts'], 15_000);
+    const creds = getYouTubeApiCredentials();
+    const db = getDb();
+    const accounts = db
+      .prepare(
+        `SELECT id, provider_user_id as channel_id, email as channel_label, created_at
+         FROM oauth_accounts
+         WHERE user_id = ? AND provider = 'youtube'
+         ORDER BY created_at DESC`
+      )
+      .all(req.user!.id);
 
-  res.json({
-    configured: creds.oauthConfigured,
-    apiConfigured: creds.apiConfigured,
-    viaGoogleFallback: creds.viaGoogleFallback,
-    callbackUrl: creds.callbackUrl,
-    defaultScopes: DEFAULT_YOUTUBE_SCOPES,
-    accounts,
-  });
+    res.json({
+      configured: creds.oauthConfigured,
+      apiConfigured: creds.apiConfigured,
+      viaGoogleFallback: creds.viaGoogleFallback,
+      callbackUrl: creds.callbackUrl,
+      defaultScopes: DEFAULT_YOUTUBE_SCOPES,
+      accounts,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut OAuth YouTube.' });
+  }
 });
 
-youtubeRouter.get('/oauth/url', authenticateSession, (req: AuthRequest, res) => {
-  const result = buildYouTubeAuthorizeUrl({
-    userId: req.user!.id,
-    role: req.user!.role,
-  });
-  if (!result.configured) {
-    res.status(400).json(result);
-    return;
+youtubeRouter.get('/oauth/url', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const result = buildYouTubeAuthorizeUrl({
+      userId: req.user!.id,
+      role: req.user!.role,
+    });
+    if (!result.configured) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur URL OAuth YouTube.' });
   }
-  res.json(result);
 });
 
 youtubeRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
@@ -647,6 +715,7 @@ youtubeRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
   }
 
   try {
+    await ensureDynamicConfigFreshFromSupabase();
     const exchanged = await exchangeYouTubeAuthCode(code);
     const label = exchanged.customUrl
       ? `${exchanged.channelTitle} (${exchanged.customUrl})`
@@ -656,7 +725,7 @@ youtubeRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
       channelId: exchanged.channelId,
       channelLabel: label,
     });
-    schedulePostgresAutoSync(200);
+    schedulePostgresTablesSync(['oauth_accounts'], 200);
 
     res.status(200).send(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;text-align:center;color:#0f172a;">
       <p style="color:#059669;font-weight:600;">Chaîne YouTube connectée à WhatsAds avec succès.</p>
@@ -677,25 +746,29 @@ youtubeRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
   }
 });
 
-youtubeRouter.delete('/accounts/:id', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const existing = db
-    .prepare("SELECT id, user_id FROM oauth_accounts WHERE id = ? AND provider = 'youtube'")
-    .get(req.params.id) as { id: string; user_id: string } | undefined;
+youtubeRouter.delete('/accounts/:id', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const db = getDb();
+    const existing = db
+      .prepare("SELECT id, user_id FROM oauth_accounts WHERE id = ? AND provider = 'youtube'")
+      .get(req.params.id) as { id: string; user_id: string } | undefined;
 
-  if (!existing) {
-    res.status(404).json({ error: 'Compte YouTube introuvable.' });
-    return;
-  }
-  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
-  if (existing.user_id !== req.user!.id && !isAdmin) {
-    res.status(403).json({ error: 'Accès refusé.' });
-    return;
-  }
+    if (!existing) {
+      res.status(404).json({ error: 'Compte YouTube introuvable.' });
+      return;
+    }
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    if (existing.user_id !== req.user!.id && !isAdmin) {
+      res.status(403).json({ error: 'Accès refusé.' });
+      return;
+    }
 
-  db.prepare('DELETE FROM oauth_accounts WHERE id = ?').run(existing.id);
-  schedulePostgresAutoSync(200);
-  res.json({ disconnected: true, id: existing.id });
+    db.prepare('DELETE FROM oauth_accounts WHERE id = ?').run(existing.id);
+    await deleteRemotePostgresRow('oauth_accounts', existing.id);
+    res.json({ disconnected: true, id: existing.id });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur déconnexion YouTube.' });
+  }
 });
 
 youtubeRouter.post(
@@ -705,6 +778,7 @@ youtubeRouter.post(
   async (req: AuthRequest, res) => {
     const channelInput = typeof req.body?.channel === 'string' ? req.body.channel : '';
     try {
+      await ensureDynamicConfigFreshFromSupabase();
       const result = await verifyYouTubeChannelViaApi(channelInput);
       if (!result.verified) {
         res.status(400).json(result);

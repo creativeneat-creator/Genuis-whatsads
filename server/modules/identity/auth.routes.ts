@@ -2,6 +2,20 @@ import { Router, type Request, type Response } from 'express';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getDb, withTransaction } from '../../db/client.ts';
 import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+  ensureUserByIdentifierFreshFromSupabase,
+  ensureUserSessionFreshFromSupabase,
+  invalidateDynamicConfigCache,
+  invalidatePublicTrustCache,
+  invalidateSessionCache,
+} from '../../db/supabaseCache.service.ts';
+import {
+  deleteRemotePostgresRow,
+  schedulePostgresTablesSync,
+  syncTablesToPostgresNow,
+} from '../../db/sync.service.ts';
+import {
   createFinancePasskeyToken,
   ensureUserWallet,
   generateOtpCode,
@@ -131,7 +145,8 @@ function clearSessionCookie(req: Request, res: Response): void {
 }
 
 // Check whether an initial super_admin has been claimed or configured via env
-authRouter.get('/bootstrap-status', (_req, res) => {
+authRouter.get('/bootstrap-status', async (_req, res) => {
+  await ensureOperationalTablesFreshFromSupabase('auth_bootstrap', ['users'], 10_000);
   const db = getDb();
   const adminRow = db
     .prepare("SELECT id FROM users WHERE role = 'super_admin' LIMIT 1")
@@ -145,7 +160,7 @@ authRouter.get('/bootstrap-status', (_req, res) => {
 });
 
 // One-time atomic first-run Super Admin setup / claim
-authRouter.post('/bootstrap-admin', (req, res) => {
+authRouter.post('/bootstrap-admin', async (req, res) => {
   const { email, fullName, password, passcode } = req.body ?? {};
   const envPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
 
@@ -159,6 +174,7 @@ authRouter.post('/bootstrap-admin', (req, res) => {
     return;
   }
 
+  await ensureOperationalTablesFreshFromSupabase('auth_bootstrap', ['users'], 0);
   const db = getDb();
   const existingAdmin = db.prepare("SELECT id FROM users WHERE role = 'super_admin' LIMIT 1").get();
   if (existingAdmin && !envPasscode) {
@@ -203,6 +219,7 @@ authRouter.post('/bootstrap-admin', (req, res) => {
       ipAddress: req.ip || null,
     });
 
+    await syncTablesToPostgresNow(['users', 'sessions', 'notification_preferences']);
     setSessionCookie(req, res, rawToken);
     res.status(201).json({
       token: rawToken,
@@ -258,6 +275,7 @@ authRouter.post('/register', async (req, res) => {
     return;
   }
 
+  await ensureDynamicConfigFreshFromSupabase();
   const db = getDb();
   const country = typeof countryCode === 'string' && countryCode.length === 2 ? countryCode.toUpperCase() : 'BJ';
 
@@ -300,6 +318,7 @@ authRouter.post('/register', async (req, res) => {
     }
 
     cleanPhone = phoneCheck.normalizedPhone;
+    await ensureUserByIdentifierFreshFromSupabase({ phone: cleanPhone });
     const existingPhone = db.prepare('SELECT id FROM users WHERE phone = ?').get(cleanPhone);
     if (existingPhone) {
       res.status(409).json({ error: 'Un compte existe déjà avec ce numéro de téléphone.' });
@@ -378,6 +397,7 @@ authRouter.post('/register', async (req, res) => {
         res.status(400).json({ error: emailCheck.reason || 'Adresse e-mail refusée.' });
         return;
       }
+      await ensureUserByIdentifierFreshFromSupabase({ email: emailCheck.normalizedEmail });
       const existingEmail = findUserByEmailOrCanonical(db, emailCheck.normalizedEmail);
       if (existingEmail) {
         res.status(409).json({ error: 'Un compte existe déjà avec cet e-mail.' });
@@ -424,6 +444,7 @@ authRouter.post('/register', async (req, res) => {
     }
 
     cleanEmail = emailCheck.normalizedEmail;
+    await ensureUserByIdentifierFreshFromSupabase({ email: cleanEmail });
     const existingEmail = findUserByEmailOrCanonical(db, cleanEmail);
     if (existingEmail) {
       res.status(409).json({ error: 'Un compte existe déjà avec cette adresse e-mail.' });
@@ -438,6 +459,7 @@ authRouter.post('/register', async (req, res) => {
         return;
       }
       cleanPhone = phoneCheck.normalizedPhone;
+      await ensureUserByIdentifierFreshFromSupabase({ phone: cleanPhone });
       const existingPhone = db.prepare('SELECT id FROM users WHERE phone = ?').get(cleanPhone);
       if (existingPhone) {
         res.status(409).json({ error: 'Ce numéro de téléphone est déjà associé à un autre compte.' });
@@ -629,6 +651,24 @@ authRouter.post('/register', async (req, res) => {
     ipAddress: req.ip || null,
   });
 
+  schedulePostgresTablesSync(
+    [
+      'users',
+      'consents',
+      'notification_preferences',
+      'advertiser_profiles',
+      'publisher_profiles',
+      'organizations',
+      'organization_members',
+      'wallets',
+      'otp_challenges',
+      'referrals',
+      'sessions',
+      'notifications',
+    ],
+    200
+  );
+  invalidatePublicTrustCache();
   setSessionCookie(req, res, rawToken);
   res.status(201).json({
     token: rawToken,
@@ -673,6 +713,7 @@ authRouter.post('/login', async (req, res) => {
     return;
   }
 
+  await ensureDynamicConfigFreshFromSupabase();
   const db = getDb();
   let user:
     | {
@@ -693,12 +734,21 @@ authRouter.post('/login', async (req, res) => {
     | undefined;
 
   if (loginInput.includes('@')) {
+    await ensureUserByIdentifierFreshFromSupabase({ email: loginInput });
+    const canonEmail = canonicalizeEmail(loginInput);
+    if (canonEmail !== loginInput.toLowerCase()) {
+      await ensureUserByIdentifierFreshFromSupabase({ email: canonEmail });
+    }
     const matched = findUserByEmailOrCanonical(db, loginInput);
     if (matched) {
       user = db.prepare('SELECT * FROM users WHERE id = ?').get(matched.id) as typeof user;
     }
   } else {
     const normalized = normalizePhoneNumber(loginInput);
+    await ensureUserByIdentifierFreshFromSupabase({ phone: normalized });
+    if (normalized !== loginInput) {
+      await ensureUserByIdentifierFreshFromSupabase({ phone: loginInput });
+    }
     user = db
       .prepare('SELECT * FROM users WHERE phone = ? OR phone = ?')
       .get(loginInput, normalized) as typeof user;
@@ -845,6 +895,7 @@ authRouter.post('/login', async (req, res) => {
     }
   }
 
+  schedulePostgresTablesSync(['sessions', 'otp_challenges'], 200);
   setSessionCookie(req, res, rawToken);
   res.json({
     token: rawToken,
@@ -881,13 +932,15 @@ authRouter.post('/login', async (req, res) => {
 });
 
 // Verify OTP (Email or SMS, 5-minute expiration & anti-bruteforce lock)
-authRouter.post('/verify-otp', authenticateSession, (req: AuthRequest, res) => {
+authRouter.post('/verify-otp', authenticateSession, async (req: AuthRequest, res) => {
   const { code } = req.body ?? {};
   if (!code || typeof code !== 'string') {
     res.status(400).json({ error: 'Code OTP requis.' });
     return;
   }
 
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase(`otp_${req.user!.id}`, ['otp_challenges'], 2_000);
   const db = getDb();
   const challenge = db
     .prepare(`
@@ -926,6 +979,7 @@ authRouter.post('/verify-otp', authenticateSession, (req: AuthRequest, res) => {
   if (!valid) {
     const nextAttempts = challenge.attempts + 1;
     db.prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?').run(challenge.id);
+    schedulePostgresTablesSync(['otp_challenges'], 250);
     const remaining = Math.max(0, otpConfig.maxAttempts - nextAttempts);
     res.status(400).json({
       error: remaining > 0
@@ -948,6 +1002,9 @@ authRouter.post('/verify-otp', authenticateSession, (req: AuthRequest, res) => {
       database.prepare('UPDATE users SET email_verified = 1, updated_at = ? WHERE id = ?').run(now, req.user!.id);
     }
   });
+
+  invalidateSessionCache(undefined, req.user!.id);
+  schedulePostgresTablesSync(['otp_challenges', 'users'], 200);
 
   logAudit({
     actorUserId: req.user!.id,
@@ -972,6 +1029,8 @@ authRouter.post('/verify-otp', authenticateSession, (req: AuthRequest, res) => {
 
 // Request new OTP (Email or SMS, 60s cooldown + anti-toll-fraud rate limit + fresh 5-minute challenge)
 authRouter.post('/resend-otp', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase(`otp_${req.user!.id}`, ['otp_challenges'], 2_000);
   const db = getDb();
 
   // Enforce 60-second cooldown between resends
@@ -1049,6 +1108,7 @@ authRouter.post('/resend-otp', authenticateSession, async (req: AuthRequest, res
       expiryMinutes,
     });
     if (!smsRes.sent) {
+      schedulePostgresTablesSync(['otp_challenges'], 250);
       res.status(502).json({
         error: smsRes.error || "Échec de l'envoi du SMS OTP via Twilio.",
         deliveryFailed: true,
@@ -1062,6 +1122,7 @@ authRouter.post('/resend-otp', authenticateSession, async (req: AuthRequest, res
       text: `Votre code de vérification WhatsAds est : ${otpCode}\nValable pendant ${expiryMinutes} minutes.\n\nL'équipe WhatsAds`,
     });
     if (!mailRes.sent) {
+      schedulePostgresTablesSync(['otp_challenges'], 250);
       res.status(502).json({
         error: mailRes.reason || "Échec de l'envoi de l'e-mail OTP via SMTP.",
         deliveryFailed: true,
@@ -1077,6 +1138,7 @@ authRouter.post('/resend-otp', authenticateSession, async (req: AuthRequest, res
     channel: 'in_app',
   });
 
+  schedulePostgresTablesSync(['otp_challenges', 'notifications'], 200);
   res.json({
     sent: true,
     expiresAt: otpExpiresAt,
@@ -1122,7 +1184,10 @@ authRouter.post('/phone/request-verification', authenticateSession, async (req: 
     return;
   }
 
+  await ensureDynamicConfigFreshFromSupabase();
   const cleanPhone = phoneCheck.normalizedPhone;
+  await ensureUserByIdentifierFreshFromSupabase({ phone: cleanPhone });
+  await ensureOperationalTablesFreshFromSupabase(`otp_${req.user!.id}`, ['otp_challenges'], 2_000);
   const db = getDb();
 
   const existingOther = db
@@ -1235,6 +1300,7 @@ authRouter.post('/phone/request-verification', authenticateSession, async (req: 
     expiryMinutes,
   });
 
+  schedulePostgresTablesSync(['otp_challenges', 'notifications'], 200);
   res.json({
     sent: true,
     normalizedPhone: cleanPhone,
@@ -1247,13 +1313,15 @@ authRouter.post('/phone/request-verification', authenticateSession, async (req: 
   });
 });
 
-authRouter.post('/phone/verify', authenticateSession, (req: AuthRequest, res) => {
+authRouter.post('/phone/verify', authenticateSession, async (req: AuthRequest, res) => {
   const { code } = req.body ?? {};
   if (!code || typeof code !== 'string') {
     res.status(400).json({ error: 'Code OTP SMS requis.' });
     return;
   }
 
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase(`otp_${req.user!.id}`, ['otp_challenges'], 2_000);
   const db = getDb();
   const challenge = db
     .prepare(`
@@ -1290,6 +1358,7 @@ authRouter.post('/phone/verify', authenticateSession, (req: AuthRequest, res) =>
   if (!verifyOtpCodeHash(code.trim(), req.user!.id, challenge.code_hash)) {
     const nextAttempts = challenge.attempts + 1;
     db.prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?').run(challenge.id);
+    schedulePostgresTablesSync(['otp_challenges'], 250);
     const remaining = Math.max(0, otpConfig.maxAttempts - nextAttempts);
     res.status(400).json({
       error: remaining > 0 ? `Code SMS incorrect. ${remaining} tentative(s) restante(s).` : 'Code SMS incorrect. Limite de tentatives atteinte.',
@@ -1298,6 +1367,7 @@ authRouter.post('/phone/verify', authenticateSession, (req: AuthRequest, res) =>
     return;
   }
 
+  await ensureUserByIdentifierFreshFromSupabase({ phone: challenge.target });
   const conflict = db
     .prepare('SELECT id FROM users WHERE phone = ? AND id != ?')
     .get(challenge.target, req.user!.id) as { id: string } | undefined;
@@ -1313,6 +1383,9 @@ authRouter.post('/phone/verify', authenticateSession, (req: AuthRequest, res) =>
       .prepare('UPDATE users SET phone = ?, phone_verified = 1, updated_at = ? WHERE id = ?')
       .run(challenge.target, now, req.user!.id);
   });
+
+  invalidateSessionCache(undefined, req.user!.id);
+  schedulePostgresTablesSync(['otp_challenges', 'users'], 200);
 
   logAudit({
     actorUserId: req.user!.id,
@@ -1334,12 +1407,16 @@ authRouter.post('/phone/verify', authenticateSession, (req: AuthRequest, res) =>
 });
 
 // Zero-SMS Financial Security Status (Withdrawal PIN, TOTP MFA, WebAuthn Passkeys, Free Email OTP)
-authRouter.get('/financial-security', authenticateSession, (req: AuthRequest, res) => {
+authRouter.get('/financial-security', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase(`sec_${req.user!.id}`, ['users', 'webauthn_credentials'], 5_000);
   res.json(getFinancialSecurityStatus(req.user!.id));
 });
 
 // Create or Update 4–6 digit Financial Withdrawal PIN (0 SMS cost, salted scrypt hash)
-authRouter.post('/payout-pin', authenticateSession, (req: AuthRequest, res) => {
+authRouter.post('/payout-pin', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureUserByIdentifierFreshFromSupabase({ id: req.user!.id });
   const { payoutPin, currentPin, currentPassword } = req.body ?? {};
   const db = getDb();
   const status = getFinancialSecurityStatus(req.user!.id);
@@ -1379,6 +1456,8 @@ authRouter.post('/payout-pin', authenticateSession, (req: AuthRequest, res) => {
 
   try {
     const saved = saveUserPayoutPin(req.user!.id, String(payoutPin || ''));
+    invalidateDynamicConfigCache(['system_settings']);
+    await syncTablesToPostgresNow(['system_settings']);
     logAudit({
       actorUserId: req.user!.id,
       actorRole: req.user!.role,
@@ -1398,7 +1477,9 @@ authRouter.post('/payout-pin', authenticateSession, (req: AuthRequest, res) => {
 });
 
 // Request a Free 5-min Email OTP (SMTP) specifically to authorize a withdrawal (0 SMS)
-authRouter.post('/finance/request-email-otp', authenticateSession, (req: AuthRequest, res) => {
+authRouter.post('/finance/request-email-otp', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase(`otp_${req.user!.id}`, ['otp_challenges'], 2_000);
   const db = getDb();
   const status = getFinancialSecurityStatus(req.user!.id);
   if (!status.canUseEmailOtp || !status.email) {
@@ -1446,6 +1527,8 @@ authRouter.post('/finance/request-email-otp', authenticateSession, (req: AuthReq
     VALUES (?, ?, 'email', ?, ?, 'payout_confirm', ?, ?)
   `).run(otpId, req.user!.id, status.email, codeHash, otpExpiresAt, now);
 
+  schedulePostgresTablesSync(['otp_challenges'], 200);
+
   void sendSmtpEmail({
     to: status.email,
     subject: 'Code de confirmation de retrait WhatsAds (validité 5 min)',
@@ -1470,6 +1553,7 @@ authRouter.post('/forgot-password', async (req, res) => {
     return;
   }
 
+  await ensureDynamicConfigFreshFromSupabase();
   const smtp = getSmtpRuntimeConfig();
   if (!smtp.enabled || !smtp.host || !smtp.fromEmail) {
     res.status(503).json({
@@ -1480,6 +1564,7 @@ authRouter.post('/forgot-password', async (req, res) => {
     return;
   }
 
+  await ensureUserByIdentifierFreshFromSupabase({ email });
   const db = getDb();
   const user = db
     .prepare("SELECT id, email, full_name, status FROM users WHERE email = ? AND status = 'active'")
@@ -1496,6 +1581,8 @@ authRouter.post('/forgot-password', async (req, res) => {
       INSERT INTO otp_challenges (id, user_id, channel, target, code_hash, purpose, expires_at, created_at)
       VALUES (?, ?, 'email', ?, ?, 'password_reset', ?, ?)
     `).run(otpId, user.id, user.email, hashOtpCode(otpCode, user.id), otpExpiresAt, now);
+
+    schedulePostgresTablesSync(['otp_challenges'], 200);
 
     const mailRes = await sendSmtpEmail({
       to: user.email,
@@ -1529,7 +1616,7 @@ authRouter.post('/forgot-password', async (req, res) => {
 });
 
 // Reset Password — verify OTP code and revoke old sessions
-authRouter.post('/reset-password', (req, res) => {
+authRouter.post('/reset-password', async (req, res) => {
   const email = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
   const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
@@ -1547,6 +1634,8 @@ authRouter.post('/reset-password', (req, res) => {
     return;
   }
 
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureUserByIdentifierFreshFromSupabase({ email });
   const db = getDb();
   const user = db.prepare("SELECT id, status FROM users WHERE email = ? AND status = 'active'").get(email) as
     | { id: string; status: string }
@@ -1556,6 +1645,7 @@ authRouter.post('/reset-password', (req, res) => {
     return;
   }
 
+  await ensureOperationalTablesFreshFromSupabase(`reset_${user.id}`, ['otp_challenges'], 2_000);
   const challenge = db
     .prepare(`
       SELECT id, code_hash, expires_at, attempts
@@ -1582,6 +1672,7 @@ authRouter.post('/reset-password', (req, res) => {
 
   if (!verifyOtpCodeHash(code, user.id, challenge.code_hash)) {
     db.prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?').run(challenge.id);
+    schedulePostgresTablesSync(['otp_challenges'], 250);
     res.status(400).json({ error: 'Code de réinitialisation incorrect.' });
     return;
   }
@@ -1594,6 +1685,9 @@ authRouter.post('/reset-password', (req, res) => {
     database.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(nextHash, now, user.id);
     database.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, user.id);
   });
+
+  invalidateSessionCache(undefined, user.id);
+  await syncTablesToPostgresNow(['otp_challenges', 'users', 'sessions']);
 
   logAudit({
     actorUserId: user.id,
@@ -1617,14 +1711,17 @@ authRouter.post('/mfa/setup', authenticateSession, (req: AuthRequest, res) => {
     new Date().toISOString(),
     req.user!.id
   );
+  invalidateSessionCache(undefined, req.user!.id);
+  schedulePostgresTablesSync(['users'], 200);
   res.json({
     secret,
     otpauthUrl: `otpauth://totp/WhatsAds:${encodeURIComponent(req.user!.email)}?secret=${secret}&issuer=WhatsAds`,
   });
 });
 
-authRouter.post('/mfa/enable', authenticateSession, (req: AuthRequest, res) => {
+authRouter.post('/mfa/enable', authenticateSession, async (req: AuthRequest, res) => {
   const { code } = req.body ?? {};
+  await ensureUserByIdentifierFreshFromSupabase({ id: req.user!.id });
   const db = getDb();
   const user = db.prepare('SELECT mfa_secret FROM users WHERE id = ?').get(req.user!.id) as { mfa_secret: string | null } | undefined;
   if (!user?.mfa_secret) {
@@ -1639,12 +1736,14 @@ authRouter.post('/mfa/enable', authenticateSession, (req: AuthRequest, res) => {
   const now = new Date().toISOString();
   db.prepare('UPDATE users SET mfa_enabled = 1, updated_at = ? WHERE id = ?').run(now, req.user!.id);
   db.prepare('UPDATE sessions SET mfa_verified = 1 WHERE id = ?').run(req.user!.sessionId);
+  invalidateSessionCache(undefined, req.user!.id);
+  schedulePostgresTablesSync(['users', 'sessions'], 200);
   logAudit({ actorUserId: req.user!.id, actorRole: req.user!.role, action: 'MFA_ENABLED', targetType: 'user', targetId: req.user!.id });
   res.json({ mfaEnabled: true });
 });
 
 // Verify TOTP challenge to finalize a pending MFA session (e.g., after OAuth login)
-authRouter.post('/mfa/challenge', (req, res) => {
+authRouter.post('/mfa/challenge', async (req, res) => {
   const { totpCode, token: bodyToken } = req.body ?? {};
   const extracted = extractSessionTokenFromRequest(req);
   const rawToken = (typeof bodyToken === 'string' && bodyToken.trim()) || extracted.token;
@@ -1657,8 +1756,11 @@ authRouter.post('/mfa/challenge', (req, res) => {
     return;
   }
 
-  const db = getDb();
   const tokenHash = hashToken(rawToken);
+  await ensureUserSessionFreshFromSupabase(tokenHash);
+  await ensureDynamicConfigFreshFromSupabase();
+
+  const db = getDb();
   const row = db
     .prepare(`
       SELECT s.id as session_id, s.expires_at, s.revoked_at,
@@ -1699,6 +1801,8 @@ authRouter.post('/mfa/challenge', (req, res) => {
   }
 
   db.prepare('UPDATE sessions SET mfa_verified = 1 WHERE id = ?').run(row.session_id);
+  invalidateSessionCache(tokenHash, row.id);
+  schedulePostgresTablesSync(['sessions'], 200);
   logAudit({
     actorUserId: row.id,
     actorRole: row.role,
@@ -1730,7 +1834,13 @@ authRouter.post('/mfa/challenge', (req, res) => {
 });
 
 // Current profile + sessions
-authRouter.get('/me', authenticateSession, (req: AuthRequest, res) => {
+authRouter.get('/me', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase(
+    `me_${req.user!.id}`,
+    ['sessions', 'consents', 'otp_challenges'],
+    5_000
+  );
   const db = getDb();
   const sessions = db
     .prepare('SELECT id, device_label, ip_address, created_at, expires_at, revoked_at FROM sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 10')
@@ -1797,7 +1907,8 @@ authRouter.get('/me', authenticateSession, (req: AuthRequest, res) => {
 });
 
 // Remote revoke session
-authRouter.delete('/sessions/:sessionId', authenticateSession, (req: AuthRequest, res) => {
+authRouter.delete('/sessions/:sessionId', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureOperationalTablesFreshFromSupabase(`sessions_${req.user!.id}`, ['sessions'], 2_000);
   const db = getDb();
   const target = db.prepare('SELECT id, user_id FROM sessions WHERE id = ?').get(req.params.sessionId) as { id: string; user_id: string } | undefined;
   if (!target || target.user_id !== req.user!.id) {
@@ -1805,13 +1916,20 @@ authRouter.delete('/sessions/:sessionId', authenticateSession, (req: AuthRequest
     return;
   }
   db.prepare('UPDATE sessions SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), target.id);
+  invalidateSessionCache(undefined, req.user!.id);
+  await syncTablesToPostgresNow(['sessions']);
   res.json({ revoked: true });
 });
 
 // GDPR / Compliance Data Export
-authRouter.get('/export-data', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
+authRouter.get('/export-data', authenticateSession, async (req: AuthRequest, res) => {
   const userId = req.user!.id;
+  await ensureOperationalTablesFreshFromSupabase(
+    `export_${userId}`,
+    ['users', 'consents', 'campaigns', 'publisher_profiles'],
+    5_000
+  );
+  const db = getDb();
   const userRow = db.prepare('SELECT id, email, phone, role, full_name, country_code, preferred_language, created_at FROM users WHERE id = ?').get(userId);
   const consents = db.prepare('SELECT policy_type, policy_version, accepted, recorded_at FROM consents WHERE user_id = ?').all(userId);
   const campaigns = db.prepare('SELECT id, title, mode, objective, status, created_at FROM campaigns WHERE advertiser_user_id = ?').all(userId);
@@ -1841,6 +1959,7 @@ authRouter.post('/request-deletion', authenticateSession, (req: AuthRequest, res
   const db = getDb();
   const now = new Date().toISOString();
   db.prepare('UPDATE users SET deletion_requested_at = ?, updated_at = ? WHERE id = ?').run(now, now, req.user!.id);
+  schedulePostgresTablesSync(['users'], 200);
   logAudit({ actorUserId: req.user!.id, actorRole: req.user!.role, action: 'ACCOUNT_DELETION_REQUESTED', targetType: 'user', targetId: req.user!.id });
   res.json({ requestedAt: now, message: 'Demande de suppression enregistrée pour traitement conforme.' });
 });
@@ -1848,6 +1967,8 @@ authRouter.post('/request-deletion', authenticateSession, (req: AuthRequest, res
 authRouter.post('/logout', authenticateSession, (req: AuthRequest, res) => {
   const db = getDb();
   db.prepare('UPDATE sessions SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), req.user!.sessionId);
+  invalidateSessionCache(undefined, req.user!.id);
+  schedulePostgresTablesSync(['sessions'], 200);
   clearSessionCookie(req, res);
   res.json({ loggedOut: true });
 });
@@ -1856,6 +1977,8 @@ authRouter.post('/onboarding-complete', authenticateSession, (req: AuthRequest, 
   const db = getDb();
   const now = new Date().toISOString();
   db.prepare('UPDATE users SET has_seen_onboarding = 1, updated_at = ? WHERE id = ?').run(now, req.user!.id);
+  invalidateSessionCache(undefined, req.user!.id);
+  schedulePostgresTablesSync(['users'], 200);
   res.json({ ok: true, hasSeenOnboarding: true });
 });
 
@@ -1883,6 +2006,8 @@ function getOAuthStateSecret(): string {
       generated,
       new Date().toISOString()
     );
+    invalidateDynamicConfigCache(['system_settings']);
+    schedulePostgresTablesSync(['system_settings'], 250);
     cachedOAuthStateSecret = generated;
     return generated;
   } catch {
@@ -1978,7 +2103,8 @@ function getOAuthCredential(settingKey: string, envFallbackKey: string): string 
   return process.env[envFallbackKey]?.trim() || '';
 }
 
-authRouter.get('/oauth/providers', (req, res) => {
+authRouter.get('/oauth/providers', async (req, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
   const googleClientId = getOAuthCredential('google_oauth_client_id', 'GOOGLE_OAUTH_CLIENT_ID');
   const googleClientSecret = getOAuthCredential('google_oauth_client_secret', 'GOOGLE_OAUTH_CLIENT_SECRET');
   const facebookAppId = getOAuthCredential('facebook_app_id', 'FACEBOOK_APP_ID');
@@ -1996,7 +2122,8 @@ authRouter.get('/oauth/providers', (req, res) => {
   });
 });
 
-authRouter.get('/oauth/:provider/url', (req, res) => {
+authRouter.get('/oauth/:provider/url', async (req, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
   const provider = req.params.provider === 'google' || req.params.provider === 'facebook' ? req.params.provider : null;
   if (!provider) {
     res.status(400).json({ error: 'Fournisseur OAuth non pris en charge.' });
@@ -2089,6 +2216,7 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
   }
 
   try {
+    await ensureDynamicConfigFreshFromSupabase();
     let providerUserId = '';
     let email = '';
     let fullName = '';
@@ -2156,6 +2284,8 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
       fullName = profile.name?.trim() || 'Utilisateur Facebook';
     }
 
+    await ensureUserByIdentifierFreshFromSupabase({ email });
+    await ensureOperationalTablesFreshFromSupabase(`oauth_${provider}`, ['oauth_accounts', 'users'], 2_000);
     const db = getDb();
     const now = new Date().toISOString();
     const { rawToken, tokenHash } = generateSessionToken();
@@ -2327,6 +2457,19 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
       ipAddress: req.ip || null,
     });
 
+    await syncTablesToPostgresNow([
+      'users',
+      'oauth_accounts',
+      'consents',
+      'notification_preferences',
+      'advertiser_profiles',
+      'publisher_profiles',
+      'organizations',
+      'organization_members',
+      'wallets',
+      'sessions',
+    ]);
+    invalidatePublicTrustCache();
     setSessionCookie(req, res, rawToken);
     if (sessionUser.mfaEnabled) {
       res.send(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;text-align:center;">
@@ -2369,17 +2512,20 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
 });
 
 // List active temporary test credentials (disabled when purged or DISABLE_TEST_ACCOUNTS=true)
-authRouter.get('/test-accounts', (_req, res) => {
+authRouter.get('/test-accounts', async (_req, res) => {
+  await ensureOperationalTablesFreshFromSupabase('auth_test_accounts', ['users'], 15_000);
   res.json({ accounts: getActiveTemporaryTestAccounts() });
 });
 
 // WebAuthn / FIDO2 Passkeys (Biometric & Hardware Security Keys)
-authRouter.get('/webauthn/credentials', authenticateSession, (req: AuthRequest, res) => {
+authRouter.get('/webauthn/credentials', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureOperationalTablesFreshFromSupabase(`webauthn_${req.user!.id}`, ['webauthn_credentials'], 5_000);
   res.json({ credentials: listUserPasskeys(req.user!.id) });
 });
 
 authRouter.post('/webauthn/register/options', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureUserByIdentifierFreshFromSupabase({ id: req.user!.id });
     const db = getDb();
     const user = db.prepare('SELECT email, full_name FROM users WHERE id = ?').get(req.user!.id) as
       | { email: string; full_name: string }
@@ -2394,6 +2540,7 @@ authRouter.post('/webauthn/register/options', authenticateSession, async (req: A
       email: user.email,
       fullName: user.full_name,
     });
+    schedulePostgresTablesSync(['webauthn_challenges'], 150);
     res.json(data);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur génération options Passkey.' });
@@ -2407,12 +2554,15 @@ authRouter.post('/webauthn/register/verify', authenticateSession, async (req: Au
       res.status(400).json({ error: 'Données WebAuthn incomplètes.' });
       return;
     }
+    await ensureOperationalTablesFreshFromSupabase(`webauthn_chal_${req.user!.id}`, ['webauthn_challenges'], 0);
     const created = await verifyAndSavePasskeyRegistration({
       userId: req.user!.id,
       challengeToken: String(challengeToken),
       response,
       deviceLabel: deviceLabel ? String(deviceLabel) : undefined,
     });
+    schedulePostgresTablesSync(['webauthn_credentials'], 200);
+    void deleteRemotePostgresRow('webauthn_challenges', String(challengeToken));
     logAudit({
       actorUserId: req.user!.id,
       actorRole: req.user!.role,
@@ -2430,10 +2580,15 @@ authRouter.post('/webauthn/register/verify', authenticateSession, async (req: Au
 authRouter.post('/webauthn/login/options', async (req, res) => {
   try {
     const { email } = req.body ?? {};
+    if (email) {
+      await ensureUserByIdentifierFreshFromSupabase({ email: String(email) });
+      await ensureOperationalTablesFreshFromSupabase('webauthn_login_opts', ['webauthn_credentials'], 5_000);
+    }
     const data = await createPasskeyAuthenticationOptions({
       req,
       email: email ? String(email) : undefined,
     });
+    schedulePostgresTablesSync(['webauthn_challenges'], 150);
     res.json(data);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’initialiser la connexion Passkey.' });
@@ -2447,11 +2602,14 @@ authRouter.post('/webauthn/login/verify', async (req, res) => {
       res.status(400).json({ error: 'Réponse Passkey manquante.' });
       return;
     }
+    await ensureOperationalTablesFreshFromSupabase('webauthn_login', ['webauthn_challenges', 'webauthn_credentials'], 0);
     const verified = await verifyPasskeyAuthentication({
       challengeToken: String(challengeToken),
       response,
     });
 
+    await ensureUserByIdentifierFreshFromSupabase({ id: verified.userId });
+    await ensureDynamicConfigFreshFromSupabase();
     const db = getDb();
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(verified.userId) as
       | {
@@ -2481,6 +2639,9 @@ authRouter.post('/webauthn/login/verify', async (req, res) => {
       VALUES (?, ?, ?, ?, ?, 1, ?, ?)
     `).run(sessionId, user.id, tokenHash, 'WebAuthn FIDO2 Passkey', req.ip || null, expiresAt, now);
 
+    schedulePostgresTablesSync(['webauthn_credentials', 'sessions'], 200);
+    void deleteRemotePostgresRow('webauthn_challenges', String(challengeToken));
+
     logAudit({
       actorUserId: user.id,
       actorRole: user.role,
@@ -2509,7 +2670,7 @@ authRouter.post('/webauthn/login/verify', async (req, res) => {
   }
 });
 
-authRouter.delete('/webauthn/credentials/:id', authenticateSession, (req: AuthRequest, res) => {
+authRouter.delete('/webauthn/credentials/:id', authenticateSession, async (req: AuthRequest, res) => {
   const db = getDb();
   const result = db
     .prepare('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?')
@@ -2518,12 +2679,15 @@ authRouter.delete('/webauthn/credentials/:id', authenticateSession, (req: AuthRe
     res.status(404).json({ error: 'Clé introuvable.' });
     return;
   }
+  await deleteRemotePostgresRow('webauthn_credentials', String(req.params.id));
   res.json({ deleted: true });
 });
 
 // Biometric Passkey Step-Up Assertion for Withdrawals (0 SMS cost)
 authRouter.post('/webauthn/finance/options', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureUserByIdentifierFreshFromSupabase({ id: req.user!.id });
+    await ensureOperationalTablesFreshFromSupabase(`webauthn_${req.user!.id}`, ['webauthn_credentials'], 5_000);
     const db = getDb();
     const user = db.prepare('SELECT email FROM users WHERE id = ?').get(req.user!.id) as { email: string } | undefined;
     if (!user) {
@@ -2534,6 +2698,7 @@ authRouter.post('/webauthn/finance/options', authenticateSession, async (req: Au
       req,
       email: user.email,
     });
+    schedulePostgresTablesSync(['webauthn_challenges'], 150);
     res.json(data);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Aucune Passkey configurée sur ce compte.' });
@@ -2547,6 +2712,11 @@ authRouter.post('/webauthn/finance/verify', authenticateSession, async (req: Aut
       res.status(400).json({ error: 'Réponse biométrique Passkey manquante.' });
       return;
     }
+    await ensureOperationalTablesFreshFromSupabase(
+      `webauthn_fin_${req.user!.id}`,
+      ['webauthn_challenges', 'webauthn_credentials'],
+      0
+    );
     const verified = await verifyPasskeyAuthentication({
       challengeToken: String(challengeToken),
       response,
@@ -2555,6 +2725,8 @@ authRouter.post('/webauthn/finance/verify', authenticateSession, async (req: Aut
       res.status(403).json({ error: 'Cette clé Passkey n’appartient pas à votre compte.' });
       return;
     }
+    schedulePostgresTablesSync(['webauthn_credentials'], 200);
+    void deleteRemotePostgresRow('webauthn_challenges', String(challengeToken));
     const { token, expiresAt } = createFinancePasskeyToken(req.user!.id);
     logAudit({
       actorUserId: req.user!.id,

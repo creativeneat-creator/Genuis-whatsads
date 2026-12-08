@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { getDb } from '../../db/client.ts';
+import { queueIncrementalPostgresRow } from '../../db/sync.service.ts';
 import { COUNTRY_PREFIX_CATALOG, PRIORITY_COUNTRIES } from '../../../src/lib/targetingCatalog.ts';
 import { resolveCulturalContext } from '../../../src/lib/culturalLocalization.ts';
 import {
@@ -501,38 +502,46 @@ function logCalibrationSpectatorAudit(params: {
       explicitSource: params.trafficSource || 'whatsapp_status',
     });
     const now = new Date().toISOString();
+    const auditId = randomUUID();
+    const detailsJson = JSON.stringify({
+      subscriberRef: `SUB-${params.ipHash.slice(0, 10)}`,
+      publisherId: params.publisherId,
+      publisherName: params.publisherName,
+      tokenPrefix: params.token.slice(0, 8),
+      status: params.status,
+      reason: params.reason || null,
+      ipMasked: maskIpForLegalAudit(params.ip),
+      ipHash: params.ipHash,
+      continent: tel.continent,
+      countryCode: tel.countryCode,
+      region: tel.region,
+      city: params.city || tel.city,
+      district: params.district || tel.district,
+      latitude: tel.latitude,
+      longitude: tel.longitude,
+      deviceType: tel.deviceType,
+      osName: tel.osName,
+      browserName: tel.browserName,
+      connectionType: tel.connectionType,
+      trafficSource: tel.trafficSource,
+      occurredAt: now,
+    });
     db.prepare(`
       INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, details_json, created_at)
       VALUES (?, ?, 'subscriber', 'CALIBRATION_SPECTATOR_EVENT', 'publisher', ?, ?, ?)
-    `).run(
-      randomUUID(),
-      params.publisherUserId,
-      params.publisherId,
-      JSON.stringify({
-        subscriberRef: `SUB-${params.ipHash.slice(0, 10)}`,
-        publisherId: params.publisherId,
-        publisherName: params.publisherName,
-        tokenPrefix: params.token.slice(0, 8),
-        status: params.status,
-        reason: params.reason || null,
-        ipMasked: maskIpForLegalAudit(params.ip),
-        ipHash: params.ipHash,
-        continent: tel.continent,
-        countryCode: tel.countryCode,
-        region: tel.region,
-        city: params.city || tel.city,
-        district: params.district || tel.district,
-        latitude: tel.latitude,
-        longitude: tel.longitude,
-        deviceType: tel.deviceType,
-        osName: tel.osName,
-        browserName: tel.browserName,
-        connectionType: tel.connectionType,
-        trafficSource: tel.trafficSource,
-        occurredAt: now,
-      }),
-      now
-    );
+    `).run(auditId, params.publisherUserId, params.publisherId, detailsJson, now);
+
+    queueIncrementalPostgresRow('audit_logs', {
+      id: auditId,
+      actor_user_id: params.publisherUserId,
+      actor_role: 'subscriber',
+      action: 'CALIBRATION_SPECTATOR_EVENT',
+      target_type: 'publisher',
+      target_id: params.publisherId,
+      details_json: detailsJson,
+      ip_address: null,
+      created_at: now,
+    });
   } catch {
     // non-blocking spectator audit trail
   }

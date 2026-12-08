@@ -119,7 +119,6 @@ export const COLD_LOG_TABLES = new Set([
   'genuis_analytics_events',
   'seo_bot_crawl_logs',
   'ai_cache_logs',
-  'ga4_comparison_snapshots',
 ]);
 
 export const HOT_CONFIG_TABLES = new Set([
@@ -485,6 +484,7 @@ const TABLE_PRIMARY_KEY: Record<string, string> = {
   worth_campaign_profiles: 'campaign_id',
   community_profiles: 'user_id',
   webauthn_challenges: 'token',
+  legal_user_dossiers: 'user_id',
 };
 
 export function checkpointLocalDatabaseWal(): void {
@@ -817,7 +817,9 @@ export async function syncDatabaseToPostgres(options?: {
     activeSyncPromise = null;
     if (resyncRequestedWhileActive) {
       resyncRequestedWhileActive = false;
-      schedulePostgresAutoSync(250);
+      if (fullOperationalSyncPending || pendingDirtyTables.size > 0) {
+        schedulePostgresAutoSync(250, fullOperationalSyncPending ? undefined : Array.from(pendingDirtyTables));
+      }
     }
   }
 }
@@ -918,7 +920,6 @@ export async function syncTablesToPostgresNow(tableNames: string[], timeoutMs = 
   if (targetTables.length === 0) return true;
 
   if (activeSyncPromise) {
-    resyncRequestedWhileActive = true;
     await Promise.race([
       activeSyncPromise.catch(() => undefined),
       new Promise<void>((resolve) => setTimeout(resolve, Math.min(2500, timeoutMs))),

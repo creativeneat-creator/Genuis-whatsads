@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import { decryptSensitivePii } from '../security/piiCrypto.ts';
 import { getOtpConfig } from '../site/siteConfig.service.ts';
 
@@ -58,6 +60,8 @@ export function getOtpHmacSecret(): string {
     db.prepare(
       `INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('otp_hmac_pepper', ?, ?)`
     ).run(generated, new Date().toISOString());
+    invalidateDynamicConfigCache(['system_settings']);
+    schedulePostgresTablesSync(['system_settings'], 300);
     cachedOtpPepper = generated;
     return cachedOtpPepper;
   } catch {
@@ -237,6 +241,8 @@ export function saveUserPayoutPin(userId: string, rawPin: string): { updatedAt: 
     VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(getPayoutPinKey(userId), JSON.stringify(record), now);
+  invalidateDynamicConfigCache(['system_settings']);
+  schedulePostgresTablesSync(['system_settings'], 200);
   return { updatedAt: now };
 }
 
@@ -272,6 +278,8 @@ export function verifyUserPayoutPin(
         now,
         getPayoutPinKey(userId)
       );
+      invalidateDynamicConfigCache(['system_settings']);
+      schedulePostgresTablesSync(['system_settings'], 300);
     }
     return { valid: true };
   }
@@ -290,6 +298,8 @@ export function verifyUserPayoutPin(
     now,
     getPayoutPinKey(userId)
   );
+  invalidateDynamicConfigCache(['system_settings']);
+  schedulePostgresTablesSync(['system_settings'], 250);
   return {
     valid: false,
     locked: shouldLock,
@@ -475,6 +485,7 @@ export function verifyFinancialWithdrawalAuth(params: {
     }
     if (!verifyOtpCodeHash(emailOtp, params.userId, challenge.code_hash)) {
       db.prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?').run(challenge.id);
+      schedulePostgresTablesSync(['otp_challenges'], 250);
       const remaining = Math.max(0, otpConfig.maxAttempts - (challenge.attempts + 1));
       return {
         verified: false,
@@ -486,6 +497,7 @@ export function verifyFinancialWithdrawalAuth(params: {
       };
     }
     db.prepare('UPDATE otp_challenges SET verified_at = ? WHERE id = ?').run(new Date().toISOString(), challenge.id);
+    schedulePostgresTablesSync(['otp_challenges'], 250);
     return { verified: true, method: 'email_otp', methods };
   }
 

@@ -1,5 +1,6 @@
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresAutoSync } from '../../db/sync.service.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import { computeEffectiveCommissionBps } from './ledger.service.ts';
 
 export const SUPPORTED_CURRENCY_CODES = ['XOF', 'XAF', 'EUR', 'USD', 'CAD', 'GNF', 'NGN'] as const;
@@ -253,7 +254,8 @@ export function updateAdminFxRates(
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(next), now);
 
-  schedulePostgresAutoSync();
+  invalidateDynamicConfigCache(['system_settings']);
+  schedulePostgresTablesSync(['system_settings'], 250);
   return { ratesXofPerMajor: next, updatedAt: now };
 }
 
@@ -589,7 +591,8 @@ export function updateCurrencyPricingPolicy(
     syncModelRule('cpd', next.minCpdMinor, false);
   }
 
-  schedulePostgresAutoSync();
+  invalidateDynamicConfigCache(['system_settings', 'pricing_rules']);
+  schedulePostgresTablesSync(['system_settings', 'pricing_rules'], 250);
   return next;
 }
 
@@ -616,6 +619,8 @@ export function syncXofWithdrawalSettingsToCurrencyPolicy(params: {
     VALUES ('currency_pricing_policies_json', ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `).run(JSON.stringify(policies), now);
+  invalidateDynamicConfigCache(['system_settings']);
+  schedulePostgresTablesSync(['system_settings'], 250);
 }
 
 export function resolvePublicPricingSnapshot(params?: {

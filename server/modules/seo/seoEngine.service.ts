@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { getDb } from '../../db/client.ts';
+import { queueIncrementalPostgresRow } from '../../db/sync.service.ts';
 import {
   DEFAULT_ROBOTS_TXT,
   getPublicSiteConfig,
@@ -2600,20 +2601,41 @@ export function logBotCrawl(params: {
 }) {
   try {
     const db = getDb();
+    const id = randomUUID();
+    const botName = params.botName.slice(0, 60);
+    const cleanPath = params.path.slice(0, 220);
+    const countryCode = params.countryCode || null;
+    const renderMs = Math.max(0, Math.round(params.renderMs));
+    const renderedSsr = params.renderedSsr ? 1 : 0;
+    const userAgent = params.userAgent ? params.userAgent.slice(0, 200) : null;
+    const createdAt = new Date().toISOString();
+
     db.prepare(`
       INSERT INTO seo_bot_crawl_logs (id, bot_name, path, country_code, status_code, render_ms, rendered_ssr, user_agent, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      randomUUID(),
-      params.botName.slice(0, 60),
-      params.path.slice(0, 220),
-      params.countryCode || null,
+      id,
+      botName,
+      cleanPath,
+      countryCode,
       params.statusCode,
-      Math.max(0, Math.round(params.renderMs)),
-      params.renderedSsr ? 1 : 0,
-      params.userAgent ? params.userAgent.slice(0, 200) : null,
-      new Date().toISOString()
+      renderMs,
+      renderedSsr,
+      userAgent,
+      createdAt
     );
+
+    queueIncrementalPostgresRow('seo_bot_crawl_logs', {
+      id,
+      bot_name: botName,
+      path: cleanPath,
+      country_code: countryCode,
+      status_code: params.statusCode,
+      render_ms: renderMs,
+      rendered_ssr: renderedSsr,
+      user_agent: userAgent,
+      created_at: createdAt,
+    });
   } catch {
     // non-blocking crawl logging
   }

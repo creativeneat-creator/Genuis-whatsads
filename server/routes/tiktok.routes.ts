@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { getDb } from '../db/client.ts';
+import { deleteRemotePostgresRow, schedulePostgresTablesSync } from '../db/sync.service.ts';
+import { ensureDynamicConfigFreshFromSupabase, ensureOperationalTablesFreshFromSupabase } from '../db/supabaseCache.service.ts';
 import { authenticateSession, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import {
   buildTikTokAuthorizeUrl,
@@ -42,47 +44,63 @@ function escapeHtml(input: string): string {
 }
 
 // 1. OAuth Status & Scoped Connected Accounts (strictly owner-scoped)
-tiktokRouter.get('/oauth/status', authenticateSession, (req: AuthRequest, res) => {
-  const creds = getTikTokAppCredentials();
-  const clientId = req.query.clientId ? String(req.query.clientId) : undefined;
-  const accounts = listScopedTikTokAccounts(req.user!.id, req.user!.role, clientId);
-  res.json({
-    configured: creds.configured,
-    callbackUrl: creds.callbackUrl,
-    defaultScopes: DEFAULT_TIKTOK_SCOPES,
-    accounts,
-  });
+tiktokRouter.get('/oauth/status', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'tiktok_accounts',
+      ['tiktok_connected_accounts', 'agency_clients'],
+      15_000
+    );
+    const creds = getTikTokAppCredentials();
+    const clientId = req.query.clientId ? String(req.query.clientId) : undefined;
+    const accounts = listScopedTikTokAccounts(req.user!.id, req.user!.role, clientId);
+    res.json({
+      configured: creds.configured,
+      callbackUrl: creds.callbackUrl,
+      defaultScopes: DEFAULT_TIKTOK_SCOPES,
+      accounts,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut OAuth TikTok.' });
+  }
 });
 
 // 2. Build Official TikTok Login Kit Authorization URL
-tiktokRouter.get('/oauth/url', authenticateSession, (req: AuthRequest, res) => {
-  const authorizedClientId = req.query.clientId ? String(req.query.clientId).trim() : null;
-  if (authorizedClientId && req.user!.role === 'agency') {
-    const db = getDb();
-    const ownsClient = db
-      .prepare('SELECT id FROM agency_clients WHERE id = ? AND owner_user_id = ?')
-      .get(authorizedClientId, req.user!.id);
-    if (!ownsClient) {
-      res.status(403).json({ error: 'Client agence introuvable ou non autorisé.' });
+tiktokRouter.get('/oauth/url', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const authorizedClientId = req.query.clientId ? String(req.query.clientId).trim() : null;
+    if (authorizedClientId && req.user!.role === 'agency') {
+      await ensureOperationalTablesFreshFromSupabase('tiktok_oauth_clients', ['agency_clients'], 15_000);
+      const db = getDb();
+      const ownsClient = db
+        .prepare('SELECT id FROM agency_clients WHERE id = ? AND owner_user_id = ?')
+        .get(authorizedClientId, req.user!.id);
+      if (!ownsClient) {
+        res.status(403).json({ error: 'Client agence introuvable ou non autorisé.' });
+        return;
+      }
+    }
+
+    const scopesRaw = typeof req.query.scopes === 'string' ? req.query.scopes.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    const result = buildTikTokAuthorizeUrl({
+      statePayload: {
+        userId: req.user!.id,
+        role: req.user!.role,
+        authorizedClientId,
+      },
+      scopes: scopesRaw,
+    });
+
+    if (!result.configured) {
+      res.status(400).json(result);
       return;
     }
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur URL OAuth TikTok.' });
   }
-
-  const scopesRaw = typeof req.query.scopes === 'string' ? req.query.scopes.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
-  const result = buildTikTokAuthorizeUrl({
-    statePayload: {
-      userId: req.user!.id,
-      role: req.user!.role,
-      authorizedClientId,
-    },
-    scopes: scopesRaw,
-  });
-
-  if (!result.configured) {
-    res.status(400).json(result);
-    return;
-  }
-  res.json(result);
 });
 
 // 3. Official TikTok OAuth Callback (handles both /callback and /callback/)
@@ -115,6 +133,7 @@ tiktokRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
   }
 
   try {
+    await ensureDynamicConfigFreshFromSupabase();
     const tokens = await exchangeTikTokAuthCode(code);
     const profile = await fetchTikTokUserInfo(tokens.access_token, tokens.scope);
     const savedAccount = saveConnectedTikTokAccount({
@@ -124,6 +143,7 @@ tiktokRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
       tokens,
       profile,
     });
+    schedulePostgresTablesSync(['tiktok_connected_accounts'], 200);
 
     const sanitizedAccount = {
       id: savedAccount.id,
@@ -150,11 +170,13 @@ tiktokRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
 // 4. Sync TikTok Profile & Metrics (strict owner check)
 tiktokRouter.post('/accounts/:id/refresh', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('tiktok_accounts', ['tiktok_connected_accounts', 'agency_clients'], 10_000);
     const result = await syncConnectedTikTokProfile(
       req.params.id,
       req.user!.id,
       ADMIN_ROLES.includes(req.user!.role)
     );
+    schedulePostgresTablesSync(['tiktok_connected_accounts'], 200);
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de synchroniser le compte TikTok.' });
@@ -164,6 +186,7 @@ tiktokRouter.post('/accounts/:id/refresh', authenticateSession, async (req: Auth
 // 5. List Authorized Account Videos via Display API v2
 tiktokRouter.get('/accounts/:id/videos', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('tiktok_accounts', ['tiktok_connected_accounts', 'agency_clients'], 15_000);
     const result = await listConnectedTikTokVideos(
       req.params.id,
       req.user!.id,
@@ -184,6 +207,8 @@ tiktokRouter.delete('/accounts/:id', authenticateSession, async (req: AuthReques
       req.user!.role,
       ADMIN_ROLES.includes(req.user!.role)
     );
+    await deleteRemotePostgresRow('tiktok_connected_accounts', req.params.id);
+    schedulePostgresTablesSync(['tiktok_connected_accounts'], 200);
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de révoquer le compte TikTok.' });
@@ -191,8 +216,25 @@ tiktokRouter.delete('/accounts/:id', authenticateSession, async (req: AuthReques
 });
 
 // 7. Publisher / Reservation TikTok Proof Workspace (3 strictly separated families)
-tiktokRouter.get('/reservations/:reservationId/workspace', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
+tiktokRouter.get('/reservations/:reservationId/workspace', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'tiktok_workspace',
+      [
+        'reservations',
+        'campaigns',
+        'publisher_profiles',
+        'tiktok_video_associations',
+        'tiktok_metric_snapshots',
+        'worth_proofs',
+        'worth_decisions',
+        'tracking_events',
+        'tracking_links',
+        'tiktok_attribution_events',
+      ],
+      15_000
+    );
+    const db = getDb();
   const reservation = db
     .prepare(`
       SELECT r.id, r.campaign_id, r.publisher_id, r.reported_views, r.verified_views, r.views_verification_status,
@@ -295,6 +337,9 @@ tiktokRouter.get('/reservations/:reservationId/workspace', authenticateSession, 
       },
     },
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur workspace TikTok.' });
+  }
 });
 
 // 8. Associate TikTok Video + WhatsAds TikTok Mark to Reservation
@@ -311,6 +356,7 @@ tiktokRouter.post('/associations', authenticateSession, requireRoles('publisher'
       coverImageUrl: b.coverImageUrl ? String(b.coverImageUrl) : null,
       title: b.title ? String(b.title) : null,
     });
+    schedulePostgresTablesSync(['tiktok_video_associations', 'worth_audit_logs'], 200);
     res.status(201).json({ association: saved });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur association vidéo TikTok.' });
@@ -334,6 +380,25 @@ tiktokRouter.post('/associations/:id/snapshot', authenticateSession, requireRole
         followerCount: b.followerCount !== undefined ? Number(b.followerCount) : undefined,
       },
     });
+    schedulePostgresTablesSync(
+      [
+        'tiktok_metric_snapshots',
+        'tiktok_video_associations',
+        'tiktok_fraud_signals',
+        'worth_proofs',
+        'worth_proof_analysis',
+        'worth_evidence_scores',
+        'worth_decisions',
+        'worth_cases',
+        'worth_audit_logs',
+        'reservations',
+        'campaigns',
+        'wallets',
+        'ledger_transactions',
+        'ledger_entries',
+      ],
+      200
+    );
     res.status(201).json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur relevé TikTok.' });
@@ -358,6 +423,24 @@ tiktokRouter.post('/associations/:id/live-proof', authenticateSession, requireRo
       challengeCode: b.challengeCode ? String(b.challengeCode) : null,
       ipAddress: req.ip,
     });
+    schedulePostgresTablesSync(
+      [
+        'media_assets',
+        'worth_proofs',
+        'worth_proof_analysis',
+        'worth_evidence_scores',
+        'worth_decisions',
+        'worth_cases',
+        'worth_audit_logs',
+        'tiktok_fraud_signals',
+        'reservations',
+        'campaigns',
+        'wallets',
+        'ledger_transactions',
+        'ledger_entries',
+      ],
+      200
+    );
     res.status(201).json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur preuve live TikTok.' });
@@ -365,8 +448,22 @@ tiktokRouter.post('/associations/:id/live-proof', authenticateSession, requireRo
 });
 
 // 11. Advertiser / Agency Campaign TikTok 3-Family Synthesis (strictly owner-scoped, never exposes unrelated creators)
-tiktokRouter.get('/campaigns/:id/summary', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
+tiktokRouter.get('/campaigns/:id/summary', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'tiktok_summary',
+      [
+        'campaigns',
+        'tiktok_video_associations',
+        'publisher_profiles',
+        'tiktok_metric_snapshots',
+        'worth_proofs',
+        'tracking_events',
+        'tiktok_attribution_events',
+      ],
+      15_000
+    );
+    const db = getDb();
   const camp = db
     .prepare('SELECT id, advertiser_user_id, title, channel_type, billing_model, currency FROM campaigns WHERE id = ?')
     .get(req.params.id) as Record<string, unknown> | undefined;
@@ -463,6 +560,9 @@ tiktokRouter.get('/campaigns/:id/summary', authenticateSession, (req: AuthReques
       reversalsCount: Number(reversalsCount || 0),
     },
   });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur synthèse TikTok.' });
+  }
 });
 
 // 12. Record TikTok Attribution Event / Reversal (signed postback or authenticated advertiser/admin)
@@ -497,6 +597,10 @@ tiktokRouter.post('/attribution/event', (req, res) => {
     metadata: (b.metadata && typeof b.metadata === 'object' ? b.metadata : {}) as Record<string, unknown>,
   });
 
+  schedulePostgresTablesSync(
+    ['tiktok_attribution_events', 'campaigns', 'reservations', 'worth_audit_logs', 'notifications'],
+    200
+  );
   res.status(201).json({ recorded: true, ...result });
 });
 
@@ -529,5 +633,9 @@ tiktokRouter.post('/attribution/reversal', authenticateSession, requireRoles('ad
     actorRole: req.user!.role,
   });
 
+  schedulePostgresTablesSync(
+    ['tiktok_attribution_events', 'campaigns', 'reservations', 'worth_audit_logs', 'notifications'],
+    200
+  );
   res.status(201).json({ recorded: true, eventType, ...result });
 });

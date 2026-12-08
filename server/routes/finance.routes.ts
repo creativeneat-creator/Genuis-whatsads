@@ -11,7 +11,12 @@ import {
   reconcileWalletsWithLedger,
   getLedgerReconciliationSnapshot,
 } from '../modules/finance/ledger.service.ts';
-import { schedulePostgresAutoSync } from '../db/sync.service.ts';
+import { schedulePostgresTablesSync } from '../db/sync.service.ts';
+import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+  sendJsonWithEtag,
+} from '../db/supabaseCache.service.ts';
 import {
   approveOrRejectPayout,
   type PayoutDelayCause,
@@ -42,35 +47,76 @@ import { sendNotification } from '../modules/notifications/notifications.service
 export const financeRouter = Router();
 
 // Full Admin Financial Management & Turnover Analysis
-financeRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), (req, res) => {
-  const period = (req.query.period as FinancialPeriod) || '30d';
-  res.json(getAdminFinancialOverview(period));
+financeRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'finance_admin_overview',
+      [
+        'wallets',
+        'ledger_transactions',
+        'ledger_entries',
+        'payments',
+        'payouts',
+        'campaigns',
+        'reservations',
+        'disputes',
+        'users',
+        'publisher_profiles',
+        'advertiser_profiles',
+      ],
+      15_000
+    );
+    const period = (req.query.period as FinancialPeriod) || '30d';
+    res.json(getAdminFinancialOverview(period));
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vue finance admin.' });
+  }
 });
 
 // Full Publisher Financial Statement & Earnings Analysis
-financeRouter.get('/publisher/overview', authenticateSession, (req: AuthRequest, res) => {
-  const period = (req.query.period as FinancialPeriod) || '30d';
-  res.json(getPublisherFinancialOverview(req.user!.id, period));
+financeRouter.get('/publisher/overview', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'finance_publisher_overview',
+      ['wallets', 'ledger_transactions', 'ledger_entries', 'payouts', 'reservations', 'campaigns', 'publisher_profiles'],
+      15_000
+    );
+    const period = (req.query.period as FinancialPeriod) || '30d';
+    res.json(getPublisherFinancialOverview(req.user!.id, period));
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vue finance éditeur.' });
+  }
 });
 
 // Provider readiness status
-financeRouter.get('/providers', authenticateSession, (_req, res) => {
-  res.json(getPaymentProvidersStatus());
+financeRouter.get('/providers', authenticateSession, async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    res.json(getPaymentProvidersStatus());
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut prestataires.' });
+  }
 });
 
 // Active Admin-configured payment methods for advertisers
-financeRouter.get('/payment-methods', authenticateSession, (req, res) => {
-  const countryCode = req.query.countryCode ? String(req.query.countryCode) : undefined;
-  const currency = req.query.currency ? String(req.query.currency) : undefined;
-  const allActive = listActiveAdvertiserPaymentMethods();
-  const filtered =
-    countryCode || currency ? listActiveAdvertiserPaymentMethods(countryCode, currency) : allActive;
-  const resultList = filtered.length > 0 ? filtered : allActive;
-  res.json({
-    paymentMethods: resultList,
-    methods: resultList,
-    allActiveCount: allActive.length,
-  });
+financeRouter.get('/payment-methods', authenticateSession, async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const countryCode = req.query.countryCode ? String(req.query.countryCode) : undefined;
+    const currency = req.query.currency ? String(req.query.currency) : undefined;
+    const allActive = listActiveAdvertiserPaymentMethods();
+    const filtered =
+      countryCode || currency ? listActiveAdvertiserPaymentMethods(countryCode, currency) : allActive;
+    const resultList = filtered.length > 0 ? filtered : allActive;
+    sendJsonWithEtag(req, res, {
+      paymentMethods: resultList,
+      methods: resultList,
+      allActiveCount: allActive.length,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur méthodes de paiement.' });
+  }
 });
 
 // Update any authenticated user's preferred payout / withdrawal method
@@ -83,6 +129,7 @@ financeRouter.put('/payout-preference', authenticateSession, (req: AuthRequest, 
       account,
       accountName,
     });
+    schedulePostgresTablesSync(['users'], 200);
     res.json({ updated: true, payoutPreference: saved });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour mode de retrait.' });
@@ -90,65 +137,76 @@ financeRouter.put('/payout-preference', authenticateSession, (req: AuthRequest, 
 });
 
 // Own wallet + ledger entries + payouts + disputes + payoutPreference
-financeRouter.get('/wallet', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const ownerType = req.user!.role === 'publisher' ? 'publisher' : 'advertiser';
-  const country = db.prepare('SELECT currency FROM countries_compliance WHERE country_code = ?').get(req.user!.countryCode) as
-    | { currency: string }
-    | undefined;
-  const currency = country?.currency ?? 'XOF';
-  const walletId = ensureUserWallet(ownerType, req.user!.id, currency);
+financeRouter.get('/wallet', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'finance_wallet',
+      ['wallets', 'ledger_entries', 'ledger_transactions', 'payments', 'payouts', 'publisher_profiles', 'users'],
+      15_000
+    );
+    const db = getDb();
+    const ownerType = req.user!.role === 'publisher' ? 'publisher' : 'advertiser';
+    const country = db.prepare('SELECT currency FROM countries_compliance WHERE country_code = ?').get(req.user!.countryCode) as
+      | { currency: string }
+      | undefined;
+    const currency = country?.currency ?? 'XOF';
+    const walletId = ensureUserWallet(ownerType, req.user!.id, currency);
 
-  const wallet = db.prepare('SELECT * FROM wallets WHERE id = ?').get(walletId);
-  const entries = db
-    .prepare(`
-      SELECT le.*, lt.tx_type, lt.description, lt.reference_type, lt.reference_id
-      FROM ledger_entries le
-      JOIN ledger_transactions lt ON lt.id = le.transaction_id
-      WHERE le.wallet_id = ?
-      ORDER BY le.created_at DESC LIMIT 50
-    `)
-    .all(walletId);
+    const wallet = db.prepare('SELECT * FROM wallets WHERE id = ?').get(walletId);
+    const entries = db
+      .prepare(`
+        SELECT le.*, lt.tx_type, lt.description, lt.reference_type, lt.reference_id
+        FROM ledger_entries le
+        JOIN ledger_transactions lt ON lt.id = le.transaction_id
+        WHERE le.wallet_id = ?
+        ORDER BY le.created_at DESC LIMIT 50
+      `)
+      .all(walletId);
 
-  const payments = db
-    .prepare('SELECT id, provider, payment_method_id, payment_method_name, currency, amount_minor, status, created_at, confirmed_at FROM payments WHERE user_id = ? ORDER BY created_at DESC LIMIT 20')
-    .all(req.user!.id);
+    const payments = db
+      .prepare('SELECT id, provider, payment_method_id, payment_method_name, currency, amount_minor, status, created_at, confirmed_at FROM payments WHERE user_id = ? ORDER BY created_at DESC LIMIT 20')
+      .all(req.user!.id);
 
-  const payouts = db
-    .prepare('SELECT * FROM payouts WHERE user_id = ? ORDER BY created_at DESC LIMIT 20')
-    .all(req.user!.id) as Array<Record<string, unknown>>;
+    const payouts = db
+      .prepare('SELECT * FROM payouts WHERE user_id = ? ORDER BY created_at DESC LIMIT 20')
+      .all(req.user!.id) as Array<Record<string, unknown>>;
 
-  const enrichedPayouts = payouts.map((p) => ({
-    ...p,
-    timelineSteps: buildPayoutTimelineSteps({
-      status: String(p.status || 'requested'),
-      provider: p.provider ? String(p.provider) : null,
-      fast_track: Number(p.fast_track || 0),
-      created_at: p.created_at ? String(p.created_at) : null,
-      processing_started_at: p.processing_started_at ? String(p.processing_started_at) : null,
-      completed_at: p.completed_at ? String(p.completed_at) : null,
-      updated_at: p.updated_at ? String(p.updated_at) : null,
-      batch_wave_label: p.batch_wave_label ? String(p.batch_wave_label) : null,
-      rejection_reason: p.rejection_reason ? String(p.rejection_reason) : null,
-    }),
-  }));
+    const enrichedPayouts = payouts.map((p) => ({
+      ...p,
+      timelineSteps: buildPayoutTimelineSteps({
+        status: String(p.status || 'requested'),
+        provider: p.provider ? String(p.provider) : null,
+        fast_track: Number(p.fast_track || 0),
+        created_at: p.created_at ? String(p.created_at) : null,
+        processing_started_at: p.processing_started_at ? String(p.processing_started_at) : null,
+        completed_at: p.completed_at ? String(p.completed_at) : null,
+        updated_at: p.updated_at ? String(p.updated_at) : null,
+        batch_wave_label: p.batch_wave_label ? String(p.batch_wave_label) : null,
+        rejection_reason: p.rejection_reason ? String(p.rejection_reason) : null,
+      }),
+    }));
 
-  const pubProfile = db
-    .prepare('SELECT id, country_code, currency FROM publisher_profiles WHERE user_id = ?')
-    .get(req.user!.id) as { id: string; country_code: string; currency: string } | undefined;
+    const pubProfile = db
+      .prepare('SELECT id, country_code, currency FROM publisher_profiles WHERE user_id = ?')
+      .get(req.user!.id) as { id: string; country_code: string; currency: string } | undefined;
 
-  const withdrawalPolicy = pubProfile
-    ? getPublisherWithdrawalPolicy(req.user!.id, pubProfile.id, pubProfile.country_code, pubProfile.currency || currency)
-    : null;
+    const withdrawalPolicy = pubProfile
+      ? getPublisherWithdrawalPolicy(req.user!.id, pubProfile.id, pubProfile.country_code, pubProfile.currency || currency)
+      : null;
 
-  const payoutPreference = getUserPayoutPreference(req.user!.id);
+    const payoutPreference = getUserPayoutPreference(req.user!.id);
 
-  res.json({ wallet, entries, payments, payouts: enrichedPayouts, payoutPreference, withdrawalPolicy });
+    res.json({ wallet, entries, payments, payouts: enrichedPayouts, payoutPreference, withdrawalPolicy });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement portefeuille.' });
+  }
 });
 
 // Initiate wallet deposit (Admin-configured Payment Method / FeexPay v2 / Bank Transfer)
 financeRouter.post('/deposit', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureDynamicConfigFreshFromSupabase();
     const {
       amountMinor,
       currency,
@@ -211,6 +269,7 @@ financeRouter.post('/deposit', authenticateSession, async (req: AuthRequest, res
       chainId: chainId ? Number(chainId) : undefined,
       autoConfirmInSandbox: Boolean(autoConfirmInSandbox),
     });
+    schedulePostgresTablesSync(['payments', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'], 200);
     res.status(201).json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur dépôt.' });
@@ -220,6 +279,8 @@ financeRouter.post('/deposit', authenticateSession, async (req: AuthRequest, res
 // Check payment status or query FeexPay REST API v2
 financeRouter.get('/payments/:id/feexpay-status', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase('finance_payment_status', ['payments'], 10_000);
     const db = getDb();
     const row = db.prepare('SELECT user_id FROM payments WHERE id = ?').get(req.params.id) as { user_id: string } | undefined;
     if (!row) {
@@ -231,6 +292,7 @@ financeRouter.get('/payments/:id/feexpay-status', authenticateSession, async (re
       return;
     }
     const result = await checkFeexPayPaymentStatus(req.params.id);
+    schedulePostgresTablesSync(['payments', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'], 250);
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de vérifier le statut FeexPay.' });
@@ -245,6 +307,7 @@ financeRouter.post(
   (req: AuthRequest, res) => {
     try {
       const result = confirmDepositPayment(req.params.id);
+      schedulePostgresTablesSync(['payments', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'], 200);
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur validation paiement.' });
@@ -255,6 +318,8 @@ financeRouter.post(
 // Check FeexPay outbound payout status
 financeRouter.get('/payouts/:id/feexpay-status', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase('finance_payout_status', ['payouts'], 10_000);
     const db = getDb();
     const row = db.prepare('SELECT user_id FROM payouts WHERE id = ?').get(req.params.id) as { user_id: string } | undefined;
     if (!row) {
@@ -266,6 +331,7 @@ financeRouter.get('/payouts/:id/feexpay-status', authenticateSession, async (req
       return;
     }
     const result = await checkFeexPayPayoutStatus(req.params.id);
+    schedulePostgresTablesSync(['payouts', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'], 250);
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de vérifier le statut du transfert.' });
@@ -273,7 +339,9 @@ financeRouter.get('/payouts/:id/feexpay-status', authenticateSession, async (req
 });
 
 // Signed FeexPay Webhook endpoint (handles BOTH advertiser deposits & outbound publisher payouts)
-financeRouter.post('/webhooks/feexpay', (req, res) => {
+financeRouter.post('/webhooks/feexpay', async (req, res) => {
+  await ensureDynamicConfigFreshFromSupabase().catch(() => {});
+  await ensureOperationalTablesFreshFromSupabase('feexpay_webhook', ['payments', 'payouts', 'wallets'], 5_000).catch(() => {});
   const sig = req.headers['x-feexpay-signature'] as string | undefined;
   const rawBody = (req as unknown as { rawBody?: string }).rawBody || JSON.stringify(req.body ?? {});
   const db = getDb();
@@ -304,6 +372,7 @@ financeRouter.post('/webhooks/feexpay', (req, res) => {
   );
 
   if (!sigValid) {
+    schedulePostgresTablesSync(['webhook_events'], 200);
     res.status(401).json({ error: 'Signature webhook FeexPay invalide ou secret non configuré.' });
     return;
   }
@@ -328,6 +397,7 @@ financeRouter.post('/webhooks/feexpay', (req, res) => {
         new Date().toISOString(),
         webhookId
       );
+      schedulePostgresTablesSync(['webhook_events'], 200);
       res.json({ received: true, deduplicated: true, type: 'payout' });
       return;
     }
@@ -359,6 +429,10 @@ financeRouter.post('/webhooks/feexpay', (req, res) => {
       new Date().toISOString(),
       webhookId
     );
+    schedulePostgresTablesSync(
+      ['webhook_events', 'payouts', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'],
+      200
+    );
     res.json({ received: true, type: 'payout', payoutId: payout.id });
     return;
   }
@@ -379,6 +453,7 @@ financeRouter.post('/webhooks/feexpay', (req, res) => {
       new Date().toISOString(),
       webhookId
     );
+    schedulePostgresTablesSync(['webhook_events'], 200);
     res.status(404).json({ error: 'Paiement ou retrait introuvable.' });
     return;
   }
@@ -387,6 +462,7 @@ financeRouter.post('/webhooks/feexpay', (req, res) => {
       new Date().toISOString(),
       webhookId
     );
+    schedulePostgresTablesSync(['webhook_events'], 200);
     res.json({ received: true, deduplicated: true });
     return;
   }
@@ -409,12 +485,22 @@ financeRouter.post('/webhooks/feexpay', (req, res) => {
     webhookId
   );
 
+  schedulePostgresTablesSync(
+    ['webhook_events', 'payments', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'],
+    200
+  );
   res.json({ received: true, type: 'payment', paymentId: payment.id });
 });
 
 // Request Publisher Withdrawal (protected by Zero-SMS Financial Security: PIN / Passkey / MFA TOTP / SMTP Email OTP)
 financeRouter.post('/withdraw', authenticateSession, requireRoles('publisher'), async (req: AuthRequest, res) => {
   try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'finance_withdraw_user',
+      ['users', 'publisher_profiles', 'wallets', 'payouts', 'reservations', 'otp_challenges'],
+      5_000
+    );
     const {
       amountMinor,
       currency,
@@ -475,6 +561,10 @@ financeRouter.post('/withdraw', authenticateSession, requireRoles('publisher'), 
       accountName: accountName ? String(accountName) : undefined,
       saveAsDefaultPayout: saveAsDefaultPayout !== false,
     });
+    schedulePostgresTablesSync(
+      ['payouts', 'wallets', 'ledger_transactions', 'ledger_entries', 'users', 'notifications', 'otp_challenges'],
+      200
+    );
     res.status(201).json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur demande de retrait.' });
@@ -482,26 +572,32 @@ financeRouter.post('/withdraw', authenticateSession, requireRoles('publisher'), 
 });
 
 // Targeted Dispute (blocks ONLY the disputed amount, never freezes the entire account)
-financeRouter.get('/disputes', authenticateSession, (req: AuthRequest, res) => {
-  const db = getDb();
-  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
-  const rows = isAdmin
-    ? db.prepare('SELECT * FROM disputes ORDER BY created_at DESC LIMIT 100').all()
-    : db
-        .prepare(`
-          SELECT d.* FROM disputes d
-          LEFT JOIN campaigns c ON c.id = d.campaign_id
-          LEFT JOIN publisher_profiles pp ON pp.id = d.publisher_id
-          WHERE d.opened_by_user_id = ? OR c.advertiser_user_id = ? OR pp.user_id = ?
-          ORDER BY d.created_at DESC
-        `)
-        .all(req.user!.id, req.user!.id, req.user!.id);
+financeRouter.get('/disputes', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('finance_disputes', ['disputes', 'campaigns', 'publisher_profiles'], 15_000);
+    const db = getDb();
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const rows = isAdmin
+      ? db.prepare('SELECT * FROM disputes ORDER BY created_at DESC LIMIT 100').all()
+      : db
+          .prepare(`
+            SELECT d.* FROM disputes d
+            LEFT JOIN campaigns c ON c.id = d.campaign_id
+            LEFT JOIN publisher_profiles pp ON pp.id = d.publisher_id
+            WHERE d.opened_by_user_id = ? OR c.advertiser_user_id = ? OR pp.user_id = ?
+            ORDER BY d.created_at DESC
+          `)
+          .all(req.user!.id, req.user!.id, req.user!.id);
 
-  res.json({ disputes: rows });
+    res.json({ disputes: rows });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement litiges.' });
+  }
 });
 
-financeRouter.post('/disputes', authenticateSession, (req: AuthRequest, res) => {
+financeRouter.post('/disputes', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('open_dispute', ['campaigns', 'publisher_profiles', 'wallets'], 5_000);
     const { campaignId, reservationId, publisherId, disputedAmountMinor, currency, reason, evidenceNote } = req.body ?? {};
     const amount = Math.round(Number(disputedAmountMinor || 0));
     if (!campaignId || !reason || amount <= 0) {
@@ -544,6 +640,7 @@ financeRouter.post('/disputes', authenticateSession, (req: AuthRequest, res) => 
       now
     );
 
+    schedulePostgresTablesSync(['disputes', 'wallets', 'ledger_transactions', 'ledger_entries'], 200);
     res.status(201).json({ disputeId, status: 'open', targetedLockApplied: Boolean(publisherId) });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’ouvrir le litige.' });
@@ -551,8 +648,17 @@ financeRouter.post('/disputes', authenticateSession, (req: AuthRequest, res) => 
 });
 
 // Admin financial reconciliation & payout approval & dispute resolution
-financeRouter.get('/admin/reconciliation', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  res.json(getLedgerReconciliationSnapshot());
+financeRouter.get('/admin/reconciliation', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'finance_reconciliation',
+      ['wallets', 'ledger_transactions', 'ledger_entries', 'payments', 'payouts'],
+      15_000
+    );
+    res.json(getLedgerReconciliationSnapshot());
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur réconciliation.' });
+  }
 });
 
 financeRouter.post(
@@ -562,7 +668,7 @@ financeRouter.post(
   (_req, res) => {
     try {
       const result = reconcileWalletsWithLedger();
-      schedulePostgresAutoSync(200);
+      schedulePostgresTablesSync(['wallets', 'ledger_transactions', 'ledger_entries'], 200);
       res.json({ ...result, snapshot: getLedgerReconciliationSnapshot() });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur réconciliation Grand Livre.' });
@@ -574,8 +680,14 @@ financeRouter.get(
   '/admin/payouts',
   authenticateSession,
   requireCapability('approve_payouts', 'super_admin', 'finance_admin', 'financier'),
-  (req, res) => {
-    const db = getDb();
+  async (req, res) => {
+    try {
+      await ensureOperationalTablesFreshFromSupabase(
+        'finance_admin_payouts',
+        ['payouts', 'users', 'publisher_profiles', 'reservations', 'campaigns', 'disputes', 'fraud_alerts', 'youtube_action_protections'],
+        15_000
+      );
+      const db = getDb();
     const statusFilter = String(req.query.status || 'all').toLowerCase().trim();
     const searchQuery = String(req.query.q || '').toLowerCase().trim();
 
@@ -721,12 +833,16 @@ financeRouter.get(
       return true;
     });
 
-    res.json({ payouts: filtered, summary });
+      res.json({ payouts: filtered, summary });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement retraits admin.' });
+    }
   }
 );
 
 financeRouter.post('/admin/payouts/:payoutId/decide', authenticateSession, requireCapability('approve_payouts', 'super_admin', 'finance_admin', 'financier'), async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('admin_payout_decide', ['payouts', 'wallets', 'users'], 5_000);
     const { action, reason, delayCause } = req.body ?? {};
     const normalizedAction = action === 'reject' ? 'reject' : 'approve';
     const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
@@ -742,15 +858,16 @@ financeRouter.post('/admin/payouts/:payoutId/decide', authenticateSession, requi
       reason: trimmedReason || undefined,
       delayCause: delayCause as PayoutDelayCause | undefined,
     });
-    schedulePostgresAutoSync(200);
+    schedulePostgresTablesSync(['payouts', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'], 200);
     res.json(result);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur traitement retrait.' });
   }
 });
 
-financeRouter.post('/admin/disputes/:disputeId/resolve', authenticateSession, requireCapability('resolve_disputes', 'super_admin', 'finance_admin', 'financier', 'superviseur', 'compliance_officer'), (req: AuthRequest, res) => {
+financeRouter.post('/admin/disputes/:disputeId/resolve', authenticateSession, requireCapability('resolve_disputes', 'super_admin', 'finance_admin', 'financier', 'superviseur', 'compliance_officer'), async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('admin_dispute_resolve', ['disputes', 'wallets', 'campaigns', 'publisher_profiles'], 5_000);
     const { outcome, resolutionNote } = req.body ?? {};
     if (!['resolved_publisher', 'resolved_advertiser'].includes(outcome)) {
       res.status(400).json({ error: 'Décision invalide.' });
@@ -803,14 +920,24 @@ financeRouter.post('/admin/disputes/:disputeId/resolve', authenticateSession, re
       dispute.id
     );
 
+    schedulePostgresTablesSync(['disputes', 'wallets', 'ledger_transactions', 'ledger_entries'], 200);
     res.json({ resolved: true, outcome });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur résolution litige.' });
   }
 });
 
-financeRouter.get('/admin/anomalies', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  res.json(inspectTreasuryAnomalies());
+financeRouter.get('/admin/anomalies', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'finance_anomalies',
+      ['fraud_alerts', 'wallets', 'ledger_transactions', 'ledger_entries', 'payouts'],
+      15_000
+    );
+    res.json(inspectTreasuryAnomalies());
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur anomalies trésorerie.' });
+  }
 });
 
 financeRouter.post('/admin/anomalies/:id/acknowledge', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
@@ -819,14 +946,21 @@ financeRouter.post('/admin/anomalies/:id/acknowledge', authenticateSession, requ
     res.status(404).json({ error: 'Alerte introuvable.' });
     return;
   }
+  schedulePostgresTablesSync(['fraud_alerts'], 200);
   res.json({ acknowledged: true });
 });
 
 financeRouter.post('/publisher/auto-payout/run', authenticateSession, requireRoles('publisher', 'super_admin'), async (req: AuthRequest, res) => {
-  const isAdmin = req.user!.role === 'super_admin';
-  const result = await processScheduledAutoPayouts({
-    forceRun: true,
-    targetUserId: isAdmin && req.body?.all ? undefined : req.user!.id,
-  });
-  res.json(result);
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const isAdmin = req.user!.role === 'super_admin';
+    const result = await processScheduledAutoPayouts({
+      forceRun: true,
+      targetUserId: isAdmin && req.body?.all ? undefined : req.user!.id,
+    });
+    schedulePostgresTablesSync(['payouts', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'], 200);
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur déclenchement auto-payout.' });
+  }
 });

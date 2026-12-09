@@ -1774,17 +1774,30 @@ ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS r2_clean_key TEXT;
 CREATE TABLE IF NOT EXISTS ai_studio_audio_tracks (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
+  track_type TEXT NOT NULL DEFAULT 'musique',
   mood TEXT NOT NULL DEFAULT 'afrobeats_upbeat',
+  genre TEXT,
+  sector_tags_json TEXT NOT NULL DEFAULT '[]',
+  source_engine TEXT NOT NULL DEFAULT 'polyphonic_studio',
   bpm INTEGER NOT NULL DEFAULT 116,
   duration_sec INTEGER NOT NULL DEFAULT 15,
   mime_type TEXT NOT NULL DEFAULT 'audio/mpeg',
   audio_url TEXT,
+  r2_key TEXT,
   data_base64 TEXT,
+  lyrics_or_prompt TEXT,
   is_official BOOLEAN NOT NULL DEFAULT TRUE,
   created_by TEXT,
   active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS track_type TEXT NOT NULL DEFAULT 'musique';
+ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS genre TEXT;
+ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS sector_tags_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS source_engine TEXT NOT NULL DEFAULT 'polyphonic_studio';
+ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS r2_key TEXT;
+ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS lyrics_or_prompt TEXT;
 
 CREATE TABLE IF NOT EXISTS ai_studio_transactions (
   id TEXT PRIMARY KEY,
@@ -1804,6 +1817,8 @@ CREATE TABLE IF NOT EXISTS ai_studio_templates (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   category TEXT NOT NULL,
+  offer_type TEXT NOT NULL DEFAULT 'product',
+  backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand',
   event_type TEXT NOT NULL,
   channel_scope TEXT NOT NULL DEFAULT 'all',
   aspect_ratio TEXT NOT NULL DEFAULT '9:16',
@@ -1822,11 +1837,15 @@ CREATE TABLE IF NOT EXISTS ai_studio_templates (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS offer_type TEXT NOT NULL DEFAULT 'product';
+ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand';
+
 CREATE INDEX IF NOT EXISTS idx_ai_studio_jobs_user ON ai_studio_jobs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_user ON ai_studio_assets(user_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_expires ON ai_studio_assets(storage_purged, expires_at);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_tx_user ON ai_studio_transactions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_active ON ai_studio_audio_tracks(active, mood);
+CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_type ON ai_studio_audio_tracks(active, track_type, mood);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_templates_filter ON ai_studio_templates(active, category, event_type, is_community_remix);
 
 

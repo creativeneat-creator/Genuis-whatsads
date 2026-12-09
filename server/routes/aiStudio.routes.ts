@@ -39,25 +39,32 @@ import {
   analyzeCampaignObjectiveForMotion,
   compose25DCommercialVideo,
   ensureSeededOfficialAudioTracks,
+  generateMusicTrackWithLyria,
   generateStudioVisualAsset,
+  removeBackgroundPreviewBuffer,
   rewriteStudioPromptWithAi,
   synthesizeStudioAudioBuffer,
+  transcodeUploadedAudioToMp3,
   type StudioAspectRatio,
   type StudioAudioMood,
   type StudioBackdropStyle,
   type StudioVertical,
 } from '../modules/ai-studio/studioMediaEngine.service.ts';
+import type { StudioColorOverrides } from '../modules/ai-studio/studioBackdropRenderer.service.ts';
 import {
   AUDIO_MOOD_METADATA,
   getAudioCatalogCount,
+  getAudioCatalogTrackTypeCounts,
   getCatalogTrackById,
   searchAudioCatalog,
+  type AudioTrackType,
 } from '../modules/ai-studio/studioAudioCatalog.service.ts';
 import {
   getStudioTemplateById,
   getStudioTemplatesSummary,
   mutateAndPublishCommunityTemplate,
   searchStudioTemplates,
+  type CatalogLayoutStyle,
   type StudioMotionPreset,
   type StudioTransitionStyle,
 } from '../modules/ai-studio/studioTemplates.service.ts';
@@ -117,7 +124,7 @@ aiStudioRouter.post('/purchase', authenticateSession, async (req: AuthRequest, r
   }
 });
 
-// 3. Official 530+ Royalty-Free Audio Catalog & User Custom Audio Library
+// 3. Official 640+ Royalty-Free Audio Catalog (Musique & Instru) + User Custom Audio Library
 aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthRequest, res) => {
   try {
     await ensureOperationalTablesFreshFromSupabase(
@@ -127,17 +134,29 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
     );
     const db = getDb();
     const mood = typeof req.query.mood === 'string' ? req.query.mood : 'all';
+    const trackTypeParam = typeof req.query.trackType === 'string' ? req.query.trackType : 'all';
+    const sector = typeof req.query.sector === 'string' ? req.query.sector : '';
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const durationSec = req.query.durationSec ? Number(req.query.durationSec) : 0;
     const page = req.query.page ? Number(req.query.page) : 1;
     const limit = req.query.limit ? Number(req.query.limit) : 24;
 
-    const catalogPage = searchAudioCatalog({ mood, q, durationSec, page, limit });
+    const catalogPage = searchAudioCatalog({
+      trackType: trackTypeParam,
+      mood,
+      sector,
+      q,
+      durationSec,
+      page,
+      limit,
+    });
 
-    // Also include any custom admin-added tracks stored in DB not in the deterministic catalog
+    // Include custom admin/Lyria/MP3 tracks stored in DB + R2 not in the deterministic catalog
     const customOfficialRows = db
       .prepare(
-        `SELECT id, title, mood, bpm, duration_sec, mime_type, audio_url, is_official, created_at
+        `SELECT id, title, COALESCE(track_type, 'musique') as track_type, mood, COALESCE(genre, '') as genre,
+                COALESCE(sector_tags_json, '[]') as sector_tags_json, COALESCE(source_engine, 'polyphonic_studio') as source_engine,
+                bpm, duration_sec, mime_type, audio_url, is_official, created_at
          FROM ai_studio_audio_tracks
          WHERE active = 1 AND id NOT LIKE 'wa_cat_%' AND id NOT IN ('wa_track_afrobeats','wa_track_promo','wa_track_luxury','wa_track_street','wa_track_electro','wa_track_corp')
          ORDER BY created_at DESC`
@@ -145,7 +164,11 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
       .all() as Array<{
       id: string;
       title: string;
+      track_type: string;
       mood: string;
+      genre: string;
+      sector_tags_json: string;
+      source_engine: string;
       bpm: number;
       duration_sec: number;
       mime_type: string;
@@ -154,9 +177,18 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
       created_at: string;
     }>;
 
+    const qLower = q.trim().toLowerCase();
+    const filteredCustom = customOfficialRows.filter((t) => {
+      if (trackTypeParam === 'musique' && t.track_type !== 'musique') return false;
+      if (trackTypeParam === 'instru' && t.track_type !== 'instru') return false;
+      if (mood && mood !== 'all' && t.mood !== mood) return false;
+      if (qLower && !`${t.title} ${t.genre} ${t.mood}`.toLowerCase().includes(qLower)) return false;
+      return true;
+    });
+
     const userAudios = db
       .prepare(
-        `SELECT id, title, mode, duration_sec, mime_type, status, unlocked_url, created_at
+        `SELECT id, title, mode, duration_sec, mime_type, status, unlocked_url, metadata_json, created_at
          FROM ai_studio_assets
          WHERE user_id = ? AND asset_kind = 'audio' AND status = 'unlocked' AND COALESCE(storage_purged, 0) = 0
          ORDER BY created_at DESC
@@ -170,26 +202,41 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
       mime_type: string;
       status: string;
       unlocked_url: string | null;
+      metadata_json: string;
       created_at: string;
     }>;
 
     const mappedCustom =
-      page === 1 && !q
-        ? customOfficialRows.map((t) => ({
-            id: t.id,
-            title: t.title,
-            mood: t.mood,
-            categoryLabel: 'Piste Admin',
-            bpm: Number(t.bpm || 116),
-            durationSec: Number(t.duration_sec || 15),
-            tags: ['officiel', t.mood],
-            estimatedKb: Math.round((t.duration_sec || 15) * 12),
-            mimeType: t.mime_type,
-            audioUrl: t.audio_url || `/api/v1/ai-studio/audio/${t.id}/stream`,
-            isOfficial: true,
-            createdAt: t.created_at,
-          }))
+      page === 1
+        ? filteredCustom.map((t) => {
+            let parsedSectors: string[] = [];
+            try {
+              parsedSectors = JSON.parse(t.sector_tags_json || '[]');
+            } catch {}
+            return {
+              id: t.id,
+              title: t.title,
+              trackType: (t.track_type === 'instru' ? 'instru' : 'musique') as AudioTrackType,
+              mood: t.mood,
+              categoryLabel: t.source_engine === 'lyria_ai' ? 'Lyria AI' : t.source_engine === 'admin_upload' ? 'Import Studio MP3' : 'Piste Admin',
+              genre: t.genre || (t.track_type === 'instru' ? 'Instru Studio' : 'Musique Studio'),
+              sectorTags: parsedSectors,
+              sourceEngine: t.source_engine,
+              bpm: Number(t.bpm || 116),
+              durationSec: Number(t.duration_sec || 15),
+              tags: ['officiel', t.track_type, t.mood],
+              estimatedKb: Math.round((t.duration_sec || 15) * 16),
+              mimeType: t.mime_type,
+              audioUrl: t.audio_url || `/api/v1/ai-studio/audio/${t.id}/stream`,
+              isOfficial: true,
+              createdAt: t.created_at,
+            };
+          })
         : [];
+
+    const catalogCounts = getAudioCatalogTrackTypeCounts();
+    const customMusique = customOfficialRows.filter((t) => t.track_type !== 'instru').length;
+    const customInstru = customOfficialRows.filter((t) => t.track_type === 'instru').length;
 
     res.json({
       officialTracks: [
@@ -197,8 +244,12 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
         ...catalogPage.tracks.map((t) => ({
           id: t.id,
           title: t.title,
+          trackType: t.trackType,
           mood: t.mood,
           categoryLabel: t.categoryLabel,
+          genre: t.genre,
+          sectorTags: t.sectorTags,
+          sourceEngine: t.sourceEngine,
           bpm: t.bpm,
           durationSec: t.durationSec,
           tags: t.tags,
@@ -208,36 +259,51 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
           isOfficial: true,
         })),
       ],
-      totalOfficial: catalogPage.total + customOfficialRows.length,
-      catalogCount: getAudioCatalogCount(),
+      totalOfficial: catalogPage.total + filteredCustom.length,
+      catalogCount: getAudioCatalogCount() + customOfficialRows.length,
+      counts: {
+        all: catalogCounts.all + customOfficialRows.length,
+        musique: catalogCounts.musique + customMusique,
+        instru: catalogCounts.instru + customInstru,
+      },
       page: catalogPage.page,
       totalPages: catalogPage.totalPages,
       categories: catalogPage.categories,
-      userTracks: userAudios.map((u) => ({
-        id: u.id,
-        title: u.title,
-        durationSec: Number(u.duration_sec || 15),
-        mimeType: u.mime_type,
-        audioUrl: u.unlocked_url || `/api/v1/ai-studio/audio/${u.id}/stream`,
-        createdAt: u.created_at,
-      })),
+      userTracks: userAudios.map((u) => {
+        let trackType: AudioTrackType = 'musique';
+        try {
+          const parsed = JSON.parse(u.metadata_json || '{}');
+          if (parsed.trackType === 'instru') trackType = 'instru';
+        } catch {}
+        return {
+          id: u.id,
+          title: u.title,
+          trackType,
+          durationSec: Number(u.duration_sec || 15),
+          mimeType: u.mime_type,
+          audioUrl: u.unlocked_url || `/api/v1/ai-studio/audio/${u.id}/stream`,
+          createdAt: u.created_at,
+        };
+      }),
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur bibliothèque audio.' });
   }
 });
 
-// Stream official or catalog track (fetches R2 custom track or synthesizes & caches on demand for all 534+ tracks)
+// Stream official or catalog track (fetches R2 track or synthesizes polyphonic MP3 on demand)
 aiStudioRouter.get('/audio/:trackId/stream', async (req, res) => {
   try {
     const trackId = req.params.trackId;
     const db = getDb();
     let track = db
-      .prepare('SELECT data_base64, mime_type, audio_url, active FROM ai_studio_audio_tracks WHERE id = ?')
-      .get(trackId) as { data_base64: string | null; mime_type: string; audio_url: string | null; active: number } | undefined;
+      .prepare('SELECT data_base64, mime_type, audio_url, r2_key, active FROM ai_studio_audio_tracks WHERE id = ?')
+      .get(trackId) as
+      | { data_base64: string | null; mime_type: string; audio_url: string | null; r2_key: string | null; active: number }
+      | undefined;
 
-    if (track && track.active === 1 && !track.data_base64 && !getCatalogTrackById(trackId)) {
-      const r2Custom = await fetchFromCloudflareR2(`whatsads/studio-audio/${trackId}.mp3`);
+    if (track && track.active === 1 && !track.data_base64) {
+      const r2Custom = await fetchFromCloudflareR2(track.r2_key || `whatsads/studio-audio/${trackId}.mp3`);
       if (r2Custom) {
         res.setHeader('Content-Type', track.mime_type || r2Custom.contentType || 'audio/mpeg');
         res.setHeader('Content-Length', String(r2Custom.buffer.byteLength));
@@ -255,17 +321,31 @@ aiStudioRouter.get('/audio/:trackId/stream', async (req, res) => {
           mood: catTrack.mood,
           durationSec: catTrack.durationSec,
           bpm: catTrack.bpm,
+          trackType: catTrack.trackType,
           recipe: catTrack.recipe,
         });
         const b64 = synth.buffer.toString('base64');
         const now = new Date().toISOString();
         db.prepare(`
           INSERT INTO ai_studio_audio_tracks (
-            id, title, mood, bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'system', 1, ?)
-          ON CONFLICT(id) DO UPDATE SET data_base64 = excluded.data_base64
-        `).run(catTrack.id, catTrack.title, catTrack.mood, synth.bpm, synth.durationSec, synth.mimeType, catTrack.audioUrl, b64, now);
-        track = { data_base64: b64, mime_type: synth.mimeType, audio_url: catTrack.audioUrl, active: 1 };
+            id, title, track_type, mood, genre, sector_tags_json, source_engine, bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'polyphonic_studio', ?, ?, ?, ?, ?, 1, 'system', 1, ?)
+          ON CONFLICT(id) DO UPDATE SET data_base64 = excluded.data_base64, track_type = excluded.track_type
+        `).run(
+          catTrack.id,
+          catTrack.title,
+          catTrack.trackType,
+          catTrack.mood,
+          catTrack.genre,
+          JSON.stringify(catTrack.sectorTags || []),
+          synth.bpm,
+          synth.durationSec,
+          synth.mimeType,
+          catTrack.audioUrl,
+          b64,
+          now
+        );
+        track = { data_base64: b64, mime_type: synth.mimeType, audio_url: catTrack.audioUrl, r2_key: null, active: 1 };
       }
     }
 
@@ -285,7 +365,7 @@ aiStudioRouter.get('/audio/:trackId/stream', async (req, res) => {
   }
 });
 
-// 3b. Search 600+ Commercial Templates + Auto-Mutated Community Remixes
+// 3b. Search 1040+ Global Product & Service Commercial Templates + Community Remixes
 aiStudioRouter.get('/templates', authenticateSession, async (req: AuthRequest, res) => {
   try {
     await ensureOperationalTablesFreshFromSupabase(
@@ -295,6 +375,7 @@ aiStudioRouter.get('/templates', authenticateSession, async (req: AuthRequest, r
     );
     const result = searchStudioTemplates({
       category: typeof req.query.category === 'string' ? req.query.category : undefined,
+      offerType: typeof req.query.offerType === 'string' ? req.query.offerType : undefined,
       eventType: typeof req.query.eventType === 'string' ? req.query.eventType : undefined,
       channel: typeof req.query.channel === 'string' ? req.query.channel : undefined,
       q: typeof req.query.q === 'string' ? req.query.q : undefined,
@@ -355,6 +436,49 @@ aiStudioRouter.post('/rewrite-prompt', authenticateSession, async (req: AuthRequ
   }
 });
 
+// 3d. Instant Background Removal & Guided Cutout Refinement for Photo Editor (0 credit)
+aiStudioRouter.post('/remove-background', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const body = req.body ?? {};
+    const raw = body.imageBase64;
+    if (!raw || typeof raw !== 'string') {
+      res.status(400).json({ error: 'Aucune image fournie pour le détourage.' });
+      return;
+    }
+
+    const focusBoxRaw = body.focusBox;
+    const focusBox =
+      focusBoxRaw &&
+      typeof focusBoxRaw === 'object' &&
+      Number.isFinite(Number(focusBoxRaw.x)) &&
+      Number.isFinite(Number(focusBoxRaw.y)) &&
+      Number.isFinite(Number(focusBoxRaw.w)) &&
+      Number.isFinite(Number(focusBoxRaw.h))
+        ? {
+            x: Math.max(0, Math.min(1, Number(focusBoxRaw.x))),
+            y: Math.max(0, Math.min(1, Number(focusBoxRaw.y))),
+            w: Math.max(0.05, Math.min(1, Number(focusBoxRaw.w))),
+            h: Math.max(0.05, Math.min(1, Number(focusBoxRaw.h))),
+          }
+        : null;
+
+    const result = await removeBackgroundPreviewBuffer(raw, {
+      focusBox,
+      baseCutoutBase64: typeof body.baseCutoutBase64 === 'string' ? body.baseCutoutBase64 : undefined,
+      protectMaskBase64: typeof body.protectMaskBase64 === 'string' ? body.protectMaskBase64 : undefined,
+      eraseMaskBase64: typeof body.eraseMaskBase64 === 'string' ? body.eraseMaskBase64 : undefined,
+      smartExpand: body.smartExpand !== false,
+      edgeTightness: Number.isFinite(Number(body.edgeTightness)) ? Number(body.edgeTightness) : 0,
+      decontaminateColors: body.decontaminateColors !== false,
+    });
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Impossible de détourer cette image.',
+    });
+  }
+});
+
 // 4. Generate Visual or Custom Audio Creation (Stores locked watermarked preview until validated/unlocked)
 aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, res) => {
   try {
@@ -405,11 +529,14 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
     // Audio synthesis flow (uses Admin usagePricing.audio — 0 credit when free)
     if (mode === 'audio') {
       const mood = ALLOWED_AUDIO_MOODS.has(body.mood) ? (body.mood as StudioAudioMood) : 'afrobeats_upbeat';
+      const trackType: AudioTrackType = body.trackType === 'instru' ? 'instru' : 'musique';
       const durationSec = Math.max(8, Math.min(30, Math.round(Number(body.durationSec || 15))));
       const bpm = body.bpm ? Math.max(70, Math.min(165, Math.round(Number(body.bpm)))) : undefined;
-      const trackTitle = String(body.title || `Jingle Studio ${mood.replace('_', ' ')} (${durationSec}s)`).slice(0, 80);
+      const trackTitle = String(
+        body.title || `${trackType === 'instru' ? 'Instru' : 'Musique'} Studio ${mood.replace(/_/g, ' ')} (${durationSec}s)`
+      ).slice(0, 80);
 
-      const synth = await synthesizeStudioAudioBuffer({ mood, durationSec, bpm });
+      const synth = await synthesizeStudioAudioBuffer({ mood, durationSec, bpm, trackType });
       const optimized = await optimizeMediaBufferBeforeCloudflare({
         buffer: synth.buffer,
         mimeType: synth.mimeType,
@@ -478,8 +605,8 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         INSERT INTO ai_studio_jobs (
           id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
           prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, created_at, completed_at
-        ) VALUES (?, ?, ?, ?, 'audio', ?, '1:1', ?, 1, 'completed', 'whatsads_ffmpeg_synth', ?, 0, ?, ?)
-      `).run(jobId, userId, campaignId, draftId, vertical, `${mood} (${durationSec}s)`, unlockCost, now, now);
+        ) VALUES (?, ?, ?, ?, 'audio', ?, '1:1', ?, 1, 'completed', 'whatsads_polyphonic_synth', ?, 0, ?, ?)
+      `).run(jobId, userId, campaignId, draftId, vertical, `${trackType}:${mood} (${durationSec}s)`, unlockCost, now, now);
 
       db.prepare(`
         INSERT INTO ai_studio_assets (
@@ -507,7 +634,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         unlockedMediaAssetId,
         unlockedUrl,
         expiresAt,
-        JSON.stringify({ mood, bpm: synth.bpm, durationSec: synth.durationSec }),
+        JSON.stringify({ mood, trackType, bpm: synth.bpm, durationSec: synth.durationSec }),
         now,
         status === 'unlocked' ? now : null
       );
@@ -527,6 +654,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
           jobId,
           assetKind: 'audio',
           title: trackTitle,
+          trackType,
           mode: 'audio',
           status,
           unlockCostCredits: unlockCost,
@@ -564,6 +692,19 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       return;
     }
 
+    const colorOverrides: StudioColorOverrides | undefined =
+      body.colorOverrides && typeof body.colorOverrides === 'object'
+        ? {
+            primaryColor: typeof body.colorOverrides.primaryColor === 'string' ? body.colorOverrides.primaryColor : undefined,
+            secondaryColor: typeof body.colorOverrides.secondaryColor === 'string' ? body.colorOverrides.secondaryColor : undefined,
+            accentColor: typeof body.colorOverrides.accentColor === 'string' ? body.colorOverrides.accentColor : undefined,
+            textColor: typeof body.colorOverrides.textColor === 'string' ? body.colorOverrides.textColor : undefined,
+            cardColor: typeof body.colorOverrides.cardColor === 'string' ? body.colorOverrides.cardColor : undefined,
+            ctaBgColor: typeof body.colorOverrides.ctaBgColor === 'string' ? body.colorOverrides.ctaBgColor : undefined,
+            ctaTextColor: typeof body.colorOverrides.ctaTextColor === 'string' ? body.colorOverrides.ctaTextColor : undefined,
+          }
+        : undefined;
+
     const generated = await generateStudioVisualAsset({
       userId,
       mode: visualMode,
@@ -579,6 +720,8 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       backdropStyle: (typeof body.backdropStyle === 'string' ? body.backdropStyle : 'emerald_brand') as StudioBackdropStyle,
       primaryColor: typeof body.primaryColor === 'string' ? body.primaryColor : undefined,
       accentColor: typeof body.accentColor === 'string' ? body.accentColor : undefined,
+      colorOverrides,
+      catalogLayout: typeof body.catalogLayout === 'string' ? (body.catalogLayout as CatalogLayoutStyle) : undefined,
       templateId: typeof body.templateId === 'string' ? body.templateId.slice(0, 64) : undefined,
       removeBackground: Boolean(body.removeBackground ?? true),
       preserveProductPixels: body.preserveProductPixels !== false,
@@ -1039,12 +1182,16 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       vertical,
       accentColor,
       primaryColor,
+      colorOverrides,
       backdropStyle,
       headline,
       hideTextOverlay,
       channelScope,
       pureAiVideo,
     } = body;
+
+    const safeColorOverrides: StudioColorOverrides | undefined =
+      colorOverrides && typeof colorOverrides === 'object' ? colorOverrides : undefined;
 
     const db = getDb();
     const userId = req.user!.id;
@@ -1211,6 +1358,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         backdropStyle: chosenBackdrop,
         primaryColor: typeof primaryColor === 'string' ? primaryColor : appliedTemplate?.primaryColor,
         accentColor: chosenAccent,
+        colorOverrides: safeColorOverrides,
         hideTextOverlay: isPureVisualVideo,
         productImageBase64,
         preserveProductPixels: true,
@@ -1236,6 +1384,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         backdropStyle: chosenBackdrop,
         primaryColor: typeof primaryColor === 'string' ? primaryColor : appliedTemplate?.primaryColor,
         accentColor: chosenAccent,
+        colorOverrides: safeColorOverrides,
         hideTextOverlay: isPureVisualVideo,
         channelScope: typeof channelScope === 'string' ? channelScope : undefined,
       });
@@ -1250,25 +1399,34 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       return;
     }
 
-    // Resolve audio buffer (any of 534 catalog tracks, user custom audio, or smart mood fallback)
+    // Resolve audio buffer (any of 640+ catalog tracks, R2 custom/Lyria/uploaded tracks, user custom audio, or smart mood fallback)
     let audioBuffer: Buffer | null = null;
     let audioTitle = 'Fond musical WhatsAds';
     const targetTrackId = typeof audioTrackId === 'string' && audioTrackId ? audioTrackId : '';
 
     if (targetTrackId) {
       const off = db
-        .prepare('SELECT title, data_base64 FROM ai_studio_audio_tracks WHERE id = ? AND active = 1')
-        .get(targetTrackId) as { title: string; data_base64: string | null } | undefined;
+        .prepare('SELECT title, data_base64, r2_key FROM ai_studio_audio_tracks WHERE id = ? AND active = 1')
+        .get(targetTrackId) as { title: string; data_base64: string | null; r2_key: string | null } | undefined;
       if (off?.data_base64) {
         audioBuffer = Buffer.from(off.data_base64, 'base64');
         audioTitle = off.title;
-      } else {
+      } else if (off) {
+        const r2Buf = await fetchFromCloudflareR2(off.r2_key || `whatsads/studio-audio/${targetTrackId}.mp3`);
+        if (r2Buf) {
+          audioBuffer = r2Buf.buffer;
+          audioTitle = off.title;
+        }
+      }
+
+      if (!audioBuffer) {
         const catTrack = getCatalogTrackById(targetTrackId);
         if (catTrack) {
           const synth = await synthesizeStudioAudioBuffer({
             mood: catTrack.mood,
             durationSec: Math.max(8, Math.min(30, Number(durationSec || catTrack.durationSec))),
             bpm: catTrack.bpm,
+            trackType: catTrack.trackType,
             recipe: catTrack.recipe,
           });
           audioBuffer = synth.buffer;
@@ -1301,6 +1459,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       const synth = await synthesizeStudioAudioBuffer({
         mood: appliedTemplate?.recommendedMood || autoAnalysis.recommendedMood,
         durationSec: Number(durationSec || 12),
+        trackType: 'musique',
       });
       audioBuffer = synth.buffer;
     }
@@ -1617,8 +1776,15 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
     const db = getDb();
     const config = getAiStudioAdminConfig();
     const providerHealth = await getProviderHealthStatus();
-    const templatesSummary = getStudioTemplatesSummary();
+    const templatesRawSummary = getStudioTemplatesSummary();
+    const templatesSummary = {
+      officialTotal: templatesRawSummary.officialCount,
+      communityTotal: templatesRawSummary.communityRemixCount,
+      total: templatesRawSummary.totalCount,
+      sectorCount: templatesRawSummary.sectorCount,
+    };
     const audioCatalogCount = getAudioCatalogCount();
+    const audioCounts = getAudioCatalogTrackTypeCounts();
 
     const currencyPreviews = SUPPORTED_CURRENCY_CODES.map((cur) =>
       getStudioPricingCatalogForCurrency(cur)
@@ -1662,7 +1828,14 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
       .all() as Array<{ mode: string; cnt: number }>;
 
     const officialTracks = db
-      .prepare("SELECT id, title, mood, bpm, duration_sec, audio_url, active, created_at FROM ai_studio_audio_tracks WHERE id NOT LIKE 'wa_cat_%' ORDER BY created_at DESC LIMIT 30")
+      .prepare(
+        `SELECT id, title, COALESCE(track_type, 'musique') as track_type, mood,
+                COALESCE(genre, '') as genre, COALESCE(source_engine, 'polyphonic_studio') as source_engine,
+                r2_key, bpm, duration_sec, audio_url, active, created_at
+         FROM ai_studio_audio_tracks
+         WHERE id NOT LIKE 'wa_cat_%'
+         ORDER BY created_at DESC LIMIT 60`
+      )
       .all();
 
     res.json({
@@ -1670,6 +1843,7 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
       providerHealth,
       templatesSummary,
       audioCatalogCount,
+      audioCounts,
       currencyPreviews,
       analytics: {
         totalJobs: Number(statsRow.total_jobs || 0),
@@ -1727,39 +1901,85 @@ aiStudioRouter.post('/admin/purge-expired', authenticateSession, requireRoles(..
   }
 });
 
+// Admin AI / Polyphonic Track Generation -> R2 Storage
 aiStudioRouter.post('/admin/audio-tracks', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
   try {
-    const { title, mood, bpm, durationSec } = req.body ?? {};
+    const { title, trackType, mood, genre, sectorTags, bpm, durationSec, engine, prompt, model } = req.body ?? {};
     const cleanMood = ALLOWED_AUDIO_MOODS.has(mood) ? (mood as StudioAudioMood) : 'afrobeats_upbeat';
-    const synth = await synthesizeStudioAudioBuffer({
-      mood: cleanMood,
-      durationSec: Number(durationSec || 15),
-      bpm: bpm ? Number(bpm) : undefined,
-    });
+    const cleanType: AudioTrackType = trackType === 'instru' ? 'instru' : 'musique';
+    const chosenEngine = engine === 'lyria_ai' ? 'lyria_ai' : 'polyphonic_studio';
+    const cleanTitle = String(
+      title || `${cleanType === 'instru' ? 'Instru' : 'Musique'} ${cleanMood.replace(/_/g, ' ')}`
+    ).slice(0, 80);
+
+    let generatedBuffer: Buffer;
+    let finalBpm = bpm ? Number(bpm) : 116;
+    let finalDuration = Number(durationSec || 15);
+    let lyricsOrPrompt: string | null = null;
+
+    if (chosenEngine === 'lyria_ai') {
+      const lyriaRes = await generateMusicTrackWithLyria({
+        prompt: String(prompt || cleanTitle),
+        mood: cleanMood,
+        trackType: cleanType,
+        bpm: bpm ? Number(bpm) : undefined,
+        durationSec: Number(durationSec || 30),
+        model: model === 'lyria-3-pro-preview' ? 'lyria-3-pro-preview' : 'lyria-3-clip-preview',
+      });
+      generatedBuffer = lyriaRes.buffer;
+      finalBpm = lyriaRes.bpm;
+      finalDuration = lyriaRes.durationSec;
+      lyricsOrPrompt = lyriaRes.lyricsOrPrompt;
+    } else {
+      const synth = await synthesizeStudioAudioBuffer({
+        mood: cleanMood,
+        durationSec: Number(durationSec || 15),
+        bpm: bpm ? Number(bpm) : undefined,
+        trackType: cleanType,
+      });
+      generatedBuffer = synth.buffer;
+      finalBpm = synth.bpm;
+      finalDuration = synth.durationSec;
+      lyricsOrPrompt = prompt ? String(prompt).slice(0, 400) : null;
+    }
+
     const id = `wa_track_${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const r2Key = `whatsads/studio-audio/${id}.mp3`;
     const r2 = await uploadBufferToCloudflareR2({
       key: r2Key,
-      buffer: synth.buffer,
-      contentType: synth.mimeType,
+      buffer: generatedBuffer,
+      contentType: 'audio/mpeg',
     }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
     const audioUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : `/api/v1/ai-studio/audio/${id}/stream`;
+
+    const cleanGenre = String(
+      genre || (cleanType === 'instru' ? AUDIO_MOOD_METADATA[cleanMood].genreInstru : AUDIO_MOOD_METADATA[cleanMood].genreMusique)
+    ).slice(0, 60);
+    const cleanSectors = Array.isArray(sectorTags)
+      ? sectorTags.map((s) => String(s)).slice(0, 8)
+      : AUDIO_MOOD_METADATA[cleanMood].sectorTags;
 
     const db = getDb();
     db.prepare(`
       INSERT INTO ai_studio_audio_tracks (
-        id, title, mood, bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?)
+        id, title, track_type, mood, genre, sector_tags_json, source_engine, r2_key, lyrics_or_prompt,
+        bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audio/mpeg', ?, ?, 1, ?, 1, ?)
     `).run(
       id,
-      String(title || `Piste ${cleanMood}`).slice(0, 80),
+      cleanTitle,
+      cleanType,
       cleanMood,
-      synth.bpm,
-      synth.durationSec,
-      synth.mimeType,
+      cleanGenre,
+      JSON.stringify(cleanSectors),
+      chosenEngine,
+      r2.uploaded ? r2Key : null,
+      lyricsOrPrompt,
+      finalBpm,
+      finalDuration,
       audioUrl,
-      r2.uploaded ? null : synth.buffer.toString('base64'),
+      r2.uploaded ? null : generatedBuffer.toString('base64'),
       req.user!.id,
       now
     );
@@ -1767,22 +1987,194 @@ aiStudioRouter.post('/admin/audio-tracks', authenticateSession, requireRoles(...
     res.status(201).json({
       track: {
         id,
-        title: String(title || `Piste ${cleanMood}`).slice(0, 80),
+        title: cleanTitle,
+        track_type: cleanType,
         mood: cleanMood,
-        bpm: synth.bpm,
-        durationSec: synth.durationSec,
-        audioUrl,
+        genre: cleanGenre,
+        source_engine: chosenEngine,
+        r2_key: r2.uploaded ? r2Key : null,
+        bpm: finalBpm,
+        duration_sec: finalDuration,
+        audio_url: audioUrl,
       },
+      storedInR2: r2.uploaded,
     });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création piste audio.' });
   }
 });
 
+// Admin MP3 / WAV / OGG / M4A Direct Upload -> Normalized MP3 -> Cloudflare R2
+aiStudioRouter.post('/admin/audio-tracks/upload', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const { dataBase64, mimeType, title, trackType, mood, genre, bpm, sectorTags } = req.body ?? {};
+    if (!dataBase64 || typeof dataBase64 !== 'string') {
+      res.status(400).json({ error: 'Fichier audio manquant.' });
+      return;
+    }
+    const cleanB64 = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
+    const rawBuffer = Buffer.from(cleanB64, 'base64');
+    const normalized = await transcodeUploadedAudioToMp3({
+      rawBuffer,
+      mimeType: typeof mimeType === 'string' ? mimeType : 'audio/mpeg',
+    });
+
+    const cleanMood = ALLOWED_AUDIO_MOODS.has(mood) ? (mood as StudioAudioMood) : 'afrobeats_upbeat';
+    const cleanType: AudioTrackType = trackType === 'instru' ? 'instru' : 'musique';
+    const cleanTitle = String(title || 'Piste Importée Studio').trim().slice(0, 80);
+    const cleanGenre = String(genre || (cleanType === 'instru' ? 'Instru Importée' : 'Musique Importée')).slice(0, 60);
+    const cleanBpm = Math.max(60, Math.min(180, Math.round(Number(bpm || 116))));
+    const cleanSectors = Array.isArray(sectorTags) ? sectorTags.map((s) => String(s)).slice(0, 8) : [];
+
+    const id = `wa_mp3_${randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    const r2Key = `whatsads/studio-audio/${id}.mp3`;
+    const r2 = await uploadBufferToCloudflareR2({
+      key: r2Key,
+      buffer: normalized.buffer,
+      contentType: normalized.mimeType,
+    }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
+
+    const audioUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : `/api/v1/ai-studio/audio/${id}/stream`;
+
+    const db = getDb();
+    db.prepare(`
+      INSERT INTO ai_studio_audio_tracks (
+        id, title, track_type, mood, genre, sector_tags_json, source_engine, r2_key,
+        bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'admin_upload', ?, ?, ?, ?, ?, ?, 1, ?, 1, ?)
+    `).run(
+      id,
+      cleanTitle,
+      cleanType,
+      cleanMood,
+      cleanGenre,
+      JSON.stringify(cleanSectors),
+      r2.uploaded ? r2Key : null,
+      cleanBpm,
+      normalized.durationSec,
+      normalized.mimeType,
+      audioUrl,
+      r2.uploaded ? null : normalized.buffer.toString('base64'),
+      req.user!.id,
+      now
+    );
+    schedulePostgresTablesSync(['ai_studio_audio_tracks'], 250);
+
+    res.status(201).json({
+      track: {
+        id,
+        title: cleanTitle,
+        track_type: cleanType,
+        mood: cleanMood,
+        genre: cleanGenre,
+        source_engine: 'admin_upload',
+        r2_key: r2.uploaded ? r2Key : null,
+        bpm: cleanBpm,
+        duration_sec: normalized.durationSec,
+        audio_url: audioUrl,
+      },
+      storedInR2: r2.uploaded,
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur import fichier audio.' });
+  }
+});
+
+// Admin Batch Generator (builds Musique + Instru pack to R2 in 1 click)
+aiStudioRouter.post('/admin/audio-tracks/batch-seed', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const engine = req.body?.engine === 'lyria_ai' ? 'lyria_ai' : 'polyphonic_studio';
+    const trackType: AudioTrackType = req.body?.trackType === 'instru' ? 'instru' : 'musique';
+    const packSpecs: Array<{ title: string; mood: StudioAudioMood; durationSec: number }> = [
+      { title: `${trackType === 'instru' ? 'Instru' : 'Musique'} Afro Boutique Soleil`, mood: 'afrobeats_upbeat', durationSec: 20 },
+      { title: `${trackType === 'instru' ? 'Instru' : 'Musique'} Promo Flash High Energy`, mood: 'promo_flash', durationSec: 15 },
+      { title: `${trackType === 'instru' ? 'Instru' : 'Musique'} Luxe Or & Beauté`, mood: 'luxury_minimal', durationSec: 20 },
+      { title: `${trackType === 'instru' ? 'Instru' : 'Musique'} Corporate Fintech & Services`, mood: 'soft_corporate', durationSec: 20 },
+      { title: `${trackType === 'instru' ? 'Instru' : 'Musique'} Électro Tech & SaaS`, mood: 'electro_shop', durationSec: 20 },
+      { title: `${trackType === 'instru' ? 'Instru' : 'Musique'} Street Food & Restaurant`, mood: 'street_energetic', durationSec: 15 },
+    ];
+
+    const db = getDb();
+    const created: Array<{ id: string; title: string; storedInR2: boolean }> = [];
+    for (const spec of packSpecs) {
+      let buf: Buffer;
+      let bpm = AUDIO_MOOD_METADATA[spec.mood].baseBpm;
+      let dur = spec.durationSec;
+      let promptUsed: string | null = null;
+
+      if (engine === 'lyria_ai') {
+        const lyria = await generateMusicTrackWithLyria({
+          prompt: spec.title,
+          mood: spec.mood,
+          trackType,
+          bpm,
+          durationSec: dur,
+        });
+        buf = lyria.buffer;
+        bpm = lyria.bpm;
+        dur = lyria.durationSec;
+        promptUsed = lyria.lyricsOrPrompt;
+      } else {
+        const synth = await synthesizeStudioAudioBuffer({
+          mood: spec.mood,
+          durationSec: dur,
+          bpm,
+          trackType,
+        });
+        buf = synth.buffer;
+        bpm = synth.bpm;
+        dur = synth.durationSec;
+      }
+
+      const id = `wa_pack_${randomUUID().slice(0, 8)}`;
+      const r2Key = `whatsads/studio-audio/${id}.mp3`;
+      const r2 = await uploadBufferToCloudflareR2({
+        key: r2Key,
+        buffer: buf,
+        contentType: 'audio/mpeg',
+      }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
+      const audioUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : `/api/v1/ai-studio/audio/${id}/stream`;
+      const meta = AUDIO_MOOD_METADATA[spec.mood];
+
+      db.prepare(`
+        INSERT INTO ai_studio_audio_tracks (
+          id, title, track_type, mood, genre, sector_tags_json, source_engine, r2_key, lyrics_or_prompt,
+          bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audio/mpeg', ?, ?, 1, ?, 1, ?)
+      `).run(
+        id,
+        spec.title,
+        trackType,
+        spec.mood,
+        trackType === 'instru' ? meta.genreInstru : meta.genreMusique,
+        JSON.stringify(meta.sectorTags),
+        engine,
+        r2.uploaded ? r2Key : null,
+        promptUsed,
+        bpm,
+        dur,
+        audioUrl,
+        r2.uploaded ? null : buf.toString('base64'),
+        req.user!.id,
+        new Date().toISOString()
+      );
+      created.push({ id, title: spec.title, storedInR2: r2.uploaded });
+    }
+    schedulePostgresTablesSync(['ai_studio_audio_tracks'], 250);
+    res.status(201).json({ createdCount: created.length, tracks: created });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur génération lot audio.' });
+  }
+});
+
 aiStudioRouter.delete('/admin/audio-tracks/:id', authenticateSession, requireRoles(...ADMIN_ROLES), async (req, res) => {
   try {
     const db = getDb();
-    await deleteFromCloudflareR2(`whatsads/studio-audio/${req.params.id}.mp3`);
+    const existing = db
+      .prepare('SELECT r2_key FROM ai_studio_audio_tracks WHERE id = ?')
+      .get(req.params.id) as { r2_key: string | null } | undefined;
+    await deleteFromCloudflareR2(existing?.r2_key || `whatsads/studio-audio/${req.params.id}.mp3`);
     db.prepare('DELETE FROM ai_studio_audio_tracks WHERE id = ?').run(req.params.id);
     await deleteRemotePostgresRow('ai_studio_audio_tracks', req.params.id);
     res.json({ deleted: true });

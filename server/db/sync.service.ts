@@ -607,6 +607,15 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS r2_preview_key TEXT;
     ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS r2_clean_key TEXT;
     CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_expires ON ai_studio_assets(storage_purged, expires_at);
+    ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS track_type TEXT NOT NULL DEFAULT 'musique';
+    ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS genre TEXT;
+    ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS sector_tags_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS source_engine TEXT NOT NULL DEFAULT 'polyphonic_studio';
+    ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS r2_key TEXT;
+    ALTER TABLE ai_studio_audio_tracks ADD COLUMN IF NOT EXISTS lyrics_or_prompt TEXT;
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_type ON ai_studio_audio_tracks(active, track_type, mood);
+    ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS offer_type TEXT NOT NULL DEFAULT 'product';
+    ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand';
   `);
   await activeClient.query(`
     DO $$

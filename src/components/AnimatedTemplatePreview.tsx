@@ -6,6 +6,8 @@ export interface AnimatedTemplateItem {
   title: string;
   category: string;
   categoryLabel: string;
+  offerType?: 'product' | 'service' | 'both';
+  backdropStyle?: string;
   eventType: string;
   eventLabel: string;
   channelScope: string;
@@ -179,6 +181,145 @@ function renderCategorySceneSvg(
           <path d="M58 80 L58 106 C58 118, 122 118, 122 106 L122 80" fill={primaryColor} stroke="#ffffff" strokeOpacity="0.6" strokeWidth="2" />
           <line x1="140" y1="71" x2="140" y2="108" stroke="#fbbf24" strokeWidth="3" />
           <circle cx="140" cy="111" r="4.5" fill="#fbbf24" />
+        </svg>
+      );
+
+    case 'bijoux_luxe':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <ellipse cx="90" cy="146" rx="48" ry="10" fill="#000000" fillOpacity="0.45" />
+          <polygon points="90,34 128,64 90,118 52,64" fill={accent} fillOpacity="0.88" stroke="#ffffff" strokeWidth="2" />
+          <polygon points="90,34 110,64 90,118 70,64" fill="#ffffff" fillOpacity="0.32" />
+          <line x1="52" y1="64" x2="128" y2="64" stroke="#ffffff" strokeWidth="1.8" strokeOpacity="0.85" />
+          <circle cx="42" cy="48" r="3.5" fill="#ffffff" fillOpacity="0.75" />
+          <circle cx="138" cy="44" r="4.5" fill={accent} fillOpacity="0.8" />
+        </svg>
+      );
+
+    case 'boissons_cafe':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <ellipse cx="90" cy="144" rx="52" ry="11" fill="#000000" fillOpacity="0.45" />
+          <path d="M58 64 L122 64 L114 134 C114 139 66 139 66 134 Z" fill={primaryColor} stroke="#ffffff" strokeOpacity="0.45" strokeWidth="2" />
+          <ellipse cx="90" cy="64" rx="32" ry="8" fill={accent} />
+          <path d="M120 78 C140 78, 140 108, 117 110" fill="none" stroke={accent} strokeWidth="6" strokeLinecap="round" />
+          <path d="M74 50 Q68 38 76 28 M96 48 Q104 36 94 24" fill="none" stroke="#ffffff" strokeOpacity="0.7" strokeWidth="2.5" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'agroalimentaire':
+    case 'agriculture':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <ellipse cx="90" cy="144" rx="54" ry="11" fill="#000000" fillOpacity="0.42" />
+          <path d="M44 92 L136 92 L124 134 C122 138 58 138 56 134 Z" fill={accent} stroke="#ffffff" strokeOpacity="0.4" strokeWidth="2" />
+          <circle cx="72" cy="82" r="18" fill="#22c55e" />
+          <circle cx="106" cy="80" r="19" fill="#f59e0b" />
+          <path d="M90 42 C108 46, 112 66, 90 76 C68 66, 72 46, 90 42 Z" fill="#10b981" stroke="#ffffff" strokeWidth="1.5" />
+        </svg>
+      );
+
+    case 'electromenager':
+    case 'saas_digital':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <ellipse cx="90" cy="146" rx="56" ry="10" fill={accent} fillOpacity={glowOpacity} />
+          <rect x="34" y="44" width="112" height="76" rx="10" fill="#0f172a" stroke={accent} strokeWidth="2.5" />
+          <rect x="42" y="52" width="96" height="58" rx="6" fill={primaryColor} />
+          <rect x="52" y="64" width="38" height="28" rx="4" fill={accent} fillOpacity="0.85" />
+          <rect x="98" y="64" width="30" height="8" rx="3" fill="#ffffff" fillOpacity="0.8" />
+          <rect x="98" y="78" width="22" height="8" rx="3" fill="#ffffff" fillOpacity="0.45" />
+          <rect x="78" y="120" width="24" height="12" fill="#cbd5e1" />
+          <rect x="58" y="132" width="64" height="7" rx="3.5" fill={accent} />
+        </svg>
+      );
+
+    case 'automobile':
+    case 'logistique':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <ellipse cx="90" cy="142" rx="64" ry="10" fill="#000000" fillOpacity="0.5" />
+          <path d="M36 104 L52 72 L120 72 L144 96 L146 122 L34 122 Z" fill={primaryColor} stroke={accent} strokeWidth="2.5" />
+          <path d="M58 76 L114 76 L130 96 L48 96 Z" fill={accent} fillOpacity="0.35" />
+          <circle cx="58" cy="124" r="14" fill="#0f172a" stroke="#e2e8f0" strokeWidth="3" />
+          <circle cx="122" cy="124" r="14" fill="#0f172a" stroke="#e2e8f0" strokeWidth="3" />
+          <circle cx="58" cy="124" r="5" fill={accent} />
+          <circle cx="122" cy="124" r="5" fill={accent} />
+        </svg>
+      );
+
+    case 'artisanat':
+    case 'enfants_jouets':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <ellipse cx="90" cy="144" rx="50" ry="11" fill="#000000" fillOpacity="0.42" />
+          <rect x="48" y="68" width="84" height="66" rx="10" fill={primaryColor} stroke={accent} strokeWidth="2.5" />
+          <rect x="44" y="56" width="92" height="18" rx="6" fill={accent} />
+          <rect x="83" y="56" width="14" height="78" fill="#ffffff" fillOpacity="0.88" />
+          <circle cx="78" cy="48" r="10" fill="none" stroke={accent} strokeWidth="4" />
+          <circle cx="102" cy="48" r="10" fill="none" stroke={accent} strokeWidth="4" />
+        </svg>
+      );
+
+    case 'animalerie':
+    case 'bien_etre_spa':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <ellipse cx="90" cy="144" rx="50" ry="10" fill={accent} fillOpacity={glowOpacity} />
+          <path d="M90 48 C110 68, 114 102, 90 124 C66 102, 70 68, 90 48 Z" fill={accent} />
+          <path d="M62 72 C82 78, 88 104, 78 124 C56 112, 48 90, 62 72 Z" fill="#ffffff" fillOpacity="0.45" />
+          <path d="M118 72 C98 78, 92 104, 102 124 C124 112, 132 90, 118 72 Z" fill="#ffffff" fillOpacity="0.45" />
+          <ellipse cx="90" cy="128" rx="34" ry="8" fill={primaryColor} stroke="#ffffff" strokeOpacity="0.5" strokeWidth="1.5" />
+        </svg>
+      );
+
+    case 'fitness_sport':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <ellipse cx="90" cy="144" rx="54" ry="10" fill={accent} fillOpacity={glowOpacity} />
+          <rect x="52" y="84" width="76" height="12" rx="6" fill="#e2e8f0" />
+          <rect x="34" y="60" width="16" height="60" rx="6" fill={accent} />
+          <rect x="50" y="68" width="12" height="44" rx="4" fill={primaryColor} stroke="#ffffff" strokeWidth="1.5" />
+          <rect x="130" y="60" width="16" height="60" rx="6" fill={accent} />
+          <rect x="118" y="68" width="12" height="44" rx="4" fill={primaryColor} stroke="#ffffff" strokeWidth="1.5" />
+        </svg>
+      );
+
+    case 'finance_fintech':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <ellipse cx="90" cy="146" rx="52" ry="10" fill={accent} fillOpacity={glowOpacity} />
+          <g transform="rotate(-5 90 90)">
+            <rect x="34" y="54" width="112" height="72" rx="12" fill={primaryColor} stroke={accent} strokeWidth="2.5" />
+            <rect x="46" y="72" width="22" height="16" rx="4" fill={accent} />
+            <rect x="46" y="102" width="60" height="8" rx="4" fill="#ffffff" fillOpacity="0.8" />
+            <circle cx="122" cy="106" r="10" fill={accent} fillOpacity="0.85" />
+            <circle cx="132" cy="106" r="10" fill="#ffffff" fillOpacity="0.45" />
+          </g>
+        </svg>
+      );
+
+    case 'voyages_hotel':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <circle cx="128" cy="48" r="18" fill={accent} fillOpacity="0.8" />
+          <ellipse cx="90" cy="144" rx="50" ry="10" fill="#000000" fillOpacity="0.45" />
+          <rect x="56" y="62" width="68" height="74" rx="12" fill={primaryColor} stroke="#ffffff" strokeOpacity="0.5" strokeWidth="2" />
+          <rect x="76" y="42" width="28" height="20" rx="5" fill="none" stroke={accent} strokeWidth="4" />
+          <line x1="74" y1="64" x2="74" y2="134" stroke={accent} strokeWidth="4" />
+          <line x1="106" y1="64" x2="106" y2="134" stroke={accent} strokeWidth="4" />
+        </svg>
+      );
+
+    case 'energie_solaire':
+      return (
+        <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
+          <circle cx="130" cy="44" r="16" fill={accent} />
+          <ellipse cx="90" cy="144" rx="56" ry="10" fill="#000000" fillOpacity="0.45" />
+          <polygon points="48,74 132,74 146,126 34,126" fill="#0f172a" stroke={accent} strokeWidth="2.5" />
+          <line x1="90" y1="74" x2="90" y2="126" stroke={accent} strokeOpacity="0.6" strokeWidth="2" />
+          <line x1="41" y1="100" x2="139" y2="100" stroke={accent} strokeOpacity="0.6" strokeWidth="2" />
+          <polygon points="94,40 78,66 90,66 84,88 106,60 93,60" fill={accent} />
         </svg>
       );
 
@@ -366,6 +507,15 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
     return (
       <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-2">
         <div className="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+          {template.offerType && (
+            <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-white font-bold">
+              {template.offerType === 'service'
+                ? 'Service'
+                : template.offerType === 'both'
+                ? 'Produit & Service'
+                : 'Produit'}
+            </span>
+          )}
           <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold flex items-center gap-1.5">
             <Film className="w-3.5 h-3.5" />
             Animation : {MOTION_LABELS[template.motionPreset] || template.motionPreset}
@@ -408,7 +558,12 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
       {/* Card Header Meta */}
       <div className="flex items-center justify-between gap-1.5">
         <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300 truncate">
-          {MOTION_LABELS[template.motionPreset] || 'Animation'}
+          {template.offerType === 'service'
+            ? 'Service'
+            : template.offerType === 'both'
+            ? 'Mixte'
+            : 'Produit'}{' '}
+          · {MOTION_LABELS[template.motionPreset] || 'Animation'}
         </span>
         {template.isCommunityRemix ? (
           <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 text-[9px] font-extrabold shrink-0">
@@ -449,14 +604,14 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
             <button
               type="button"
               onClick={() => onPreview(template)}
-              className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 transition-colors ${
+              className={`px-2.5 py-2 min-h-[40px] sm:min-h-[34px] sm:py-1.5 rounded-lg border text-[11px] sm:text-[10px] font-bold flex items-center justify-center gap-1 transition-colors ${
                 isPreviewing
                   ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
                   : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
               title="Aperçu animé grand format"
             >
-              <Eye className="w-3 h-3" />
+              <Eye className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
               Aperçu
             </button>
           )}
@@ -464,7 +619,7 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
             <button
               type="button"
               onClick={() => onCustomize(template)}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-emerald-600 text-white text-[10px] font-extrabold transition-colors text-center"
+              className="flex-1 px-2.5 py-2 min-h-[40px] sm:min-h-[34px] sm:py-1.5 rounded-lg bg-slate-900 hover:bg-emerald-600 text-white text-[11px] sm:text-[10px] font-extrabold transition-colors text-center"
             >
               Personnaliser
             </button>

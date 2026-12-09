@@ -3,17 +3,67 @@ import { getDb } from '../../db/client.ts';
 import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import type { ExtendedStudioAudioMood } from './studioAudioCatalog.service.ts';
 
+export type TemplateOfferType = 'product' | 'service' | 'both';
+
 export type TemplateCategory =
   | 'mode'
   | 'beaute'
+  | 'bijoux_luxe'
   | 'restaurant'
+  | 'boissons_cafe'
+  | 'agroalimentaire'
   | 'tech'
+  | 'electromenager'
   | 'ecommerce'
+  | 'automobile'
+  | 'artisanat'
+  | 'enfants_jouets'
+  | 'animalerie'
+  | 'agriculture'
   | 'services'
   | 'immobilier'
   | 'sante'
+  | 'bien_etre_spa'
+  | 'fitness_sport'
+  | 'education'
+  | 'finance_fintech'
+  | 'voyages_hotel'
+  | 'logistique'
+  | 'saas_digital'
   | 'evenementiel'
-  | 'education';
+  | 'energie_solaire';
+
+export type TemplateBackdropKey =
+  | 'studio_light'
+  | 'marble_luxury'
+  | 'sunset_warm'
+  | 'emerald_brand'
+  | 'neon_tech'
+  | 'craft_table'
+  | 'kitchen_food'
+  | 'nature_fresh'
+  | 'modern_interior'
+  | 'executive_office'
+  | 'clinical_clean'
+  | 'showroom_auto'
+  | 'cafe_bistro'
+  | 'event_stage'
+  | 'sport_arena'
+  | 'academy_campus'
+  | 'catalog_travertine'
+  | 'catalog_obsidian'
+  | 'catalog_culinary'
+  | 'catalog_tech_glass'
+  | 'catalog_botanical_linen'
+  | 'catalog_executive';
+
+export type CatalogLayoutStyle =
+  | 'grid_glass'
+  | 'editorial_magazine'
+  | 'luxe_showcase'
+  | 'bento_modern'
+  | 'service_menu'
+  | 'promo_mosaic';
 
 export type TemplateEventType =
   | 'promo_flash'
@@ -46,6 +96,8 @@ export interface StudioTemplateRecord {
   title: string;
   category: TemplateCategory;
   categoryLabel: string;
+  offerType: TemplateOfferType;
+  backdropStyle: TemplateBackdropKey;
   eventType: TemplateEventType;
   eventLabel: string;
   channelScope: string;
@@ -63,79 +115,277 @@ export interface StudioTemplateRecord {
   createdAt: string;
 }
 
-export const TEMPLATE_CATEGORY_META: Record<
-  TemplateCategory,
-  { label: string; primaryColor: string; accentColor: string; defaultMood: ExtendedStudioAudioMood; subjectHint: string }
-> = {
+export interface CategorySectorMetadata {
+  label: string;
+  offerType: TemplateOfferType;
+  defaultBackdrop: TemplateBackdropKey;
+  primaryColor: string;
+  accentColor: string;
+  defaultMood: ExtendedStudioAudioMood;
+  subjectHint: string;
+  serviceCtaHint: string;
+}
+
+export const TEMPLATE_CATEGORY_META: Record<TemplateCategory, CategorySectorMetadata> = {
   mode: {
     label: 'Mode & Prêt-à-Porter',
+    offerType: 'product',
+    defaultBackdrop: 'modern_interior',
     primaryColor: '#111827',
     accentColor: '#10b981',
     defaultMood: 'afrobeats_upbeat',
-    subjectHint: 'tenue tendance, tissu noble, silhouette élégante mise en scène boutique',
+    subjectHint: 'tenue tendance, textile noble, silhouette élégante mise en scène boutique',
+    serviceCtaHint: 'Voir la collection',
   },
   beaute: {
     label: 'Beauté & Cosmétiques',
+    offerType: 'product',
+    defaultBackdrop: 'marble_luxury',
     primaryColor: '#2b1822',
     accentColor: '#ec4899',
     defaultMood: 'luxury_minimal',
     subjectHint: 'flacon soin beauté, lumière douce marbre doré, texture soyeuse',
+    serviceCtaHint: 'Commander le soin',
+  },
+  bijoux_luxe: {
+    label: 'Bijouterie, Montres & Luxe',
+    offerType: 'product',
+    defaultBackdrop: 'marble_luxury',
+    primaryColor: '#110f0d',
+    accentColor: '#eab308',
+    defaultMood: 'luxury_minimal',
+    subjectHint: 'bijou précieux ou montre sur marbre noir veiné or avec reflets satinés',
+    serviceCtaHint: 'Découvrir la pièce',
   },
   restaurant: {
-    label: 'Restauration & Food',
+    label: 'Restauration & Traiteur',
+    offerType: 'both',
+    defaultBackdrop: 'kitchen_food',
     primaryColor: '#2a120a',
     accentColor: '#f97316',
     defaultMood: 'street_energetic',
-    subjectHint: 'plat chaud appétissant, table gastronomique chaleureuse, vapeur légère',
+    subjectHint: 'plat chaud appétissant sur comptoir ardoise & bois, lumière bistrot chaleureuse',
+    serviceCtaHint: 'Commander le menu',
+  },
+  boissons_cafe: {
+    label: 'Café, Pâtisserie & Boissons',
+    offerType: 'product',
+    defaultBackdrop: 'cafe_bistro',
+    primaryColor: '#29150b',
+    accentColor: '#f59e0b',
+    defaultMood: 'acoustic_warm',
+    subjectHint: 'boisson fraîche ou pâtisserie artisanale sur comptoir café doré',
+    serviceCtaHint: 'Déguster aujourd’hui',
+  },
+  agroalimentaire: {
+    label: 'Agroalimentaire & Épicerie Bio',
+    offerType: 'product',
+    defaultBackdrop: 'nature_fresh',
+    primaryColor: '#062013',
+    accentColor: '#22c55e',
+    defaultMood: 'acoustic_warm',
+    subjectHint: 'produit alimentaire du terroir sur pierre naturelle et feuillage frais matinal',
+    serviceCtaHint: 'Commander frais',
   },
   tech: {
-    label: 'Tech & Gadgets',
+    label: 'Tech, Smartphones & Gadgets',
+    offerType: 'product',
+    defaultBackdrop: 'neon_tech',
     primaryColor: '#081224',
     accentColor: '#06b6d4',
     defaultMood: 'electro_shop',
-    subjectHint: 'produit high-tech, reflets néon studio futuriste, angle dynamique',
+    subjectHint: 'appareil high-tech sur socle cyber néon avec liseré cyan et violet',
+    serviceCtaHint: 'Voir les specs',
+  },
+  electromenager: {
+    label: 'Électroménager & Maison',
+    offerType: 'product',
+    defaultBackdrop: 'studio_light',
+    primaryColor: '#0f172a',
+    accentColor: '#38bdf8',
+    defaultMood: 'soft_corporate',
+    subjectHint: 'équipement maison moderne dans studio blanc pur ultra lumineux',
+    serviceCtaHint: 'Équiper ma maison',
   },
   ecommerce: {
-    label: 'E-Commerce & Boutique',
+    label: 'E-Commerce & Boutique Multi-Produits',
+    offerType: 'product',
+    defaultBackdrop: 'emerald_brand',
     primaryColor: '#06281f',
     accentColor: '#f59e0b',
     defaultMood: 'promo_flash',
-    subjectHint: 'article phare sur podium commercial lumineux avec étiquette offre',
+    subjectHint: 'article phare sur comptoir boutique émeraude avec étiquette offre',
+    serviceCtaHint: 'Acheter maintenant',
+  },
+  automobile: {
+    label: 'Automobile, Moto & Accessoires',
+    offerType: 'both',
+    defaultBackdrop: 'showroom_auto',
+    primaryColor: '#090d16',
+    accentColor: '#ef4444',
+    defaultMood: 'trap_urban',
+    subjectHint: 'véhicule ou équipement auto dans showroom sombre à reflets métalliques',
+    serviceCtaHint: 'Réserver un essai',
+  },
+  artisanat: {
+    label: 'Artisanat, Déco & Cadeaux',
+    offerType: 'product',
+    defaultBackdrop: 'craft_table',
+    primaryColor: '#241811',
+    accentColor: '#d97706',
+    defaultMood: 'acoustic_warm',
+    subjectHint: 'création artisanale posée sur table en chêne massif sous soleil d’atelier',
+    serviceCtaHint: 'Soutenir l’artisan',
+  },
+  enfants_jouets: {
+    label: 'Enfants, Bébé & Jouets',
+    offerType: 'product',
+    defaultBackdrop: 'studio_light',
+    primaryColor: '#1e293b',
+    accentColor: '#f43f5e',
+    defaultMood: 'afrobeats_upbeat',
+    subjectHint: 'produit enfant sûr et coloré sur studio clair doux et rassurant',
+    serviceCtaHint: 'Offrir ce coffret',
+  },
+  animalerie: {
+    label: 'Animalerie & Soins Animaux',
+    offerType: 'both',
+    defaultBackdrop: 'nature_fresh',
+    primaryColor: '#06331e',
+    accentColor: '#10b981',
+    defaultMood: 'acoustic_warm',
+    subjectHint: 'accessoire ou nutrition animale dans un cadre naturel vert lumineux',
+    serviceCtaHint: 'Prendre soin de lui',
+  },
+  agriculture: {
+    label: 'Agriculture, Terroir & Intrants',
+    offerType: 'both',
+    defaultBackdrop: 'nature_fresh',
+    primaryColor: '#082c15',
+    accentColor: '#84cc16',
+    defaultMood: 'acoustic_warm',
+    subjectHint: 'récolte, semence ou matériel agricole en plein jour naturel',
+    serviceCtaHint: 'Demander un devis',
   },
   services: {
-    label: 'Services & Agences',
-    primaryColor: '#0f172a',
-    accentColor: '#3b82f6',
+    label: 'Services Pro, Agences & Conseil',
+    offerType: 'service',
+    defaultBackdrop: 'executive_office',
+    primaryColor: '#041f18',
+    accentColor: '#10b981',
     defaultMood: 'soft_corporate',
-    subjectHint: 'visuel professionnel rassurant, mise en page nette et moderne',
+    subjectHint: 'présentation cabinet conseil & agence sur fond architectural émeraude et laiton',
+    serviceCtaHint: 'Prendre rendez-vous',
   },
   immobilier: {
-    label: 'Immobilier & Déco',
+    label: 'Immobilier, Architecture & BTP',
+    offerType: 'both',
+    defaultBackdrop: 'modern_interior',
     primaryColor: '#1c1917',
     accentColor: '#d97706',
     defaultMood: 'luxury_minimal',
-    subjectHint: 'intérieur lumineux haut standing, perspective architecturale dorée',
+    subjectHint: 'architecture intérieure lumineuse avec arches travertin et lumière dorée',
+    serviceCtaHint: 'Planifier une visite',
   },
   sante: {
-    label: 'Bien-être & Santé',
+    label: 'Santé, Pharmacie & Cliniques',
+    offerType: 'both',
+    defaultBackdrop: 'clinical_clean',
+    primaryColor: '#082f49',
+    accentColor: '#14b8a6',
+    defaultMood: 'soft_corporate',
+    subjectHint: 'soin médical ou pharmacie dans environnement clinique pur, net et apaisant',
+    serviceCtaHint: 'Prendre consultation',
+  },
+  bien_etre_spa: {
+    label: 'Bien-être, Spa & Coiffure',
+    offerType: 'service',
+    defaultBackdrop: 'nature_fresh',
     primaryColor: '#064e3b',
     accentColor: '#34d399',
-    defaultMood: 'acoustic_warm',
-    subjectHint: 'produit naturel bio et bien-être, décor végétal épuré apaisant',
+    defaultMood: 'luxury_minimal',
+    subjectHint: 'rituel spa et beauté naturelle au bord d’une pierre zen et feuillage doux',
+    serviceCtaHint: 'Réserver ma séance',
   },
-  evenementiel: {
-    label: 'Événementiel & Loisirs',
-    primaryColor: '#2e1065',
-    accentColor: '#a855f7',
+  fitness_sport: {
+    label: 'Fitness, Coaching & Sport',
+    offerType: 'both',
+    defaultBackdrop: 'sport_arena',
+    primaryColor: '#090d16',
+    accentColor: '#84cc16',
     defaultMood: 'trap_urban',
-    subjectHint: 'affiche événement dynamique, jeux de lumière scène festive',
+    subjectHint: 'équipement sportif ou coaching dynamique avec éclairage stade contrasté',
+    serviceCtaHint: 'Démarrer le programme',
   },
   education: {
-    label: 'Formation & Éducation',
+    label: 'Formation, Écoles & Coaching',
+    offerType: 'service',
+    defaultBackdrop: 'academy_campus',
     primaryColor: '#1e1b4b',
     accentColor: '#6366f1',
     defaultMood: 'soft_corporate',
-    subjectHint: 'visuel académique moderne, appel à l’inscription clair et lisible',
+    subjectHint: 'offre académique et certification professionnelle lisible et inspirante',
+    serviceCtaHint: 'S’inscrire maintenant',
+  },
+  finance_fintech: {
+    label: 'Finance, Assurance & Fintech',
+    offerType: 'service',
+    defaultBackdrop: 'executive_office',
+    primaryColor: '#022c22',
+    accentColor: '#fbbf24',
+    defaultMood: 'soft_corporate',
+    subjectHint: 'service financier, épargne ou mobile money dans bureau exécutif prestige',
+    serviceCtaHint: 'Ouvrir mon compte',
+  },
+  voyages_hotel: {
+    label: 'Voyages, Hôtellerie & Tourisme',
+    offerType: 'service',
+    defaultBackdrop: 'sunset_warm',
+    primaryColor: '#331209',
+    accentColor: '#fb923c',
+    defaultMood: 'afrobeats_upbeat',
+    subjectHint: 'séjour hôtelier ou billet d’évasion sous arches méditerranéennes dorées',
+    serviceCtaHint: 'Réserver mon séjour',
+  },
+  logistique: {
+    label: 'Transport, Livraison & Logistique',
+    offerType: 'service',
+    defaultBackdrop: 'showroom_auto',
+    primaryColor: '#0f172a',
+    accentColor: '#f59e0b',
+    defaultMood: 'promo_flash',
+    subjectHint: 'service de livraison express et fret international fiable et rapide',
+    serviceCtaHint: 'Expédier un colis',
+  },
+  saas_digital: {
+    label: 'SaaS, Logiciels & Services IT',
+    offerType: 'service',
+    defaultBackdrop: 'neon_tech',
+    primaryColor: '#050b18',
+    accentColor: '#22d3ee',
+    defaultMood: 'electro_shop',
+    subjectHint: 'application ou plateforme cloud sur scène cyber technologique épurée',
+    serviceCtaHint: 'Tester gratuitement',
+  },
+  evenementiel: {
+    label: 'Événementiel, Spectacles & Loisirs',
+    offerType: 'service',
+    defaultBackdrop: 'event_stage',
+    primaryColor: '#2e1065',
+    accentColor: '#a855f7',
+    defaultMood: 'trap_urban',
+    subjectHint: 'affiche concert, gala ou conférence sous projecteurs scène VIP',
+    serviceCtaHint: 'Prendre ma place',
+  },
+  energie_solaire: {
+    label: 'Énergie, Solaire & Industrie',
+    offerType: 'both',
+    defaultBackdrop: 'emerald_brand',
+    primaryColor: '#042f2e',
+    accentColor: '#facc15',
+    defaultMood: 'soft_corporate',
+    subjectHint: 'kit solaire, autonomie énergétique et installation pro durable',
+    serviceCtaHint: 'Demander une étude',
   },
 };
 
@@ -151,25 +401,25 @@ export const TEMPLATE_EVENT_META: Record<
     ctas: ['Profiter maintenant', 'Commander vite', 'Réserver mon offre'],
   },
   nouveau_produit: {
-    label: 'Nouveau Produit',
+    label: 'Nouveauté & Lancement',
     motionPreset: 'parallax_float',
     transitionStyle: 'zoom_burst',
-    badges: ['NOUVEL ARRIVAGE', 'ÉDITION 2026', 'EXCLUSIVITÉ', 'DÉCOUVERTE'],
-    ctas: ['Découvrir le produit', 'Voir les détails', 'Commander dès aujourd’hui'],
+    badges: ['NOUVEL ARRIVAGE', 'ÉDITION 2026', 'EXCLUSIVITÉ', 'NOUVEAU SERVICE'],
+    ctas: ['Découvrir maintenant', 'Voir les détails', 'Réserver dès aujourd’hui'],
   },
   avant_apres: {
-    label: 'Avant / Après',
+    label: 'Avant / Après & Preuve',
     motionPreset: 'before_after_split',
     transitionStyle: 'wipe_slide',
     badges: ['RÉSULTAT VISIBLE', 'AVANT / APRÈS', 'TRANSFORMATION PRO', 'PREUVE RÉELLE'],
     ctas: ['Essayer la solution', 'Demander conseil', 'Prendre rendez-vous'],
   },
   catalogue: {
-    label: 'Présentation Catalogue',
+    label: 'Présentation Offres',
     motionPreset: 'slide_reveal',
     transitionStyle: 'smooth_fade',
     badges: ['COLLECTION COMPLÈTE', 'MULTI-CHOIX', 'CATALOGUE PRO', 'LIVRAISON RAPIDE'],
-    ctas: ['Voir le catalogue', 'Choisir mon modèle', 'Écrire pour commander'],
+    ctas: ['Voir le catalogue', 'Choisir mon option', 'Écrire sur WhatsApp'],
   },
   ramadan_aid: {
     label: 'Ramadan & Aïd',
@@ -183,7 +433,7 @@ export const TEMPLATE_EVENT_META: Record<
     motionPreset: 'ken_burns_zoom',
     transitionStyle: 'zoom_burst',
     badges: ['SPÉCIAL TABASKI', 'COLLECTION FÊTE', 'LIVRAISON EXPRESS', 'PRIX FÊTE'],
-    ctas: ['Préparer la Tabaski', 'Commander avant rupture', 'Voir les tailles'],
+    ctas: ['Préparer la Tabaski', 'Commander avant rupture', 'Voir les offres'],
   },
   noel_fetes: {
     label: 'Noël & Fin d’Année',
@@ -196,7 +446,7 @@ export const TEMPLATE_EVENT_META: Record<
     label: 'Rentrée & Reprise',
     motionPreset: 'slide_reveal',
     transitionStyle: 'wipe_slide',
-    badges: ['PACK RENTRÉE', 'PRIX MALIN', 'PRÊT POUR LA REPRISE', 'OFFRE ÉTUDIANT'],
+    badges: ['PACK RENTRÉE', 'PRIX MALIN', 'PRÊT POUR LA REPRISE', 'OFFRE SPÉCIALE'],
     ctas: ['S’équiper maintenant', 'Réserver son pack', 'En savoir plus'],
   },
   black_friday: {
@@ -299,28 +549,33 @@ function buildOfficialTemplateCatalog(): StudioTemplateRecord[] {
   const categories = Object.keys(TEMPLATE_CATEGORY_META) as TemplateCategory[];
   const events = Object.keys(TEMPLATE_EVENT_META) as TemplateEventType[];
 
-  // 10 categories * 10 events * 6 channel/layout variations = 600 official customizable templates
+  // 26 global product & service sectors * 10 events * 4 channel/layout variations = 1,040 official templates
   let seq = 1;
   for (const cat of categories) {
     const catMeta = TEMPLATE_CATEGORY_META[cat];
     for (const evt of events) {
       const evtMeta = TEMPLATE_EVENT_META[evt];
-      for (let v = 0; v < 6; v++) {
-        const ch = CHANNELS_ROTATION[v % CHANNELS_ROTATION.length];
+      for (let v = 0; v < 4; v++) {
+        const ch = CHANNELS_ROTATION[(seq + v) % CHANNELS_ROTATION.length];
         const motion = v === 0 ? evtMeta.motionPreset : MOTION_ROTATION[(seq + v) % MOTION_ROTATION.length];
         const transition = v === 0 ? evtMeta.transitionStyle : TRANSITION_ROTATION[(seq + v) % TRANSITION_ROTATION.length];
         const badge = evtMeta.badges[(v + seq) % evtMeta.badges.length];
-        const cta = evtMeta.ctas[(v + seq) % evtMeta.ctas.length];
-        const hueShift = (v * 18) % 90;
+        const cta = v === 0 && catMeta.offerType === 'service'
+          ? catMeta.serviceCtaHint
+          : evtMeta.ctas[(v + seq) % evtMeta.ctas.length];
+        const hueShift = (v * 20) % 80;
         const primary = v % 2 === 0 ? catMeta.primaryColor : shiftHexColor(catMeta.primaryColor, hueShift);
         const accent = v === 0 ? catMeta.accentColor : shiftHexColor(catMeta.accentColor, hueShift + 15);
         const id = `wa_tpl_${String(seq).padStart(4, '0')}`;
+        const offerLabel = catMeta.offerType === 'service' ? 'Service' : catMeta.offerType === 'both' ? 'Produit & Service' : 'Produit';
 
         templates.push({
           id,
-          title: `${evtMeta.label} · ${catMeta.label.split('&')[0].trim()} (${ch.ratio}) #${v + 1}`,
+          title: `${evtMeta.label} · ${catMeta.label.split('&')[0].trim()} (${ch.ratio})`,
           category: cat,
           categoryLabel: catMeta.label,
+          offerType: catMeta.offerType,
+          backdropStyle: catMeta.defaultBackdrop,
           eventType: evt,
           eventLabel: evtMeta.label,
           channelScope: ch.scope,
@@ -331,7 +586,7 @@ function buildOfficialTemplateCatalog(): StudioTemplateRecord[] {
           accentColor: accent,
           badgeText: badge,
           ctaLabel: cta,
-          promptSkeleton: `Visuel publicitaire ${evtMeta.label.toLowerCase()} pour ${catMeta.label.toLowerCase()} : ${catMeta.subjectHint}. Style lumineux, produit central net, badge "${badge}", appel à l'action "${cta}".`,
+          promptSkeleton: `Décor immersif (${offerLabel}) pour ${catMeta.label} (${evtMeta.label.toLowerCase()}) : ${catMeta.subjectHint}. Mise en scène lumineuse, lisibilité instantanée, badge "${badge}", CTA "${cta}".`,
           recommendedMood: catMeta.defaultMood,
           isCommunityRemix: false,
           remixCount: 0,
@@ -350,17 +605,14 @@ export function getOfficialTemplatesCount(): number {
   return buildOfficialTemplateCatalog().length;
 }
 
-function mapCategoryFromVertical(vertical?: string): TemplateCategory {
+export function mapCategoryFromVertical(vertical?: string): TemplateCategory {
+  if (vertical && TEMPLATE_CATEGORY_META[vertical as TemplateCategory]) {
+    return vertical as TemplateCategory;
+  }
   switch (vertical) {
-    case 'mode':
-      return 'mode';
-    case 'beaute':
-      return 'beaute';
-    case 'restaurant':
-      return 'restaurant';
-    case 'tech':
-      return 'tech';
     case 'promo':
+      return 'ecommerce';
+    case 'general':
       return 'ecommerce';
     default:
       return 'ecommerce';
@@ -369,7 +621,6 @@ function mapCategoryFromVertical(vertical?: string): TemplateCategory {
 
 function scrubPrivateDetailsForTemplate(rawText: string, category: TemplateCategory): string {
   let clean = String(rawText || '').trim();
-  // Remove URLs, phone numbers, prices, emails and @handles so user private data never leaks into community templates
   clean = clean
     .replace(/https?:\/\/\S+/gi, '')
     .replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, '')
@@ -385,15 +636,10 @@ function scrubPrivateDetailsForTemplate(rawText: string, category: TemplateCateg
   return `Structure créative inspirée (${TEMPLATE_CATEGORY_META[category].label}) : ${clean.slice(0, 180)}`;
 }
 
-/**
- * Automatically transforms every newly generated AI video/visual into a FRESH, MUTATED community template:
- * - Zero personal product photos, logos, prices, phone numbers or brand names copied.
- * - Structural & color mutation (hue shift +42°..115°, camera motion swap, transition swap, badge refresh)
- *   so no two advertisers ever get an identical clone.
- */
 export function mutateAndPublishCommunityTemplate(params: {
   sourceAssetId: string;
   vertical?: string;
+  backdropStyle?: TemplateBackdropKey;
   eventType?: TemplateEventType;
   channelScope?: string;
   aspectRatio?: '9:16' | '1:1' | '16:9';
@@ -416,7 +662,6 @@ export function mutateAndPublishCommunityTemplate(params: {
         : events[Math.floor(Math.random() * 4)];
     const evtMeta = TEMPLATE_EVENT_META[eventType];
 
-    // Pick a different motion preset and transition from the original generation (guaranteed mutation!)
     const sourceMotion = params.motionPreset || evtMeta.motionPreset;
     const altMotions = MOTION_ROTATION.filter((m) => m !== sourceMotion);
     const mutatedMotion = altMotions[Math.floor(Math.random() * altMotions.length)] || 'parallax_float';
@@ -425,16 +670,18 @@ export function mutateAndPublishCommunityTemplate(params: {
     const altTrans = TRANSITION_ROTATION.filter((t) => t !== sourceTrans);
     const mutatedTransition = altTrans[Math.floor(Math.random() * altTrans.length)] || 'zoom_burst';
 
-    // Rotate color hue between +48° and +112° so palette looks fresh and unique
     const hueJump = 48 + Math.floor(Math.random() * 64);
     const mutatedPrimary = shiftHexColor(params.primaryColor || catMeta.primaryColor, hueJump);
     const mutatedAccent = shiftHexColor(params.accentColor || catMeta.accentColor, hueJump + 24);
 
     const badge = evtMeta.badges[Math.floor(Math.random() * evtMeta.badges.length)];
-    const cta = evtMeta.ctas[Math.floor(Math.random() * evtMeta.ctas.length)];
+    const cta = catMeta.offerType === 'service'
+      ? catMeta.serviceCtaHint
+      : evtMeta.ctas[Math.floor(Math.random() * evtMeta.ctas.length)];
     const ratio: '9:16' | '1:1' | '16:9' =
       params.aspectRatio === '1:1' || params.aspectRatio === '16:9' ? params.aspectRatio : '9:16';
     const channelScope = params.channelScope || (ratio === '16:9' ? 'youtube' : ratio === '1:1' ? 'instagram' : 'whatsapp_status');
+    const backdropStyle = params.backdropStyle || catMeta.defaultBackdrop;
 
     const tplId = `wa_remix_${randomUUID().slice(0, 10)}`;
     const now = new Date().toISOString();
@@ -443,14 +690,16 @@ export function mutateAndPublishCommunityTemplate(params: {
 
     db.prepare(`
       INSERT INTO ai_studio_templates (
-        id, title, category, event_type, channel_scope, aspect_ratio, motion_preset,
+        id, title, category, offer_type, backdrop_style, event_type, channel_scope, aspect_ratio, motion_preset,
         transition_style, primary_color, accent_color, badge_text, cta_label,
         prompt_skeleton, recommended_mood, is_community_remix, parent_mutation_seed, remix_count, active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, 1, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, 1, ?)
     `).run(
       tplId,
       title.slice(0, 96),
       category,
+      catMeta.offerType,
+      backdropStyle,
       eventType,
       channelScope,
       ratio,
@@ -470,7 +719,6 @@ export function mutateAndPublishCommunityTemplate(params: {
       db.prepare('UPDATE ai_studio_templates SET remix_count = remix_count + 1 WHERE id = ?').run(params.sourceTemplateId);
     }
 
-    // Keep community table pruned to the freshest 200 mutated templates so database stays fast
     db.exec(`
       DELETE FROM ai_studio_templates
       WHERE is_community_remix = 1
@@ -486,6 +734,8 @@ export function mutateAndPublishCommunityTemplate(params: {
       title,
       category,
       categoryLabel: catMeta.label,
+      offerType: catMeta.offerType,
+      backdropStyle,
       eventType,
       eventLabel: evtMeta.label,
       channelScope,
@@ -511,6 +761,7 @@ export function getStudioTemplatesSummary(): {
   officialCount: number;
   communityRemixCount: number;
   totalCount: number;
+  sectorCount: number;
 } {
   const officialCount = getOfficialTemplatesCount();
   let communityRemixCount = 0;
@@ -525,6 +776,7 @@ export function getStudioTemplatesSummary(): {
     officialCount,
     communityRemixCount,
     totalCount: officialCount + communityRemixCount,
+    sectorCount: Object.keys(TEMPLATE_CATEGORY_META).length,
   };
 }
 
@@ -539,11 +791,14 @@ export function getStudioTemplateById(templateId: string): StudioTemplateRecord 
     if (!row) return null;
     const cat = (TEMPLATE_CATEGORY_META[row.category as TemplateCategory] ? row.category : 'ecommerce') as TemplateCategory;
     const evt = (TEMPLATE_EVENT_META[row.event_type as TemplateEventType] ? row.event_type : 'promo_flash') as TemplateEventType;
+    const catMeta = TEMPLATE_CATEGORY_META[cat];
     return {
       id: String(row.id),
       title: String(row.title),
       category: cat,
-      categoryLabel: TEMPLATE_CATEGORY_META[cat].label,
+      categoryLabel: catMeta.label,
+      offerType: ((row.offer_type as TemplateOfferType) || catMeta.offerType),
+      backdropStyle: ((row.backdrop_style as TemplateBackdropKey) || catMeta.defaultBackdrop),
       eventType: evt,
       eventLabel: TEMPLATE_EVENT_META[evt].label,
       channelScope: String(row.channel_scope || 'all'),
@@ -567,6 +822,7 @@ export function getStudioTemplateById(templateId: string): StudioTemplateRecord 
 
 export function searchStudioTemplates(params: {
   category?: string;
+  offerType?: string;
   eventType?: string;
   channel?: string;
   q?: string;
@@ -580,7 +836,7 @@ export function searchStudioTemplates(params: {
   communityTotal: number;
   page: number;
   totalPages: number;
-  categories: Array<{ id: TemplateCategory; label: string }>;
+  categories: Array<{ id: TemplateCategory; label: string; offerType: TemplateOfferType; defaultBackdrop: TemplateBackdropKey }>;
   events: Array<{ id: TemplateEventType; label: string }>;
 } {
   const db = getDb();
@@ -592,11 +848,14 @@ export function searchStudioTemplates(params: {
     communityRows = raw.map((row) => {
       const cat = (TEMPLATE_CATEGORY_META[row.category as TemplateCategory] ? row.category : 'ecommerce') as TemplateCategory;
       const evt = (TEMPLATE_EVENT_META[row.event_type as TemplateEventType] ? row.event_type : 'promo_flash') as TemplateEventType;
+      const catMeta = TEMPLATE_CATEGORY_META[cat];
       return {
         id: String(row.id),
         title: String(row.title),
         category: cat,
-        categoryLabel: TEMPLATE_CATEGORY_META[cat].label,
+        categoryLabel: catMeta.label,
+        offerType: ((row.offer_type as TemplateOfferType) || catMeta.offerType),
+        backdropStyle: ((row.backdrop_style as TemplateBackdropKey) || catMeta.defaultBackdrop),
         eventType: evt,
         eventLabel: TEMPLATE_EVENT_META[evt].label,
         channelScope: String(row.channel_scope || 'all'),
@@ -620,16 +879,21 @@ export function searchStudioTemplates(params: {
   const pool = params.onlyCommunity ? communityRows : [...communityRows, ...official];
 
   const catFilter = String(params.category || '').trim();
+  const offerFilter = String(params.offerType || '').trim();
   const evtFilter = String(params.eventType || '').trim();
   const chFilter = String(params.channel || '').trim();
   const qLower = String(params.q || '').trim().toLowerCase();
 
   const filtered = pool.filter((tpl) => {
     if (catFilter && catFilter !== 'all' && tpl.category !== catFilter) return false;
+    if (offerFilter && offerFilter !== 'all') {
+      if (offerFilter === 'product' && tpl.offerType === 'service') return false;
+      if (offerFilter === 'service' && tpl.offerType === 'product') return false;
+    }
     if (evtFilter && evtFilter !== 'all' && tpl.eventType !== evtFilter) return false;
     if (chFilter && chFilter !== 'all' && tpl.channelScope !== 'all' && tpl.channelScope !== chFilter) return false;
     if (qLower) {
-      const hay = `${tpl.title} ${tpl.categoryLabel} ${tpl.eventLabel} ${tpl.badgeText} ${tpl.promptSkeleton} ${tpl.motionPreset}`.toLowerCase();
+      const hay = `${tpl.title} ${tpl.categoryLabel} ${tpl.eventLabel} ${tpl.badgeText} ${tpl.promptSkeleton} ${tpl.motionPreset} ${tpl.backdropStyle}`.toLowerCase();
       if (!hay.includes(qLower)) return false;
     }
     return true;
@@ -651,6 +915,8 @@ export function searchStudioTemplates(params: {
     categories: (Object.keys(TEMPLATE_CATEGORY_META) as TemplateCategory[]).map((id) => ({
       id,
       label: TEMPLATE_CATEGORY_META[id].label,
+      offerType: TEMPLATE_CATEGORY_META[id].offerType,
+      defaultBackdrop: TEMPLATE_CATEGORY_META[id].defaultBackdrop,
     })),
     events: (Object.keys(TEMPLATE_EVENT_META) as TemplateEventType[]).map((id) => ({
       id,

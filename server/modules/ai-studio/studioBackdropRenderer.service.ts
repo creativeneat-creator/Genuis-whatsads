@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
 import type { StudioAspectRatio, StudioBackdropStyle, StudioVertical } from './studioMediaEngine.service.ts';
+import { TEMPLATE_CATEGORY_META, type CatalogLayoutStyle, type TemplateCategory } from './studioTemplates.service.ts';
 
 const FONT_FILES = [
   '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
@@ -9,8 +12,19 @@ const FONT_FILES = [
   '/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-ExtraBold.ttf',
 ];
 
+export interface StudioColorOverrides {
+  primaryColor?: string;
+  secondaryColor?: string;
+  accentColor?: string;
+  textColor?: string;
+  cardColor?: string;
+  ctaBgColor?: string;
+  ctaTextColor?: string;
+}
+
 export interface BackdropThemePalette {
   id: StudioBackdropStyle;
+  label: string;
   bgTop: string;
   bgMid: string;
   bgBottom: string;
@@ -27,11 +41,15 @@ export interface BackdropThemePalette {
   ctaBg: string;
   ctaText: string;
   isLight: boolean;
+  hasCustomCtaBg?: boolean;
+  photoAssetFilename?: string;
+  photoTintHex?: string;
 }
 
 export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> = {
   emerald_brand: {
     id: 'emerald_brand',
+    label: 'Émeraude Signature',
     bgTop: '#041f18',
     bgMid: '#09382b',
     bgBottom: '#02120e',
@@ -48,9 +66,11 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#10b981',
     ctaText: '#022c22',
     isLight: false,
+    photoAssetFilename: 'backdrop_executive_corporate_1796811648935.jpg',
   },
   studio_light: {
     id: 'studio_light',
+    label: 'Studio Blanc Pur',
     bgTop: '#f8fafc',
     bgMid: '#eef2f6',
     bgBottom: '#dbe3ec',
@@ -70,6 +90,7 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
   },
   marble_luxury: {
     id: 'marble_luxury',
+    label: 'Marbre Noir & Or',
     bgTop: '#110f0d',
     bgMid: '#1f1a16',
     bgBottom: '#090807',
@@ -86,9 +107,11 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#eab308',
     ctaText: '#1c1917',
     isLight: false,
+    photoAssetFilename: 'backdrop_luxury_marble_1796811644881.jpg',
   },
   sunset_warm: {
     id: 'sunset_warm',
+    label: 'Horizon Sunset & Voyage',
     bgTop: '#331209',
     bgMid: '#6b2511',
     bgBottom: '#1c0905',
@@ -105,9 +128,12 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#f97316',
     ctaText: '#ffffff',
     isLight: false,
+    photoAssetFilename: 'backdrop_modern_interior_1796811645559.jpg',
+    photoTintHex: '#7c2d12',
   },
   neon_tech: {
     id: 'neon_tech',
+    label: 'Cyber Néon Tech & SaaS',
     bgTop: '#050b18',
     bgMid: '#0d1b38',
     bgBottom: '#030712',
@@ -124,9 +150,11 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#06b6d4',
     ctaText: '#082f49',
     isLight: false,
+    photoAssetFilename: 'backdrop_tech_cyber_1796811645210.jpg',
   },
   craft_table: {
     id: 'craft_table',
+    label: 'Atelier Chêne & Artisanat',
     bgTop: '#241811',
     bgMid: '#3d281c',
     bgBottom: '#170f0a',
@@ -146,6 +174,7 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
   },
   kitchen_food: {
     id: 'kitchen_food',
+    label: 'Cuisine & Gastronomie',
     bgTop: '#1a0c06',
     bgMid: '#34160b',
     bgBottom: '#0e0503',
@@ -162,9 +191,11 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#10b981',
     ctaText: '#ffffff',
     isLight: false,
+    photoAssetFilename: 'backdrop_gourmet_dining_1796811644847.jpg',
   },
   nature_fresh: {
     id: 'nature_fresh',
+    label: 'Botanique, Bio & Spa',
     bgTop: '#062013',
     bgMid: '#0e3822',
     bgBottom: '#03120a',
@@ -181,8 +212,307 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#22c55e',
     ctaText: '#052e16',
     isLight: false,
+    photoAssetFilename: 'backdrop_botanical_fresh_1796811646605.jpg',
+  },
+  modern_interior: {
+    id: 'modern_interior',
+    label: 'Villa & Architecture',
+    bgTop: '#241d17',
+    bgMid: '#3d3126',
+    bgBottom: '#14100d',
+    glowColor: '#f59e0b',
+    secondaryGlow: '#fde68a',
+    accent: '#d97706',
+    textPrimary: '#fefce8',
+    textMuted: '#e7e5e4',
+    cardFill: '#292119',
+    cardStroke: '#d97706',
+    itemWellFill: '#3b3024',
+    podiumTop: '#574736',
+    podiumSide: '#211a13',
+    ctaBg: '#d97706',
+    ctaText: '#ffffff',
+    isLight: false,
+    photoAssetFilename: 'backdrop_modern_interior_1796811645559.jpg',
+  },
+  executive_office: {
+    id: 'executive_office',
+    label: 'Cabinet Conseil & Finance',
+    bgTop: '#071426',
+    bgMid: '#0f2847',
+    bgBottom: '#040a14',
+    glowColor: '#38bdf8',
+    secondaryGlow: '#fbbf24',
+    accent: '#fbbf24',
+    textPrimary: '#f8fafc',
+    textMuted: '#cbd5e1',
+    cardFill: '#0c1e38',
+    cardStroke: '#38bdf8',
+    itemWellFill: '#153259',
+    podiumTop: '#1e3a5f',
+    podiumSide: '#081526',
+    ctaBg: '#fbbf24',
+    ctaText: '#0f172a',
+    isLight: false,
+    photoAssetFilename: 'backdrop_executive_corporate_1796811648935.jpg',
+    photoTintHex: '#0f2847',
+  },
+  clinical_clean: {
+    id: 'clinical_clean',
+    label: 'Clinique, Santé & Pharma',
+    bgTop: '#082f49',
+    bgMid: '#0e4c6d',
+    bgBottom: '#041b2b',
+    glowColor: '#2dd4bf',
+    secondaryGlow: '#bae6fd',
+    accent: '#2dd4bf',
+    textPrimary: '#f0fdfa',
+    textMuted: '#bae6fd',
+    cardFill: '#0b3b57',
+    cardStroke: '#2dd4bf',
+    itemWellFill: '#114d6e',
+    podiumTop: '#16658c',
+    podiumSide: '#07273b',
+    ctaBg: '#2dd4bf',
+    ctaText: '#042f2e',
+    isLight: false,
+  },
+  showroom_auto: {
+    id: 'showroom_auto',
+    label: 'Showroom Auto & Moto',
+    bgTop: '#090d16',
+    bgMid: '#181e2c',
+    bgBottom: '#030508',
+    glowColor: '#ef4444',
+    secondaryGlow: '#94a3b8',
+    accent: '#ef4444',
+    textPrimary: '#f8fafc',
+    textMuted: '#cbd5e1',
+    cardFill: '#111622',
+    cardStroke: '#ef4444',
+    itemWellFill: '#1b2233',
+    podiumTop: '#262f45',
+    podiumSide: '#0a0e17',
+    ctaBg: '#ef4444',
+    ctaText: '#ffffff',
+    isLight: false,
+  },
+  cafe_bistro: {
+    id: 'cafe_bistro',
+    label: 'Café, Pâtisserie & Lounge',
+    bgTop: '#23140d',
+    bgMid: '#432517',
+    bgBottom: '#120905',
+    glowColor: '#f59e0b',
+    secondaryGlow: '#fde68a',
+    accent: '#fbbf24',
+    textPrimary: '#fffbeb',
+    textMuted: '#fde68a',
+    cardFill: '#2f1a10',
+    cardStroke: '#f59e0b',
+    itemWellFill: '#452718',
+    podiumTop: '#5e3621',
+    podiumSide: '#21120a',
+    ctaBg: '#fbbf24',
+    ctaText: '#23140d',
+    isLight: false,
+    photoAssetFilename: 'backdrop_gourmet_dining_1796811644847.jpg',
+    photoTintHex: '#432517',
+  },
+  event_stage: {
+    id: 'event_stage',
+    label: 'Scène Concert & Événements',
+    bgTop: '#1d0b3b',
+    bgMid: '#37146e',
+    bgBottom: '#0d041c',
+    glowColor: '#c084fc',
+    secondaryGlow: '#f472b6',
+    accent: '#e879f9',
+    textPrimary: '#faf5ff',
+    textMuted: '#e9d5ff',
+    cardFill: '#280f52',
+    cardStroke: '#c084fc',
+    itemWellFill: '#3b1875',
+    podiumTop: '#4c1d95',
+    podiumSide: '#190836',
+    ctaBg: '#e879f9',
+    ctaText: '#1d0b3b',
+    isLight: false,
+  },
+  sport_arena: {
+    id: 'sport_arena',
+    label: 'Arène Fitness & Sport',
+    bgTop: '#0a0f12',
+    bgMid: '#152229',
+    bgBottom: '#040608',
+    glowColor: '#84cc16',
+    secondaryGlow: '#22d3ee',
+    accent: '#a3e635',
+    textPrimary: '#f7fee7',
+    textMuted: '#d9f99d',
+    cardFill: '#121d24',
+    cardStroke: '#84cc16',
+    itemWellFill: '#1c2d38',
+    podiumTop: '#263d4d',
+    podiumSide: '#0c1317',
+    ctaBg: '#a3e635',
+    ctaText: '#0a0f12',
+    isLight: false,
+  },
+  academy_campus: {
+    id: 'academy_campus',
+    label: 'Académie, Formation & EdTech',
+    bgTop: '#16143d',
+    bgMid: '#26236b',
+    bgBottom: '#0c0b24',
+    glowColor: '#818cf8',
+    secondaryGlow: '#fbbf24',
+    accent: '#818cf8',
+    textPrimary: '#eef2ff',
+    textMuted: '#c7d2fe',
+    cardFill: '#1e1b54',
+    cardStroke: '#818cf8',
+    itemWellFill: '#2c2878',
+    podiumTop: '#3730a3',
+    podiumSide: '#15133b',
+    ctaBg: '#fbbf24',
+    ctaText: '#1e1b4b',
+    isLight: false,
+  },
+  catalog_travertine: {
+    id: 'catalog_travertine',
+    label: 'Galerie Travertin & Laiton',
+    bgTop: '#f5f0e8',
+    bgMid: '#e8dfd1',
+    bgBottom: '#d6c8b4',
+    glowColor: '#b48a4e',
+    secondaryGlow: '#ffffff',
+    accent: '#9a7137',
+    textPrimary: '#1c1917',
+    textMuted: '#57534e',
+    cardFill: '#ffffff',
+    cardStroke: '#c8b393',
+    itemWellFill: '#f4efe7',
+    podiumTop: '#ede5d8',
+    podiumSide: '#cbbca4',
+    ctaBg: '#1c1917',
+    ctaText: '#f5f0e8',
+    isLight: true,
+    photoAssetFilename: 'catalog_boutique_travertine_1796813124494.jpg',
+  },
+  catalog_obsidian: {
+    id: 'catalog_obsidian',
+    label: 'Showroom Obsidienne & Or',
+    bgTop: '#0b0a09',
+    bgMid: '#181512',
+    bgBottom: '#050404',
+    glowColor: '#d4af37',
+    secondaryGlow: '#f59e0b',
+    accent: '#e2be52',
+    textPrimary: '#fafaf9',
+    textMuted: '#d6d3d1',
+    cardFill: '#171411',
+    cardStroke: '#d4af37',
+    itemWellFill: '#221d18',
+    podiumTop: '#2c251d',
+    podiumSide: '#110e0b',
+    ctaBg: '#e2be52',
+    ctaText: '#14110e',
+    isLight: false,
+    photoAssetFilename: 'catalog_luxury_obsidian_1796813123609.jpg',
+  },
+  catalog_culinary: {
+    id: 'catalog_culinary',
+    label: 'Table Ardoise & Chêne',
+    bgTop: '#160d08',
+    bgMid: '#2a180f',
+    bgBottom: '#0d0704',
+    glowColor: '#f59e0b',
+    secondaryGlow: '#fb923c',
+    accent: '#f59e0b',
+    textPrimary: '#fffbeb',
+    textMuted: '#fde68a',
+    cardFill: '#21130c',
+    cardStroke: '#d97706',
+    itemWellFill: '#321e13',
+    podiumTop: '#422717',
+    podiumSide: '#190e08',
+    ctaBg: '#f59e0b',
+    ctaText: '#1a0c06',
+    isLight: false,
+    photoAssetFilename: 'catalog_culinary_slate_1796813124126.jpg',
+  },
+  catalog_tech_glass: {
+    id: 'catalog_tech_glass',
+    label: 'Verre Fumé & Aluminium',
+    bgTop: '#090f17',
+    bgMid: '#121d2b',
+    bgBottom: '#05080d',
+    glowColor: '#38bdf8',
+    secondaryGlow: '#94a3b8',
+    accent: '#38bdf8',
+    textPrimary: '#f8fafc',
+    textMuted: '#cbd5e1',
+    cardFill: '#101926',
+    cardStroke: '#38bdf8',
+    itemWellFill: '#182436',
+    podiumTop: '#1e2c40',
+    podiumSide: '#0b121c',
+    ctaBg: '#38bdf8',
+    ctaText: '#08121f',
+    isLight: false,
+    photoAssetFilename: 'catalog_tech_glass_1796813124472.jpg',
+  },
+  catalog_botanical_linen: {
+    id: 'catalog_botanical_linen',
+    label: 'Lin Organique & Botanique',
+    bgTop: '#f3efe8',
+    bgMid: '#e5dfd3',
+    bgBottom: '#d0c9ba',
+    glowColor: '#16a34a',
+    secondaryGlow: '#a7f3d0',
+    accent: '#15803d',
+    textPrimary: '#14261c',
+    textMuted: '#4b5f52',
+    cardFill: '#ffffff',
+    cardStroke: '#86efac',
+    itemWellFill: '#eef3ef',
+    podiumTop: '#e3ebe4',
+    podiumSide: '#b8c8bb',
+    ctaBg: '#15803d',
+    ctaText: '#ffffff',
+    isLight: true,
+    photoAssetFilename: 'catalog_botanical_linen_1796813124355.jpg',
+  },
+  catalog_executive: {
+    id: 'catalog_executive',
+    label: 'Architecture Béton & Noyer',
+    bgTop: '#18181b',
+    bgMid: '#272320',
+    bgBottom: '#0f0e0d',
+    glowColor: '#10b981',
+    secondaryGlow: '#d97706',
+    accent: '#10b981',
+    textPrimary: '#fafafa',
+    textMuted: '#d4d4d8',
+    cardFill: '#201e1c',
+    cardStroke: '#10b981',
+    itemWellFill: '#2c2925',
+    podiumTop: '#36312c',
+    podiumSide: '#161412',
+    ctaBg: '#10b981',
+    ctaText: '#022c22',
+    isLight: false,
+    photoAssetFilename: 'catalog_executive_lounge_1796813125969.jpg',
   },
 };
+
+export function getPhotorealisticBackdropPath(backdrop: StudioBackdropStyle): string | null {
+  const theme = BACKDROP_THEMES[backdrop];
+  if (!theme?.photoAssetFilename) return null;
+  const fullPath = path.resolve(process.cwd(), 'src/assets/images', theme.photoAssetFilename);
+  return fs.existsSync(fullPath) ? fullPath : null;
+}
 
 function sanitizeHex(raw: string | undefined, fallback: string): string {
   const clean = String(raw || '').trim();
@@ -199,24 +529,6 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
-export function resolveBackdropTheme(
-  backdrop: StudioBackdropStyle,
-  _vertical: StudioVertical,
-  customAccent?: string,
-  customPrimary?: string
-): BackdropThemePalette {
-  const base = BACKDROP_THEMES[backdrop] || BACKDROP_THEMES.emerald_brand;
-  const resolvedAccent = customAccent ? sanitizeHex(customAccent, base.accent) : base.accent;
-  const resolvedPrimary = customPrimary ? sanitizeHex(customPrimary, base.bgTop) : base.bgTop;
-  return {
-    ...base,
-    bgTop: resolvedPrimary,
-    accent: resolvedAccent,
-    ctaBg: resolvedAccent,
-    ctaText: base.isLight && resolvedAccent === base.accent ? '#ffffff' : isDarkColor(resolvedAccent) ? '#ffffff' : '#0f172a',
-  };
-}
-
 function isDarkColor(hex: string): boolean {
   const clean = hex.replace('#', '');
   if (clean.length !== 6) return true;
@@ -225,6 +537,91 @@ function isDarkColor(hex: string): boolean {
   const b = parseInt(clean.slice(4, 6), 16);
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return lum < 0.58;
+}
+
+function mixHex(hexA: string, hexB: string, ratioB: number): string {
+  const cleanA = sanitizeHex(hexA, '#0f172a').replace('#', '');
+  const cleanB = sanitizeHex(hexB, '#10b981').replace('#', '');
+  const t = Math.max(0, Math.min(1, ratioB));
+  const r = Math.round(parseInt(cleanA.slice(0, 2), 16) * (1 - t) + parseInt(cleanB.slice(0, 2), 16) * t);
+  const g = Math.round(parseInt(cleanA.slice(2, 4), 16) * (1 - t) + parseInt(cleanB.slice(2, 4), 16) * t);
+  const b = Math.round(parseInt(cleanA.slice(4, 6), 16) * (1 - t) + parseInt(cleanB.slice(4, 6), 16) * t);
+  return `#${[r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+}
+
+export function resolveBackdropTheme(
+  backdrop: StudioBackdropStyle,
+  _vertical: StudioVertical,
+  customAccent?: string,
+  customPrimary?: string,
+  colorOverrides?: StudioColorOverrides
+): BackdropThemePalette {
+  const base = BACKDROP_THEMES[backdrop] || BACKDROP_THEMES.emerald_brand;
+  const resolvedPrimary = sanitizeHex(colorOverrides?.primaryColor || customPrimary, base.bgTop);
+  const resolvedSecondary = sanitizeHex(
+    colorOverrides?.secondaryColor,
+    colorOverrides?.primaryColor || customPrimary
+      ? mixHex(resolvedPrimary, isDarkColor(resolvedPrimary) ? '#000000' : '#cbd5e1', 0.35)
+      : base.bgBottom
+  );
+  const resolvedMid =
+    colorOverrides?.primaryColor || colorOverrides?.secondaryColor || customPrimary
+      ? mixHex(resolvedPrimary, resolvedSecondary, 0.45)
+      : base.bgMid;
+  const resolvedAccent = sanitizeHex(colorOverrides?.accentColor || customAccent, base.accent);
+  const isLightTheme = colorOverrides?.primaryColor || customPrimary ? !isDarkColor(resolvedPrimary) : base.isLight;
+  const resolvedText = sanitizeHex(
+    colorOverrides?.textColor,
+    colorOverrides?.primaryColor || customPrimary ? (isLightTheme ? '#0f172a' : '#f8fafc') : base.textPrimary
+  );
+  const resolvedMuted =
+    colorOverrides?.textColor
+      ? mixHex(resolvedText, resolvedPrimary, 0.28)
+      : colorOverrides?.primaryColor || customPrimary
+      ? isLightTheme
+        ? '#475569'
+        : '#cbd5e1'
+      : base.textMuted;
+  const resolvedCard = sanitizeHex(
+    colorOverrides?.cardColor,
+    colorOverrides?.primaryColor || customPrimary
+      ? isLightTheme
+        ? '#ffffff'
+        : mixHex(resolvedPrimary, '#ffffff', 0.08)
+      : base.cardFill
+  );
+  const resolvedWell =
+    colorOverrides?.cardColor
+      ? mixHex(resolvedCard, isDarkColor(resolvedCard) ? '#ffffff' : '#0f172a', 0.08)
+      : base.itemWellFill;
+  const resolvedCtaBg = sanitizeHex(colorOverrides?.ctaBgColor, resolvedAccent);
+  const resolvedCtaText = sanitizeHex(
+    colorOverrides?.ctaTextColor,
+    isDarkColor(resolvedCtaBg) ? '#ffffff' : '#0f172a'
+  );
+  const primaryChanged = Boolean(
+    (colorOverrides?.primaryColor && colorOverrides.primaryColor.toLowerCase() !== base.bgTop.toLowerCase()) ||
+      (customPrimary && customPrimary.toLowerCase() !== base.bgTop.toLowerCase())
+  );
+
+  return {
+    ...base,
+    bgTop: resolvedPrimary,
+    bgMid: resolvedMid,
+    bgBottom: resolvedSecondary,
+    accent: resolvedAccent,
+    glowColor: resolvedAccent,
+    textPrimary: resolvedText,
+    textMuted: resolvedMuted,
+    cardFill: resolvedCard,
+    cardStroke: resolvedAccent,
+    itemWellFill: resolvedWell,
+    ctaBg: resolvedCtaBg,
+    ctaText: resolvedCtaText,
+    isLight: isLightTheme,
+    hasCustomCtaBg: Boolean(colorOverrides?.ctaBgColor),
+    photoTintHex: primaryChanged ? resolvedPrimary : base.photoTintHex,
+  };
 }
 
 function renderSvgDecorLayer(
@@ -242,7 +639,6 @@ function renderSvgDecorLayer(
   switch (backdrop) {
     case 'studio_light':
       return `
-        <!-- Cyclorama Studio Softbox Reflections & Floor -->
         <ellipse cx="${Math.round(w * 0.22)}" cy="${Math.round(h * 0.14)}" rx="${Math.round(w * 0.38)}" ry="${Math.round(h * 0.22)}" fill="#ffffff" opacity="0.95" filter="url(#waSoftBlur)"/>
         <ellipse cx="${Math.round(w * 0.85)}" cy="${Math.round(h * 0.28)}" rx="${Math.round(w * 0.28)}" ry="${Math.round(h * 0.18)}" fill="#e0f2fe" opacity="0.55" filter="url(#waSoftBlur)"/>
         <path d="M 0 ${horizonY} Q ${Math.round(w * 0.5)} ${horizonY - 26} ${w} ${horizonY} L ${w} ${h} L 0 ${h} Z" fill="url(#waFloorGrad)" />
@@ -251,10 +647,8 @@ function renderSvgDecorLayer(
 
     case 'marble_luxury':
       return `
-        <!-- Luxury Black & Gold Marble Veins + Warm Rim Halo -->
         <ellipse cx="${stageCenterX}" cy="${stageCenterY}" rx="${Math.round(w * 0.42)}" ry="${Math.round(h * 0.28)}" fill="${theme.glowColor}" opacity="0.16" filter="url(#waSoftBlur)"/>
         <path d="M -40 ${Math.round(h * 0.18)} C ${Math.round(w * 0.28)} ${Math.round(h * 0.25)}, ${Math.round(w * 0.62)} ${Math.round(h * 0.08)}, ${w + 40} ${Math.round(h * 0.34)}" fill="none" stroke="#eab308" stroke-opacity="0.22" stroke-width="2.2"/>
-        <path d="M -40 ${Math.round(h * 0.20)} C ${Math.round(w * 0.32)} ${Math.round(h * 0.29)}, ${Math.round(w * 0.58)} ${Math.round(h * 0.12)}, ${w + 40} ${Math.round(h * 0.38)}" fill="none" stroke="#fef3c7" stroke-opacity="0.12" stroke-width="1"/>
         <path d="M -20 ${Math.round(h * 0.72)} C ${Math.round(w * 0.35)} ${Math.round(h * 0.60)}, ${Math.round(w * 0.72)} ${Math.round(h * 0.82)}, ${w + 30} ${Math.round(h * 0.64)}" fill="none" stroke="#f59e0b" stroke-opacity="0.20" stroke-width="1.8"/>
         <rect x="24" y="24" width="${w - 48}" height="${h - 48}" rx="20" fill="none" stroke="#eab308" stroke-opacity="0.24" stroke-width="1.2"/>
         <path d="M 0 ${horizonY} L ${w} ${horizonY} L ${w} ${h} L 0 ${h} Z" fill="#070605" fill-opacity="0.65"/>
@@ -273,7 +667,6 @@ function renderSvgDecorLayer(
         gridLines.push(`<line x1="0" y1="${ry}" x2="${w}" y2="${ry}" stroke="#22d3ee" stroke-opacity="0.18" stroke-width="1"/>`);
       }
       return `
-        <!-- Neon Cyber Tech Grid + Dual Halo Rings -->
         <ellipse cx="${Math.round(w * 0.24)}" cy="${Math.round(h * 0.24)}" rx="${Math.round(w * 0.35)}" ry="${Math.round(h * 0.20)}" fill="#a855f7" opacity="0.22" filter="url(#waSoftBlur)"/>
         <ellipse cx="${stageCenterX}" cy="${stageCenterY}" rx="${Math.round(w * 0.42)}" ry="${Math.round(h * 0.24)}" fill="#06b6d4" opacity="0.26" filter="url(#waSoftBlur)"/>
         <circle cx="${stageCenterX}" cy="${stageCenterY}" r="${Math.round(Math.min(w, h) * 0.26)}" fill="none" stroke="#22d3ee" stroke-opacity="0.30" stroke-width="2"/>
@@ -285,13 +678,12 @@ function renderSvgDecorLayer(
     }
 
     case 'sunset_warm':
+    case 'modern_interior':
       return `
-        <!-- Mediterranean Sunset Arches & Diagonal Sunbeam -->
-        <circle cx="${Math.round(w * 0.78)}" cy="${Math.round(h * 0.18)}" r="${Math.round(w * 0.28)}" fill="#fb923c" opacity="0.28" filter="url(#waSoftBlur)"/>
-        <path d="M ${Math.round(w * 0.12)} ${horizonY} L ${Math.round(w * 0.12)} ${Math.round(h * 0.36)} A ${Math.round(w * 0.38)} ${Math.round(w * 0.38)} 0 0 1 ${Math.round(w * 0.88)} ${Math.round(h * 0.36)} L ${Math.round(w * 0.88)} ${horizonY} Z" fill="#f97316" fill-opacity="0.11" stroke="#fed7aa" stroke-opacity="0.18" stroke-width="1.5"/>
-        <path d="M ${Math.round(w * 0.24)} ${horizonY} L ${Math.round(w * 0.24)} ${Math.round(h * 0.42)} A ${Math.round(w * 0.26)} ${Math.round(w * 0.26)} 0 0 1 ${Math.round(w * 0.76)} ${Math.round(h * 0.42)} L ${Math.round(w * 0.76)} ${horizonY} Z" fill="#fde047" fill-opacity="0.07"/>
+        <circle cx="${Math.round(w * 0.78)}" cy="${Math.round(h * 0.18)}" r="${Math.round(w * 0.28)}" fill="${theme.glowColor}" opacity="0.24" filter="url(#waSoftBlur)"/>
+        <path d="M ${Math.round(w * 0.12)} ${horizonY} L ${Math.round(w * 0.12)} ${Math.round(h * 0.36)} A ${Math.round(w * 0.38)} ${Math.round(w * 0.38)} 0 0 1 ${Math.round(w * 0.88)} ${Math.round(h * 0.36)} L ${Math.round(w * 0.88)} ${horizonY} Z" fill="${theme.accent}" fill-opacity="0.10" stroke="#fed7aa" stroke-opacity="0.18" stroke-width="1.5"/>
         <polygon points="0,0 ${Math.round(w * 0.52)},0 ${w},${Math.round(h * 0.78)} ${Math.round(w * 0.25)},${Math.round(h * 0.78)}" fill="#fff7ed" fill-opacity="0.06"/>
-        <rect x="0" y="${horizonY}" width="${w}" height="${h - horizonY}" fill="#2b0e06" fill-opacity="0.58"/>
+        <rect x="0" y="${horizonY}" width="${w}" height="${h - horizonY}" fill="#1a0d06" fill-opacity="0.54"/>
       `;
 
     case 'craft_table': {
@@ -301,7 +693,6 @@ function renderSvgDecorLayer(
         woodWaves.push(`<path d="M 0 ${yOff} Q ${Math.round(w * 0.35)} ${yOff - 8} ${Math.round(w * 0.65)} ${yOff + 6} T ${w} ${yOff}" fill="none" stroke="#fbbf24" stroke-opacity="0.11" stroke-width="1.4"/>`);
       }
       return `
-        <!-- Artisan Atelier Warm Sunlight + Oak Table Grain -->
         <ellipse cx="${Math.round(w * 0.25)}" cy="${Math.round(h * 0.22)}" rx="${Math.round(w * 0.38)}" ry="${Math.round(h * 0.24)}" fill="#fde68a" opacity="0.16" filter="url(#waSoftBlur)"/>
         <polygon points="${Math.round(w * 0.05)},0 ${Math.round(w * 0.42)},0 ${Math.round(w * 0.85)},${horizonY} ${Math.round(w * 0.32)},${horizonY}" fill="#fef3c7" fill-opacity="0.07"/>
         <rect x="0" y="${horizonY}" width="${w}" height="${h - horizonY}" fill="#3b2314"/>
@@ -310,7 +701,8 @@ function renderSvgDecorLayer(
       `;
     }
 
-    case 'kitchen_food': {
+    case 'kitchen_food':
+    case 'cafe_bistro': {
       const bokehPoints = [
         [0.16, 0.18, 38],
         [0.34, 0.12, 48],
@@ -322,38 +714,65 @@ function renderSvgDecorLayer(
         `<circle cx="${Math.round(w * px)}" cy="${Math.round(h * py)}" r="${Math.round(w * 0.05 + pr)}" fill="#fbbf24" opacity="0.18" filter="url(#waSoftBlur)"/>`
       );
       return `
-        <!-- Gourmet Kitchen Atmosphere & Warm Ambient Bokeh -->
         ${bokeh.join('')}
         <ellipse cx="${stageCenterX}" cy="${horizonY - 30}" rx="${Math.round(w * 0.44)}" ry="${Math.round(h * 0.22)}" fill="#ea580c" opacity="0.16" filter="url(#waSoftBlur)"/>
-        <!-- Kitchen Worktop / Slate Serving Platter Background -->
         <rect x="0" y="${horizonY}" width="${w}" height="${h - horizonY}" fill="#160803"/>
         <line x1="0" y1="${horizonY}" x2="${w}" y2="${horizonY}" stroke="#ea580c" stroke-opacity="0.55" stroke-width="2"/>
-        <!-- Fine Wood / Slate Texture Lines -->
-        <path d="M 0 ${horizonY + 24} Q ${Math.round(w * 0.4)} ${horizonY + 16} ${w} ${horizonY + 28}" fill="none" stroke="#f59e0b" stroke-opacity="0.12" stroke-width="1.5"/>
-        <path d="M 0 ${horizonY + 54} Q ${Math.round(w * 0.6)} ${horizonY + 44} ${w} ${horizonY + 58}" fill="none" stroke="#f59e0b" stroke-opacity="0.10" stroke-width="1.2"/>
       `;
     }
 
     case 'nature_fresh':
       return `
-        <!-- Fresh Botanical Sunlight & Dappled Canopy Shadow -->
         <circle cx="${Math.round(w * 0.78)}" cy="${Math.round(h * 0.14)}" r="${Math.round(w * 0.32)}" fill="#86efac" opacity="0.22" filter="url(#waSoftBlur)"/>
         <ellipse cx="${stageCenterX}" cy="${stageCenterY}" rx="${Math.round(w * 0.40)}" ry="${Math.round(h * 0.25)}" fill="#22c55e" opacity="0.18" filter="url(#waSoftBlur)"/>
-        <polygon points="${Math.round(w * 0.1)},0 ${Math.round(w * 0.45)},0 ${Math.round(w * 0.88)},${horizonY} ${Math.round(w * 0.35)},${horizonY}" fill="#f0fdf4" fill-opacity="0.08"/>
-        <!-- Organic Ground Floor -->
         <rect x="0" y="${horizonY}" width="${w}" height="${h - horizonY}" fill="#051c10"/>
         <line x1="0" y1="${horizonY}" x2="${w}" y2="${horizonY}" stroke="#4ade80" stroke-opacity="0.35" stroke-width="2"/>
       `;
 
+    case 'clinical_clean':
+      return `
+        <ellipse cx="${stageCenterX}" cy="${stageCenterY}" rx="${Math.round(w * 0.44)}" ry="${Math.round(h * 0.28)}" fill="#2dd4bf" opacity="0.22" filter="url(#waSoftBlur)"/>
+        <circle cx="${Math.round(w * 0.2)}" cy="${Math.round(h * 0.22)}" r="${Math.round(w * 0.18)}" fill="#bae6fd" opacity="0.12" filter="url(#waSoftBlur)"/>
+        <rect x="30" y="30" width="${w - 60}" height="${h - 60}" rx="28" fill="none" stroke="#2dd4bf" stroke-opacity="0.28" stroke-width="1.5"/>
+        <rect x="0" y="${horizonY}" width="${w}" height="${h - horizonY}" fill="#041b2b" fill-opacity="0.65"/>
+        <line x1="0" y1="${horizonY}" x2="${w}" y2="${horizonY}" stroke="#2dd4bf" stroke-opacity="0.45" stroke-width="1.8"/>
+      `;
+
+    case 'showroom_auto':
+    case 'sport_arena':
+      return `
+        <polygon points="0,0 ${Math.round(w * 0.24)},0 ${Math.round(w * 0.56)},${horizonY} ${Math.round(w * 0.14)},${horizonY}" fill="${theme.glowColor}" fill-opacity="0.10"/>
+        <polygon points="${Math.round(w * 0.72)},0 ${w},0 ${w},${Math.round(h * 0.6)} ${Math.round(w * 0.54)},${horizonY}" fill="${theme.secondaryGlow}" fill-opacity="0.08"/>
+        <rect x="${Math.round(w * 0.15)}" y="24" width="${Math.round(w * 0.70)}" height="6" rx="3" fill="#ffffff" fill-opacity="0.55"/>
+        <rect x="0" y="${horizonY}" width="${w}" height="${h - horizonY}" fill="#030508" fill-opacity="0.72"/>
+        <line x1="0" y1="${horizonY}" x2="${w}" y2="${horizonY}" stroke="${theme.accent}" stroke-opacity="0.75" stroke-width="2.5"/>
+      `;
+
+    case 'event_stage':
+      return `
+        <polygon points="${Math.round(w * 0.12)},0 ${Math.round(w * 0.42)},0 ${Math.round(w * 0.76)},${horizonY} ${Math.round(w * 0.14)},${horizonY}" fill="#c084fc" fill-opacity="0.16"/>
+        <polygon points="${Math.round(w * 0.62)},0 ${Math.round(w * 0.90)},0 ${Math.round(w * 0.88)},${horizonY} ${Math.round(w * 0.28)},${horizonY}" fill="#f472b6" fill-opacity="0.14"/>
+        <circle cx="${stageCenterX}" cy="${stageCenterY}" r="${Math.round(w * 0.30)}" fill="${theme.accent}" opacity="0.20" filter="url(#waSoftBlur)"/>
+        <rect x="0" y="${horizonY}" width="${w}" height="${h - horizonY}" fill="#0d041c" fill-opacity="0.74"/>
+        <line x1="0" y1="${horizonY}" x2="${w}" y2="${horizonY}" stroke="${theme.accent}" stroke-opacity="0.65" stroke-width="2"/>
+      `;
+
+    case 'executive_office':
+    case 'academy_campus':
     case 'emerald_brand':
+    case 'catalog_travertine':
+    case 'catalog_obsidian':
+    case 'catalog_culinary':
+    case 'catalog_tech_glass':
+    case 'catalog_botanical_linen':
+    case 'catalog_executive':
     default:
       return `
-        <!-- Emerald Jewel Showcase + Art-Deco Gold Accents -->
         <ellipse cx="${stageCenterX}" cy="${stageCenterY}" rx="${Math.round(w * 0.44)}" ry="${Math.round(h * 0.28)}" fill="${theme.glowColor}" opacity="0.22" filter="url(#waSoftBlur)"/>
         <ellipse cx="${Math.round(w * 0.82)}" cy="${Math.round(h * 0.16)}" rx="${Math.round(w * 0.26)}" ry="${Math.round(h * 0.16)}" fill="${theme.secondaryGlow}" opacity="0.12" filter="url(#waSoftBlur)"/>
         <rect x="26" y="26" width="${w - 52}" height="${h - 52}" rx="22" fill="none" stroke="${theme.accent}" stroke-opacity="0.28" stroke-width="1.2"/>
-        <path d="M 0 ${horizonY} L ${w} ${horizonY} L ${w} ${h} L 0 ${h} Z" fill="#02140f" fill-opacity="0.62"/>
-        <line x1="0" y1="${horizonY}" x2="${w}" y2="${horizonY}" stroke="${theme.accent}" stroke-opacity="0.40" stroke-width="1.5"/>
+        <path d="M 0 ${horizonY} L ${w} ${horizonY} L ${w} ${h} L 0 ${h} Z" fill="${theme.isLight ? '#cbd5e1' : '#020c14'}" fill-opacity="${theme.isLight ? '0.32' : '0.62'}"/>
+        <line x1="0" y1="${horizonY}" x2="${w}" y2="${horizonY}" stroke="${theme.accent}" stroke-opacity="0.45" stroke-width="1.5"/>
       `;
   }
 }
@@ -366,6 +785,7 @@ export function renderEditorialSceneSvgToPng(params: {
   vertical: StudioVertical;
   customAccent?: string;
   customPrimary?: string;
+  colorOverrides?: StudioColorOverrides;
   brandName?: string;
   headlineLines: string[];
   subtitleLines: string[];
@@ -378,7 +798,13 @@ export function renderEditorialSceneSvgToPng(params: {
   applyScrims?: boolean;
 }): Buffer {
   const { width, height, aspectRatio } = params;
-  const theme = resolveBackdropTheme(params.backdrop, params.vertical, params.customAccent, params.customPrimary);
+  const theme = resolveBackdropTheme(
+    params.backdrop,
+    params.vertical,
+    params.customAccent,
+    params.customPrimary,
+    params.colorOverrides
+  );
   const isLandscape = aspectRatio === '16:9';
   const safeTop = aspectRatio === '9:16' ? Math.round(height * 0.08) : Math.round(height * 0.07);
   const safeBottom = aspectRatio === '9:16' ? Math.round(height * 0.74) : Math.round(height * 0.92);
@@ -393,7 +819,13 @@ export function renderEditorialSceneSvgToPng(params: {
   const podiumRy = Math.max(20, Math.round(podiumRx * 0.20));
   const podiumY = horizonY + 4;
 
-  const isLuxurySerif = params.backdrop === 'marble_luxury' || params.vertical === 'beaute' || params.vertical === 'mode';
+  const isLuxurySerif =
+    params.backdrop === 'marble_luxury' ||
+    params.backdrop === 'catalog_obsidian' ||
+    params.backdrop === 'catalog_travertine' ||
+    params.vertical === 'beaute' ||
+    params.vertical === 'mode' ||
+    params.vertical === 'bijoux_luxe';
   const titleFont = isLuxurySerif ? 'Liberation Serif' : 'Liberation Sans';
 
   const brandClean = params.brandName?.trim() ? params.brandName.trim().toUpperCase().slice(0, 28) : '';
@@ -405,6 +837,7 @@ export function renderEditorialSceneSvgToPng(params: {
   let cursorY = safeTop + (isLandscape ? 54 : 26);
 
   const overlayParts: string[] = [];
+  const badgeTextFill = isDarkColor(theme.cardFill) ? '#ffffff' : '#0f172a';
 
   if (!params.hideTextOverlay) {
     if (brandClean) {
@@ -412,8 +845,8 @@ export function renderEditorialSceneSvgToPng(params: {
       const bx = isLandscape ? textX : cx - Math.round(bw / 2);
       overlayParts.push(`
         <g filter="url(#waCardShadow)">
-          <rect x="${bx}" y="${cursorY - 18}" width="${bw}" height="32" rx="16" fill="#090d16" fill-opacity="0.80" stroke="${theme.accent}" stroke-opacity="0.85" stroke-width="1.4"/>
-          <text x="${isLandscape ? bx + 22 : cx}" y="${cursorY + 3}" text-anchor="${textAnchor}" font-family="Liberation Sans" font-weight="bold" font-size="13" letter-spacing="2.6" fill="#ffffff">${escapeXml(brandClean)}</text>
+          <rect x="${bx}" y="${cursorY - 18}" width="${bw}" height="32" rx="16" fill="${theme.cardFill}" fill-opacity="0.88" stroke="${theme.accent}" stroke-opacity="0.85" stroke-width="1.4"/>
+          <text x="${isLandscape ? bx + 22 : cx}" y="${cursorY + 3}" text-anchor="${textAnchor}" font-family="Liberation Sans" font-weight="bold" font-size="13" letter-spacing="2.6" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
         </g>
       `);
       cursorY += 46;
@@ -422,9 +855,15 @@ export function renderEditorialSceneSvgToPng(params: {
     if (params.headlineLines.length > 0) {
       const fSize = isLandscape ? 38 : 34;
       const lineStep = isLandscape ? 46 : 42;
+      const headlineFill =
+        params.colorOverrides?.textColor
+          ? theme.textPrimary
+          : params.skipBaseBackground && !theme.isLight
+          ? '#ffffff'
+          : theme.textPrimary;
       params.headlineLines.forEach((line, idx) => {
         overlayParts.push(`
-          <text x="${textX}" y="${cursorY + idx * lineStep}" text-anchor="${textAnchor}" font-family="${titleFont}" font-weight="bold" font-size="${fSize}" fill="${theme.isLight ? '#0f172a' : '#ffffff'}" filter="url(#waTextShadow)">${escapeXml(line)}</text>
+          <text x="${textX}" y="${cursorY + idx * lineStep}" text-anchor="${textAnchor}" font-family="${titleFont}" font-weight="bold" font-size="${fSize}" fill="${headlineFill}" filter="url(#waTextShadow)">${escapeXml(line)}</text>
         `);
       });
       cursorY += params.headlineLines.length * lineStep + 6;
@@ -445,14 +884,14 @@ export function renderEditorialSceneSvgToPng(params: {
       const py = isLandscape ? Math.max(cursorY + 12, height - 208) : Math.max(safeTop + 145, stageCenterY - Math.round(safeHeight * 0.30));
       overlayParts.push(`
         <g filter="url(#waCardShadow)">
-          <rect x="${px}" y="${py}" width="${pw}" height="46" rx="23" fill="#090d16" fill-opacity="0.88" stroke="${theme.accent}" stroke-width="2"/>
-          <text x="${px + Math.round(pw / 2)}" y="${py + 29}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="18" fill="#ffffff">${escapeXml(priceClean)}</text>
+          <rect x="${px}" y="${py}" width="${pw}" height="46" rx="23" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="2"/>
+          <text x="${px + Math.round(pw / 2)}" y="${py + 29}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="18" fill="${badgeTextFill}">${escapeXml(priceClean)}</text>
         </g>
       `);
     }
 
     if (ctaClean) {
-      const isWhatsApp = /whatsapp|commander|chat|message/i.test(ctaClean);
+      const isWhatsApp = /whatsapp|commander|chat|message/i.test(ctaClean) && !theme.hasCustomCtaBg;
       const ctaW = isLandscape ? Math.min(360, Math.max(220, ctaClean.length * 12 + 64)) : Math.min(440, width - 96);
       const ctaX = isLandscape ? textX : cx - Math.round(ctaW / 2);
       const ctaY = isLandscape ? height - 134 : safeBottom - 68;
@@ -468,17 +907,34 @@ export function renderEditorialSceneSvgToPng(params: {
     }
   }
 
-  const noPhotoCardW = Math.round(Math.min(width, height) * 0.44);
-  const noPhotoCardH = Math.round(noPhotoCardW * 1.12);
+  const sectorMeta = TEMPLATE_CATEGORY_META[params.vertical as TemplateCategory];
+  const isServiceSector = sectorMeta?.offerType === 'service';
+  const sectorLabelShort = sectorMeta ? sectorMeta.label.split('&')[0].trim().slice(0, 22).toUpperCase() : 'OFFRE PREMIUM';
+
+  const noPhotoCardW = Math.round(Math.min(width, height) * 0.48);
+  const noPhotoCardH = Math.round(noPhotoCardW * 0.92);
   const noPhotoEmblem =
     !params.hasProductPhoto && params.showCenterEmblemWhenNoPhoto
-      ? `
-        <g filter="url(#waCardShadow)">
-          <rect x="${stageCenterX - Math.round(noPhotoCardW / 2)}" y="${stageCenterY - Math.round(noPhotoCardH / 2)}" width="${noPhotoCardW}" height="${noPhotoCardH}" rx="28" fill="${theme.cardFill}" fill-opacity="0.78" stroke="${theme.accent}" stroke-opacity="0.6" stroke-width="2"/>
-          <circle cx="${stageCenterX}" cy="${stageCenterY - 20}" r="${Math.round(noPhotoCardW * 0.24)}" fill="${theme.accent}" fill-opacity="0.18" stroke="${theme.accent}" stroke-width="1.5"/>
-          <polygon points="${stageCenterX},${stageCenterY - 48} ${stageCenterX + 26},${stageCenterY - 20} ${stageCenterX},${stageCenterY + 8} ${stageCenterX - 26},${stageCenterY - 20}" fill="${theme.accent}" fill-opacity="0.85"/>
-        </g>
-      `
+      ? isServiceSector
+        ? `
+          <g filter="url(#waCardShadow)">
+            <rect x="${stageCenterX - Math.round(noPhotoCardW / 2)}" y="${stageCenterY - Math.round(noPhotoCardH / 2)}" width="${noPhotoCardW}" height="${noPhotoCardH}" rx="28" fill="#090d16" fill-opacity="0.72" stroke="${theme.accent}" stroke-opacity="0.75" stroke-width="2"/>
+            <rect x="${stageCenterX - Math.round(noPhotoCardW * 0.36)}" y="${stageCenterY - Math.round(noPhotoCardH * 0.32)}" width="${Math.round(noPhotoCardW * 0.72)}" height="32" rx="16" fill="${theme.accent}" fill-opacity="0.22"/>
+            <text x="${stageCenterX}" y="${stageCenterY - Math.round(noPhotoCardH * 0.32) + 21}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="1.5" fill="${theme.accent}">${escapeXml(sectorLabelShort)}</text>
+            <polyline points="${stageCenterX - 64},${stageCenterY + 26} ${stageCenterX - 24},${stageCenterY - 2} ${stageCenterX + 12},${stageCenterY + 14} ${stageCenterX + 64},${stageCenterY - 24}" fill="none" stroke="${theme.accent}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="${stageCenterX + 64}" cy="${stageCenterY - 24}" r="6" fill="#ffffff"/>
+            <rect x="${stageCenterX - 68}" y="${stageCenterY + 48}" width="136" height="8" rx="4" fill="#ffffff" fill-opacity="0.25"/>
+            <rect x="${stageCenterX - 44}" y="${stageCenterY + 64}" width="88" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.16"/>
+          </g>
+        `
+        : `
+          <g filter="url(#waCardShadow)">
+            <rect x="${stageCenterX - Math.round(noPhotoCardW / 2)}" y="${stageCenterY - Math.round(noPhotoCardH / 2)}" width="${noPhotoCardW}" height="${noPhotoCardH}" rx="28" fill="${theme.cardFill}" fill-opacity="0.78" stroke="${theme.accent}" stroke-opacity="0.6" stroke-width="2"/>
+            <circle cx="${stageCenterX}" cy="${stageCenterY - 12}" r="${Math.round(noPhotoCardW * 0.22)}" fill="${theme.accent}" fill-opacity="0.18" stroke="${theme.accent}" stroke-width="1.5"/>
+            <polygon points="${stageCenterX},${stageCenterY - 40} ${stageCenterX + 24},${stageCenterY - 12} ${stageCenterX},${stageCenterY + 16} ${stageCenterX - 24},${stageCenterY - 12}" fill="${theme.accent}" fill-opacity="0.88"/>
+            <text x="${stageCenterX}" y="${stageCenterY + 56}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="1.8" fill="${theme.textMuted}">${escapeXml(sectorLabelShort)}</text>
+          </g>
+        `
       : '';
 
   const baseLayer = params.skipBaseBackground
@@ -491,7 +947,6 @@ export function renderEditorialSceneSvgToPng(params: {
     : `
       <rect x="0" y="0" width="${width}" height="${height}" fill="url(#waBgGrad)"/>
       ${renderSvgDecorLayer(params.backdrop, width, height, theme, stageCenterX, stageCenterY, horizonY)}
-      <!-- Sculpted 3D Podium & Contact Shadow -->
       <ellipse cx="${stageCenterX}" cy="${podiumY + 26}" rx="${Math.round(podiumRx * 1.06)}" ry="${Math.round(podiumRy * 1.15)}" fill="#000000" fill-opacity="${theme.isLight ? '0.16' : '0.52'}" filter="url(#waSoftBlur)"/>
       <path d="M ${stageCenterX - podiumRx} ${podiumY} L ${stageCenterX - podiumRx} ${podiumY + 22} A ${podiumRx} ${podiumRy} 0 0 0 ${stageCenterX + podiumRx} ${podiumY + 22} L ${stageCenterX + podiumRx} ${podiumY} Z" fill="${theme.podiumSide}"/>
       <ellipse cx="${stageCenterX}" cy="${podiumY}" rx="${podiumRx}" ry="${podiumRy}" fill="${theme.podiumTop}" stroke="${theme.accent}" stroke-opacity="0.55" stroke-width="1.5"/>
@@ -556,53 +1011,157 @@ export function renderEditorialCatalogSvgToPng(params: {
   vertical: StudioVertical;
   customAccent?: string;
   customPrimary?: string;
+  colorOverrides?: StudioColorOverrides;
+  catalogLayout?: CatalogLayoutStyle;
   brandName?: string;
   headline?: string;
   ctaLabel?: string;
   hasQr: boolean;
   qrSize: number;
-  items: Array<{ title: string; priceLabel?: string }>;
+  items: Array<{ title: string; priceLabel?: string; tagLabel?: string; hasPhoto?: boolean }>;
   hideTextOverlay?: boolean;
+  skipBaseBackground?: boolean;
 }): {
   pngBuffer: Buffer;
   cellRects: Array<{ x: number; y: number; w: number; h: number }>;
   qrRect: { x: number; y: number };
 } {
   const { width, height, aspectRatio, items } = params;
-  const theme = resolveBackdropTheme(params.backdrop, params.vertical, params.customAccent, params.customPrimary);
+  const layout: CatalogLayoutStyle = params.catalogLayout || 'grid_glass';
+  const theme = resolveBackdropTheme(
+    params.backdrop,
+    params.vertical,
+    params.customAccent,
+    params.customPrimary,
+    params.colorOverrides
+  );
   const safeTop = aspectRatio === '9:16' ? Math.round(height * 0.08) : Math.round(height * 0.065);
   const safeBottom = aspectRatio === '9:16' ? Math.round(height * 0.74) : Math.round(height * 0.93);
   const safeHeight = safeBottom - safeTop;
   const padX = Math.round(width * 0.055);
+  const usableW = width - padX * 2;
 
   const brandClean = params.brandName?.trim() ? params.brandName.trim().toUpperCase().slice(0, 26) : '';
   const headlineClean = params.headline?.trim() ? params.headline.trim().slice(0, 36) : '';
   const hasHeaderCopy = !params.hideTextOverlay && Boolean(brandClean || headlineClean);
   const headerH = hasHeaderCopy ? (aspectRatio === '9:16' ? 96 : 78) : 14;
-  const footerH = !params.hideTextOverlay ? (aspectRatio === '9:16' ? 94 : 80) : 16;
+  const footerH = !params.hideTextOverlay ? (aspectRatio === '9:16' ? 90 : 78) : 16;
 
-  const cols = aspectRatio === '16:9' ? (items.length >= 4 ? 3 : 2) : 2;
-  const rows = Math.ceil(items.length / cols);
   const gridTop = safeTop + headerH;
   const gridH = Math.max(240, safeHeight - headerH - footerH);
-  const gap = 16;
-  const cellW = Math.floor((width - padX * 2 - gap * (cols - 1)) / cols);
-  const cellH = Math.floor((gridH - gap * (rows - 1)) / rows);
+  const gap = 14;
+
+  const isLuxuryFont =
+    layout === 'luxe_showcase' ||
+    layout === 'editorial_magazine' ||
+    params.backdrop === 'marble_luxury' ||
+    params.backdrop === 'catalog_obsidian' ||
+    params.backdrop === 'catalog_travertine';
+  const headerFont = isLuxuryFont ? 'Liberation Serif' : 'Liberation Sans';
+  const cardTextFill = isDarkColor(theme.cardFill) ? '#f8fafc' : '#0f172a';
+  const cardMutedFill = isDarkColor(theme.cardFill) ? '#cbd5e1' : '#475569';
 
   const headerParts: string[] = [];
   if (hasHeaderCopy) {
-    let hy = safeTop + 20;
+    let hy = safeTop + 22;
     if (brandClean) {
       headerParts.push(`
-        <text x="${padX}" y="${hy}" font-family="Liberation Sans" font-weight="bold" font-size="13" letter-spacing="2.2" fill="${theme.accent}">${escapeXml(brandClean)}</text>
+        <text x="${padX}" y="${hy}" font-family="Liberation Sans" font-weight="bold" font-size="13" letter-spacing="2.4" fill="${theme.accent}">${escapeXml(brandClean)}</text>
       `);
       hy += 30;
     }
     if (headlineClean) {
-      const titleFont = params.backdrop === 'marble_luxury' ? 'Liberation Serif' : 'Liberation Sans';
       headerParts.push(`
-        <text x="${padX}" y="${hy}" font-family="${titleFont}" font-weight="bold" font-size="26" fill="${theme.textPrimary}">${escapeXml(headlineClean)}</text>
+        <text x="${padX}" y="${hy}" font-family="${headerFont}" font-weight="bold" font-size="27" fill="${theme.textPrimary}" filter="url(#waTextShadow)">${escapeXml(headlineClean)}</text>
       `);
+    }
+  }
+
+  // Compute flexible cell boxes according to layout style
+  const boxes: Array<{ x: number; y: number; w: number; h: number; featured?: boolean; horizontal?: boolean }> = [];
+  const n = items.length;
+
+  if (layout === 'service_menu') {
+    // Sleek 1-column (for 2-3 items) or 2-column horizontal rows (for 4-6 items) ideal for services & menus
+    const cols = n >= 4 && aspectRatio !== '9:16' ? 2 : 1;
+    const rows = Math.ceil(n / cols);
+    const cellW = Math.floor((usableW - gap * (cols - 1)) / cols);
+    const cellH = Math.floor((gridH - gap * (rows - 1)) / rows);
+    for (let i = 0; i < n; i++) {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      boxes.push({
+        x: padX + c * (cellW + gap),
+        y: gridTop + r * (cellH + gap),
+        w: cellW,
+        h: cellH,
+        horizontal: true,
+      });
+    }
+  } else if (layout === 'editorial_magazine' && n >= 3) {
+    // Hero item #0 full width (portrait/square) or left 45% (landscape) + grid for remaining items
+    if (aspectRatio === '16:9') {
+      const leftW = Math.round(usableW * 0.42);
+      boxes.push({ x: padX, y: gridTop, w: leftW, h: gridH, featured: true });
+      const rightX = padX + leftW + gap;
+      const rightW = usableW - leftW - gap;
+      const rem = n - 1;
+      const rCols = rem >= 3 ? 2 : 1;
+      const rRows = Math.ceil(rem / rCols);
+      const cw = Math.floor((rightW - gap * (rCols - 1)) / rCols);
+      const ch = Math.floor((gridH - gap * (rRows - 1)) / rRows);
+      for (let i = 0; i < rem; i++) {
+        const r = Math.floor(i / rCols);
+        const c = i % rCols;
+        boxes.push({ x: rightX + c * (cw + gap), y: gridTop + r * (ch + gap), w: cw, h: ch });
+      }
+    } else {
+      const heroH = Math.round(gridH * 0.42);
+      boxes.push({ x: padX, y: gridTop, w: usableW, h: heroH, featured: true, horizontal: true });
+      const rem = n - 1;
+      const cols = 2;
+      const rows = Math.ceil(rem / cols);
+      const remTop = gridTop + heroH + gap;
+      const remH = gridH - heroH - gap;
+      const cw = Math.floor((usableW - gap * (cols - 1)) / cols);
+      const ch = Math.floor((remH - gap * (rows - 1)) / rows);
+      for (let i = 0; i < rem; i++) {
+        const r = Math.floor(i / cols);
+        const c = i % cols;
+        boxes.push({ x: padX + c * (cw + gap), y: remTop + r * (ch + gap), w: cw, h: ch });
+      }
+    }
+  } else if (layout === 'bento_modern' && n >= 4) {
+    // Top row: 2 larger bento cards; bottom rows: 2 or 3 compact cards
+    const topH = Math.round(gridH * 0.54);
+    const botH = gridH - topH - gap;
+    const topW = Math.floor((usableW - gap) / 2);
+    boxes.push({ x: padX, y: gridTop, w: topW, h: topH, featured: true });
+    boxes.push({ x: padX + topW + gap, y: gridTop, w: topW, h: topH, featured: true });
+    const rem = n - 2;
+    const cols = rem >= 3 ? 3 : 2;
+    const rows = Math.ceil(rem / cols);
+    const cw = Math.floor((usableW - gap * (cols - 1)) / cols);
+    const ch = Math.floor((botH - gap * (rows - 1)) / rows);
+    for (let i = 0; i < rem; i++) {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      boxes.push({ x: padX + c * (cw + gap), y: gridTop + topH + gap + r * (ch + gap), w: cw, h: ch });
+    }
+  } else {
+    const cols = aspectRatio === '16:9' ? (n >= 4 ? 3 : 2) : 2;
+    const rows = Math.ceil(n / cols);
+    const cellW = Math.floor((usableW - gap * (cols - 1)) / cols);
+    const cellH = Math.floor((gridH - gap * (rows - 1)) / rows);
+    for (let i = 0; i < n; i++) {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      boxes.push({
+        x: padX + c * (cellW + gap),
+        y: gridTop + r * (cellH + gap),
+        w: cellW,
+        h: cellH,
+      });
     }
   }
 
@@ -610,38 +1169,100 @@ export function renderEditorialCatalogSvgToPng(params: {
   const cardParts: string[] = [];
 
   items.forEach((it, idx) => {
-    const r = Math.floor(idx / cols);
-    const c = idx % cols;
-    const x = padX + c * (cellW + gap);
-    const y = gridTop + r * (cellH + gap);
-    const wellPad = 10;
-    const wellH = Math.max(80, cellH - (params.hideTextOverlay ? 20 : 54));
+    const box = boxes[idx];
+    const { x, y, w: cellW, h: cellH } = box;
+    const cardRadius = layout === 'luxe_showcase' ? 14 : layout === 'promo_mosaic' ? 16 : 22;
+    const cardOpacity = params.skipBaseBackground ? (layout === 'grid_glass' ? '0.84' : '0.92') : '0.96';
+    const strokeWidth = layout === 'luxe_showcase' ? '1.6' : layout === 'promo_mosaic' ? '2.0' : '1.2';
 
-    cellRects.push({ x: x + wellPad + 6, y: y + wellPad + 6, w: cellW - (wellPad + 6) * 2, h: wellH - 12 });
-
-    const itemTitle = escapeXml(String(it.title || `Article ${idx + 1}`).slice(0, 22));
+    const itemTitle = escapeXml(String(it.title || `Article ${idx + 1}`).slice(0, box.horizontal ? 32 : 22));
     const itemPrice = it.priceLabel ? escapeXml(String(it.priceLabel).slice(0, 16)) : '';
-    const priceW = Math.max(76, itemPrice.length * 9.5 + 24);
+    const itemTag = it.tagLabel?.trim() ? escapeXml(it.tagLabel.trim().slice(0, 14).toUpperCase()) : '';
+    const priceW = Math.max(74, itemPrice.length * 9.5 + 22);
 
-    cardParts.push(`
-      <g filter="url(#waCardShadow)">
-        <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="20" fill="${theme.cardFill}" stroke="${theme.cardStroke}" stroke-opacity="0.45" stroke-width="1.3"/>
-        <rect x="${x + wellPad}" y="${y + wellPad}" width="${cellW - wellPad * 2}" height="${wellH}" rx="14" fill="${theme.itemWellFill}" fill-opacity="0.88"/>
-        ${
-          !params.hideTextOverlay
-            ? `<text x="${x + 14}" y="${y + cellH - 18}" font-family="Liberation Sans" font-weight="bold" font-size="14" fill="${theme.textPrimary}">${itemTitle}</text>`
-            : ''
-        }
-        ${
-          !params.hideTextOverlay && itemPrice
-            ? `
-              <rect x="${x + cellW - priceW - 14}" y="${y + 16}" width="${priceW}" height="28" rx="14" fill="${theme.ctaBg}"/>
-              <text x="${x + cellW - 14 - Math.round(priceW / 2)}" y="${y + 34}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="12.5" fill="${theme.ctaText}">${itemPrice}</text>
-            `
-            : ''
-        }
-      </g>
-    `);
+    if (box.horizontal) {
+      const thumbSize = Math.max(54, Math.min(Math.round(cellH * 0.78), Math.round(cellW * 0.34)));
+      const wellX = x + 12;
+      const wellY = y + Math.round((cellH - thumbSize) / 2);
+      cellRects.push({ x: wellX + 4, y: wellY + 4, w: thumbSize - 8, h: thumbSize - 8 });
+
+      const textStartX = wellX + thumbSize + 16;
+      const midY = y + Math.round(cellH / 2);
+
+      const serviceFallbackEmblem =
+        it.hasPhoto === false
+          ? `<circle cx="${wellX + Math.round(thumbSize / 2)}" cy="${wellY + Math.round(thumbSize / 2)}" r="${Math.round(thumbSize * 0.28)}" fill="${theme.accent}" fill-opacity="0.22" stroke="${theme.accent}" stroke-width="1.5"/>
+             <text x="${wellX + Math.round(thumbSize / 2)}" y="${wellY + Math.round(thumbSize / 2) + 5}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="16" fill="${theme.accent}">0${idx + 1}</text>`
+          : '';
+
+      cardParts.push(`
+        <g filter="url(#waCardShadow)">
+          <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="${cardRadius}" fill="${theme.cardFill}" fill-opacity="${cardOpacity}" stroke="${theme.cardStroke}" stroke-opacity="${layout === 'luxe_showcase' ? '0.68' : '0.42'}" stroke-width="${strokeWidth}"/>
+          <rect x="${wellX}" y="${wellY}" width="${thumbSize}" height="${thumbSize}" rx="14" fill="${theme.itemWellFill}" fill-opacity="0.92"/>
+          ${serviceFallbackEmblem}
+          ${
+            !params.hideTextOverlay
+              ? `
+                ${
+                  itemTag
+                    ? `<text x="${textStartX}" y="${midY - 14}" font-family="Liberation Sans" font-weight="bold" font-size="10.5" letter-spacing="1.4" fill="${theme.accent}">${itemTag}</text>`
+                    : ''
+                }
+                <text x="${textStartX}" y="${midY + (itemTag ? 7 : 5)}" font-family="${layout === 'luxe_showcase' ? 'Liberation Serif' : 'Liberation Sans'}" font-weight="bold" font-size="${box.featured ? 17 : 15}" fill="${cardTextFill}">${itemTitle}</text>
+                ${
+                  itemPrice
+                    ? `
+                      <rect x="${x + cellW - priceW - 14}" y="${midY - 15}" width="${priceW}" height="30" rx="15" fill="${theme.ctaBg}"/>
+                      <text x="${x + cellW - 14 - Math.round(priceW / 2)}" y="${midY + 5}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="12.5" fill="${theme.ctaText}">${itemPrice}</text>
+                    `
+                    : ''
+                }
+              `
+              : ''
+          }
+        </g>
+      `);
+    } else {
+      const wellPad = 10;
+      const wellH = Math.max(72, cellH - (params.hideTextOverlay ? 20 : 54));
+      cellRects.push({ x: x + wellPad + 6, y: y + wellPad + 6, w: cellW - (wellPad + 6) * 2, h: wellH - 12 });
+
+      const serviceFallbackEmblem =
+        it.hasPhoto === false
+          ? `<circle cx="${x + Math.round(cellW / 2)}" cy="${y + wellPad + Math.round(wellH / 2)}" r="${Math.round(Math.min(cellW, wellH) * 0.24)}" fill="${theme.accent}" fill-opacity="0.18" stroke="${theme.accent}" stroke-width="1.6"/>
+             <text x="${x + Math.round(cellW / 2)}" y="${y + wellPad + Math.round(wellH / 2) + 6}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="20" fill="${theme.accent}">0${idx + 1}</text>`
+          : '';
+
+      const innerFrame =
+        layout === 'luxe_showcase'
+          ? `<rect x="${x + 5}" y="${y + 5}" width="${cellW - 10}" height="${cellH - 10}" rx="${Math.max(8, cardRadius - 4)}" fill="none" stroke="${theme.accent}" stroke-opacity="0.28" stroke-width="1"/>`
+          : layout === 'grid_glass'
+          ? `<line x1="${x + 18}" y1="${y + 2}" x2="${x + cellW - 18}" y2="${y + 2}" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.2"/>`
+          : '';
+
+      cardParts.push(`
+        <g filter="url(#waCardShadow)">
+          <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="${cardRadius}" fill="${theme.cardFill}" fill-opacity="${cardOpacity}" stroke="${theme.cardStroke}" stroke-opacity="${layout === 'luxe_showcase' ? '0.68' : '0.45'}" stroke-width="${strokeWidth}"/>
+          ${innerFrame}
+          <rect x="${x + wellPad}" y="${y + wellPad}" width="${cellW - wellPad * 2}" height="${wellH}" rx="14" fill="${theme.itemWellFill}" fill-opacity="0.90"/>
+          ${serviceFallbackEmblem}
+          ${
+            !params.hideTextOverlay
+              ? `<text x="${x + 14}" y="${y + cellH - (itemTag ? 22 : 16)}" font-family="${layout === 'luxe_showcase' ? 'Liberation Serif' : 'Liberation Sans'}" font-weight="bold" font-size="14" fill="${cardTextFill}">${itemTitle}</text>
+                 ${itemTag ? `<text x="${x + 14}" y="${y + cellH - 8}" font-family="Liberation Sans" font-weight="bold" font-size="10" fill="${cardMutedFill}">${itemTag}</text>` : ''}`
+              : ''
+          }
+          ${
+            !params.hideTextOverlay && itemPrice
+              ? `
+                <rect x="${x + cellW - priceW - 14}" y="${y + 16}" width="${priceW}" height="28" rx="14" fill="${theme.ctaBg}"/>
+                <text x="${x + cellW - 14 - Math.round(priceW / 2)}" y="${y + 34}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="12.5" fill="${theme.ctaText}">${itemPrice}</text>
+              `
+              : ''
+          }
+        </g>
+      `);
+    }
   });
 
   const qrRect = {
@@ -656,8 +1277,9 @@ export function renderEditorialCatalogSvgToPng(params: {
     if (ctaText) {
       footerSvg += `
         <g filter="url(#waCardShadow)">
-          <rect x="${padX}" y="${safeBottom - 70}" width="${ctaW}" height="52" rx="26" fill="${theme.ctaBg}"/>
-          <text x="${padX + Math.round(ctaW / 2)}" y="${safeBottom - 38}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="16.5" fill="${theme.ctaText}">${ctaText}</text>
+          <rect x="${padX}" y="${safeBottom - 68}" width="${ctaW}" height="52" rx="26" fill="${theme.ctaBg}"/>
+          <rect x="${padX + 1.5}" y="${safeBottom - 66.5}" width="${ctaW - 3}" height="49" rx="24.5" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1"/>
+          <text x="${padX + Math.round(ctaW / 2)}" y="${safeBottom - 36}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="16.5" fill="${theme.ctaText}">${ctaText}</text>
         </g>
       `;
     }
@@ -668,6 +1290,16 @@ export function renderEditorialCatalogSvgToPng(params: {
     }
   }
 
+  const baseLayer = params.skipBaseBackground
+    ? `
+      <rect x="0" y="0" width="${width}" height="${Math.min(height, safeTop + 140)}" fill="url(#waTopScrim)"/>
+      <rect x="0" y="${Math.max(0, height - 220)}" width="${width}" height="220" fill="url(#waBottomScrim)"/>
+    `
+    : `
+      <rect x="0" y="0" width="${width}" height="${height}" fill="url(#waBgGrad)"/>
+      ${renderSvgDecorLayer(params.backdrop, width, height, theme, Math.round(width / 2), Math.round(height * 0.45), Math.round(height * 0.72))}
+    `;
+
   const svg = `
     <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
       <defs>
@@ -676,15 +1308,29 @@ export function renderEditorialCatalogSvgToPng(params: {
           <stop offset="50%" stop-color="${theme.bgMid}"/>
           <stop offset="100%" stop-color="${theme.bgBottom}"/>
         </linearGradient>
+        <linearGradient id="waFloorGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#e2e8f0"/>
+          <stop offset="100%" stop-color="#cbd5e1"/>
+        </linearGradient>
+        <linearGradient id="waTopScrim" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${theme.isLight ? '#ffffff' : '#020617'}" stop-opacity="${theme.isLight ? '0.62' : '0.68'}"/>
+          <stop offset="100%" stop-color="${theme.isLight ? '#ffffff' : '#020617'}" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="waBottomScrim" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${theme.isLight ? '#ffffff' : '#020617'}" stop-opacity="0"/>
+          <stop offset="100%" stop-color="${theme.isLight ? '#ffffff' : '#020617'}" stop-opacity="${theme.isLight ? '0.65' : '0.72'}"/>
+        </linearGradient>
         <filter id="waSoftBlur" x="-30%" y="-30%" width="160%" height="160%">
           <feGaussianBlur stdDeviation="24"/>
         </filter>
         <filter id="waCardShadow" x="-15%" y="-15%" width="130%" height="130%">
           <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="${theme.isLight ? '0.12' : '0.35'}"/>
         </filter>
+        <filter id="waTextShadow" x="-10%" y="-10%" width="120%" height="120%">
+          <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#000000" flood-opacity="${theme.isLight ? '0.08' : '0.45'}"/>
+        </filter>
       </defs>
-      <rect x="0" y="0" width="${width}" height="${height}" fill="url(#waBgGrad)"/>
-      ${renderSvgDecorLayer(params.backdrop, width, height, theme, Math.round(width / 2), Math.round(height * 0.45), Math.round(height * 0.72))}
+      ${baseLayer}
       ${headerParts.join('\n')}
       ${cardParts.join('\n')}
       ${footerSvg}

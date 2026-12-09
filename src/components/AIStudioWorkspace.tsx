@@ -20,6 +20,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Unlock,
@@ -40,11 +41,56 @@ import {
 } from '../lib/studioLocalCache.ts';
 import type { AiStudioCampaignContext, AiStudioCampaignReturnPayload } from '../types/whatsads.ts';
 import { AnimatedTemplatePreview } from './AnimatedTemplatePreview.tsx';
+import { LiveStudioStagePreview, type CatalogLayoutStyle } from './LiveStudioStagePreview.tsx';
+import { StudioColorCustomizer, type StudioColorPalette } from './StudioColorCustomizer.tsx';
+import { StudioPhotoEditorModal } from './StudioPhotoEditorModal.tsx';
+import backdropLuxuryMarble from '../assets/images/backdrop_luxury_marble_1796811644881.jpg';
+import backdropGourmetDining from '../assets/images/backdrop_gourmet_dining_1796811644847.jpg';
+import backdropTechCyber from '../assets/images/backdrop_tech_cyber_1796811645210.jpg';
+import backdropModernInterior from '../assets/images/backdrop_modern_interior_1796811645559.jpg';
+import backdropBotanicalFresh from '../assets/images/backdrop_botanical_fresh_1796811646605.jpg';
+import backdropExecutiveCorporate from '../assets/images/backdrop_executive_corporate_1796811648935.jpg';
+import catalogTravertineImg from '../assets/images/catalog_boutique_travertine_1796813124494.jpg';
+import catalogObsidianImg from '../assets/images/catalog_luxury_obsidian_1796813123609.jpg';
+import catalogCulinaryImg from '../assets/images/catalog_culinary_slate_1796813124126.jpg';
+import catalogTechGlassImg from '../assets/images/catalog_tech_glass_1796813124472.jpg';
+import catalogBotanicalLinenImg from '../assets/images/catalog_botanical_linen_1796813124355.jpg';
+import catalogExecutiveImg from '../assets/images/catalog_executive_lounge_1796813125969.jpg';
 
 type StudioTabMode = 'prompt' | 'product' | 'mannequin' | 'video' | 'catalog' | 'templates' | 'audio' | 'library';
 type ProductSubMode = 'enhance' | 'bg_replace' | 'studio_shot';
 type StudioAspectRatio = '9:16' | '1:1' | '16:9';
-type StudioVertical = 'mode' | 'restaurant' | 'beaute' | 'tech' | 'promo' | 'general';
+type StudioOfferType = 'product' | 'service' | 'both';
+type StudioAudioTrackType = 'instru' | 'musique';
+type StudioVertical =
+  | 'general'
+  | 'promo'
+  | 'mode'
+  | 'beaute'
+  | 'bijoux_luxe'
+  | 'restaurant'
+  | 'boissons_cafe'
+  | 'agroalimentaire'
+  | 'tech'
+  | 'electromenager'
+  | 'ecommerce'
+  | 'automobile'
+  | 'artisanat'
+  | 'enfants_jouets'
+  | 'animalerie'
+  | 'agriculture'
+  | 'services'
+  | 'immobilier'
+  | 'sante'
+  | 'bien_etre_spa'
+  | 'fitness_sport'
+  | 'education'
+  | 'finance_fintech'
+  | 'voyages_hotel'
+  | 'logistique'
+  | 'saas_digital'
+  | 'evenementiel'
+  | 'energie_solaire';
 type StudioBackdropStyle =
   | 'studio_light'
   | 'marble_luxury'
@@ -53,7 +99,21 @@ type StudioBackdropStyle =
   | 'neon_tech'
   | 'craft_table'
   | 'kitchen_food'
-  | 'nature_fresh';
+  | 'nature_fresh'
+  | 'modern_interior'
+  | 'executive_office'
+  | 'clinical_clean'
+  | 'showroom_auto'
+  | 'cafe_bistro'
+  | 'event_stage'
+  | 'sport_arena'
+  | 'academy_campus'
+  | 'catalog_travertine'
+  | 'catalog_obsidian'
+  | 'catalog_culinary'
+  | 'catalog_tech_glass'
+  | 'catalog_botanical_linen'
+  | 'catalog_executive';
 type StudioAudioMood =
   | 'afrobeats_upbeat'
   | 'promo_flash'
@@ -113,6 +173,8 @@ interface StudioTemplateItem {
   title: string;
   category: string;
   categoryLabel: string;
+  offerType?: StudioOfferType;
+  backdropStyle?: StudioBackdropStyle;
   eventType: string;
   eventLabel: string;
   channelScope: string;
@@ -132,12 +194,16 @@ interface StudioTemplateItem {
 interface StudioAudioTrack {
   id: string;
   title: string;
+  trackType?: StudioAudioTrackType;
   mood?: string;
+  genre?: string;
+  sectorTags?: string[];
   bpm?: number;
   durationSec: number;
   mimeType?: string;
   audioUrl: string;
   isOfficial?: boolean;
+  sourceEngine?: string;
 }
 
 interface StudioWalletPayload {
@@ -216,13 +282,42 @@ interface AIStudioWorkspaceProps {
   onNavigateToWallet?: () => void;
 }
 
-const VERTICAL_OPTIONS: Array<{ id: StudioVertical; label: string }> = [
-  { id: 'general', label: 'Polyvalent' },
-  { id: 'mode', label: 'Mode & Boutique' },
-  { id: 'restaurant', label: 'Resto & Food' },
-  { id: 'beaute', label: 'Beauté & Soins' },
-  { id: 'tech', label: 'Tech & Gadgets' },
-  { id: 'promo', label: 'Promo Flash' },
+const VERTICAL_OPTIONS: Array<{
+  id: StudioVertical;
+  label: string;
+  offerType: StudioOfferType;
+  defaultBackdrop: StudioBackdropStyle;
+  defaultMood: StudioAudioMood;
+  serviceCtaHint: string;
+}> = [
+  { id: 'general', label: 'Polyvalent (Tout secteur)', offerType: 'both', defaultBackdrop: 'emerald_brand', defaultMood: 'afrobeats_upbeat', serviceCtaHint: 'Découvrir l’offre' },
+  { id: 'promo', label: 'Promo Flash & Destockage', offerType: 'both', defaultBackdrop: 'sunset_warm', defaultMood: 'promo_flash', serviceCtaHint: 'Profiter de l’offre' },
+  { id: 'mode', label: 'Mode & Prêt-à-Porter', offerType: 'product', defaultBackdrop: 'modern_interior', defaultMood: 'afrobeats_upbeat', serviceCtaHint: 'Voir la collection' },
+  { id: 'beaute', label: 'Beauté & Cosmétiques', offerType: 'product', defaultBackdrop: 'marble_luxury', defaultMood: 'luxury_minimal', serviceCtaHint: 'Commander le soin' },
+  { id: 'bijoux_luxe', label: 'Bijouterie, Montres & Luxe', offerType: 'product', defaultBackdrop: 'marble_luxury', defaultMood: 'luxury_minimal', serviceCtaHint: 'Découvrir la pièce' },
+  { id: 'restaurant', label: 'Restauration & Traiteur', offerType: 'both', defaultBackdrop: 'kitchen_food', defaultMood: 'street_energetic', serviceCtaHint: 'Commander le menu' },
+  { id: 'boissons_cafe', label: 'Café, Pâtisserie & Boissons', offerType: 'product', defaultBackdrop: 'cafe_bistro', defaultMood: 'acoustic_warm', serviceCtaHint: 'Déguster aujourd’hui' },
+  { id: 'agroalimentaire', label: 'Agroalimentaire & Épicerie Bio', offerType: 'product', defaultBackdrop: 'nature_fresh', defaultMood: 'acoustic_warm', serviceCtaHint: 'Commander frais' },
+  { id: 'tech', label: 'Tech, Smartphones & Gadgets', offerType: 'product', defaultBackdrop: 'neon_tech', defaultMood: 'electro_shop', serviceCtaHint: 'Voir les specs' },
+  { id: 'electromenager', label: 'Électroménager & Maison', offerType: 'product', defaultBackdrop: 'studio_light', defaultMood: 'soft_corporate', serviceCtaHint: 'Équiper ma maison' },
+  { id: 'ecommerce', label: 'E-Commerce & Boutique Multi-Produits', offerType: 'product', defaultBackdrop: 'emerald_brand', defaultMood: 'promo_flash', serviceCtaHint: 'Acheter maintenant' },
+  { id: 'automobile', label: 'Automobile, Moto & Accessoires', offerType: 'both', defaultBackdrop: 'showroom_auto', defaultMood: 'trap_urban', serviceCtaHint: 'Réserver un essai' },
+  { id: 'artisanat', label: 'Artisanat, Déco & Cadeaux', offerType: 'product', defaultBackdrop: 'craft_table', defaultMood: 'acoustic_warm', serviceCtaHint: 'Soutenir l’artisan' },
+  { id: 'enfants_jouets', label: 'Enfants, Bébé & Jouets', offerType: 'product', defaultBackdrop: 'studio_light', defaultMood: 'afrobeats_upbeat', serviceCtaHint: 'Offrir ce coffret' },
+  { id: 'animalerie', label: 'Animalerie & Soins Animaux', offerType: 'both', defaultBackdrop: 'nature_fresh', defaultMood: 'acoustic_warm', serviceCtaHint: 'Prendre soin de lui' },
+  { id: 'agriculture', label: 'Agriculture, Terroir & Intrants', offerType: 'both', defaultBackdrop: 'nature_fresh', defaultMood: 'acoustic_warm', serviceCtaHint: 'Demander un devis' },
+  { id: 'services', label: 'Services Pro, Agences & Conseil', offerType: 'service', defaultBackdrop: 'executive_office', defaultMood: 'soft_corporate', serviceCtaHint: 'Prendre rendez-vous' },
+  { id: 'immobilier', label: 'Immobilier, Architecture & BTP', offerType: 'both', defaultBackdrop: 'modern_interior', defaultMood: 'luxury_minimal', serviceCtaHint: 'Planifier une visite' },
+  { id: 'sante', label: 'Santé, Pharmacie & Cliniques', offerType: 'both', defaultBackdrop: 'clinical_clean', defaultMood: 'soft_corporate', serviceCtaHint: 'Prendre consultation' },
+  { id: 'bien_etre_spa', label: 'Bien-être, Spa & Coiffure', offerType: 'service', defaultBackdrop: 'nature_fresh', defaultMood: 'luxury_minimal', serviceCtaHint: 'Réserver ma séance' },
+  { id: 'fitness_sport', label: 'Fitness, Coaching & Sport', offerType: 'both', defaultBackdrop: 'sport_arena', defaultMood: 'trap_urban', serviceCtaHint: 'Démarrer le programme' },
+  { id: 'education', label: 'Formation, Écoles & Coaching', offerType: 'service', defaultBackdrop: 'academy_campus', defaultMood: 'soft_corporate', serviceCtaHint: 'S’inscrire maintenant' },
+  { id: 'finance_fintech', label: 'Finance, Assurance & Fintech', offerType: 'service', defaultBackdrop: 'executive_office', defaultMood: 'soft_corporate', serviceCtaHint: 'Ouvrir mon compte' },
+  { id: 'voyages_hotel', label: 'Voyages, Hôtellerie & Tourisme', offerType: 'service', defaultBackdrop: 'sunset_warm', defaultMood: 'afrobeats_upbeat', serviceCtaHint: 'Réserver mon séjour' },
+  { id: 'logistique', label: 'Transport, Livraison & Logistique', offerType: 'service', defaultBackdrop: 'showroom_auto', defaultMood: 'promo_flash', serviceCtaHint: 'Expédier un colis' },
+  { id: 'saas_digital', label: 'SaaS, Logiciels & Services IT', offerType: 'service', defaultBackdrop: 'neon_tech', defaultMood: 'electro_shop', serviceCtaHint: 'Tester gratuitement' },
+  { id: 'evenementiel', label: 'Événementiel, Spectacles & Loisirs', offerType: 'service', defaultBackdrop: 'event_stage', defaultMood: 'trap_urban', serviceCtaHint: 'Prendre ma place' },
+  { id: 'energie_solaire', label: 'Énergie, Solaire & Industrie', offerType: 'both', defaultBackdrop: 'emerald_brand', defaultMood: 'soft_corporate', serviceCtaHint: 'Demander une étude' },
 ];
 
 const BACKDROP_OPTIONS: Array<{
@@ -230,16 +325,179 @@ const BACKDROP_OPTIONS: Array<{
   label: string;
   swatch: string;
   primaryColor: string;
+  secondaryColor: string;
+  cardColor: string;
   accentColor: string;
+  textColor: string;
+  ctaBgColor: string;
+  ctaTextColor: string;
+  previewImg?: string;
+  isCatalogHighlight?: boolean;
 }> = [
-  { id: 'kitchen_food', label: 'Cuisine & Gourmet', swatch: 'bg-amber-900 border border-orange-500', primaryColor: '#1a0c06', accentColor: '#f59e0b' },
-  { id: 'emerald_brand', label: 'Émeraude Luxe', swatch: 'bg-emerald-700', primaryColor: '#041f18', accentColor: '#10b981' },
-  { id: 'studio_light', label: 'Studio Blanc Pur', swatch: 'bg-slate-100 border border-slate-300', primaryColor: '#f8fafc', accentColor: '#0f172a' },
-  { id: 'marble_luxury', label: 'Marbre & Or', swatch: 'bg-stone-800 border border-amber-400', primaryColor: '#110f0d', accentColor: '#eab308' },
-  { id: 'sunset_warm', label: 'Chaleur Sunset', swatch: 'bg-amber-600', primaryColor: '#331209', accentColor: '#f97316' },
-  { id: 'neon_tech', label: 'Néon Tech', swatch: 'bg-indigo-900 border border-cyan-400', primaryColor: '#050b18', accentColor: '#06b6d4' },
-  { id: 'craft_table', label: 'Table Chêne & Lin', swatch: 'bg-amber-900', primaryColor: '#241811', accentColor: '#d97706' },
-  { id: 'nature_fresh', label: 'Nature & Fraîcheur', swatch: 'bg-emerald-950 border border-emerald-400', primaryColor: '#062013', accentColor: '#22c55e' },
+  { id: 'catalog_travertine', label: 'Galerie Travertin & Or', swatch: 'bg-stone-200 border border-amber-500', primaryColor: '#f5f0e8', secondaryColor: '#d6c8b4', cardColor: '#ffffff', accentColor: '#9a7137', textColor: '#1c1917', ctaBgColor: '#1c1917', ctaTextColor: '#f5f0e8', previewImg: catalogTravertineImg, isCatalogHighlight: true },
+  { id: 'catalog_obsidian', label: 'Showroom Obsidienne & Or', swatch: 'bg-stone-950 border border-amber-400', primaryColor: '#0b0a09', secondaryColor: '#050404', cardColor: '#171411', accentColor: '#e2be52', textColor: '#fafaf9', ctaBgColor: '#e2be52', ctaTextColor: '#14110e', previewImg: catalogObsidianImg, isCatalogHighlight: true },
+  { id: 'catalog_culinary', label: 'Table Ardoise & Chêne', swatch: 'bg-amber-950 border border-amber-500', primaryColor: '#160d08', secondaryColor: '#0d0704', cardColor: '#21130c', accentColor: '#f59e0b', textColor: '#fffbeb', ctaBgColor: '#f59e0b', ctaTextColor: '#1a0c06', previewImg: catalogCulinaryImg, isCatalogHighlight: true },
+  { id: 'catalog_tech_glass', label: 'Verre Fumé & Cyan', swatch: 'bg-slate-950 border border-sky-400', primaryColor: '#090f17', secondaryColor: '#05080d', cardColor: '#101926', accentColor: '#38bdf8', textColor: '#f8fafc', ctaBgColor: '#38bdf8', ctaTextColor: '#08121f', previewImg: catalogTechGlassImg, isCatalogHighlight: true },
+  { id: 'catalog_botanical_linen', label: 'Lin & Botanique Bio', swatch: 'bg-emerald-50 border border-emerald-500', primaryColor: '#f3efe8', secondaryColor: '#d0c9ba', cardColor: '#ffffff', accentColor: '#15803d', textColor: '#14261c', ctaBgColor: '#15803d', ctaTextColor: '#ffffff', previewImg: catalogBotanicalLinenImg, isCatalogHighlight: true },
+  { id: 'catalog_executive', label: 'Architecture Béton & Noyer', swatch: 'bg-zinc-900 border border-emerald-500', primaryColor: '#18181b', secondaryColor: '#0f0e0d', cardColor: '#201e1c', accentColor: '#10b981', textColor: '#fafafa', ctaBgColor: '#10b981', ctaTextColor: '#022c22', previewImg: catalogExecutiveImg, isCatalogHighlight: true },
+  { id: 'emerald_brand', label: 'Émeraude Signature', swatch: 'bg-emerald-700', primaryColor: '#041f18', secondaryColor: '#02120e', cardColor: '#072b21', accentColor: '#10b981', textColor: '#f8fafc', ctaBgColor: '#10b981', ctaTextColor: '#022c22', previewImg: backdropExecutiveCorporate },
+  { id: 'marble_luxury', label: 'Marbre Noir & Or', swatch: 'bg-stone-800 border border-amber-400', primaryColor: '#110f0d', secondaryColor: '#090807', cardColor: '#1c1814', accentColor: '#eab308', textColor: '#fafaf9', ctaBgColor: '#eab308', ctaTextColor: '#1c1917', previewImg: backdropLuxuryMarble },
+  { id: 'kitchen_food', label: 'Cuisine & Gourmet', swatch: 'bg-amber-900 border border-orange-500', primaryColor: '#1a0c06', secondaryColor: '#120804', cardColor: '#2b150b', accentColor: '#f59e0b', textColor: '#fffbeb', ctaBgColor: '#f59e0b', ctaTextColor: '#1a0c06', previewImg: backdropGourmetDining },
+  { id: 'neon_tech', label: 'Cyber Néon Tech', swatch: 'bg-indigo-900 border border-cyan-400', primaryColor: '#050b18', secondaryColor: '#03060f', cardColor: '#0b162e', accentColor: '#06b6d4', textColor: '#f8fafc', ctaBgColor: '#06b6d4', ctaTextColor: '#04121c', previewImg: backdropTechCyber },
+  { id: 'modern_interior', label: 'Villa & Architecture', swatch: 'bg-stone-700 border border-amber-500', primaryColor: '#241d17', secondaryColor: '#16110d', cardColor: '#2e251d', accentColor: '#d97706', textColor: '#fafaf9', ctaBgColor: '#d97706', ctaTextColor: '#ffffff', previewImg: backdropModernInterior },
+  { id: 'nature_fresh', label: 'Botanique, Bio & Spa', swatch: 'bg-emerald-950 border border-emerald-400', primaryColor: '#062013', secondaryColor: '#03120a', cardColor: '#0b2e1c', accentColor: '#22c55e', textColor: '#f0fdf4', ctaBgColor: '#22c55e', ctaTextColor: '#052e16', previewImg: backdropBotanicalFresh },
+  { id: 'executive_office', label: 'Cabinet & Finance', swatch: 'bg-slate-900 border border-sky-400', primaryColor: '#071426', secondaryColor: '#040a14', cardColor: '#0c1e38', accentColor: '#fbbf24', textColor: '#f8fafc', ctaBgColor: '#fbbf24', ctaTextColor: '#0f172a', previewImg: backdropExecutiveCorporate },
+  { id: 'cafe_bistro', label: 'Café & Pâtisserie', swatch: 'bg-amber-950 border border-amber-400', primaryColor: '#23140d', secondaryColor: '#120905', cardColor: '#2f1a10', accentColor: '#fbbf24', textColor: '#fffbeb', ctaBgColor: '#fbbf24', ctaTextColor: '#23140d', previewImg: backdropGourmetDining },
+  { id: 'studio_light', label: 'Studio Blanc Pur', swatch: 'bg-slate-100 border border-slate-300', primaryColor: '#f8fafc', secondaryColor: '#dbe3ec', cardColor: '#ffffff', accentColor: '#0f172a', textColor: '#0f172a', ctaBgColor: '#0f172a', ctaTextColor: '#ffffff' },
+  { id: 'sunset_warm', label: 'Horizon Sunset', swatch: 'bg-amber-600', primaryColor: '#331209', secondaryColor: '#1c0905', cardColor: '#471a0d', accentColor: '#f97316', textColor: '#fff7ed', ctaBgColor: '#f97316', ctaTextColor: '#ffffff', previewImg: backdropModernInterior },
+  { id: 'craft_table', label: 'Atelier Chêne & Lin', swatch: 'bg-amber-900', primaryColor: '#241811', secondaryColor: '#140d09', cardColor: '#302017', accentColor: '#d97706', textColor: '#fef3c7', ctaBgColor: '#d97706', ctaTextColor: '#1c1917' },
+  { id: 'clinical_clean', label: 'Clinique & Santé', swatch: 'bg-cyan-950 border border-teal-400', primaryColor: '#082f49', secondaryColor: '#041b2b', cardColor: '#0b3b57', accentColor: '#2dd4bf', textColor: '#f0fdfa', ctaBgColor: '#2dd4bf', ctaTextColor: '#042f2e' },
+  { id: 'showroom_auto', label: 'Showroom Auto/Fret', swatch: 'bg-slate-950 border border-rose-500', primaryColor: '#090d16', secondaryColor: '#030508', cardColor: '#111622', accentColor: '#ef4444', textColor: '#f8fafc', ctaBgColor: '#ef4444', ctaTextColor: '#ffffff' },
+  { id: 'event_stage', label: 'Scène VIP & Concert', swatch: 'bg-purple-950 border border-fuchsia-400', primaryColor: '#1d0b3b', secondaryColor: '#0d041c', cardColor: '#280f52', accentColor: '#e879f9', textColor: '#faf5ff', ctaBgColor: '#e879f9', ctaTextColor: '#1d0b3b' },
+  { id: 'sport_arena', label: 'Arène Fitness & Sport', swatch: 'bg-slate-900 border border-lime-400', primaryColor: '#0a0f12', secondaryColor: '#040608', cardColor: '#121d24', accentColor: '#a3e635', textColor: '#f7fee7', ctaBgColor: '#a3e635', ctaTextColor: '#0a0f12' },
+  { id: 'academy_campus', label: 'Académie & Formation', swatch: 'bg-indigo-950 border border-indigo-400', primaryColor: '#16143d', secondaryColor: '#0c0b24', cardColor: '#1e1b54', accentColor: '#818cf8', textColor: '#eef2ff', ctaBgColor: '#fbbf24', ctaTextColor: '#1e1b4b' },
+];
+
+const CATALOG_LAYOUT_OPTIONS: Array<{ id: CatalogLayoutStyle; label: string; hint: string }> = [
+  { id: 'editorial_magazine', label: 'Magazine Éditorial', hint: '1 offre phare + grille' },
+  { id: 'grid_glass', label: 'Grille Verre HD', hint: 'Cartes vitrées équilibrées' },
+  { id: 'luxe_showcase', label: 'Galerie Luxe', hint: 'Cadres prestige & dorure' },
+  { id: 'bento_modern', label: 'Bento Moderne', hint: 'Format asymétrique tendance' },
+  { id: 'service_menu', label: 'Menu Services', hint: 'Liste élégante & tarifs' },
+  { id: 'promo_mosaic', label: 'Mosaïque Promo', hint: 'Focus remises & badges' },
+];
+
+const CATALOG_SECTOR_PRESETS: Array<{
+  id: string;
+  label: string;
+  offerKind: 'products' | 'services';
+  vertical: StudioVertical;
+  backdrop: StudioBackdropStyle;
+  layout: CatalogLayoutStyle;
+  headline: string;
+  ctaLabel: string;
+  items: Array<{ title: string; priceLabel: string; tagLabel: string }>;
+}> = [
+  {
+    id: 'cat_mode',
+    label: 'Boutique Mode',
+    offerKind: 'products',
+    vertical: 'mode',
+    backdrop: 'catalog_travertine',
+    layout: 'editorial_magazine',
+    headline: 'Nouvelle Collection Capsule',
+    ctaLabel: 'Commander la collection',
+    items: [
+      { title: 'Ensemble Lin Signature', priceLabel: '35 000 F', tagLabel: 'VEDETTE' },
+      { title: 'Sac Cuir Structuré', priceLabel: '28 000 F', tagLabel: 'NOUVEAU' },
+      { title: 'Lunettes Solaires Or', priceLabel: '14 500 F', tagLabel: '-15%' },
+    ],
+  },
+  {
+    id: 'cat_luxe',
+    label: 'Bijoux & Luxe',
+    offerKind: 'products',
+    vertical: 'bijoux_luxe',
+    backdrop: 'catalog_obsidian',
+    layout: 'luxe_showcase',
+    headline: 'Sélection Haute Joaillerie',
+    ctaLabel: 'Réserver en boutique',
+    items: [
+      { title: 'Montre Chronographe Or', priceLabel: '95 000 F', tagLabel: 'ÉDITION LIMITÉE' },
+      { title: 'Collier Maille Prestige', priceLabel: '42 000 F', tagLabel: 'OR 18K' },
+      { title: 'Bracelet Jonc Sculpté', priceLabel: '29 000 F', tagLabel: 'COFFRET OFFERT' },
+    ],
+  },
+  {
+    id: 'cat_food',
+    label: 'Resto & Traiteur',
+    offerKind: 'products',
+    vertical: 'restaurant',
+    backdrop: 'catalog_culinary',
+    layout: 'promo_mosaic',
+    headline: 'Menu Dégustation du Jour',
+    ctaLabel: 'Commander le menu',
+    items: [
+      { title: 'Assiette Grillades Chef', priceLabel: '8 500 F', tagLabel: 'BEST-SELLER' },
+      { title: 'Burger Artisanal Fumé', priceLabel: '5 500 F', tagLabel: 'MENU COMPLET' },
+      { title: 'Jus Gingembre & Passion', priceLabel: '2 000 F', tagLabel: 'FRAIS' },
+    ],
+  },
+  {
+    id: 'cat_tech',
+    label: 'Tech & Gadgets',
+    offerKind: 'products',
+    vertical: 'tech',
+    backdrop: 'catalog_tech_glass',
+    layout: 'bento_modern',
+    headline: 'Sélection High-Tech Pro',
+    ctaLabel: 'Voir les offres',
+    items: [
+      { title: 'Smartphone 5G Pro 256Go', priceLabel: '245 000 F', tagLabel: 'GARANTIE 1 AN' },
+      { title: 'Écouteurs ANC Studio', priceLabel: '24 000 F', tagLabel: '-20%' },
+      { title: 'Montre Connectée AMOLED', priceLabel: '32 000 F', tagLabel: 'STOCK LIMITÉ' },
+    ],
+  },
+  {
+    id: 'cat_bio',
+    label: 'Beauté & Bio',
+    offerKind: 'products',
+    vertical: 'beaute',
+    backdrop: 'catalog_botanical_linen',
+    layout: 'grid_glass',
+    headline: 'Rituels Soins Naturels',
+    ctaLabel: 'Commander mon rituel',
+    items: [
+      { title: 'Sérum Éclat Vitamine C', priceLabel: '18 000 F', tagLabel: '100% BIO' },
+      { title: 'Huile Précieuse Karité', priceLabel: '12 000 F', tagLabel: 'PUR' },
+      { title: 'Crème Hydratante Jour', priceLabel: '15 000 F', tagLabel: 'NOUVEAU' },
+    ],
+  },
+  {
+    id: 'cat_services',
+    label: 'Agence & Services',
+    offerKind: 'services',
+    vertical: 'services',
+    backdrop: 'catalog_executive',
+    layout: 'service_menu',
+    headline: 'Nos Prestations & Tarifs',
+    ctaLabel: 'Prendre rendez-vous',
+    items: [
+      { title: 'Audit Stratégique & Conseil', priceLabel: 'Sur devis', tagLabel: '48H' },
+      { title: 'Création Identité & Site Web', priceLabel: '150 000 F', tagLabel: 'CLÉ EN MAIN' },
+      { title: 'Gestion Campagnes Social Ads', priceLabel: '65 000 F/mois', tagLabel: 'POPULAIRE' },
+    ],
+  },
+  {
+    id: 'cat_spa',
+    label: 'Spa & Coiffure',
+    offerKind: 'services',
+    vertical: 'bien_etre_spa',
+    backdrop: 'catalog_botanical_linen',
+    layout: 'service_menu',
+    headline: 'Carte des Soins & Bien-être',
+    ctaLabel: 'Réserver ma séance',
+    items: [
+      { title: 'Massage Relaxant Pierres Chaudes', priceLabel: '25 000 F', tagLabel: '60 MIN' },
+      { title: 'Soin Visage Éclat Profond', priceLabel: '20 000 F', tagLabel: '45 MIN' },
+      { title: 'Forfait Détente Duo VIP', priceLabel: '45 000 F', tagLabel: '-15%' },
+    ],
+  },
+  {
+    id: 'cat_immo',
+    label: 'Immobilier',
+    offerKind: 'services',
+    vertical: 'immobilier',
+    backdrop: 'catalog_executive',
+    layout: 'luxe_showcase',
+    headline: 'Biens Disponibles à la Visite',
+    ctaLabel: 'Planifier une visite',
+    items: [
+      { title: 'Villa Duplex Résidence Calme', priceLabel: '85M FCFA', tagLabel: 'TITRE FONCIER' },
+      { title: 'Appartement Standing 4 Pièces', priceLabel: '450 000 F/m', tagLabel: 'MEUBLÉ' },
+      { title: 'Terrain Viabilisé 500m²', priceLabel: '22M FCFA', tagLabel: 'OPPORTUNITÉ' },
+    ],
+  },
 ];
 
 const AUDIO_MOOD_OPTIONS: Array<{ id: StudioAudioMood; label: string; bpm: number }> = [
@@ -453,22 +711,58 @@ export function generateOptimizedStudioPrompt({
 
   const verticalStyles: Record<StudioVertical, string> = {
     general: 'composition publicitaire épurée et équilibrée, éclairage studio commercial impeccable',
-    mode: 'rendu haute couture contemporain, textures textiles parfaitement nettes et éclairage feutré',
-    restaurant: 'rendu gastronomique appétissant, lumière chaude dorée mettant en valeur la fraîcheur',
-    beaute: 'pureté cosmétique raffinée, lumière douce sans ombre agressive, fraîcheur éclatante',
-    tech: 'ambiance moderne et innovante, reflets métalliques soignés et éclairage high-tech contrasté',
     promo: 'dynamisme promotionnel fort, lisibilité instantanée et fort pouvoir d’attraction visuel',
+    mode: 'rendu haute couture contemporain, textures textiles parfaitement nettes et éclairage feutré',
+    beaute: 'pureté cosmétique raffinée, lumière douce sans ombre agressive, fraîcheur éclatante',
+    bijoux_luxe: 'éclat joaillerie haute précision, reflets d’or et pierre sombre satinée sans éblouissement',
+    restaurant: 'rendu gastronomique appétissant, lumière chaude dorée mettant en valeur la fraîcheur',
+    boissons_cafe: 'ambiance café & pâtisserie chaleureuse, mousse dorée et arômes mis en scène',
+    agroalimentaire: 'authenticité du terroir et fraîcheur biologique sous lumière matinale naturelle',
+    tech: 'ambiance moderne et innovante, reflets métalliques soignés et éclairage high-tech contrasté',
+    electromenager: 'équipement maison moderne, géométrie nette et studio lumineux rassurant',
+    ecommerce: 'mise en scène boutique multi-produits orientée conversion immédiate',
+    automobile: 'showroom automobile dramatique avec reflets carrosserie et puissance visuelle',
+    artisanat: 'savoir-faire authentique posé sur bois brut avec ombres douces d’atelier',
+    enfants_jouets: 'ambiance douce, ludique et sécurisante avec palette colorée harmonieuse',
+    animalerie: 'complicité et soin naturel dans un cadre verdoyant lumineux',
+    agriculture: 'productivité agricole durable, récolte saine et lumière naturelle plein champ',
+    services: 'crédibilité exécutive B2B, clarté du service et confiance institutionnelle',
+    immobilier: 'architecture intérieure contemporaine, volumes ouverts et lumière solaire dorée',
+    sante: 'hygiène irréprochable, sérénité médicale et rigueur clinique apaisante',
+    bien_etre_spa: 'relaxation sensorielle, pierres zen, botanique et harmonie spa',
+    fitness_sport: 'énergie athlétique intense, contrastes sportifs et dynamisme',
+    education: 'excellence académique et progression professionnelle lisible',
+    finance_fintech: 'confiance financière, innovation digitale et prestige exécutif',
+    voyages_hotel: 'évasion méditerranéenne et hospitalité premium sous lumière dorée',
+    logistique: 'fiabilité et rapidité d’expédition avec identité logistique forte',
+    saas_digital: 'interface moderne intuitive, productivité digitale et élégance cloud',
+    evenementiel: 'atmosphère VIP sous projecteurs de scène et prestige événementiel',
+    energie_solaire: 'autonomie énergétique verte, ingénierie solaire propre et durable',
   };
 
   const backdropLabels: Record<StudioBackdropStyle, string> = {
+    catalog_travertine: 'galerie boutique en marbre travertin crème, piédestal architectural et laiton brossé',
+    catalog_obsidian: 'showroom luxe en obsidienne noire et reflets dorés chauds pour collection prestige',
+    catalog_culinary: 'table en ardoise sombre et bois de chêne chaleureux façon chef gastronomique',
+    catalog_tech_glass: 'plateau futuriste en verre fumé et aluminium brossé aux reflets cyan',
+    catalog_botanical_linen: 'linge de lin biologique, pierre claire et feuillage botanique frais',
+    catalog_executive: 'salon exécutif en noyer et béton architectural minimaliste pour services et immobilier',
     kitchen_food: 'ambiance cuisine de chef et table gastronomique aux tons chauds et reflets cuivrés',
-    emerald_brand: 'fond dégradé vert émeraude signature WhatsAds',
+    emerald_brand: 'fond dégradé vert émeraude signature WhatsAds et accents laiton',
     studio_light: 'cyclorama blanc pur studio avec ombrage naturel doux',
-    marble_luxury: 'piédestal en marbre noble poli et reflets discrets',
+    marble_luxury: 'piédestal en marbre noir veiné d’or et reflets discrets',
     sunset_warm: 'teintes chaudes crépusculaires ambrées et dorées',
-    neon_tech: 'arrière-plan moderne sombre avec accents subtils néon',
-    craft_table: 'surface authentique en bois texturé et lumière naturelle',
-    nature_fresh: 'décor frais botanique avec lumière matinale et texture minérale naturelle',
+    neon_tech: 'arrière-plan cyber sombre avec accents subtils néon cyan et violet',
+    craft_table: 'surface authentique en bois de chêne texturé et lin naturel',
+    nature_fresh: 'décor frais botanique avec pierre zen et feuillage lumineux',
+    modern_interior: 'architecture intérieure contemporaine avec arches travertin et soleil doux',
+    executive_office: 'salon exécutif conseil & finance verre architectural et lumière tamisée',
+    clinical_clean: 'cabinet clinique pur, propre et apaisant aux tons turquoise doux',
+    showroom_auto: 'showroom asphalte et studio sombre à éclairage architectural ras',
+    cafe_bistro: 'comptoir café espresso artisanal avec chaleur dorée et bois noir',
+    event_stage: 'scène concert et gala VIP avec faisceaux lumineux violets',
+    sport_arena: 'arène sportive dynamique sombre à éclats néon vert lime',
+    academy_campus: 'campus académique prestigieux bleu nuit et or inspirant',
   };
 
   const modeContext =
@@ -476,12 +770,12 @@ export function generateOptimizedStudioPrompt({
       ? 'Détourage propre et intégration fluide du produit réel sans altération de son emballage.'
       : productSubMode === 'enhance'
       ? 'Sublimation et retouche HD des contours et couleurs du produit réel.'
-      : 'Packshot publicitaire professionnel de haute précision.';
+      : 'Visuel publicitaire professionnel de haute précision (produit ou vitrine de service).';
 
   return (
     `Publicité professionnelle multi-canale pour ${channelMeta.label} (${channelMeta.aspectRatio}). ` +
     `${modeContext} ` +
-    `Fidélité absolue au produit de « ${brand} » : maintien strict de la forme, du logo et des couleurs d’origine. ` +
+    `Identité de « ${brand} » respectée avec fidélité absolue. ` +
     `Mise en scène : ${verticalStyles[vertical]}. ` +
     `Décor : ${backdropLabels[backdropStyle]}. ` +
     `Accroche commerciale claire : « ${head} »${price}. ` +
@@ -788,8 +1082,14 @@ export function AIStudioWorkspace({
   const [priceTag, setPriceTag] = useState('');
   const [badgeText, setBadgeText] = useState('');
   const [primaryColor, setPrimaryColor] = useState('#041f18');
+  const [secondaryColor, setSecondaryColor] = useState('#02120e');
+  const [cardColor, setCardColor] = useState('#072b21');
   const [accentColor, setAccentColor] = useState('#10b981');
+  const [textColor, setTextColor] = useState('#f8fafc');
+  const [ctaBgColor, setCtaBgColor] = useState('#10b981');
+  const [ctaTextColor, setCtaTextColor] = useState('#022c22');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const [activeTemplateMeta, setActiveTemplateMeta] = useState<StudioTemplateItem | null>(null);
   const [hideTextOverlay, setHideTextOverlay] = useState(false);
   const [ctaLabel, setCtaLabel] = useState(() => {
     if (campaignContext?.ctaText) return campaignContext.ctaText;
@@ -804,6 +1104,12 @@ export function AIStudioWorkspace({
   const [previewingTemplate, setPreviewingTemplate] = useState<StudioTemplateItem | null>(null);
   const [lastImageAsset, setLastImageAsset] = useState<StudioAssetItem | null>(null);
   const [hasPendingVisualChanges, setHasPendingVisualChanges] = useState(false);
+  const [stageViewMode, setStageViewMode] = useState<'server' | 'live'>('live');
+  const [catalogLayout, setCatalogLayout] = useState<CatalogLayoutStyle>('editorial_magazine');
+  const [catalogOfferKind, setCatalogOfferKind] = useState<'products' | 'services'>('products');
+  const [photoEditorTarget, setPhotoEditorTarget] = useState<
+    { kind: 'product' } | { kind: 'catalog'; index: number } | null
+  >(null);
 
   // 2.5D Video Studio Controls
   const [videoSourceMode, setVideoSourceMode] = useState<'image_or_asset' | 'prompt_two_step'>('image_or_asset');
@@ -812,12 +1118,15 @@ export function AIStudioWorkspace({
   const [videoDurationSec, setVideoDurationSec] = useState<number>(12);
   const [videoPureAiMode, setVideoPureAiMode] = useState<boolean>(false);
 
-  // 600+ Templates & Auto-Mutating Community Remixes
+  // 1040+ Templates & Auto-Mutating Community Remixes
   const [templatesList, setTemplatesList] = useState<StudioTemplateItem[]>([]);
-  const [templatesTotal, setTemplatesTotal] = useState<number>(600);
+  const [templatesTotal, setTemplatesTotal] = useState<number>(1040);
   const [templatesCommunityTotal, setTemplatesCommunityTotal] = useState<number>(0);
-  const [templatesCategories, setTemplatesCategories] = useState<Array<{ id: string; label: string }>>([]);
+  const [templatesCategories, setTemplatesCategories] = useState<
+    Array<{ id: string; label: string; offerType?: StudioOfferType; defaultBackdrop?: string }>
+  >([]);
   const [templatesEvents, setTemplatesEvents] = useState<Array<{ id: string; label: string }>>([]);
+  const [tplOfferFilter, setTplOfferFilter] = useState<'all' | 'product' | 'service'>('all');
   const [tplCategoryFilter, setTplCategoryFilter] = useState<string>('all');
   const [tplEventFilter, setTplEventFilter] = useState<string>('all');
   const [tplSearch, setTplSearch] = useState<string>('');
@@ -826,12 +1135,20 @@ export function AIStudioWorkspace({
   const [tplTotalPages, setTplTotalPages] = useState<number>(1);
   const [loadingTemplates, setLoadingTemplates] = useState<boolean>(false);
 
-  // 534+ Royalty-Free Audio Catalog Filters
+  // 640+ Royalty-Free Audio Catalog Filters (Musique vs Instru)
   const [audioSearch, setAudioSearch] = useState<string>('');
+  const [audioTrackTypeFilter, setAudioTrackTypeFilter] = useState<'all' | 'musique' | 'instru'>('all');
   const [audioCategoryFilter, setAudioCategoryFilter] = useState<string>('all');
   const [audioPage, setAudioPage] = useState<number>(1);
   const [audioTotalPages, setAudioTotalPages] = useState<number>(1);
-  const [audioCatalogTotal, setAudioCatalogTotal] = useState<number>(534);
+  const [audioCatalogTotal, setAudioCatalogTotal] = useState<number>(646);
+  const [audioCounts, setAudioCounts] = useState<{ all: number; musique: number; instru: number }>({
+    all: 646,
+    musique: 420,
+    instru: 226,
+  });
+  const [customAudioTrackType, setCustomAudioTrackType] = useState<StudioAudioTrackType>('musique');
+  const [rightAudioTypeFilter, setRightAudioTypeFilter] = useState<'all' | 'musique' | 'instru'>('all');
 
   // IndexedDB Local Phone/Browser Cache (survives 30-day server purge)
   const [cachedDeviceMap, setCachedDeviceMap] = useState<Record<string, CachedStudioMediaMeta>>({});
@@ -865,32 +1182,107 @@ export function AIStudioWorkspace({
     const meta = STUDIO_CHANNELS.find((c) => c.id === channelId);
     if (!meta) return;
     setAspectRatio(meta.aspectRatio);
-    const isStdCta = STUDIO_CHANNELS.some((s) => s.defaultCta === ctaLabel);
+    const isStdCta =
+      STUDIO_CHANNELS.some((s) => s.defaultCta === ctaLabel) ||
+      VERTICAL_OPTIONS.some((v) => v.serviceCtaHint === ctaLabel);
     if (!ctaLabel.trim() || isStdCta) {
       setCtaLabel(meta.defaultCta);
     }
     setHasPendingVisualChanges(true);
   };
 
-  const handleSelectBackdrop = (styleId: StudioBackdropStyle) => {
-    setBackdropStyle(styleId);
-    const preset = BACKDROP_OPTIONS.find((b) => b.id === styleId);
-    if (preset) {
-      setPrimaryColor(preset.primaryColor);
-      setAccentColor(preset.accentColor);
-    }
-    setSelectedTemplateId(null);
+  const currentColorPalette: StudioColorPalette = {
+    primaryColor,
+    secondaryColor,
+    cardColor,
+    accentColor,
+    textColor,
+    ctaBgColor,
+    ctaTextColor,
+  };
+
+  const applyColorPalettePatch = (patch: Partial<StudioColorPalette>) => {
+    if (patch.primaryColor !== undefined) setPrimaryColor(patch.primaryColor);
+    if (patch.secondaryColor !== undefined) setSecondaryColor(patch.secondaryColor);
+    if (patch.cardColor !== undefined) setCardColor(patch.cardColor);
+    if (patch.accentColor !== undefined) setAccentColor(patch.accentColor);
+    if (patch.textColor !== undefined) setTextColor(patch.textColor);
+    if (patch.ctaBgColor !== undefined) setCtaBgColor(patch.ctaBgColor);
+    if (patch.ctaTextColor !== undefined) setCtaTextColor(patch.ctaTextColor);
     setHasPendingVisualChanges(true);
+    setStageViewMode('live');
+  };
+
+  const applyBackdropColorsOnly = (styleId: StudioBackdropStyle) => {
+    const preset = BACKDROP_OPTIONS.find((b) => b.id === styleId);
+    if (!preset) return;
+    setPrimaryColor(preset.primaryColor);
+    setSecondaryColor(preset.secondaryColor);
+    setCardColor(preset.cardColor);
+    setAccentColor(preset.accentColor);
+    setTextColor(preset.textColor);
+    setCtaBgColor(preset.ctaBgColor);
+    setCtaTextColor(preset.ctaTextColor);
+  };
+
+  const handleSelectBackdrop = (styleId: StudioBackdropStyle, opts?: { keepTemplate?: boolean }) => {
+    setBackdropStyle(styleId);
+    applyBackdropColorsOnly(styleId);
+    if (!opts?.keepTemplate) {
+      setSelectedTemplateId(null);
+      setActiveTemplateMeta(null);
+    }
+    setHasPendingVisualChanges(true);
+    setStageViewMode('live');
   };
 
   const handleSelectVertical = (newVert: StudioVertical) => {
     setVertical(newVert);
-    if (newVert === 'restaurant' && (backdropStyle === 'emerald_brand' || backdropStyle === 'studio_light')) {
-      handleSelectBackdrop('kitchen_food');
-    } else if (newVert === 'tech' && backdropStyle === 'emerald_brand') {
-      handleSelectBackdrop('neon_tech');
+    const meta = VERTICAL_OPTIONS.find((v) => v.id === newVert);
+    if (meta) {
+      handleSelectBackdrop(meta.defaultBackdrop);
+      setAudioMood(meta.defaultMood);
+      if (meta.offerType === 'service') {
+        setCatalogOfferKind('services');
+        setCatalogLayout('service_menu');
+      } else {
+        setCatalogOfferKind('products');
+      }
+      if (
+        meta.offerType === 'service' &&
+        (!ctaLabel.trim() ||
+          STUDIO_CHANNELS.some((s) => s.defaultCta === ctaLabel) ||
+          VERTICAL_OPTIONS.some((v) => v.serviceCtaHint === ctaLabel))
+      ) {
+        setCtaLabel(meta.serviceCtaHint);
+      }
     }
     setHasPendingVisualChanges(true);
+    setStageViewMode('live');
+  };
+
+  const handleApplyCatalogPreset = (presetId: string) => {
+    const preset = CATALOG_SECTOR_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setVertical(preset.vertical);
+    setCatalogOfferKind(preset.offerKind);
+    setBackdropStyle(preset.backdrop);
+    applyBackdropColorsOnly(preset.backdrop);
+    setCatalogLayout(preset.layout);
+    setHeadline(preset.headline);
+    setCtaLabel(preset.ctaLabel);
+    setCatalogItems((prev) =>
+      preset.items.map((item, idx) => ({
+        id: prev[idx]?.id || `c_${Date.now()}_${idx}`,
+        title: item.title,
+        priceLabel: item.priceLabel,
+        tagLabel: item.tagLabel,
+        imageBase64: prev[idx]?.imageBase64 || '',
+      }))
+    );
+    setHasPendingVisualChanges(true);
+    setStageViewMode('live');
+    setSuccessMsg(`Décor & mise en page catalogue « ${preset.label} » appliqués ! Personnalisez les couleurs ou articles.`);
   };
 
   const aiRewriteRule = walletStatus?.usagePricing?.prompt_rewrite_ai;
@@ -986,12 +1378,12 @@ export function AIStudioWorkspace({
     void executePromptRewrite('ai');
   };
 
-  // Catalog items (2-6 products)
+  // Catalog items (2-6 products or services)
   const [catalogItems, setCatalogItems] = useState<
-    Array<{ id: string; title: string; priceLabel: string; imageBase64: string }>
+    Array<{ id: string; title: string; priceLabel: string; tagLabel: string; imageBase64: string }>
   >([
-    { id: 'c1', title: 'Article 1', priceLabel: '12 000 FCFA', imageBase64: '' },
-    { id: 'c2', title: 'Article 2', priceLabel: '18 500 FCFA', imageBase64: '' },
+    { id: 'c1', title: 'Article 1', priceLabel: '12 000 FCFA', tagLabel: 'VEDETTE', imageBase64: '' },
+    { id: 'c2', title: 'Article 2', priceLabel: '18 500 FCFA', tagLabel: 'NOUVEAU', imageBase64: '' },
   ]);
 
   // Audio synthesis fields
@@ -1025,38 +1417,54 @@ export function AIStudioWorkspace({
     setCachedDeviceMap(map);
   }, []);
 
-  const loadAudioLibraryPage = useCallback(async (opts?: { mood?: string; q?: string; page?: number }) => {
-    try {
-      const m = opts?.mood ?? audioCategoryFilter;
-      const q = opts?.q ?? audioSearch;
-      const p = opts?.page ?? audioPage;
-      const res = await apiRequest<{
-        officialTracks: StudioAudioTrack[];
-        userTracks: StudioAudioTrack[];
-        totalOfficial?: number;
-        catalogCount?: number;
-        page?: number;
-        totalPages?: number;
-      }>(
-        `/api/v1/ai-studio/audio-library?mood=${encodeURIComponent(m)}&q=${encodeURIComponent(q)}&page=${p}&limit=24`
-      );
-      setOfficialTracks(res.officialTracks || []);
-      setUserTracks(res.userTracks || []);
-      if (res.catalogCount) setAudioCatalogTotal(res.catalogCount);
-      if (res.totalPages) setAudioTotalPages(res.totalPages);
-      if (res.page) setAudioPage(res.page);
-      if (!selectedAudioTrackId && res.officialTracks?.length) {
-        setSelectedAudioTrackId(res.officialTracks[0].id);
+  const loadAudioLibraryPage = useCallback(
+    async (opts?: { mood?: string; trackType?: 'all' | 'musique' | 'instru'; q?: string; page?: number }) => {
+      try {
+        const m = opts?.mood ?? audioCategoryFilter;
+        const tt = opts?.trackType ?? audioTrackTypeFilter;
+        const q = opts?.q ?? audioSearch;
+        const p = opts?.page ?? audioPage;
+        const res = await apiRequest<{
+          officialTracks: StudioAudioTrack[];
+          userTracks: StudioAudioTrack[];
+          totalOfficial?: number;
+          catalogCount?: number;
+          counts?: { all: number; musique: number; instru: number };
+          page?: number;
+          totalPages?: number;
+        }>(
+          `/api/v1/ai-studio/audio-library?trackType=${encodeURIComponent(tt)}&mood=${encodeURIComponent(
+            m
+          )}&q=${encodeURIComponent(q)}&page=${p}&limit=24`
+        );
+        setOfficialTracks(res.officialTracks || []);
+        setUserTracks(res.userTracks || []);
+        if (res.catalogCount) setAudioCatalogTotal(res.catalogCount);
+        if (res.counts) setAudioCounts(res.counts);
+        if (res.totalPages) setAudioTotalPages(res.totalPages);
+        if (res.page) setAudioPage(res.page);
+        if (!selectedAudioTrackId && res.officialTracks?.length) {
+          setSelectedAudioTrackId(res.officialTracks[0].id);
+        }
+      } catch {
+        // silent
       }
-    } catch {
-      // silent
-    }
-  }, [audioCategoryFilter, audioSearch, audioPage, selectedAudioTrackId]);
+    },
+    [audioCategoryFilter, audioTrackTypeFilter, audioSearch, audioPage, selectedAudioTrackId]
+  );
 
   const loadTemplatesPage = useCallback(
-    async (opts?: { category?: string; eventType?: string; q?: string; onlyCommunity?: boolean; page?: number }) => {
+    async (opts?: {
+      offerType?: 'all' | 'product' | 'service';
+      category?: string;
+      eventType?: string;
+      q?: string;
+      onlyCommunity?: boolean;
+      page?: number;
+    }) => {
       setLoadingTemplates(true);
       try {
+        const ot = opts?.offerType ?? tplOfferFilter;
         const cat = opts?.category ?? tplCategoryFilter;
         const evt = opts?.eventType ?? tplEventFilter;
         const q = opts?.q ?? tplSearch;
@@ -1069,13 +1477,17 @@ export function AIStudioWorkspace({
           communityTotal: number;
           page: number;
           totalPages: number;
-          categories: Array<{ id: string; label: string }>;
+          categories: Array<{ id: string; label: string; offerType?: StudioOfferType; defaultBackdrop?: string }>;
           events: Array<{ id: string; label: string }>;
         }>(
-          `/api/v1/ai-studio/templates?category=${encodeURIComponent(cat)}&eventType=${encodeURIComponent(evt)}&q=${encodeURIComponent(q)}&onlyCommunity=${com ? '1' : '0'}&page=${p}&limit=12`
+          `/api/v1/ai-studio/templates?offerType=${encodeURIComponent(ot)}&category=${encodeURIComponent(
+            cat
+          )}&eventType=${encodeURIComponent(evt)}&q=${encodeURIComponent(q)}&onlyCommunity=${
+            com ? '1' : '0'
+          }&page=${p}&limit=12`
         );
         setTemplatesList(res.templates || []);
-        setTemplatesTotal(res.total || 600);
+        setTemplatesTotal(res.total || 1040);
         setTemplatesCommunityTotal(res.communityTotal || 0);
         setTplTotalPages(res.totalPages || 1);
         setTplPage(res.page || 1);
@@ -1087,7 +1499,7 @@ export function AIStudioWorkspace({
         setLoadingTemplates(false);
       }
     },
-    [tplCategoryFilter, tplEventFilter, tplSearch, tplOnlyCommunity, tplPage]
+    [tplOfferFilter, tplCategoryFilter, tplEventFilter, tplSearch, tplOnlyCommunity, tplPage]
   );
 
   const loadStudioState = useCallback(async () => {
@@ -1211,6 +1623,7 @@ export function AIStudioWorkspace({
           method: 'POST',
           body: {
             mode: 'audio',
+            trackType: customAudioTrackType,
             mood: audioMood,
             durationSec: audioDuration,
             title: audioTitleInput.trim() || undefined,
@@ -1219,7 +1632,9 @@ export function AIStudioWorkspace({
           },
         });
         setSelectedAudioTrackId(res.asset.id);
-        setSuccessMsg(`Musique « ${res.asset.title} » générée et ajoutée à votre bibliothèque !`);
+        setSuccessMsg(
+          `${customAudioTrackType === 'musique' ? 'Musique' : 'Instru'} « ${res.asset.title} » générée et ajoutée à votre bibliothèque !`
+        );
         await loadStudioState();
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Erreur génération musicale.');
@@ -1249,9 +1664,9 @@ export function AIStudioWorkspace({
     }
 
     if (modeToSend === 'catalog') {
-      const validItems = catalogItems.filter((c) => c.imageBase64 && c.title.trim());
-      if (validItems.length < 2) {
-        setErrorMsg('Ajoutez au moins 2 produits avec photo et titre pour générer une planche catalogue.');
+      const namedItems = catalogItems.filter((c) => c.title.trim());
+      if (namedItems.length < 2) {
+        setErrorMsg('Ajoutez au moins 2 articles ou services avec un titre pour générer votre catalogue.');
         return;
       }
     }
@@ -1276,6 +1691,8 @@ export function AIStudioWorkspace({
           backdropStyle,
           primaryColor,
           accentColor,
+          colorOverrides: currentColorPalette,
+          catalogLayout: modeToSend === 'catalog' ? catalogLayout : undefined,
           templateId: selectedTemplateId || undefined,
           channelScope: targetChannel,
           removeBackground: effectiveRemoveBackground,
@@ -1285,11 +1702,12 @@ export function AIStudioWorkspace({
           catalogItems:
             modeToSend === 'catalog'
               ? catalogItems
-                  .filter((c) => c.imageBase64)
+                  .filter((c) => c.title.trim() || c.imageBase64)
                   .map((c) => ({
-                    imageBase64: c.imageBase64,
-                    title: c.title.trim() || 'Article',
+                    imageBase64: c.imageBase64 || undefined,
+                    title: c.title.trim() || 'Offre',
                     priceLabel: c.priceLabel.trim() || undefined,
+                    tagLabel: c.tagLabel.trim() || undefined,
                   }))
               : undefined,
           draftId: campaignContext?.draftId,
@@ -1302,6 +1720,7 @@ export function AIStudioWorkspace({
       }
       setHasPendingVisualChanges(false);
       setPreviewingTemplate(null);
+      setStageViewMode('server');
       setPreviewRefreshKey((k) => k + 1);
       setSuccessMsg(
         res.asset.communityTemplateId
@@ -1327,12 +1746,29 @@ export function AIStudioWorkspace({
 
   const handleApplyTemplate = (tpl: StudioTemplateItem) => {
     setSelectedTemplateId(tpl.id);
+    setActiveTemplateMeta(tpl);
     setPreviewingTemplate(null);
     setPrompt(
       `${tpl.promptSkeleton}${brandName ? ` Marque : ${brandName}.` : ''}${priceTag ? ` Offre : ${priceTag}.` : ''}`
     );
+    if (VERTICAL_OPTIONS.some((v) => v.id === tpl.category)) {
+      setVertical(tpl.category as StudioVertical);
+    }
+    const targetBackdrop =
+      tpl.backdropStyle && BACKDROP_OPTIONS.some((b) => b.id === tpl.backdropStyle)
+        ? tpl.backdropStyle
+        : backdropStyle;
+    if (tpl.backdropStyle && BACKDROP_OPTIONS.some((b) => b.id === tpl.backdropStyle)) {
+      setBackdropStyle(tpl.backdropStyle);
+    }
+    const baseTheme = BACKDROP_OPTIONS.find((b) => b.id === targetBackdrop);
     setPrimaryColor(tpl.primaryColor);
+    setSecondaryColor(baseTheme?.secondaryColor || '#050811');
+    setCardColor(baseTheme?.cardColor || tpl.primaryColor);
     setAccentColor(tpl.accentColor);
+    setTextColor(baseTheme?.textColor || '#ffffff');
+    setCtaBgColor(tpl.accentColor);
+    setCtaTextColor(baseTheme?.ctaTextColor || '#0f172a');
     setAspectRatio(tpl.aspectRatio);
     setVideoMotionPreset(tpl.motionPreset);
     setVideoTransitionStyle(tpl.transitionStyle);
@@ -1342,8 +1778,11 @@ export function AIStudioWorkspace({
     const matchingTrack = allAudioChoices.find((tr) => tr.mood === tpl.recommendedMood);
     if (matchingTrack) setSelectedAudioTrackId(matchingTrack.id);
     setHasPendingVisualChanges(true);
-    setActiveTab(productImageBase64 ? 'video' : 'prompt');
-    setSuccessMsg(`Template animé « ${tpl.title} » appliqué ! Personnalisez les couleurs, le produit ou lancez la génération.`);
+    setStageViewMode('live');
+    setActiveTab('prompt');
+    setSuccessMsg(
+      `Template ${tpl.offerType === 'service' ? 'Service' : 'Produit'} « ${tpl.title} » appliqué ! Modifiez toutes les couleurs, recadrez/détourez votre photo puis générez.`
+    );
   };
 
   const handleComposeVideo25D = async (opts?: { fromActiveImage?: boolean }) => {
@@ -1382,6 +1821,7 @@ export function AIStudioWorkspace({
         backdropStyle,
         primaryColor,
         accentColor,
+        colorOverrides: currentColorPalette,
         channelScope: targetChannel,
         pureAiVideo: videoPureAiMode,
       };
@@ -1450,6 +1890,7 @@ export function AIStudioWorkspace({
       setActiveAsset(createdVideoAsset);
       setHasPendingVisualChanges(false);
       setPreviewingTemplate(null);
+      setStageViewMode('server');
       setSuccessMsg(
         `Vidéo 2.5D HD générée (${Math.round(res.video.sizeBytes / 1024)} Ko) avec « ${res.video.audioTitle} » !${
           res.video.communityTemplateId ? ' Remix anonyme partagé dans Templates.' : ''
@@ -1699,7 +2140,7 @@ export function AIStudioWorkspace({
   };
 
   return (
-    <div className="space-y-4 pb-24 lg:pb-6">
+    <div className="space-y-4 pb-24 lg:pb-6 overflow-x-hidden">
       {/* Campaign Return Banner */}
       {campaignContext && (
         <div className="bg-emerald-950 text-white rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1827,7 +2268,7 @@ export function AIStudioWorkspace({
           { id: 'video', label: 'Vidéo & Anim 2.5D', icon: Video },
           { id: 'catalog', label: 'Catalogue 2–6', icon: Layers },
           { id: 'templates', label: `Templates (${templatesTotal}+)`, icon: LayoutTemplate },
-          { id: 'audio', label: `Musique (${audioCatalogTotal}+)`, icon: Music2 },
+          { id: 'audio', label: `Musique & Instru (${audioCounts.all}+)`, icon: Music2 },
           { id: 'library', label: `Bibliothèque (${assets.length})`, icon: FolderOpen },
         ].map((item) => {
           const Icon = item.icon;
@@ -1958,12 +2399,37 @@ export function AIStudioWorkspace({
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <LayoutTemplate className="w-4 h-4 text-emerald-600" />
-                    Modèles &amp; Sources d’Idées ({templatesTotal}+)
+                    Modèles Produits &amp; Services ({templatesTotal}+)
                   </h3>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    600+ templates personnalisables + {templatesCommunityTotal} remix IA mutés anonymement (couleurs &amp; animations adaptées, jamais de données privées).
+                    {templatesTotal}+ modèles immersifs sur 26 secteurs mondiaux (Produits &amp; Services) + {templatesCommunityTotal} remix IA mutés anonymement.
                   </p>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                {[
+                  { id: 'all', label: 'Tous secteurs' },
+                  { id: 'product', label: 'Produits' },
+                  { id: 'service', label: 'Services' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      const val = opt.id as 'all' | 'product' | 'service';
+                      setTplOfferFilter(val);
+                      loadTemplatesPage({ offerType: val, page: 1 });
+                    }}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors ${
+                      tplOfferFilter === opt.id
+                        ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
 
               <div className="flex items-center gap-2">
@@ -1977,7 +2443,7 @@ export function AIStudioWorkspace({
                       setTplSearch(val);
                       loadTemplatesPage({ q: val, page: 1 });
                     }}
-                    placeholder="Rechercher (Tabaski, Promo, Luxe...)"
+                    placeholder="Rechercher (Fintech, Bijoux, Tabaski, Spa...)"
                     className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                   />
                 </div>
@@ -2006,7 +2472,7 @@ export function AIStudioWorkspace({
                   }}
                   className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
                 >
-                  <option value="all">Tous secteurs (10)</option>
+                  <option value="all">Tous secteurs ({templatesCategories.length || 26})</option>
                   {templatesCategories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.label}
@@ -2022,7 +2488,7 @@ export function AIStudioWorkspace({
                   }}
                   className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
                 >
-                  <option value="all">Tous événements (10)</option>
+                  <option value="all">Tous événements ({templatesEvents.length || 10})</option>
                   {templatesEvents.map((ev) => (
                     <option key={ev.id} value={ev.id}>
                       {ev.label}
@@ -2152,23 +2618,33 @@ export function AIStudioWorkspace({
                     className="hidden"
                   />
                   {productImageBase64 ? (
-                    <div className="flex items-center gap-3 p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60">
+                    <div className="flex flex-wrap items-center gap-2.5 p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60">
                       <img
                         src={productImageBase64}
                         alt="Produit"
                         className="w-14 h-14 object-contain rounded-lg bg-white border border-slate-200 shrink-0"
                       />
-                      <div className="flex-1 min-w-0 text-[11px]">
+                      <div className="flex-1 min-w-[120px] text-[11px]">
                         <div className="font-bold text-emerald-950">Photo produit prête pour Parallaxe 2.5D</div>
                         <div className="text-emerald-700">Produit verrouillé sans déformation</div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => productFileInputRef.current?.click()}
-                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-bold"
-                      >
-                        Changer
-                      </button>
+                      <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                        <button
+                          type="button"
+                          onClick={() => setPhotoEditorTarget({ kind: 'product' })}
+                          className="flex-1 sm:flex-initial px-2.5 py-2 min-h-[40px] rounded-lg bg-slate-900 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center gap-1"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          Retoucher
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => productFileInputRef.current?.click()}
+                          className="px-2.5 py-2 min-h-[40px] rounded-lg bg-white border border-slate-200 text-[11px] font-bold"
+                        >
+                          Changer
+                        </button>
+                      </div>
                     </div>
                   ) : reusableImageAsset ? (
                     <div className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 flex items-center justify-between gap-2 text-[11px]">
@@ -2242,10 +2718,12 @@ export function AIStudioWorkspace({
 
               {/* Décor Studio compact dans l'onglet Vidéo */}
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Décor de la scène vidéo
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    Décor de la scène vidéo ({BACKDROP_OPTIONS.length})
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-1">
                   {BACKDROP_OPTIONS.map((b) => (
                     <button
                       key={b.id}
@@ -2257,7 +2735,15 @@ export function AIStudioWorkspace({
                           : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${b.swatch}`} />
+                      {b.previewImg ? (
+                        <img
+                          src={b.previewImg}
+                          alt={b.label}
+                          className="w-5 h-5 rounded object-cover shrink-0 border border-white/40"
+                        />
+                      ) : (
+                        <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${b.swatch}`} />
+                      )}
                       <span className="truncate">{b.label}</span>
                     </button>
                   ))}
@@ -2360,30 +2846,21 @@ export function AIStudioWorkspace({
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-3 text-xs">
-                <label className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300">
-                  <Palette className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Couleurs :</span>
-                  <input
-                    type="color"
-                    value={primaryColor}
-                    onChange={(e) => {
-                      setPrimaryColor(e.target.value);
-                      setHasPendingVisualChanges(true);
-                    }}
-                    className="w-7 h-7 rounded cursor-pointer border-0"
-                    title="Couleur principale"
-                  />
-                  <input
-                    type="color"
-                    value={accentColor}
-                    onChange={(e) => {
-                      setAccentColor(e.target.value);
-                      setHasPendingVisualChanges(true);
-                    }}
-                    className="w-7 h-7 rounded cursor-pointer border-0"
-                    title="Couleur accent"
-                  />
+              <StudioColorCustomizer
+                colors={currentColorPalette}
+                onChange={applyColorPalettePatch}
+                onResetToBackdrop={() => {
+                  applyBackdropColorsOnly(backdropStyle);
+                  setHasPendingVisualChanges(true);
+                  setStageViewMode('live');
+                }}
+                defaultOpen={Boolean(selectedTemplateId)}
+                contextLabel="Couleurs de la vidéo & incrustations"
+              />
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Format Vidéo
                 </label>
                 <select
                   value={aspectRatio}
@@ -2391,7 +2868,7 @@ export function AIStudioWorkspace({
                     setAspectRatio(e.target.value as StudioAspectRatio);
                     setHasPendingVisualChanges(true);
                   }}
-                  className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                  className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
                 >
                   <option value="9:16">9:16 Statut/Reels</option>
                   <option value="1:1">1:1 Carré</option>
@@ -2442,14 +2919,41 @@ export function AIStudioWorkspace({
             <div className="space-y-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Bibliothèque ({audioCatalogTotal}+ titres libres de droits) &amp; Jingle IA
+                  Musique ({audioCounts.musique}) &amp; Instru ({audioCounts.instru}) Libres de Droits
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  0 FCFA de droits d’auteur · MP3 ultra-léger (15s–30s) optimisé Statuts WhatsApp, TikTok, Reels &amp; Shorts.
+                  0 FCFA de droits d’auteur · Choisissez entre vraies <strong>Musiques mélodiques</strong> (piano, kora, guitare, cuivres) ou <strong>Instru</strong> épurées pour vos voix off.
                 </p>
               </div>
 
-              {/* Search + Mood filter over 534+ tracks */}
+              {/* Musique vs Instru Segmented Toggle */}
+              <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                {[
+                  { id: 'all', label: `Tout (${audioCounts.all})` },
+                  { id: 'musique', label: `Musique (${audioCounts.musique})` },
+                  { id: 'instru', label: `Instru (${audioCounts.instru})` },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      const tt = opt.id as 'all' | 'musique' | 'instru';
+                      setAudioTrackTypeFilter(tt);
+                      setRightAudioTypeFilter(tt);
+                      loadAudioLibraryPage({ trackType: tt, page: 1 });
+                    }}
+                    className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-colors ${
+                      audioTrackTypeFilter === opt.id
+                        ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Search + Mood filter over 640+ tracks */}
               <div className="space-y-2">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -2461,7 +2965,7 @@ export function AIStudioWorkspace({
                       setAudioSearch(val);
                       loadAudioLibraryPage({ q: val, page: 1 });
                     }}
-                    placeholder="Chercher dans les 534+ pistes (Afrobeats, Luxe, Promo...)"
+                    placeholder={`Chercher dans les ${audioCatalogTotal}+ titres (Kora, Piano, Afrobeats, Promo...)`}
                     className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                   />
                 </div>
@@ -2478,7 +2982,7 @@ export function AIStudioWorkspace({
                         : 'bg-slate-50 text-slate-700 border-slate-200'
                     }`}
                   >
-                    Tous ({audioCatalogTotal})
+                    Tous styles
                   </button>
                   {AUDIO_MOOD_OPTIONS.map((m) => (
                     <button
@@ -2501,11 +3005,12 @@ export function AIStudioWorkspace({
                 </div>
               </div>
 
-              {/* Official 534+ Track Picker */}
+              {/* Official Track Picker */}
               <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
                 {allAudioChoices.map((tr) => {
                   const isSelected = selectedAudioTrackId === tr.id;
                   const isPlaying = playingTrackId === tr.id;
+                  const isMusic = (tr.trackType || 'musique') === 'musique';
                   return (
                     <div
                       key={tr.id}
@@ -2521,8 +3026,28 @@ export function AIStudioWorkspace({
                         {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                       </button>
                       <div className="flex-1 min-w-0">
-                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{tr.title}</div>
-                        <div className="text-[10px] text-slate-500 font-mono">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white truncate">{tr.title}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold shrink-0 ${
+                              isMusic ? 'bg-indigo-100 text-indigo-800' : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {isMusic ? 'Musique' : 'Instru'}
+                          </span>
+                          {tr.sourceEngine === 'lyria_ai' && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold shrink-0">
+                              Lyria AI
+                            </span>
+                          )}
+                          {tr.sourceEngine === 'admin_upload' && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 text-[9px] font-extrabold shrink-0">
+                              MP3 Studio
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-500 font-mono truncate">
+                          {tr.genre ? `${tr.genre} · ` : ''}
                           {tr.durationSec}s · {tr.bpm || 116} BPM
                         </div>
                       </div>
@@ -2530,7 +3055,7 @@ export function AIStudioWorkspace({
                         type="button"
                         onClick={() => {
                           setSelectedAudioTrackId(tr.id);
-                          setSuccessMsg(`Musique sélectionnée : ${tr.title}`);
+                          setSuccessMsg(`${isMusic ? 'Musique' : 'Instru'} sélectionnée : ${tr.title}`);
                         }}
                         className={`px-3 py-1.5 min-h-[36px] rounded-lg text-[11px] font-bold ${
                           isSelected
@@ -2569,10 +3094,36 @@ export function AIStudioWorkspace({
                 </div>
               </div>
 
-              {/* Optional Custom Jingle Synthesizer */}
+              {/* Optional Custom Jingle / Music Synthesizer */}
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-                <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                  Ou synthétiser un Jingle sur mesure (0 crédit)
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    Composer un titre sur mesure (0 crédit)
+                  </span>
+                  <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setCustomAudioTrackType('musique')}
+                      className={`px-2 py-1 rounded-md ${
+                        customAudioTrackType === 'musique'
+                          ? 'bg-white dark:bg-slate-900 text-indigo-700 shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Musique (Mélodie)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCustomAudioTrackType('instru')}
+                      className={`px-2 py-1 rounded-md ${
+                        customAudioTrackType === 'instru'
+                          ? 'bg-white dark:bg-slate-900 text-amber-700 shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Instru (Voix Off)
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <select
@@ -2601,7 +3152,11 @@ export function AIStudioWorkspace({
                     type="text"
                     value={audioTitleInput}
                     onChange={(e) => setAudioTitleInput(e.target.value)}
-                    placeholder="Nom jingle (ex: Promo Tabaski)"
+                    placeholder={
+                      customAudioTrackType === 'musique'
+                        ? 'Nom musique (ex: Mélodie Prestige)'
+                        : 'Nom instru (ex: Beat Voix Off Promo)'
+                    }
                     className="flex-1 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
                   />
                   <button
@@ -2622,6 +3177,42 @@ export function AIStudioWorkspace({
             </div>
           ) : (
             <div className="space-y-4">
+              {/* Active Template Customization Banner */}
+              {activeTab !== 'catalog' && selectedTemplateId && (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Palette className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-extrabold text-emerald-950 dark:text-emerald-100 truncate">
+                        Personnalisation du template : {activeTemplateMeta?.title || 'Modèle sélectionné'}
+                      </div>
+                      <div className="text-[10px] text-emerald-800 dark:text-emerald-300">
+                        Modifiez toutes les couleurs, recadrez ou détourez votre photo et ajustez les textes ci-dessous.
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('templates')}
+                      className="px-2.5 py-1.5 min-h-[36px] rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200"
+                    >
+                      Changer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedTemplateId(null);
+                        setActiveTemplateMeta(null);
+                      }}
+                      className="px-2 py-1.5 min-h-[36px] rounded-lg text-[10px] font-semibold text-slate-500 hover:text-rose-600"
+                    >
+                      Détacher
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Submode picker for Product Photo */}
               {activeTab === 'product' && (
                 <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
@@ -2637,7 +3228,7 @@ export function AIStudioWorkspace({
                         setProductSubMode(s.id as ProductSubMode);
                         setHasPendingVisualChanges(true);
                       }}
-                      className={`py-2 min-h-[40px] rounded-lg text-[11px] font-bold transition-colors ${
+                      className={`py-2 min-h-[42px] rounded-lg text-[11px] font-bold transition-colors ${
                         productSubMode === s.id
                           ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
                           : 'text-slate-600 dark:text-slate-300'
@@ -2649,7 +3240,7 @@ export function AIStudioWorkspace({
                 </div>
               )}
 
-              {/* Real product upload area */}
+              {/* Real product upload & Integrated Studio Photo Editor */}
               {activeTab !== 'catalog' && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
@@ -2664,8 +3255,9 @@ export function AIStudioWorkspace({
                         onClick={() => {
                           setProductImageBase64('');
                           setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
                         }}
-                        className="text-[11px] text-rose-600 font-semibold"
+                        className="text-[11px] text-rose-600 font-semibold py-1 px-1.5"
                       >
                         Retirer
                       </button>
@@ -2679,38 +3271,50 @@ export function AIStudioWorkspace({
                     className="hidden"
                   />
                   {productImageBase64 ? (
-                    <div className="flex items-center gap-3 p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/50">
+                    <div className="flex flex-wrap items-center gap-2.5 p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/50 dark:bg-emerald-950/20">
                       <img
                         src={productImageBase64}
                         alt="Produit réel"
                         className="w-16 h-16 object-contain rounded-lg bg-white border border-slate-200 shrink-0"
                       />
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-bold text-emerald-900 flex items-center gap-1">
+                      <div className="flex-1 min-w-[130px]">
+                        <div className="text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1">
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
                           Pixels produit verrouillés
                         </div>
-                        <p className="text-[11px] text-emerald-700 mt-0.5">
-                          Forme, logo et packaging conservés à l’identique.
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                          Recadrez, détourez ou améliorez la netteté et les couleurs ici.
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => productFileInputRef.current?.click()}
-                        className="px-2.5 py-2 min-h-[38px] rounded-lg bg-white border border-slate-200 text-[11px] font-semibold"
-                      >
-                        Changer
-                      </button>
+                      <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                        <button
+                          type="button"
+                          onClick={() => setPhotoEditorTarget({ kind: 'product' })}
+                          className="flex-1 sm:flex-initial px-3 py-2 min-h-[42px] rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          Recadrer / Détourer / Retoucher
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => productFileInputRef.current?.click()}
+                          className="px-3 py-2 min-h-[42px] rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                        >
+                          Changer
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <button
                       type="button"
                       onClick={() => productFileInputRef.current?.click()}
-                      className="w-full py-4 px-3 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 text-xs font-semibold text-slate-600 dark:text-slate-300 flex flex-col items-center gap-1.5"
+                      className="w-full py-4 px-3 min-h-[88px] rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 text-xs font-semibold text-slate-600 dark:text-slate-300 flex flex-col items-center justify-center gap-1.5"
                     >
                       <Upload className="w-5 h-5 text-emerald-600" />
                       <span>Importer la photo de votre produit</span>
-                      <span className="text-[10px] text-slate-400">PNG / JPG / WebP · Produit réel préservé sans déformation</span>
+                      <span className="text-[10px] text-slate-400">
+                        PNG / JPG / WebP · Recadrage, détourage et retouche HD intégrés
+                      </span>
                     </button>
                   )}
 
@@ -2728,21 +3332,105 @@ export function AIStudioWorkspace({
                             setRemoveBackground(e.target.checked);
                             setHasPendingVisualChanges(true);
                           }}
-                          className="rounded border-slate-300 text-emerald-600"
+                          className="rounded border-slate-300 text-emerald-600 w-4 h-4"
                         />
-                        Détourer automatiquement l’arrière-plan clair du produit
+                        Détourer automatiquement l’arrière-plan clair lors de la génération
                       </label>
                     )
                   )}
                 </div>
               )}
 
-              {/* Catalog Multi-Product Editor */}
+              {/* Cutting-Edge Multi-Sector Catalog Builder (Products & Services) */}
               {activeTab === 'catalog' && (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
+                <div className="space-y-3.5">
+                  {/* Offer Type Toggle: Produits vs Services */}
+                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCatalogOfferKind('products');
+                        if (catalogLayout === 'service_menu') setCatalogLayout('editorial_magazine');
+                        setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
+                      }}
+                      className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors ${
+                        catalogOfferKind === 'products'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Catalogue Produits (Photos)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCatalogOfferKind('services');
+                        setCatalogLayout('service_menu');
+                        setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
+                      }}
+                      className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors ${
+                        catalogOfferKind === 'services'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Catalogue Services (Tarifs)
+                    </button>
+                  </div>
+
+                  {/* Quick 1-Tap Sector Presets */}
+                  <div className="space-y-1.5">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Modèles rapides par secteur (1-clic)
+                    </span>
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                      {CATALOG_SECTOR_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handleApplyCatalogPreset(preset.id)}
+                          className="px-3 py-1.5 min-h-[38px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-emerald-500 text-[11px] font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 6 Modern Editorial Catalog Layouts */}
+                  <div className="space-y-1.5">
+                    <span className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Architecture &amp; Mise en page Catalogue
+                    </span>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {CATALOG_LAYOUT_OPTIONS.map((lay) => (
+                        <button
+                          key={lay.id}
+                          type="button"
+                          onClick={() => {
+                            setCatalogLayout(lay.id);
+                            setHasPendingVisualChanges(true);
+                            setStageViewMode('live');
+                          }}
+                          className={`p-2 min-h-[46px] rounded-xl border text-left transition-all ${
+                            catalogLayout === lay.id
+                              ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 shadow-2xs'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <div className="text-[11px] font-bold leading-tight truncate">{lay.label}</div>
+                          <div className="text-[9px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{lay.hint}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Items Header + Add Button */}
+                  <div className="flex items-center justify-between pt-1">
                     <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                      Produits du catalogue ({catalogItems.length}/6)
+                      {catalogOfferKind === 'services' ? 'Prestations / Offres' : 'Articles du catalogue'} ({catalogItems.length}/6)
                     </span>
                     {catalogItems.length < 6 && (
                       <button
@@ -2752,76 +3440,130 @@ export function AIStudioWorkspace({
                             ...prev,
                             {
                               id: `c${Date.now()}`,
-                              title: `Article ${prev.length + 1}`,
+                              title:
+                                catalogOfferKind === 'services'
+                                  ? `Service ${prev.length + 1}`
+                                  : `Article ${prev.length + 1}`,
                               priceLabel: '',
+                              tagLabel: '',
                               imageBase64: '',
                             },
                           ]);
                           setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-bold flex items-center gap-1"
+                        className="px-3 py-1.5 min-h-[38px] rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1"
                       >
                         <Plus className="w-3.5 h-3.5" /> Ajouter
                       </button>
                     )}
                   </div>
-                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+
+                  {catalogOfferKind === 'services' && (
+                    <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-[11px] text-emerald-900 dark:text-emerald-200">
+                      Astuce Services : les photos sont optionnelles. Sans photo, chaque prestation s’affiche dans une carte numérotée élégante avec prix et badge.
+                    </div>
+                  )}
+
+                  {/* Per-item Responsive Rows with Direct Photo Editor */}
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                     {catalogItems.map((item, idx) => (
                       <div
                         key={item.id}
-                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center gap-2.5"
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/40 dark:bg-slate-800/30 space-y-2"
                       >
-                        <label className="w-12 h-12 rounded-lg border border-dashed border-slate-300 flex items-center justify-center cursor-pointer overflow-hidden shrink-0 bg-slate-50">
-                          {item.imageBase64 ? (
-                            <img src={item.imageBase64} alt={item.title} className="w-full h-full object-contain" />
-                          ) : (
-                            <Upload className="w-4 h-4 text-slate-400" />
+                        <div className="flex items-start gap-2.5">
+                          <div className="flex flex-col items-center gap-1 shrink-0">
+                            <label
+                              className="w-14 h-14 rounded-xl border border-dashed border-slate-300 dark:border-slate-600 flex items-center justify-center cursor-pointer overflow-hidden bg-white dark:bg-slate-900"
+                              title="Importer ou changer la photo"
+                            >
+                              {item.imageBase64 ? (
+                                <img src={item.imageBase64} alt={item.title} className="w-full h-full object-contain" />
+                              ) : catalogOfferKind === 'services' ? (
+                                <span className="text-[11px] font-mono font-black text-emerald-700">
+                                  #{String(idx + 1).padStart(2, '0')}
+                                </span>
+                              ) : (
+                                <Upload className="w-4 h-4 text-slate-400" />
+                              )}
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                className="hidden"
+                                onChange={(e) => handleCatalogFileSelect(idx, e)}
+                              />
+                            </label>
+                            {item.imageBase64 && (
+                              <button
+                                type="button"
+                                onClick={() => setPhotoEditorTarget({ kind: 'catalog', index: idx })}
+                                className="w-14 py-1 rounded-md bg-slate-900 text-white text-[9px] font-bold flex items-center justify-center gap-0.5"
+                                title="Recadrer, détourer ou retoucher cette photo"
+                              >
+                                <SlidersHorizontal className="w-2.5 h-2.5" />
+                                Éditer
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex-1 min-w-0 grid grid-cols-1 sm:grid-cols-12 gap-1.5">
+                            <input
+                              type="text"
+                              value={item.title}
+                              onChange={(e) => {
+                                setCatalogItems((prev) =>
+                                  prev.map((it, i) => (i === idx ? { ...it, title: e.target.value } : it))
+                                );
+                                setHasPendingVisualChanges(true);
+                                setStageViewMode('live');
+                              }}
+                              placeholder={catalogOfferKind === 'services' ? 'Nom du service' : 'Nom article'}
+                              className="sm:col-span-6 h-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={item.priceLabel}
+                              onChange={(e) => {
+                                setCatalogItems((prev) =>
+                                  prev.map((it, i) => (i === idx ? { ...it, priceLabel: e.target.value } : it))
+                                );
+                                setHasPendingVisualChanges(true);
+                                setStageViewMode('live');
+                              }}
+                              placeholder="Prix (ex: 15 000 F)"
+                              className="sm:col-span-3 h-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs font-mono"
+                            />
+                            <input
+                              type="text"
+                              value={item.tagLabel}
+                              onChange={(e) => {
+                                setCatalogItems((prev) =>
+                                  prev.map((it, i) => (i === idx ? { ...it, tagLabel: e.target.value } : it))
+                                );
+                                setHasPendingVisualChanges(true);
+                                setStageViewMode('live');
+                              }}
+                              placeholder="Tag (-20%, 45m)"
+                              className="sm:col-span-3 h-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs"
+                            />
+                          </div>
+
+                          {catalogItems.length > 2 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCatalogItems((prev) => prev.filter((_, i) => i !== idx));
+                                setHasPendingVisualChanges(true);
+                                setStageViewMode('live');
+                              }}
+                              className="p-2 min-w-[36px] min-h-[36px] text-slate-400 hover:text-rose-600 shrink-0"
+                              aria-label="Supprimer cette offre"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           )}
-                          <input
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp"
-                            className="hidden"
-                            onChange={(e) => handleCatalogFileSelect(idx, e)}
-                          />
-                        </label>
-                        <div className="flex-1 grid grid-cols-2 gap-1.5">
-                          <input
-                            type="text"
-                            value={item.title}
-                            onChange={(e) => {
-                              setCatalogItems((prev) =>
-                                prev.map((it, i) => (i === idx ? { ...it, title: e.target.value } : it))
-                              );
-                              setHasPendingVisualChanges(true);
-                            }}
-                            placeholder="Nom produit"
-                            className="h-9 rounded-lg border border-slate-200 px-2 text-xs"
-                          />
-                          <input
-                            type="text"
-                            value={item.priceLabel}
-                            onChange={(e) => {
-                              setCatalogItems((prev) =>
-                                prev.map((it, i) => (i === idx ? { ...it, priceLabel: e.target.value } : it))
-                              );
-                              setHasPendingVisualChanges(true);
-                            }}
-                            placeholder="Prix (ex: 15 000 F)"
-                            className="h-9 rounded-lg border border-slate-200 px-2 text-xs font-mono"
-                          />
                         </div>
-                        {catalogItems.length > 2 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCatalogItems((prev) => prev.filter((_, i) => i !== idx));
-                              setHasPendingVisualChanges(true);
-                            }}
-                            className="p-1.5 text-slate-400 hover:text-rose-600"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
                       </div>
                     ))}
                   </div>
@@ -2890,21 +3632,48 @@ export function AIStudioWorkspace({
               </div>
 
               {/* Vertical, Format & Backdrop */}
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Secteur
+                    Secteur (Produits &amp; Services)
                   </label>
                   <select
                     value={vertical}
                     onChange={(e) => handleSelectVertical(e.target.value as StudioVertical)}
                     className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
                   >
-                    {VERTICAL_OPTIONS.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
+                    <optgroup label="Général &amp; Campagnes">
+                      {VERTICAL_OPTIONS.filter((v) => v.id === 'general' || v.id === 'promo').map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Produits, Commerce &amp; Artisanat">
+                      {VERTICAL_OPTIONS.filter(
+                        (v) => v.id !== 'general' && v.id !== 'promo' && v.offerType === 'product'
+                      ).map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Produits &amp; Services (Mixtes)">
+                      {VERTICAL_OPTIONS.filter(
+                        (v) => v.id !== 'general' && v.id !== 'promo' && v.offerType === 'both'
+                      ).map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Services, Agences &amp; Expertise">
+                      {VERTICAL_OPTIONS.filter((v) => v.offerType === 'service').map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </optgroup>
                   </select>
                 </div>
                 <div>
@@ -2916,6 +3685,7 @@ export function AIStudioWorkspace({
                     onChange={(e) => {
                       setAspectRatio(e.target.value as StudioAspectRatio);
                       setHasPendingVisualChanges(true);
+                      setStageViewMode('live');
                     }}
                     className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
                   >
@@ -2926,46 +3696,66 @@ export function AIStudioWorkspace({
                 </div>
               </div>
 
+              {VERTICAL_OPTIONS.find((v) => v.id === vertical)?.offerType === 'service' && !productImageBase64 && activeTab !== 'catalog' && (
+                <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-[11px] text-emerald-900 dark:text-emerald-200">
+                  <strong>Mode Vitrine Service actif :</strong> même sans photo importée, le studio compose une carte de service élégante sur votre décor immersif.
+                </div>
+              )}
+
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                    Décor Studio
+                    Décor Studio &amp; Vitrine Catalogue
                   </label>
-                  <span className="text-[10px] text-slate-400">8 décors haute définition</span>
+                  <span className="text-[10px] text-slate-400">{BACKDROP_OPTIONS.length} décors HD</span>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pr-1">
                   {BACKDROP_OPTIONS.map((b) => (
                     <button
                       key={b.id}
                       type="button"
-                      onClick={() => handleSelectBackdrop(b.id)}
-                      className={`p-2 min-h-[42px] rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 text-left transition-all ${
+                      onClick={() => handleSelectBackdrop(b.id, { keepTemplate: Boolean(selectedTemplateId) })}
+                      className={`p-1.5 min-h-[44px] rounded-xl border text-[10px] font-semibold flex items-center gap-1.5 text-left transition-all ${
                         backdropStyle === b.id
-                          ? 'border-emerald-600 bg-emerald-50 text-emerald-950 shadow-2xs'
+                          ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 shadow-2xs'
                           : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <span className={`w-3 h-3 rounded-full shrink-0 ${b.swatch}`} />
+                      {b.previewImg ? (
+                        <img
+                          src={b.previewImg}
+                          alt={b.label}
+                          className="w-7 h-7 rounded-md object-cover shrink-0 border border-white/40"
+                        />
+                      ) : (
+                        <span className={`w-5 h-5 rounded-full shrink-0 ${b.swatch}`} />
+                      )}
                       <span className="truncate">{b.label}</span>
                     </button>
                   ))}
                 </div>
-                {activeAsset && hasPendingVisualChanges && (
-                  <button
-                    type="button"
-                    disabled={generating}
-                    onClick={handleGenerate}
-                    className="mt-2 w-full py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                    {generating ? 'Mise à jour de l’aperçu...' : 'Actualiser l’aperçu avec vos nouveaux réglages'}
-                  </button>
-                )}
               </div>
+
+              {/* Full 7-Color Palette Editor */}
+              <StudioColorCustomizer
+                colors={currentColorPalette}
+                onChange={applyColorPalettePatch}
+                onResetToBackdrop={() => {
+                  applyBackdropColorsOnly(backdropStyle);
+                  setHasPendingVisualChanges(true);
+                  setStageViewMode('live');
+                }}
+                defaultOpen={Boolean(selectedTemplateId) || activeTab === 'catalog'}
+                contextLabel={
+                  activeTab === 'catalog'
+                    ? 'Toutes les couleurs du Catalogue (fond, cartes, texte, CTA)'
+                    : 'Toutes les couleurs du Modèle & Décor'
+                }
+              />
 
               {/* Pure visual mode toggle + Copy Inputs */}
               <div className="space-y-2.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-                <label className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
+                <label className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-300 cursor-pointer min-h-[36px]">
                   <span>Visuel pur sans texte (photo &amp; décor uniquement)</span>
                   <input
                     type="checkbox"
@@ -2973,22 +3763,24 @@ export function AIStudioWorkspace({
                     onChange={(e) => {
                       setHideTextOverlay(e.target.checked);
                       setHasPendingVisualChanges(true);
+                      setStageViewMode('live');
                     }}
                     className="rounded border-slate-300 text-emerald-600 w-4 h-4"
                   />
                 </label>
 
                 {!hideTextOverlay && (
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <input
                       type="text"
                       value={brandName}
                       onChange={(e) => {
                         setBrandName(e.target.value);
                         setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
                       }}
                       placeholder="Nom de marque (optionnel)"
-                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
                     />
                     <input
                       type="text"
@@ -2996,9 +3788,10 @@ export function AIStudioWorkspace({
                       onChange={(e) => {
                         setPriceTag(e.target.value);
                         setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
                       }}
                       placeholder="Prix / Offre (ex: 15 000 F)"
-                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
+                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
                     />
                     <input
                       type="text"
@@ -3006,9 +3799,10 @@ export function AIStudioWorkspace({
                       onChange={(e) => {
                         setHeadline(e.target.value);
                         setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
                       }}
                       placeholder="Accroche principale sur le visuel"
-                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs col-span-2"
+                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
                     />
                     <input
                       type="text"
@@ -3016,9 +3810,10 @@ export function AIStudioWorkspace({
                       onChange={(e) => {
                         setCtaLabel(e.target.value);
                         setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
                       }}
                       placeholder={`Bouton (ex: ${currentChannelMeta.defaultCta})`}
-                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
                     />
                     <input
                       type="url"
@@ -3028,7 +3823,7 @@ export function AIStudioWorkspace({
                         setHasPendingVisualChanges(true);
                       }}
                       placeholder={`Lien / QR (${currentChannelMeta.urlPlaceholder})`}
-                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
                     />
                   </div>
                 )}
@@ -3078,12 +3873,38 @@ export function AIStudioWorkspace({
                   <button
                     type="button"
                     onClick={() => setPreviewingTemplate(null)}
-                    className="text-[11px] font-bold px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                    className="text-[11px] font-bold px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100"
                   >
                     Fermer aperçu
                   </button>
                 ) : (
                   <>
+                    {activeAsset && ['prompt', 'product', 'mannequin', 'catalog', 'video'].includes(activeTab) && (
+                      <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[10px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setStageViewMode('live')}
+                          className={`px-2.5 py-1 rounded-md transition-colors ${
+                            stageViewMode === 'live'
+                              ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          Maquette Live
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStageViewMode('server')}
+                          className={`px-2.5 py-1 rounded-md transition-colors ${
+                            stageViewMode === 'server'
+                              ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-2xs'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          Rendu HD
+                        </button>
+                      </div>
+                    )}
                     {activeAsset && formatRetentionCountdown(activeAsset.expiresAt, activeAsset.storagePurged) && (
                       <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center gap-1">
                         <Clock className="w-3 h-3" />
@@ -3093,16 +3914,16 @@ export function AIStudioWorkspace({
                     {activeAsset && cachedDeviceMap[activeAsset.id] && (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 flex items-center gap-1">
                         <HardDrive className="w-3 h-3" />
-                        En cache sur cet appareil
+                        Sur appareil
                       </span>
                     )}
                     {activeAsset && (
                       <span className="text-[11px] text-slate-500 font-mono">
                         {activeAsset.status === 'unlocked'
-                          ? 'HD Débloqué · Prêt pour campagne'
+                          ? 'HD Débloqué'
                           : activeAsset.unlockCostCredits === 0
-                          ? 'Aperçu protégé · Déblocage 0 crédit'
-                          : `Aperçu protégé · ${activeAsset.unlockCostCredits} crédit ou essai gratuit`}
+                          ? 'Aperçu 0 cr.'
+                          : `${activeAsset.unlockCostCredits} cr. ou essai`}
                       </span>
                     )}
                   </>
@@ -3112,29 +3933,50 @@ export function AIStudioWorkspace({
 
             {hasPendingVisualChanges &&
               activeAsset &&
+              stageViewMode === 'server' &&
               !previewingTemplate &&
               !['library', 'templates', 'audio'].includes(activeTab) && (
                 <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-amber-900 dark:text-amber-200 font-semibold">
-                    Paramètres modifiés — l’aperçu affiché date de la version précédente.
+                    Paramètres modifiés — passez sur « Maquette Live » ou régénérez l’aperçu HD.
                   </span>
                   <button
                     type="button"
                     disabled={generating || composingVideo}
                     onClick={() => (activeTab === 'video' ? handleComposeVideo25D() : handleGenerate())}
-                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-extrabold shrink-0"
+                    className="px-3 py-1.5 min-h-[36px] rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-extrabold shrink-0"
                   >
-                    {generating || composingVideo ? 'Mise à jour...' : 'Mettre à jour l’aperçu'}
+                    {generating || composingVideo ? 'Mise à jour...' : 'Mettre à jour HD'}
                   </button>
                 </div>
               )}
 
-            <div className="min-h-[340px] sm:min-h-[420px] rounded-2xl bg-slate-950 flex items-center justify-center p-3">
+            <div className="min-h-[340px] sm:min-h-[430px] rounded-2xl bg-slate-950 flex items-center justify-center p-3">
               {previewingTemplate ? (
                 <AnimatedTemplatePreview
                   template={previewingTemplate}
                   size="stage"
                   onCustomize={(tpl) => handleApplyTemplate(tpl)}
+                />
+              ) : (stageViewMode === 'live' || !activeAsset) &&
+                ['prompt', 'product', 'mannequin', 'catalog', 'video'].includes(activeTab) ? (
+                <LiveStudioStagePreview
+                  mode={activeTab === 'catalog' ? 'catalog' : 'single'}
+                  aspectRatio={aspectRatio}
+                  backdropImage={BACKDROP_OPTIONS.find((b) => b.id === backdropStyle)?.previewImg}
+                  backdropLabel={BACKDROP_OPTIONS.find((b) => b.id === backdropStyle)?.label}
+                  colors={currentColorPalette}
+                  brandName={brandName}
+                  headline={headline}
+                  priceTag={priceTag}
+                  badgeText={badgeText}
+                  ctaLabel={ctaLabel}
+                  hideTextOverlay={hideTextOverlay}
+                  productImageBase64={productImageBase64}
+                  catalogLayout={catalogLayout}
+                  catalogItems={catalogItems}
+                  generating={generating || composingVideo}
+                  onGenerateHd={() => (activeTab === 'video' ? handleComposeVideo25D() : handleGenerate())}
                 />
               ) : activeAsset ? (
                 <ProtectedStudioCanvas
@@ -3147,7 +3989,7 @@ export function AIStudioWorkspace({
                   <Wand2 className="w-8 h-8 mx-auto text-emerald-500" />
                   <div className="text-xs font-bold text-white">Prêt à créer votre visuel ou vidéo publicitaire</div>
                   <p className="text-[11px]">
-                    Choisissez un mode à gauche (ou piochez dans les 600+ Templates animés), puis cliquez sur « Générer ».
+                    Choisissez un mode à gauche (ou piochez dans les {templatesTotal}+ Templates Produits &amp; Services), puis cliquez sur « Générer ».
                   </p>
                 </div>
               )}
@@ -3184,25 +4026,52 @@ export function AIStudioWorkspace({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
                   <Volume2 className="w-4 h-4 text-emerald-600" />
-                  Fond musical &amp; Vidéo courte ({currentChannelMeta.badge})
+                  Fond musical ({currentChannelMeta.badge})
                 </div>
-                {selectedTrack && (
-                  <button
-                    type="button"
-                    onClick={() => togglePlayTrack(selectedTrack)}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-semibold flex items-center gap-1"
-                  >
-                    {playingTrackId === selectedTrack.id ? (
-                      <>
-                        <Pause className="w-3 h-3" /> Pause
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3 h-3" /> Écouter ({selectedTrack.durationSec}s)
-                      </>
-                    )}
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  <div className="flex rounded-lg bg-slate-200/80 dark:bg-slate-900 p-0.5 text-[10px] font-bold">
+                    {[
+                      { id: 'all', label: 'Tout' },
+                      { id: 'musique', label: 'Musique' },
+                      { id: 'instru', label: 'Instru' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          const tt = opt.id as 'all' | 'musique' | 'instru';
+                          setRightAudioTypeFilter(tt);
+                          setAudioTrackTypeFilter(tt);
+                          loadAudioLibraryPage({ trackType: tt, page: 1 });
+                        }}
+                        className={`px-2 py-0.5 rounded-md transition-colors ${
+                          rightAudioTypeFilter === opt.id
+                            ? 'bg-white dark:bg-slate-800 text-emerald-700 shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {selectedTrack && (
+                    <button
+                      type="button"
+                      onClick={() => togglePlayTrack(selectedTrack)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-semibold flex items-center gap-1"
+                    >
+                      {playingTrackId === selectedTrack.id ? (
+                        <>
+                          <Pause className="w-3 h-3" /> Pause
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3 h-3" /> Écouter ({selectedTrack.durationSec}s)
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
@@ -3215,11 +4084,13 @@ export function AIStudioWorkspace({
                   className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold"
                 >
                   <option value="">Aucune musique (visuel seul)</option>
-                  {allAudioChoices.map((tr) => (
-                    <option key={tr.id} value={tr.id}>
-                      {tr.title} · {tr.durationSec}s
-                    </option>
-                  ))}
+                  {allAudioChoices
+                    .filter((tr) => rightAudioTypeFilter === 'all' || (tr.trackType || 'musique') === rightAudioTypeFilter)
+                    .map((tr) => (
+                      <option key={tr.id} value={tr.id}>
+                        [{(tr.trackType || 'musique') === 'musique' ? 'Musique' : 'Instru'}] {tr.title} · {tr.durationSec}s
+                      </option>
+                    ))}
                 </select>
 
                 {reusableImageAsset && selectedAudioTrackId && (
@@ -3498,6 +4369,37 @@ export function AIStudioWorkspace({
           </div>
         </div>
       )}
+      {/* Integrated Mobile-First Photo Editor (Crop, Cutout, Sharpen, Blur, Color & Styles) */}
+      <StudioPhotoEditorModal
+        isOpen={Boolean(photoEditorTarget)}
+        initialImageBase64={
+          photoEditorTarget?.kind === 'catalog'
+            ? catalogItems[photoEditorTarget.index]?.imageBase64 || ''
+            : productImageBase64
+        }
+        title={
+          photoEditorTarget?.kind === 'catalog'
+            ? `Retoucher : ${catalogItems[photoEditorTarget.index]?.title || 'Article'}`
+            : 'Retoucher & Détourer la photo produit'
+        }
+        stagePreviewBgUrl={BACKDROP_OPTIONS.find((b) => b.id === backdropStyle)?.previewImg}
+        stagePreviewColor={currentColorPalette.primaryColor}
+        onClose={() => setPhotoEditorTarget(null)}
+        onApply={(editedBase64) => {
+          if (photoEditorTarget?.kind === 'catalog') {
+            const idx = photoEditorTarget.index;
+            setCatalogItems((prev) =>
+              prev.map((it, i) => (i === idx ? { ...it, imageBase64: editedBase64 } : it))
+            );
+          } else {
+            setProductImageBase64(editedBase64);
+          }
+          setHasPendingVisualChanges(true);
+          setStageViewMode('live');
+          setPhotoEditorTarget(null);
+          setSuccessMsg('Retouches photo appliquées avec succès !');
+        }}
+      />
     </div>
   );
 }

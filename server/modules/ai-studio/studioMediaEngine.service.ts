@@ -5,18 +5,36 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { GoogleGenAI, Type } from '@google/genai';
-import { removeBackground as imglyRemoveBackground } from '@imgly/background-removal-node';
 import QRCode from 'qrcode';
+import {
+  runInternalStudioCutout,
+  type FocusBoxNormalized,
+} from './studioCutoutEngine.service.ts';
 import { getDb } from '../../db/client.ts';
 import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import { detectImageFormat } from '../worth/pngForensics.ts';
 import { getAiStudioAdminConfig, type AiStudioMode } from './studioConfigAndBilling.service.ts';
-import type { AudioTrackSynthesisRecipe, ExtendedStudioAudioMood } from './studioAudioCatalog.service.ts';
-import type { StudioMotionPreset, StudioTransitionStyle } from './studioTemplates.service.ts';
 import {
+  AUDIO_MOOD_METADATA,
+  type AudioTrackSynthesisRecipe,
+  type AudioTrackType,
+  type ExtendedStudioAudioMood,
+} from './studioAudioCatalog.service.ts';
+import {
+  TEMPLATE_CATEGORY_META,
+  mapCategoryFromVertical,
+  type CatalogLayoutStyle,
+  type StudioMotionPreset,
+  type StudioTransitionStyle,
+  type TemplateBackdropKey,
+  type TemplateCategory,
+} from './studioTemplates.service.ts';
+import {
+  getPhotorealisticBackdropPath,
   renderEditorialCatalogSvgToPng,
   renderEditorialSceneSvgToPng,
   resolveBackdropTheme,
+  type StudioColorOverrides,
 } from './studioBackdropRenderer.service.ts';
 
 const execFileAsync = promisify(execFile);
@@ -33,22 +51,15 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
 }
 
 export type StudioAspectRatio = '9:16' | '1:1' | '16:9';
-export type StudioVertical = 'mode' | 'restaurant' | 'beaute' | 'tech' | 'promo' | 'general';
-export type StudioBackdropStyle =
-  | 'studio_light'
-  | 'marble_luxury'
-  | 'sunset_warm'
-  | 'emerald_brand'
-  | 'neon_tech'
-  | 'craft_table'
-  | 'kitchen_food'
-  | 'nature_fresh';
+export type StudioVertical = 'general' | 'promo' | TemplateCategory;
+export type StudioBackdropStyle = TemplateBackdropKey;
 export type StudioAudioMood = ExtendedStudioAudioMood;
 
 export interface CatalogItemInput {
-  imageBase64: string;
+  imageBase64?: string;
   title: string;
   priceLabel?: string;
+  tagLabel?: string;
 }
 
 export interface StudioGenerateInput {
@@ -66,6 +77,8 @@ export interface StudioGenerateInput {
   backdropStyle?: StudioBackdropStyle;
   primaryColor?: string;
   accentColor?: string;
+  colorOverrides?: StudioColorOverrides;
+  catalogLayout?: CatalogLayoutStyle;
   motionPreset?: StudioMotionPreset;
   templateId?: string;
   removeBackground?: boolean;
@@ -172,7 +185,8 @@ function getVerticalPalette(
   vertical: StudioVertical,
   backdrop: StudioBackdropStyle,
   customAccent?: string,
-  customPrimary?: string
+  customPrimary?: string,
+  colorOverrides?: StudioColorOverrides
 ): {
   bgTop: string;
   bgMid: string;
@@ -183,7 +197,7 @@ function getVerticalPalette(
   cardBg: string;
   podiumColor: string;
 } {
-  const theme = resolveBackdropTheme(backdrop, vertical, customAccent, customPrimary);
+  const theme = resolveBackdropTheme(backdrop, vertical, customAccent, customPrimary, colorOverrides);
   return {
     bgTop: theme.bgTop,
     bgMid: theme.bgMid,
@@ -318,94 +332,26 @@ async function prepareProductCutoutFile(params: {
   baseArgs.push('-strip', pngPath);
   await execFileAsync('convert', baseArgs, { timeout: 20_000 });
 
-  let activePath = pngPath;
+  const activePath = pngPath;
 
   if (params.removeBackground) {
     try {
-      // Detect image dimensions & whether source already has transparent background
-      const { stdout: ident } = await execFileAsync(
-        'identify',
-        ['-format', '%w %h %[fx:mean.a]', pngPath],
-        { timeout: 10_000 }
-      );
-      const [wStr, hStr, meanAlphaStr] = ident.trim().split(/\s+/);
-      const w = Math.max(1, Number(wStr || 400));
-      const h = Math.max(1, Number(hStr || 400));
-      const meanAlpha = Number(meanAlphaStr ?? 1);
-
-      if (meanAlpha < 0.94) {
-        // Already transparent (e.g., PNG cutout or client brush removal) -> keep intact!
-        await execFileAsync('convert', [pngPath, '-trim', '+repage', finalPath], { timeout: 15_000 });
-        return finalPath;
-      }
-
-      // 1. High-Precision AI Segmentation (removes complex backgrounds like grass, street, kitchen, etc.)
-      try {
-        const blob = await imglyRemoveBackground(pngPath);
-        const aiBuf = Buffer.from(await blob.arrayBuffer());
-        if (aiBuf.byteLength > 1024) {
-          fs.writeFileSync(cutoutPath, aiBuf);
-          await execFileAsync('convert', [cutoutPath, '-trim', '+repage', finalPath], { timeout: 15_000 });
-          const { stdout: aiCheck } = await execFileAsync(
-            'identify',
-            ['-format', '%[fx:mean.a]', finalPath],
-            { timeout: 8_000 }
-          );
-          const aiAlpha = Number(aiCheck.trim() || 0);
-          if (aiAlpha >= 0.05 && aiAlpha <= 0.98) {
-            return finalPath;
-          }
-        }
-      } catch {
-        // Fallback to floodfill if AI model unavailable or error
-      }
-
-      // 2. Corner floodfill fallback for flat studio backgrounds
-      await execFileAsync(
-        'convert',
-        [
-          pngPath,
-          '-alpha',
-          'set',
-          '-fuzz',
-          '14%',
-          '-fill',
-          'none',
-          '-draw',
-          'matte 0,0 floodfill',
-          '-draw',
-          `matte ${w - 1},0 floodfill`,
-          '-draw',
-          `matte 0,${h - 1} floodfill`,
-          '-draw',
-          `matte ${w - 1},${h - 1} floodfill`,
-          '-channel',
-          'A',
-          '-blur',
-          '0x0.6',
-          '+channel',
-          cutoutPath,
-        ],
-        { timeout: 20_000 }
-      );
-
-      // Verify floodfill didn't erase the product itself
-      const { stdout: postIdent } = await execFileAsync(
-        'identify',
-        ['-format', '%[fx:mean.a]', cutoutPath],
-        { timeout: 10_000 }
-      );
-      const remainingAlpha = Number(postIdent.trim() || 0);
-      if (remainingAlpha >= 0.12 && remainingAlpha <= 0.98) {
-        await execFileAsync('convert', [cutoutPath, '-trim', '+repage', finalPath], { timeout: 15_000 });
-        return finalPath;
-      }
-    } catch {
-      // Fallback cleanly to rounded intact card if image has complex busy edges
+      const normalizedBuf = fs.readFileSync(pngPath);
+      const res = await runInternalStudioCutout({
+        imageBuffer: normalizedBuf,
+        maxSide: Math.max(params.maxWidth, params.maxHeight),
+        decontaminateColors: true,
+        skipIfAlreadyTransparent: true,
+      });
+      fs.writeFileSync(cutoutPath, res.pngBuffer);
+      await execFileAsync('convert', [cutoutPath, '-trim', '+repage', finalPath], { timeout: 15_000 });
+      return finalPath;
+    } catch (err) {
+      console.error('[StudioMedia] prepareProductCutoutFile cutout error:', err instanceof Error ? err.message : err);
     }
   }
 
-  // Fallback or enhance mode: fit cleanly with crisp subtle rounded corners if opaque
+  // Fallback or enhance mode: fit cleanly intact if not cutting out
   await execFileAsync(
     'convert',
     [
@@ -417,6 +363,53 @@ async function prepareProductCutoutFile(params: {
     { timeout: 15_000 }
   );
   return finalPath;
+}
+
+export async function removeBackgroundPreviewBuffer(
+  imageBase64: string,
+  options?: {
+    focusBox?: FocusBoxNormalized | null;
+    baseCutoutBase64?: string;
+    protectMaskBase64?: string;
+    eraseMaskBase64?: string;
+    smartExpand?: boolean;
+    edgeTightness?: number;
+    decontaminateColors?: boolean;
+  }
+): Promise<{
+  cutoutBase64: string;
+  width: number;
+  height: number;
+  engineUsed: string;
+  aiSucceeded: boolean;
+  foregroundRatio: number;
+}> {
+  const sourceBuffer = decodeBase64ImageBuffer(imageBase64);
+  const baseCutoutBuffer = options?.baseCutoutBase64 ? decodeBase64ImageBuffer(options.baseCutoutBase64) : null;
+  const protectMaskBuffer = options?.protectMaskBase64 ? decodeBase64ImageBuffer(options.protectMaskBase64) : null;
+  const eraseMaskBuffer = options?.eraseMaskBase64 ? decodeBase64ImageBuffer(options.eraseMaskBase64) : null;
+
+  const result = await runInternalStudioCutout({
+    imageBuffer: sourceBuffer,
+    maxSide: 1080,
+    focusBox: options?.focusBox || null,
+    baseCutoutBuffer,
+    protectMaskBuffer,
+    eraseMaskBuffer,
+    smartExpand: options?.smartExpand !== false,
+    edgeTightness: Number(options?.edgeTightness ?? 0),
+    decontaminateColors: options?.decontaminateColors !== false,
+    skipIfAlreadyTransparent: false,
+  });
+
+  return {
+    cutoutBase64: `data:image/png;base64,${result.pngBuffer.toString('base64')}`,
+    width: result.width,
+    height: result.height,
+    engineUsed: result.engineUsed,
+    aiSucceeded: result.aiSucceeded,
+    foregroundRatio: result.foregroundRatio,
+  };
 }
 
 async function generateQrPngFile(url: string | undefined, outPath: string, size: number, fg: string, bg: string): Promise<boolean> {
@@ -598,14 +591,16 @@ function buildInternalOptimizedPrompt(params: {
   badgeText: string;
 }): { optimizedPrompt: string; headline: string; ctaLabel: string } {
   const cleanRaw = String(params.rawPrompt || '').trim();
-  const verticalMap: Record<StudioVertical, string> = {
-    mode: 'mise en scène éditoriale tendance, textures soyeuses et éclairage studio haute couture',
-    restaurant: 'lumière appétissante chaleureuse, reflets gourmands et table soignée',
-    beaute: 'reflets marbre doux, lumière cosmétique satinée et atmosphère épurée luxe',
-    tech: 'rim-light néon studio, lignes futuristes nettes et contraste high-tech précis',
-    promo: 'contraste commercial vibrant, mise en avant immédiate de l’offre et énergie flash',
-    general: 'éclairage studio commercial équilibré, décor moderne premium et netteté produit irréprochable',
-  };
+  const mappedCat = mapCategoryFromVertical(params.vertical);
+  const sectorMeta = TEMPLATE_CATEGORY_META[mappedCat];
+
+  const sectorDesc =
+    params.vertical === 'promo'
+      ? 'contraste commercial vibrant, mise en avant immédiate de l’offre et énergie flash'
+      : params.vertical === 'general'
+      ? 'éclairage studio commercial équilibré, décor moderne premium et netteté irréprochable'
+      : `${sectorMeta.label} (${sectorMeta.offerType === 'service' ? 'mise en valeur de service premium' : 'mise en scène produit'}) : ${sectorMeta.subjectHint}`;
+
   const channelFraming = params.channelScope?.includes('tiktok') || params.channelScope?.includes('instagram')
     ? 'cadrage vertical dynamique 9:16 conçu pour capter l’attention en moins de 2 secondes sur Réels & TikTok'
     : params.channelScope?.includes('youtube') || params.channelScope?.includes('facebook')
@@ -621,20 +616,25 @@ function buildInternalOptimizedPrompt(params: {
       ? 'Mannequin naturel valorisant l’article sans déformer les détails du produit réel.'
       : params.mode === 'product'
       ? 'Conservation stricte des pixels et proportions du produit réel importé.'
+      : sectorMeta.offerType === 'service'
+      ? 'Présentation professionnelle orientée confiance, résultats mesurables et conversion service.'
       : 'Composition publicitaire complète prête à convertir.';
 
-  const subject = cleanRaw || `Mise en valeur commerciale ${params.brandName || 'produit vedette'}`;
-  const optimizedPrompt = `${subject} ${brandPart}. ${modeHint} Ambiance : ${verticalMap[params.vertical || 'general']}, ${channelFraming}, ${pricePart}.`
+  const subject = cleanRaw || `Mise en valeur commerciale ${params.brandName || sectorMeta.label}`;
+  const optimizedPrompt = `${subject} ${brandPart}. ${modeHint} Ambiance : ${sectorDesc}, ${channelFraming}, ${pricePart}.`
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 520);
 
   const headline = (params.brandName ? `${params.brandName} · ` : '') + (cleanRaw.slice(0, 26) || params.badgeText);
-  const ctaLabel = params.channelScope?.includes('whatsapp')
-    ? 'Commander sur WhatsApp'
-    : params.channelScope?.includes('tiktok') || params.channelScope?.includes('instagram')
-    ? 'Voir l’offre maintenant'
-    : 'Profiter de l’offre';
+  const ctaLabel =
+    sectorMeta.offerType === 'service'
+      ? sectorMeta.serviceCtaHint
+      : params.channelScope?.includes('whatsapp')
+      ? 'Commander sur WhatsApp'
+      : params.channelScope?.includes('tiktok') || params.channelScope?.includes('instagram')
+      ? 'Voir l’offre maintenant'
+      : 'Profiter de l’offre';
 
   return { optimizedPrompt, headline: headline.slice(0, 44), ctaLabel };
 }
@@ -848,6 +848,20 @@ const BACKDROP_AI_DIRECTIVES: Record<StudioBackdropStyle, string> = {
   emerald_brand: 'deep rich emerald velvet luxury boutique showcase, soft studio spotlight and subtle warm gold highlights',
   kitchen_food: 'gourmet chef kitchen, warm rustic butcher block wood or slate serving surface, appetizing warm copper and amber bokeh background lights, culinary atmosphere',
   nature_fresh: 'natural fresh organic botanical garden setting, warm dappled morning sunlight, smooth riverstone plinth, fresh greenery backdrop',
+  modern_interior: 'bright contemporary sunlit architectural interior, warm travertine stone plinth, minimalist stucco arches, editorial boutique ambiance',
+  executive_office: 'refined executive boardroom and brass architectural showroom, slate podium, confident warm studio lighting for fintech & B2B services',
+  clinical_clean: 'ultra-clean luminous wellness & clinical aesthetic, frosted glass shelves, soft teal ambient glow, trustworthy medical/pharma studio',
+  showroom_auto: 'dramatic dark automotive showroom floor, sleek brushed slate reflections, sharp red and crisp white overhead studio light strips',
+  cafe_bistro: 'cozy artisan coffee roastery and patisserie counter, rich espresso wood tones, warm golden filament bokeh lights',
+  event_stage: 'dramatic VIP concert and event stage lighting, soft volumetric violet and magenta beams, sleek reflective showcase plinth',
+  sport_arena: 'high-energy athletic locker/arena studio floor, matte graphite textures, vibrant lime and electric cyan rim lighting',
+  academy_campus: 'modern innovation campus & masterclass library desk, warm indigo and amber ambient architectural lighting',
+  catalog_travertine: 'minimalist warm cream travertine stone gallery shelves with subtle brushed brass architectural framing and soft diffused natural light',
+  catalog_obsidian: 'ultra-luxury dark obsidian marble showroom with fine champagne gold veining and crisp architectural spotlight ambiance',
+  catalog_culinary: 'refined dark slate and smoked oak culinary table presentation with warm amber restaurant ambiance in background',
+  catalog_tech_glass: 'contemporary industrial design showroom with brushed dark anodized aluminum and smoked frosted architectural glass',
+  catalog_botanical_linen: 'clean organic beige linen surface with river stone accents and gentle sunlit eucalyptus leaf shadows',
+  catalog_executive: 'contemporary architectural interior of warm concrete, walnut timber slats, and bright daylight glass reflections',
 };
 
 export async function generateStudioVisualAsset(input: StudioGenerateInput): Promise<GeneratedStudioMediaOutput> {
@@ -856,11 +870,20 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
     input.aspectRatio === '1:1' || input.aspectRatio === '16:9' ? input.aspectRatio : '9:16';
   const { width, height } = getDimensionsForAspect(ratio);
   const vertical: StudioVertical = input.vertical || 'general';
-  let backdrop: StudioBackdropStyle = input.backdropStyle || 'emerald_brand';
-  if ((!input.backdropStyle || input.backdropStyle === 'emerald_brand') && vertical === 'restaurant') {
+  const sectorMeta = TEMPLATE_CATEGORY_META[mapCategoryFromVertical(vertical)];
+  let backdrop: StudioBackdropStyle =
+    input.backdropStyle ||
+    (vertical !== 'general' && vertical !== 'promo' ? sectorMeta.defaultBackdrop : 'emerald_brand');
+  if (!input.backdropStyle && vertical === 'restaurant') {
     backdrop = 'kitchen_food';
   }
-  const palette = getVerticalPalette(vertical, backdrop, input.accentColor, input.primaryColor);
+  const palette = getVerticalPalette(
+    vertical,
+    backdrop,
+    input.accentColor,
+    input.primaryColor,
+    input.colorOverrides
+  );
   const direction = await resolveArtDirection(input);
 
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-studio-'));
@@ -929,7 +952,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
     if (input.mode === 'catalog') {
       const items = Array.isArray(input.catalogItems) ? input.catalogItems.slice(0, 6) : [];
       if (items.length < 2) {
-        throw new Error('Le mode Catalogue nécessite au moins 2 photos de produits réels (jusqu’à 6).');
+        throw new Error('Le mode Catalogue nécessite au moins 2 articles ou services (jusqu’à 6).');
       }
 
       const qrSize = ratio === '9:16' ? 76 : 64;
@@ -939,6 +962,16 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           ? await generateQrPngFile(input.destinationUrl, qrPngPath, qrSize, '#0f172a', '#ffffff')
           : false;
 
+      const photoBackdropPath = getPhotorealisticBackdropPath(backdrop);
+      const themeSpec = resolveBackdropTheme(
+        backdrop,
+        vertical,
+        input.accentColor,
+        input.primaryColor,
+        input.colorOverrides
+      );
+      const usePhotoPlate = Boolean(photoBackdropPath);
+
       const catalogSvg = renderEditorialCatalogSvgToPng({
         width,
         height,
@@ -947,17 +980,53 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         vertical,
         customAccent: input.accentColor,
         customPrimary: input.primaryColor,
+        colorOverrides: input.colorOverrides,
+        catalogLayout: input.catalogLayout || (sectorMeta.offerType === 'service' ? 'service_menu' : 'grid_glass'),
         brandName: brandClean,
-        headline: direction.headline || (brandClean ? '' : 'Sélection Produits'),
+        headline: direction.headline || (brandClean ? '' : 'Sélection Produits & Services'),
         ctaLabel: direction.ctaLabel,
         hasQr,
         qrSize,
-        items: items.map((it) => ({ title: it.title, priceLabel: it.priceLabel })),
+        items: items.map((it) => ({
+          title: it.title,
+          priceLabel: it.priceLabel,
+          tagLabel: it.tagLabel,
+          hasPhoto: Boolean(it.imageBase64 && it.imageBase64.trim()),
+        })),
         hideTextOverlay: input.hideTextOverlay,
+        skipBaseBackground: usePhotoPlate,
       });
 
       const basePngPath = path.join(workDir, 'catalog_base.png');
-      fs.writeFileSync(basePngPath, catalogSvg.pngBuffer);
+      if (usePhotoPlate && photoBackdropPath) {
+        const photoSceneSized = path.join(workDir, 'catalog_photo_plate.png');
+        const convertArgs = [
+          photoBackdropPath,
+          '-auto-orient',
+          '-resize',
+          `${width}x${height}^`,
+          '-gravity',
+          'center',
+          '-extent',
+          `${width}x${height}`,
+        ];
+        if (themeSpec.photoTintHex) {
+          convertArgs.push('-fill', themeSpec.photoTintHex, '-colorize', '22%');
+        }
+        convertArgs.push(photoSceneSized);
+        await execFileAsync('convert', convertArgs, { timeout: 20_000 });
+
+        const overlaySvgPath = path.join(workDir, 'catalog_overlay.png');
+        fs.writeFileSync(overlaySvgPath, catalogSvg.pngBuffer);
+        await execFileAsync('convert', [photoSceneSized, overlaySvgPath, '-composite', basePngPath], {
+          timeout: 20_000,
+        });
+        if (routingProviderLabel === 'whatsads_local_studio') {
+          routingProviderLabel = 'whatsads_photoreal_catalog_studio';
+        }
+      } else {
+        fs.writeFileSync(basePngPath, catalogSvg.pngBuffer);
+      }
 
       const compositeArgs: string[] = [basePngPath];
       if (hasQr) {
@@ -970,7 +1039,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       }
 
       for (let i = 0; i < items.length; i++) {
-        const imgBuf = decodeBase64ImageBuffer(items[i].imageBase64);
+        if (!items[i].imageBase64 || !items[i].imageBase64!.trim()) continue;
+        const imgBuf = decodeBase64ImageBuffer(items[i].imageBase64!);
         const rect = catalogSvg.cellRects[i];
         const itemImgPath = await prepareProductCutoutFile({
           sourceBuffer: imgBuf,
@@ -978,8 +1048,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           fileStem: `cat_${i}`,
           removeBackground: Boolean(input.removeBackground),
           enhanceLighting: true,
-          maxWidth: Math.max(100, rect.w),
-          maxHeight: Math.max(100, rect.h),
+          maxWidth: Math.max(80, rect.w),
+          maxHeight: Math.max(80, rect.h),
         });
 
         const { stdout: dimOut } = await execFileAsync('identify', ['-format', '%w %h', itemImgPath], { timeout: 8_000 });
@@ -1035,7 +1105,16 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         : Math.round(safeTop + safeHeight * 0.56);
 
       const baseScenePath = path.join(workDir, 'base_scene.png');
+      const photoBackdropPath = getPhotorealisticBackdropPath(backdrop);
+      const themeSpec = resolveBackdropTheme(
+        backdrop,
+        vertical,
+        input.accentColor,
+        input.primaryColor,
+        input.colorOverrides
+      );
       const hasAiBackground = Boolean(aiStagedFullImageBuffer || aiBackdropBuffer);
+      const hasScenicBackdrop = Boolean(hasAiBackground || photoBackdropPath);
 
       if (aiStagedFullImageBuffer || aiBackdropBuffer) {
         const bgSource = aiStagedFullImageBuffer || aiBackdropBuffer!;
@@ -1056,6 +1135,55 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           ],
           { timeout: 20_000 }
         );
+      } else if (photoBackdropPath) {
+        const photoSceneRaw = path.join(workDir, 'photo_bg_sized.png');
+        const convertArgs = [
+          photoBackdropPath,
+          '-auto-orient',
+          '-resize',
+          `${width}x${height}^`,
+          '-gravity',
+          'center',
+          '-extent',
+          `${width}x${height}`,
+        ];
+        if (themeSpec.photoTintHex) {
+          convertArgs.push('-fill', themeSpec.photoTintHex, '-colorize', '22%');
+        }
+        convertArgs.push(photoSceneRaw);
+        await execFileAsync('convert', convertArgs, { timeout: 20_000 });
+
+        if (!hasProductPhoto) {
+          const emblemOverlay = renderEditorialSceneSvgToPng({
+            width,
+            height,
+            aspectRatio: ratio,
+            backdrop,
+            vertical,
+            customAccent: input.accentColor,
+            customPrimary: input.primaryColor,
+            colorOverrides: input.colorOverrides,
+            brandName: brandClean,
+            headlineLines: [],
+            subtitleLines: [],
+            priceTag: input.priceTag,
+            ctaLabel: '',
+            hasProductPhoto: false,
+            hideTextOverlay: true,
+            showCenterEmblemWhenNoPhoto: true,
+            skipBaseBackground: true,
+          });
+          const emblemPath = path.join(workDir, 'emblem_overlay.png');
+          fs.writeFileSync(emblemPath, emblemOverlay);
+          await execFileAsync('convert', [photoSceneRaw, emblemPath, '-composite', baseScenePath], {
+            timeout: 20_000,
+          });
+        } else {
+          fs.copyFileSync(photoSceneRaw, baseScenePath);
+        }
+        if (routingProviderLabel === 'whatsads_local_studio') {
+          routingProviderLabel = 'whatsads_photoreal_backdrop_studio';
+        }
       } else {
         const backdropPng = renderEditorialSceneSvgToPng({
           width,
@@ -1065,6 +1193,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           vertical,
           customAccent: input.accentColor,
           customPrimary: input.primaryColor,
+          colorOverrides: input.colorOverrides,
           brandName: brandClean,
           headlineLines: [],
           subtitleLines: [],
@@ -1132,6 +1261,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           vertical,
           customAccent: input.accentColor,
           customPrimary: input.primaryColor,
+          colorOverrides: input.colorOverrides,
           brandName: brandClean,
           headlineLines,
           subtitleLines,
@@ -1141,7 +1271,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           hideTextOverlay: false,
           showCenterEmblemWhenNoPhoto: false,
           skipBaseBackground: true,
-          applyScrims: hasAiBackground,
+          applyScrims: hasScenicBackdrop,
         });
         const overlayPngPath = path.join(workDir, 'overlay_typo.png');
         fs.writeFileSync(overlayPngPath, overlayPng);
@@ -1187,112 +1317,534 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
   }
 }
 
+function buildDefaultRecipeForMood(
+  mood: StudioAudioMood,
+  trackType: AudioTrackType,
+  bpm?: number
+): { recipe: AudioTrackSynthesisRecipe; bpm: number } {
+  const meta = AUDIO_MOOD_METADATA[mood] || AUDIO_MOOD_METADATA.afrobeats_upbeat;
+  const resolvedBpm = bpm || meta.baseBpm;
+  const voiceIndex = trackType === 'instru' ? 0 : 0;
+  const leadVoice = trackType === 'instru' ? 'pad_only' : meta.leadVoices[voiceIndex] || 'rhodes_piano';
+  return {
+    bpm: resolvedBpm,
+    recipe: {
+      trackType,
+      rootFreq: meta.rootFreqs[0] || 110,
+      scaleIntervals: meta.scales[0] || [1, 1.122, 1.26, 1.498, 1.682, 2.0, 2.245, 2.52, 2.997, 3.364],
+      pulseDivider: mood === 'promo_flash' || mood === 'electro_shop' ? 2 : 1,
+      harmonicMix: trackType === 'musique' ? 0.85 : 0.45,
+      brightness: trackType === 'musique' ? 0.78 : 0.42,
+      seed: Math.round(resolvedBpm * 17 + (trackType === 'musique' ? 41 : 19)),
+      leadVoice,
+      drumStyle: meta.drumStyle,
+      chordProgression: [
+        [0, 2, 4],
+        [4, 6, 8],
+        [5, 7, 9],
+        [3, 5, 7],
+      ],
+      melodyPattern: [0, -1, 2, 4, -1, 3, 2, 1, 2, -1, 4, 5, 4, -1, 2, 0],
+    },
+  };
+}
+
+function encodeStereoWavBuffer(left: Float32Array, right: Float32Array, sampleRate: number): Buffer {
+  const numSamples = left.length;
+  const dataBytes = numSamples * 4; // 2 channels * 2 bytes (16-bit PCM)
+  const buf = Buffer.allocUnsafe(44 + dataBytes);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16); // PCM chunk size
+  buf.writeUInt16LE(1, 20); // Linear PCM
+  buf.writeUInt16LE(2, 22); // Stereo
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 4, 28); // Byte rate
+  buf.writeUInt16LE(4, 32); // Block align
+  buf.writeUInt16LE(16, 34); // Bits per sample
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataBytes, 40);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const l = Math.max(-1, Math.min(1, Math.tanh(left[i] * 1.15)));
+    const r = Math.max(-1, Math.min(1, Math.tanh(right[i] * 1.15)));
+    buf.writeInt16LE(Math.round(l * 32767), offset);
+    buf.writeInt16LE(Math.round(r * 32767), offset + 2);
+    offset += 4;
+  }
+  return buf;
+}
+
 export async function synthesizeStudioAudioBuffer(params: {
   mood: StudioAudioMood;
   durationSec: number;
   bpm?: number;
+  trackType?: AudioTrackType;
   recipe?: AudioTrackSynthesisRecipe;
-}): Promise<{ buffer: Buffer; mimeType: 'audio/mpeg'; bpm: number; durationSec: number }> {
+}): Promise<{
+  buffer: Buffer;
+  mimeType: 'audio/mpeg';
+  bpm: number;
+  durationSec: number;
+  trackType: AudioTrackType;
+}> {
   const duration = Math.max(8, Math.min(30, Math.round(params.durationSec || 15)));
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-audio-'));
-  try {
-    const outPath = path.join(workDir, 'track.mp3');
+  const requestedType: AudioTrackType =
+    params.trackType || params.recipe?.trackType || 'musique';
+  const fallback = buildDefaultRecipeForMood(params.mood, requestedType, params.bpm);
+  const recipe: AudioTrackSynthesisRecipe = params.recipe
+    ? { ...params.recipe, trackType: requestedType }
+    : fallback.recipe;
+  const bpm = Math.max(72, Math.min(165, Math.round(params.bpm || fallback.bpm)));
 
-    let expr = '';
-    let bpm = params.bpm || 116;
+  const sampleRate = 44100;
+  const totalSamples = duration * sampleRate;
+  const dryL = new Float32Array(totalSamples);
+  const dryR = new Float32Array(totalSamples);
+  const fxSendL = new Float32Array(totalSamples);
+  const fxSendR = new Float32Array(totalSamples);
 
-    if (params.recipe) {
-      const r = params.recipe;
-      const beatSec = 60 / Math.max(70, Math.min(165, bpm));
-      const f1 = r.rootFreq;
-      const f2 = f1 * (r.scaleIntervals[1] || 1.25);
-      const f3 = f1 * (r.scaleIntervals[2] || 1.5);
-      const f4 = f1 * (r.scaleIntervals[3] || 2.0);
-      const pulsePeriod = (beatSec / Math.max(1, r.pulseDivider)).toFixed(4);
-      const offbeatPeriod = (beatSec * 1.5).toFixed(4);
-      const bright = Math.max(0.05, Math.min(0.22, r.brightness * 0.22)).toFixed(3);
-      const harm = Math.max(0.08, Math.min(0.22, r.harmonicMix * 0.35)).toFixed(3);
+  const stepSec = 60 / bpm / 4; // 16th-note step
+  const barSec = stepSec * 16;
+  const totalSteps = Math.ceil(duration / stepSec);
 
-      expr =
-        `0.23*sin(2*PI*${f1.toFixed(2)}*t)*exp(-3.1*mod(t,${pulsePeriod}))` +
-        ` + ${harm}*sin(2*PI*${f2.toFixed(2)}*t)*exp(-3.6*mod(t+${(beatSec * 0.35).toFixed(3)},${pulsePeriod}))` +
-        ` + 0.12*sin(2*PI*${f3.toFixed(2)}*t)*exp(-2.4*mod(t,${offbeatPeriod}))` +
-        ` + ${bright}*sin(2*PI*${(f4 * 2).toFixed(2)}*t)*(0.5+0.5*sin(2*PI*${(1 / beatSec).toFixed(2)}*t))`;
-    } else {
-      switch (params.mood) {
-        case 'promo_flash':
-          bpm = params.bpm || 128;
-          expr =
-            '0.22*sin(2*PI*130.81*t)*exp(-3*mod(t,0.46875)) + 0.14*sin(2*PI*261.63*t)*sin(2*PI*4.26*t) + 0.12*sin(2*PI*392.00*t)*(0.5+0.5*sin(2*PI*2.13*t))';
-          break;
-        case 'luxury_minimal':
-          bpm = params.bpm || 94;
-          expr =
-            '0.20*sin(2*PI*110*t) + 0.14*sin(2*PI*220*t)*sin(2*PI*0.78*t) + 0.12*sin(2*PI*329.63*t)*exp(-1.5*mod(t,1.276)) + 0.08*sin(2*PI*440*t)';
-          break;
-        case 'street_energetic':
-          bpm = params.bpm || 122;
-          expr =
-            '0.25*sin(2*PI*98*t)*exp(-4*mod(t,0.4918)) + 0.14*sin(2*PI*293.66*t)*exp(-3*mod(t,0.2459)) + 0.10*sin(2*PI*440*t)*sin(2*PI*2.03*t)';
-          break;
-        case 'electro_shop':
-          bpm = params.bpm || 120;
-          expr =
-            '0.24*sin(2*PI*110*t)*exp(-3.5*mod(t,0.5)) + 0.13*sin(2*PI*330*t)*(0.5+0.5*sin(2*PI*4*t)) + 0.10*sin(2*PI*493.88*t)*exp(-2*mod(t,1.0))';
-          break;
-        case 'soft_corporate':
-          bpm = params.bpm || 104;
-          expr =
-            '0.18*sin(2*PI*146.83*t) + 0.14*sin(2*PI*220*t)*sin(2*PI*0.86*t) + 0.11*sin(2*PI*293.66*t)*(0.5+0.5*cos(2*PI*0.43*t))';
-          break;
-        case 'acoustic_warm':
-          bpm = params.bpm || 96;
-          expr =
-            '0.20*sin(2*PI*146.83*t)*exp(-1.8*mod(t,0.625)) + 0.14*sin(2*PI*220*t)*exp(-2.2*mod(t+0.2,0.625)) + 0.10*sin(2*PI*293.66*t)*(0.6+0.4*sin(2*PI*0.8*t))';
-          break;
-        case 'trap_urban':
-          bpm = params.bpm || 134;
-          expr =
-            '0.26*sin(2*PI*73.42*t)*exp(-4.5*mod(t,0.4477)) + 0.13*sin(2*PI*220*t)*exp(-6*mod(t,0.2238)) + 0.09*sin(2*PI*392*t)*(0.5+0.5*sin(2*PI*3.0*t))';
-          break;
-        case 'afrobeats_upbeat':
-        default:
-          bpm = params.bpm || 116;
-          expr =
-            '0.24*sin(2*PI*116.54*t)*exp(-3.2*mod(t,0.5172)) + 0.15*sin(2*PI*233.08*t)*exp(-4.0*mod(t+0.19,0.5172)) + 0.12*sin(2*PI*349.23*t)*exp(-2.8*mod(t,0.7758)) + 0.08*sin(2*PI*466.16*t)*(0.5+0.5*sin(2*PI*1.93*t))';
-          break;
+  const scale = recipe.scaleIntervals;
+  const getFreq = (degree: number, octaveShift = 0): number => {
+    const len = scale.length;
+    const normIdx = ((degree % len) + len) % len;
+    const octFromDeg = Math.floor(degree / len);
+    return recipe.rootFreq * scale[normIdx] * Math.pow(2, octaveShift + octFromDeg);
+  };
+
+  // Deterministic pseudo-noise generator for crisp hats/shakers/snares
+  let rngState = (recipe.seed || 1337) >>> 0;
+  const nextRand = () => {
+    rngState = (rngState * 1664525 + 1013904223) >>> 0;
+    return (rngState / 0xffffffff) * 2 - 1;
+  };
+
+  // Helper to stamp an instrument note into stereo buffers
+  const addDrumStep = (stepIdx: number) => {
+    const start = Math.floor(stepIdx * stepSec * sampleRate);
+    const stepInBar = stepIdx % 16;
+    const groove = recipe.drumStyle;
+
+    const kickHits =
+      groove === 'house' || groove === 'pop'
+        ? [0, 4, 8, 12]
+        : groove === 'trap'
+        ? [0, 6, 10]
+        : groove === 'minimal'
+        ? [0, 8]
+        : groove === 'corporate'
+        ? [0, 7, 8]
+        : [0, 3, 6, 10, 12]; // afro bounce
+
+    const snareHits =
+      groove === 'trap'
+        ? [8]
+        : groove === 'afro'
+        ? [4, 10, 14]
+        : groove === 'minimal'
+        ? [12]
+        : [4, 12];
+
+    const hasKick = kickHits.includes(stepInBar);
+    const hasSnare = snareHits.includes(stepInBar);
+    const hasHat =
+      groove === 'trap'
+        ? stepInBar % 2 === 0 || stepInBar === 11 || stepInBar === 13
+        : groove === 'minimal'
+        ? stepInBar % 4 === 2
+        : true;
+
+    if (hasKick) {
+      const len = Math.min(totalSamples - start, Math.floor(0.24 * sampleRate));
+      let phase = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sampleRate;
+        const freq = 46 + 115 * Math.exp(-t * 28);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        const env = Math.exp(-t * 11.5);
+        const s = Math.sin(phase) * env * 0.48;
+        dryL[start + i] += s;
+        dryR[start + i] += s;
       }
     }
 
-    const escapedExpr = expr.replace(/,/g, '\\,');
-    const fadeOutStart = Math.max(1, duration - 1.2);
+    if (hasSnare) {
+      const len = Math.min(totalSamples - start, Math.floor(0.18 * sampleRate));
+      const amp = groove === 'minimal' ? 0.14 : 0.24;
+      for (let i = 0; i < len; i++) {
+        const t = i / sampleRate;
+        const body = Math.sin(2 * Math.PI * 195 * t) * Math.exp(-t * 22);
+        const snap = nextRand() * Math.exp(-t * 26);
+        const s = (body * 0.45 + snap * 0.85) * amp;
+        dryL[start + i] += s * 0.96;
+        dryR[start + i] += s * 1.04;
+        fxSendL[start + i] += s * 0.2;
+        fxSendR[start + i] += s * 0.2;
+      }
+    }
+
+    if (hasHat) {
+      const isAccent = stepInBar % 4 === 2;
+      const len = Math.min(totalSamples - start, Math.floor((isAccent ? 0.08 : 0.04) * sampleRate));
+      const amp = (isAccent ? 0.12 : 0.065) * (groove === 'minimal' ? 0.7 : 1);
+      let prevN = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sampleRate;
+        const n = nextRand();
+        const hp = n - prevN; // simple high-pass shimmer
+        prevN = n;
+        const s = hp * Math.exp(-t * (isAccent ? 38 : 65)) * amp;
+        const pan = stepInBar % 2 === 0 ? 0.85 : 1.15;
+        dryL[start + i] += s * pan;
+        dryR[start + i] += s * (2 - pan);
+      }
+    }
+  };
+
+  // Add smooth bar chords + bassline
+  const totalBars = Math.ceil(duration / barSec);
+  const chords = recipe.chordProgression.length > 0 ? recipe.chordProgression : [[0, 2, 4]];
+
+  for (let barIdx = 0; barIdx < totalBars; barIdx++) {
+    const chord = chords[barIdx % chords.length];
+    const barStart = Math.floor(barIdx * barSec * sampleRate);
+    const barSamples = Math.min(totalSamples - barStart, Math.floor(barSec * sampleRate));
+
+    // Warm Stereo Pad / Keys Comping
+    const chordFreqs = chord.map((deg) => getFreq(deg, 1));
+    const padGain = requestedType === 'musique' ? 0.11 : 0.15;
+    for (let i = 0; i < barSamples; i++) {
+      const t = i / sampleRate;
+      const attack = Math.min(1, t / 0.09);
+      const release = Math.min(1, (barSamples - i) / (0.14 * sampleRate));
+      const env = attack * release * (0.78 + 0.22 * Math.sin(2 * Math.PI * (bpm / 120) * t));
+      let cL = 0;
+      let cR = 0;
+      for (let k = 0; k < chordFreqs.length; k++) {
+        const f = chordFreqs[k];
+        const osc =
+          Math.sin(2 * Math.PI * f * t) * 0.72 +
+          Math.sin(2 * Math.PI * f * 2 * t) * 0.18 * recipe.brightness +
+          Math.sin(2 * Math.PI * (f * 1.003) * t) * 0.25;
+        const spread = k === 0 ? 0.5 : k === 1 ? 0.35 : 0.65;
+        cL += osc * (1 - spread);
+        cR += osc * spread;
+      }
+      dryL[barStart + i] += cL * env * padGain;
+      dryR[barStart + i] += cR * env * padGain;
+    }
+
+    // Bass groove notes on steps within this bar
+    const bassFreq = getFreq(chord[0], 0);
+    const bassOctave = bassFreq * 2;
+    const bassSteps = recipe.drumStyle === 'afro' ? [0, 3, 6, 8, 11, 14] : [0, 4, 8, 10, 12];
+    for (const sOffset of bassSteps) {
+      const sStart = barStart + Math.floor(sOffset * stepSec * sampleRate);
+      if (sStart >= totalSamples) break;
+      const bLen = Math.min(totalSamples - sStart, Math.floor(stepSec * 2.2 * sampleRate));
+      const f = sOffset === 10 || sOffset === 14 ? bassOctave : bassFreq;
+      for (let i = 0; i < bLen; i++) {
+        const t = i / sampleRate;
+        const env = Math.min(1, t / 0.008) * Math.exp(-t * 7.5);
+        const s =
+          (Math.sin(2 * Math.PI * f * t) * 0.8 + Math.sin(2 * Math.PI * f * 2 * t) * 0.2) *
+          env *
+          0.32;
+        dryL[sStart + i] += s;
+        dryR[sStart + i] += s;
+      }
+    }
+  }
+
+  for (let stepIdx = 0; stepIdx < totalSteps; stepIdx++) {
+    addDrumStep(stepIdx);
+
+    // Expressive Lead Melody ONLY when trackType === 'musique'
+    if (requestedType === 'musique' && recipe.leadVoice !== 'pad_only') {
+      const stepInBar = stepIdx % 16;
+      const barIdx = Math.floor(stepIdx / 16);
+      const deg = recipe.melodyPattern[stepInBar % recipe.melodyPattern.length];
+      if (deg >= 0) {
+        const chordRootShift = chords[barIdx % chords.length]?.[0] || 0;
+        const noteFreq = getFreq(deg + (barIdx % 2 === 1 ? Math.floor(chordRootShift / 2) : 0), 2);
+        const start = Math.floor(stepIdx * stepSec * sampleRate);
+        const noteDur = recipe.leadVoice === 'synth_pop' || recipe.leadVoice === 'brass_pluck' ? 0.36 : 0.45;
+        const len = Math.min(totalSamples - start, Math.floor(noteDur * sampleRate));
+        const panL = stepInBar % 4 < 2 ? 0.88 : 0.62;
+        const panR = 1.5 - panL;
+
+        for (let i = 0; i < len; i++) {
+          const t = i / sampleRate;
+          let sig = 0;
+          if (recipe.leadVoice === 'kora_marimba') {
+            const env = Math.min(1, t / 0.004) * Math.exp(-t * 9.5);
+            sig =
+              (Math.sin(2 * Math.PI * noteFreq * t) * 0.72 +
+                Math.sin(2 * Math.PI * noteFreq * 2 * t) * 0.22 * Math.exp(-t * 18) +
+                Math.sin(2 * Math.PI * noteFreq * 3 * t) * 0.14 * Math.exp(-t * 28)) *
+              env *
+              0.34;
+          } else if (recipe.leadVoice === 'rhodes_piano' || recipe.leadVoice === 'grand_piano') {
+            const env = Math.min(1, t / 0.006) * Math.exp(-t * 5.2);
+            const bell = Math.sin(2 * Math.PI * noteFreq * 4 * t) * Math.exp(-t * 32) * 0.18;
+            const trem = recipe.leadVoice === 'rhodes_piano' ? 0.88 + 0.12 * Math.sin(2 * Math.PI * 4.5 * t) : 1;
+            sig =
+              (Math.sin(2 * Math.PI * noteFreq * t) * 0.75 +
+                Math.sin(2 * Math.PI * noteFreq * 2 * t) * 0.22 +
+                bell) *
+              env *
+              trem *
+              0.32;
+          } else if (recipe.leadVoice === 'nylon_guitar') {
+            const env = Math.min(1, t / 0.005) * Math.exp(-t * 7.8);
+            sig =
+              (Math.sin(2 * Math.PI * noteFreq * t) * 0.65 +
+                Math.sin(2 * Math.PI * noteFreq * 2 * t) * 0.25 +
+                Math.sin(2 * Math.PI * noteFreq * 3 * t) * 0.12 * Math.exp(-t * 14)) *
+              env *
+              0.33;
+          } else if (recipe.leadVoice === 'brass_pluck') {
+            const env = Math.min(1, t / 0.025) * Math.exp(-t * 6.5);
+            sig =
+              (Math.sin(2 * Math.PI * noteFreq * t) * 0.55 +
+                Math.sin(2 * Math.PI * noteFreq * 2 * t) * 0.28 +
+                Math.sin(2 * Math.PI * noteFreq * 3 * t) * 0.18) *
+              env *
+              0.30;
+          } else {
+            // synth_pop bright stereo pluck + vibrato
+            const vib = 1 + 0.004 * Math.sin(2 * Math.PI * 5.5 * t);
+            const env = Math.min(1, t / 0.008) * Math.exp(-t * 6.2);
+            sig =
+              (Math.sin(2 * Math.PI * noteFreq * vib * t) * 0.6 +
+                Math.sin(2 * Math.PI * noteFreq * 2 * t) * 0.24 +
+                Math.sin(2 * Math.PI * (noteFreq * 0.5) * t) * 0.2) *
+              env *
+              0.32;
+          }
+          dryL[start + i] += sig * panL;
+          dryR[start + i] += sig * panR;
+          fxSendL[start + i] += sig * 0.34;
+          fxSendR[start + i] += sig * 0.34;
+        }
+      }
+    }
+  }
+
+  // Apply lush dotted-eighth ping-pong stereo delay & fade-in / fade-out
+  const delaySamplesL = Math.floor(stepSec * 3 * sampleRate);
+  const delaySamplesR = Math.floor(stepSec * 4.5 * sampleRate);
+  const finalL = new Float32Array(totalSamples);
+  const finalR = new Float32Array(totalSamples);
+  const fadeSamples = Math.floor(0.45 * sampleRate);
+
+  for (let i = 0; i < totalSamples; i++) {
+    const wetL = i >= delaySamplesL ? fxSendR[i - delaySamplesL] * 0.34 : 0;
+    const wetR = i >= delaySamplesR ? fxSendL[i - delaySamplesR] * 0.28 : 0;
+    let fade = 1;
+    if (i < fadeSamples) fade = i / fadeSamples;
+    else if (i > totalSamples - fadeSamples * 2) {
+      fade = Math.max(0, (totalSamples - i) / (fadeSamples * 2));
+    }
+    finalL[i] = (dryL[i] + wetL) * fade;
+    finalR[i] = (dryR[i] + wetR) * fade;
+  }
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-audio-'));
+  try {
+    const wavPath = path.join(workDir, 'in.wav');
+    const outPath = path.join(workDir, 'track.mp3');
+    fs.writeFileSync(wavPath, encodeStereoWavBuffer(finalL, finalR, sampleRate));
+
+    await execFileAsync(
+      'ffmpeg',
+      ['-y', '-i', wavPath, '-af', 'alimiter=limit=0.92', '-c:a', 'libmp3lame', '-b:a', '128k', '-ac', '2', outPath],
+      { timeout: 25_000 }
+    );
+
+    return {
+      buffer: fs.readFileSync(outPath),
+      mimeType: 'audio/mpeg',
+      bpm,
+      durationSec: duration,
+      trackType: requestedType,
+    };
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+export async function generateMusicTrackWithLyria(params: {
+  prompt: string;
+  mood: StudioAudioMood;
+  trackType: AudioTrackType;
+  bpm?: number;
+  durationSec?: number;
+  model?: 'lyria-3-clip-preview' | 'lyria-3-pro-preview';
+}): Promise<{
+  buffer: Buffer;
+  mimeType: 'audio/mpeg';
+  bpm: number;
+  durationSec: number;
+  lyricsOrPrompt: string;
+  modelUsed: string;
+}> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error(
+      'Clé GEMINI_API_KEY non configurée côté serveur pour Lyria AI. Configurez GEMINI_API_KEY dans les Secrets ou utilisez le Studio Polyphonique gratuit (0 FCFA) / Import MP3 vers R2.'
+    );
+  }
+
+  const moodMeta = AUDIO_MOOD_METADATA[params.mood] || AUDIO_MOOD_METADATA.afrobeats_upbeat;
+  const targetBpm = params.bpm || moodMeta.baseBpm;
+  const model = params.model || 'lyria-3-clip-preview';
+  const styleConstraint =
+    params.trackType === 'instru'
+      ? 'Strictly instrumental backing beat, no vocals, no singing, no spoken words, clean space for commercial voiceover.'
+      : 'Rich melodic commercial music with catchy lead melody, full chords, warm bass and expressive dynamics.';
+
+  const fullPrompt = `${params.prompt.trim() || moodMeta.label}. Style: ${moodMeta.label}. Tempo: ${targetBpm} BPM. ${styleConstraint}`;
+
+  const ai = createGeminiClient(apiKey);
+  const response = await ai.models.generateContentStream({
+    model,
+    contents: fullPrompt,
+  });
+
+  const audioChunks: Buffer[] = [];
+  let lyrics = '';
+  let sourceMime = 'audio/mpeg';
+
+  for await (const chunk of response) {
+    const parts = chunk.candidates?.[0]?.content?.parts;
+    if (!parts) continue;
+    for (const part of parts) {
+      if (part.inlineData?.data) {
+        if (audioChunks.length === 0 && part.inlineData.mimeType) {
+          sourceMime = part.inlineData.mimeType;
+        }
+        audioChunks.push(Buffer.from(part.inlineData.data, 'base64'));
+      }
+      if (part.text) {
+        lyrics += part.text;
+      }
+    }
+  }
+
+  if (audioChunks.length === 0) {
+    throw new Error('Lyria AI n’a renvoyé aucun flux audio exploitable.');
+  }
+
+  const rawBuffer = Buffer.concat(audioChunks);
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-lyria-'));
+  try {
+    const ext = sourceMime.includes('wav') ? 'wav' : sourceMime.includes('ogg') ? 'ogg' : 'mp3';
+    const rawPath = path.join(workDir, `raw.${ext}`);
+    const outPath = path.join(workDir, 'out.mp3');
+    fs.writeFileSync(rawPath, rawBuffer);
+
+    const targetDur = Math.max(10, Math.min(180, Math.round(params.durationSec || 30)));
+    const fadeStart = Math.max(2, targetDur - 1.2);
     await execFileAsync(
       'ffmpeg',
       [
         '-y',
-        '-f',
-        'lavfi',
         '-i',
-        `aevalsrc=${escapedExpr}:s=44100:d=${duration}`,
+        rawPath,
+        '-t',
+        String(targetDur),
         '-af',
-        `afade=t=in:st=0:d=0.45,afade=t=out:st=${fadeOutStart}:d=1.2,alimiter=limit=0.9`,
+        `afade=t=in:st=0:d=0.25,afade=t=out:st=${fadeStart}:d=1.2,alimiter=limit=0.94`,
         '-c:a',
         'libmp3lame',
         '-b:a',
-        '96k',
+        '128k',
         '-ac',
-        '1',
+        '2',
         outPath,
       ],
-      { timeout: 25_000 }
+      { timeout: 45_000 }
     );
 
-    const buffer = fs.readFileSync(outPath);
+    let probedDur = targetDur;
+    try {
+      const { stdout } = await execFileAsync(
+        'ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', outPath],
+        { timeout: 8_000 }
+      );
+      const parsed = Math.round(Number(stdout.trim()));
+      if (Number.isFinite(parsed) && parsed > 0) probedDur = parsed;
+    } catch {}
+
     return {
-      buffer,
+      buffer: fs.readFileSync(outPath),
       mimeType: 'audio/mpeg',
-      bpm,
-      durationSec: duration,
+      bpm: targetBpm,
+      durationSec: probedDur,
+      lyricsOrPrompt: lyrics.trim() || fullPrompt,
+      modelUsed: model,
+    };
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+export async function transcodeUploadedAudioToMp3(params: {
+  rawBuffer: Buffer;
+  mimeType?: string;
+}): Promise<{ buffer: Buffer; mimeType: 'audio/mpeg'; durationSec: number }> {
+  if (!params.rawBuffer || params.rawBuffer.byteLength < 512) {
+    throw new Error('Fichier audio invalide ou vide.');
+  }
+  if (params.rawBuffer.byteLength > 25 * 1024 * 1024) {
+    throw new Error('Fichier audio trop volumineux (max 25 Mo).');
+  }
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-aud-up-'));
+  try {
+    const mime = String(params.mimeType || 'audio/mpeg').toLowerCase();
+    const ext = mime.includes('wav')
+      ? 'wav'
+      : mime.includes('ogg')
+      ? 'ogg'
+      : mime.includes('mp4') || mime.includes('m4a')
+      ? 'm4a'
+      : mime.includes('aac')
+      ? 'aac'
+      : 'mp3';
+    const rawPath = path.join(workDir, `upload.${ext}`);
+    const outPath = path.join(workDir, 'normalized.mp3');
+    fs.writeFileSync(rawPath, params.rawBuffer);
+
+    await execFileAsync(
+      'ffmpeg',
+      ['-y', '-i', rawPath, '-vn', '-af', 'alimiter=limit=0.94', '-c:a', 'libmp3lame', '-b:a', '128k', '-ac', '2', outPath],
+      { timeout: 45_000 }
+    );
+
+    let durationSec = 15;
+    try {
+      const { stdout } = await execFileAsync(
+        'ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', outPath],
+        { timeout: 8_000 }
+      );
+      const parsed = Math.round(Number(stdout.trim()));
+      if (Number.isFinite(parsed) && parsed > 0) durationSec = Math.min(300, parsed);
+    } catch {}
+
+    return {
+      buffer: fs.readFileSync(outPath),
+      mimeType: 'audio/mpeg',
+      durationSec,
     };
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
@@ -1307,13 +1859,21 @@ export async function ensureSeededOfficialAudioTracks(): Promise<void> {
 
   if (Number(countRow.cnt || 0) >= 6) return;
 
-  const presets: Array<{ id: string; title: string; mood: StudioAudioMood; bpm: number; durationSec: number }> = [
-    { id: 'wa_track_afrobeats', title: 'Afrobeats Soleil & Groove Boutique', mood: 'afrobeats_upbeat', bpm: 116, durationSec: 15 },
-    { id: 'wa_track_promo', title: 'Promo Flash Dynamique (Statut 15s)', mood: 'promo_flash', bpm: 128, durationSec: 15 },
-    { id: 'wa_track_luxury', title: 'Luxe & Beauté Lounge Ambiant', mood: 'luxury_minimal', bpm: 94, durationSec: 15 },
-    { id: 'wa_track_street', title: 'Urbain Énergique Mode & Food', mood: 'street_energetic', bpm: 122, durationSec: 15 },
-    { id: 'wa_track_electro', title: 'Tech & E-Commerce Pulse', mood: 'electro_shop', bpm: 120, durationSec: 15 },
-    { id: 'wa_track_corp', title: 'Douceur Corporate & Confiance', mood: 'soft_corporate', bpm: 104, durationSec: 15 },
+  const presets: Array<{
+    id: string;
+    title: string;
+    trackType: AudioTrackType;
+    mood: StudioAudioMood;
+    genre: string;
+    bpm: number;
+    durationSec: number;
+  }> = [
+    { id: 'wa_track_afrobeats', title: 'Afrobeats Soleil · Mélodie Kora & Groove', trackType: 'musique', mood: 'afrobeats_upbeat', genre: 'Afro-Pop Mélodique', bpm: 116, durationSec: 15 },
+    { id: 'wa_track_promo', title: 'Pop Promo Flash · Lead Synthé Entraînant', trackType: 'musique', mood: 'promo_flash', genre: 'Pop Commerciale', bpm: 128, durationSec: 15 },
+    { id: 'wa_track_luxury', title: 'Luxe & Beauté · Piano Rhodes Lounge', trackType: 'musique', mood: 'luxury_minimal', genre: 'Lounge Piano & Marbre', bpm: 94, durationSec: 15 },
+    { id: 'wa_track_street', title: 'Urbain Énergie · Beat Street Food & Mode', trackType: 'instru', mood: 'street_energetic', genre: 'Instru Street Groove', bpm: 122, durationSec: 15 },
+    { id: 'wa_track_electro', title: 'Tech & SaaS · Mélodie Électro Futuriste', trackType: 'musique', mood: 'electro_shop', genre: 'Électro Pop Tech', bpm: 120, durationSec: 15 },
+    { id: 'wa_track_corp', title: 'Corporate Doux · Instru Fond Voix Off', trackType: 'instru', mood: 'soft_corporate', genre: 'Instru Corporate Confiance', bpm: 104, durationSec: 15 },
   ];
 
   const now = new Date().toISOString();
@@ -1327,15 +1887,18 @@ export async function ensureSeededOfficialAudioTracks(): Promise<void> {
         mood: preset.mood,
         durationSec: preset.durationSec,
         bpm: preset.bpm,
+        trackType: preset.trackType,
       });
       db.prepare(`
         INSERT INTO ai_studio_audio_tracks (
-          id, title, mood, bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'system', 1, ?)
+          id, title, track_type, mood, genre, sector_tags_json, source_engine, bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
+        ) VALUES (?, ?, ?, ?, ?, '[]', 'polyphonic_studio', ?, ?, ?, ?, ?, 1, 'system', 1, ?)
       `).run(
         preset.id,
         preset.title,
+        preset.trackType,
         preset.mood,
+        preset.genre,
         synth.bpm,
         synth.durationSec,
         synth.mimeType,

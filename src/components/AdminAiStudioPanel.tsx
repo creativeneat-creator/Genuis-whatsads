@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   CheckCircle2,
   Cpu,
@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   Video,
   Wand2,
 } from 'lucide-react';
@@ -91,6 +92,7 @@ interface AdminTemplatesSummary {
   officialTotal: number;
   communityTotal: number;
   total: number;
+  sectorCount?: number;
 }
 
 interface AdminStudioAnalytics {
@@ -112,7 +114,11 @@ interface AdminStudioAnalytics {
 interface AdminAudioTrack {
   id: string;
   title: string;
+  track_type?: 'musique' | 'instru';
   mood: string;
+  genre?: string;
+  source_engine?: 'polyphonic_studio' | 'lyria_ai' | 'admin_upload' | string;
+  r2_key?: string | null;
   bpm: number;
   duration_sec: number;
   audio_url: string;
@@ -135,7 +141,12 @@ export function AdminAiStudioPanel({
   const [config, setConfig] = useState<AdminStudioConfig | null>(null);
   const [providerHealth, setProviderHealth] = useState<AdminProviderHealth | null>(null);
   const [templatesSummary, setTemplatesSummary] = useState<AdminTemplatesSummary | null>(null);
-  const [audioCatalogCount, setAudioCatalogCount] = useState<number>(0);
+  const [audioCatalogCount, setAudioCatalogCount] = useState<number>(646);
+  const [audioCounts, setAudioCounts] = useState<{ all: number; musique: number; instru: number }>({
+    all: 646,
+    musique: 420,
+    instru: 226,
+  });
   const [analytics, setAnalytics] = useState<AdminStudioAnalytics | null>(null);
   const [currencyPreviews, setCurrencyPreviews] = useState<CurrencyPreviewRow[]>([]);
   const [tracks, setTracks] = useState<AdminAudioTrack[]>([]);
@@ -144,9 +155,21 @@ export function AdminAiStudioPanel({
   const [purging, setPurging] = useState(false);
 
   const [newTrackTitle, setNewTrackTitle] = useState('');
+  const [newTrackType, setNewTrackType] = useState<'musique' | 'instru'>('musique');
   const [newTrackMood, setNewTrackMood] = useState('afrobeats_upbeat');
-  const [newTrackDuration, setNewTrackDuration] = useState(15);
+  const [newTrackDuration, setNewTrackDuration] = useState(20);
+  const [newTrackEngine, setNewTrackEngine] = useState<'polyphonic_studio' | 'lyria_ai'>('polyphonic_studio');
+  const [newTrackPrompt, setNewTrackPrompt] = useState('');
   const [creatingTrack, setCreatingTrack] = useState(false);
+  const [batchGenerating, setBatchGenerating] = useState(false);
+
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadTrackType, setUploadTrackType] = useState<'musique' | 'instru'>('musique');
+  const [uploadMood, setUploadMood] = useState('afrobeats_upbeat');
+  const [uploadBpm, setUploadBpm] = useState(116);
+  const [uploadingAudio, setUploadingAudio] = useState(false);
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
 
@@ -158,6 +181,7 @@ export function AdminAiStudioPanel({
         providerHealth?: AdminProviderHealth;
         templatesSummary?: AdminTemplatesSummary;
         audioCatalogCount?: number;
+        audioCounts?: { all: number; musique: number; instru: number };
         analytics: AdminStudioAnalytics;
         currencyPreviews: CurrencyPreviewRow[];
         officialTracks: AdminAudioTrack[];
@@ -166,6 +190,7 @@ export function AdminAiStudioPanel({
       setProviderHealth(res.providerHealth || null);
       setTemplatesSummary(res.templatesSummary || null);
       setAudioCatalogCount(Number(res.audioCatalogCount || 0));
+      if (res.audioCounts) setAudioCounts(res.audioCounts);
       setAnalytics(res.analytics);
       setCurrencyPreviews(res.currencyPreviews || []);
       setTracks(res.officialTracks || []);
@@ -203,23 +228,34 @@ export function AdminAiStudioPanel({
   };
 
   const handleAddTrack = async () => {
-    if (!newTrackTitle.trim()) {
-      onError?.('Saisissez le titre de la piste officielle.');
+    if (!newTrackTitle.trim() && !newTrackPrompt.trim()) {
+      onError?.('Saisissez un titre ou un prompt musical pour générer la piste.');
       return;
     }
     setCreatingTrack(true);
     onError?.(null);
     try {
-      await apiRequest('/api/v1/ai-studio/admin/audio-tracks', {
-        method: 'POST',
-        body: {
-          title: newTrackTitle.trim(),
-          mood: newTrackMood,
-          durationSec: newTrackDuration,
-        },
-      });
+      const res = await apiRequest<{ track: AdminAudioTrack; storedInR2?: boolean }>(
+        '/api/v1/ai-studio/admin/audio-tracks',
+        {
+          method: 'POST',
+          body: {
+            title: newTrackTitle.trim() || undefined,
+            trackType: newTrackType,
+            mood: newTrackMood,
+            durationSec: newTrackDuration,
+            engine: newTrackEngine,
+            prompt: newTrackPrompt.trim() || undefined,
+          },
+        }
+      );
       setNewTrackTitle('');
-      onMessage?.('Nouvelle piste audio officielle générée et ajoutée.');
+      setNewTrackPrompt('');
+      onMessage?.(
+        `Piste ${newTrackType === 'musique' ? 'Musique' : 'Instru'} « ${res.track.title} » créée (${
+          res.storedInR2 ? 'stockée sur Cloudflare R2' : 'stockée en local'
+        }).`
+      );
       await loadAdminStudio();
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Erreur création piste audio.');
@@ -228,10 +264,83 @@ export function AdminAiStudioPanel({
     }
   };
 
+  const handleBatchSeedAudio = async () => {
+    setBatchGenerating(true);
+    onError?.(null);
+    try {
+      const res = await apiRequest<{ createdCount: number }>(
+        '/api/v1/ai-studio/admin/audio-tracks/batch-seed',
+        {
+          method: 'POST',
+          body: {
+            engine: newTrackEngine,
+            trackType: newTrackType,
+          },
+        }
+      );
+      onMessage?.(
+        `Pack de ${res.createdCount} titres (${newTrackType === 'musique' ? 'Musique' : 'Instru'} · ${
+          newTrackEngine === 'lyria_ai' ? 'Lyria AI' : 'Polyphonique'
+        }) généré et enregistré !`
+      );
+      await loadAdminStudio();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Erreur génération du pack audio.');
+    } finally {
+      setBatchGenerating(false);
+    }
+  };
+
+  const handleUploadAudioFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) {
+      onError?.('Le fichier audio ne doit pas dépasser 25 Mo.');
+      return;
+    }
+    setUploadingAudio(true);
+    onError?.(null);
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Lecture du fichier audio impossible.'));
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.readAsDataURL(file);
+      });
+      const fallbackTitle = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 64);
+      const res = await apiRequest<{ track: AdminAudioTrack; storedInR2?: boolean }>(
+        '/api/v1/ai-studio/admin/audio-tracks/upload',
+        {
+          method: 'POST',
+          body: {
+            dataBase64,
+            mimeType: file.type || 'audio/mpeg',
+            title: uploadTitle.trim() || fallbackTitle,
+            trackType: uploadTrackType,
+            mood: uploadMood,
+            bpm: uploadBpm,
+          },
+        }
+      );
+      setUploadTitle('');
+      onMessage?.(
+        `Fichier MP3 « ${res.track.title} » importé et normalisé (${
+          res.storedInR2 ? 'uploadé sur Cloudflare R2' : 'stocké en base locale'
+        }) !`
+      );
+      await loadAdminStudio();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Erreur import fichier audio.');
+    } finally {
+      setUploadingAudio(false);
+    }
+  };
+
   const handleDeleteTrack = async (id: string) => {
     try {
       await apiRequest(`/api/v1/ai-studio/admin/audio-tracks/${id}`, { method: 'DELETE' });
-      onMessage?.('Piste officielle supprimée.');
+      onMessage?.('Piste officielle supprimée (R2 + BDD).');
       await loadAdminStudio();
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Erreur suppression piste.');
@@ -317,7 +426,7 @@ export function AdminAiStudioPanel({
             </div>
             {templatesSummary && (
               <div className="text-xs font-mono bg-emerald-50 text-emerald-900 border border-emerald-200 px-3 py-1.5 rounded-xl font-bold">
-                {templatesSummary.officialTotal} officiels + {templatesSummary.communityTotal} remix IA
+                {templatesSummary.officialTotal} officiels ({templatesSummary.sectorCount ?? 26} secteurs) + {templatesSummary.communityTotal} remix IA
               </div>
             )}
           </div>
@@ -430,7 +539,7 @@ export function AdminAiStudioPanel({
           {[
             { key: 'enabled', label: 'Activer AI Studio pour les annonceurs' },
             { key: 'requireVerifiedAccountForFreeTrial', label: 'Exiger e-mail/téléphone vérifié pour l’essai gratuit' },
-            { key: 'freeCatalogAndAudioEnabled', label: 'Catalogue & 530+ Audio libres de droits à 0 crédit' },
+            { key: 'freeCatalogAndAudioEnabled', label: 'Catalogue & Musiques/Instrus libres de droits à 0 crédit' },
             { key: 'freeVideoComposeForSubscribers', label: 'Vidéo 2.5D HD incluse pour abonnés' },
             { key: 'allowGeminiCopyEnrichment', label: 'Coach Réécriture Prompt par Gemini Flash' },
             { key: 'pureAiVideoEnabled', label: 'Activer option payante « Vidéo IA Pure »' },
@@ -860,82 +969,240 @@ export function AdminAiStudioPanel({
         </div>
       )}
 
-      {/* Official Audio Library Manager */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+      {/* Official Audio Library Manager (Musique vs Instru + MP3 Upload + AI Pipeline -> R2) */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs font-extrabold text-slate-900 flex items-center gap-2">
-            <Music2 className="w-4 h-4 text-emerald-600" />
-            Bibliothèque Audio Libre de Droits ({audioCatalogCount} pistes intégrées + {tracks.length} pistes admin personnalisées)
+          <div>
+            <div className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+              <Music2 className="w-4 h-4 text-emerald-600" />
+              Catalogue Audio Libre de Droits ({audioCatalogCount} intégrées · {tracks.length} pistes admin R2)
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {audioCounts.musique} <strong>Musiques mélodiques</strong> + {audioCounts.instru} <strong>Instrus voix-off</strong> · Importez vos MP3 sur Cloudflare R2 ou générez de nouveaux titres via Lyria 3 / Synthé Polyphonique.
+            </p>
           </div>
-          <span className="text-[11px] text-slate-500 font-mono">MP3/AAC ultra-léger 0 FCFA droits d’auteur</span>
+          <span className="text-[11px] text-slate-600 font-mono bg-slate-100 px-2.5 py-1 rounded-lg">
+            MP3 Stereo 128 kbps · 0 FCFA droits
+          </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
-          <input
-            type="text"
-            value={newTrackTitle}
-            onChange={(e) => setNewTrackTitle(e.target.value)}
-            placeholder="Titre (ex: Jingle Promo Dakar)"
-            className="h-10 rounded-xl border border-slate-300 px-3 sm:col-span-2"
-          />
-          <select
-            value={newTrackMood}
-            onChange={(e) => setNewTrackMood(e.target.value)}
-            className="h-10 rounded-xl border border-slate-300 px-2.5"
-          >
-            <option value="afrobeats_upbeat">Afrobeats Dynamique</option>
-            <option value="promo_flash">Promo Flash</option>
-            <option value="luxury_minimal">Luxe Minimal</option>
-            <option value="street_energetic">Street Énergie</option>
-            <option value="soft_corporate">Corporate Doux</option>
-            <option value="electro_shop">Électro Shop</option>
-          </select>
-          <div className="flex gap-2">
-            <input
-              type="number"
-              min={8}
-              max={30}
-              value={newTrackDuration}
-              onChange={(e) => setNewTrackDuration(Number(e.target.value))}
-              className="w-16 h-10 rounded-xl border border-slate-300 px-2 font-mono text-center"
-            />
-            <button
-              type="button"
-              disabled={creatingTrack}
-              onClick={handleAddTrack}
-              className="flex-1 h-10 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center justify-center gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {creatingTrack ? '...' : 'Créer'}
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {tracks.map((tr) => (
-            <div key={tr.id} className="p-2.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => togglePlay(tr)}
-                className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0"
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Direct MP3 / Audio File Upload -> R2 */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+            <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+              <Upload className="w-3.5 h-3.5 text-emerald-600" />
+              Importer un MP3 / WAV / M4A vers Cloudflare R2
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <input
+                type="text"
+                value={uploadTitle}
+                onChange={(e) => setUploadTitle(e.target.value)}
+                placeholder="Titre (sinon nom du fichier)"
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 col-span-2"
+              />
+              <select
+                value={uploadTrackType}
+                onChange={(e) => setUploadTrackType(e.target.value as 'musique' | 'instru')}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-semibold"
               >
-                {playingId === tr.id ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              </button>
-              <div className="flex-1 min-w-0">
-                <div className="font-bold text-slate-900 truncate">{tr.title}</div>
-                <div className="text-[10px] text-slate-500 font-mono">
-                  {tr.mood} · {tr.bpm} BPM · {tr.duration_sec}s
-                </div>
+                <option value="musique">Musique (Mélodie / Chant)</option>
+                <option value="instru">Instru (Voix Off / Fond)</option>
+              </select>
+              <select
+                value={uploadMood}
+                onChange={(e) => setUploadMood(e.target.value)}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2"
+              >
+                <option value="afrobeats_upbeat">Afrobeats Dynamique</option>
+                <option value="promo_flash">Promo Flash</option>
+                <option value="luxury_minimal">Luxe &amp; Piano</option>
+                <option value="street_energetic">Street Énergie</option>
+                <option value="soft_corporate">Corporate &amp; Services</option>
+                <option value="electro_shop">Électro Shop / Tech</option>
+                <option value="acoustic_warm">Acoustique Doux</option>
+                <option value="trap_urban">Trap &amp; Impact</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-600">BPM:</span>
+                <input
+                  type="number"
+                  min={60}
+                  max={180}
+                  value={uploadBpm}
+                  onChange={(e) => setUploadBpm(Number(e.target.value))}
+                  className="w-16 h-9 rounded-lg border border-slate-300 bg-white px-2 font-mono text-center"
+                />
               </div>
+              <input
+                ref={audioFileInputRef}
+                type="file"
+                accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
+                onChange={handleUploadAudioFile}
+                className="hidden"
+              />
               <button
                 type="button"
-                onClick={() => handleDeleteTrack(tr.id)}
-                className="p-1.5 text-slate-400 hover:text-rose-600"
+                disabled={uploadingAudio}
+                onClick={() => audioFileInputRef.current?.click()}
+                className="flex-1 h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1.5"
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Upload className="w-3.5 h-3.5" />
+                {uploadingAudio ? 'Normalisation MP3 & Upload R2...' : 'Choisir fichier audio & Importer R2'}
               </button>
             </div>
-          ))}
+          </div>
+
+          {/* AI Music Generator (Lyria 3 + Polyphonic Studio -> R2) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                Générateur Musical IA &amp; Polyphonique → R2
+              </span>
+              <div className="flex rounded-lg bg-white border border-slate-200 p-0.5 text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setNewTrackType('musique')}
+                  className={`px-2 py-0.5 rounded ${
+                    newTrackType === 'musique' ? 'bg-indigo-600 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Musique
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewTrackType('instru')}
+                  className={`px-2 py-0.5 rounded ${
+                    newTrackType === 'instru' ? 'bg-amber-600 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Instru
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <select
+                value={newTrackEngine}
+                onChange={(e) => setNewTrackEngine(e.target.value as 'polyphonic_studio' | 'lyria_ai')}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-semibold sm:col-span-2"
+              >
+                <option value="polyphonic_studio">Synthé Polyphonique Studio (0 FCFA · Sans clé API)</option>
+                <option value="lyria_ai">Google Lyria 3 AI (Requiert GEMINI_API_KEY)</option>
+              </select>
+              <select
+                value={newTrackDuration}
+                onChange={(e) => setNewTrackDuration(Number(e.target.value))}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-mono font-bold"
+              >
+                <option value={15}>15s</option>
+                <option value={20}>20s</option>
+                <option value={30}>30s</option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              <input
+                type="text"
+                value={newTrackTitle}
+                onChange={(e) => setNewTrackTitle(e.target.value)}
+                placeholder="Titre (ex: Mélodie Dakar Or)"
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5"
+              />
+              <select
+                value={newTrackMood}
+                onChange={(e) => setNewTrackMood(e.target.value)}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2"
+              >
+                <option value="afrobeats_upbeat">Afrobeats Dynamique</option>
+                <option value="promo_flash">Promo Flash</option>
+                <option value="luxury_minimal">Luxe &amp; Piano</option>
+                <option value="street_energetic">Street Énergie</option>
+                <option value="soft_corporate">Corporate &amp; Services</option>
+                <option value="electro_shop">Électro Shop / Tech</option>
+                <option value="acoustic_warm">Acoustique Doux</option>
+                <option value="trap_urban">Trap &amp; Impact</option>
+              </select>
+            </div>
+
+            {newTrackEngine === 'lyria_ai' && (
+              <input
+                type="text"
+                value={newTrackPrompt}
+                onChange={(e) => setNewTrackPrompt(e.target.value)}
+                placeholder="Prompt Lyria 3 (ex: upbeat melodic afrobeats ad music with warm kora, sunny guitars...)"
+                className="w-full h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+              />
+            )}
+
+            <div className="flex flex-wrap gap-2 text-xs">
+              <button
+                type="button"
+                disabled={creatingTrack || batchGenerating}
+                onClick={handleAddTrack}
+                className="flex-1 h-9 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold flex items-center justify-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {creatingTrack ? 'Génération...' : 'Créer & Stocker R2'}
+              </button>
+              <button
+                type="button"
+                disabled={batchGenerating || creatingTrack}
+                onClick={handleBatchSeedAudio}
+                className="px-3 h-9 rounded-lg border border-emerald-600 text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 font-bold"
+                title="Génère instantanément 6 pistes sectorielles (Afro, Promo, Luxe, Finance, Tech, Resto) vers Cloudflare R2"
+              >
+                {batchGenerating ? 'Génération pack...' : '+ Pack 6 titres R2'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          {tracks.map((tr) => {
+            const isMusic = (tr.track_type || 'musique') === 'musique';
+            return (
+              <div key={tr.id} className="p-2.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => togglePlay(tr)}
+                  className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0"
+                >
+                  {playingId === tr.id ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                </button>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1">
+                    <span className="font-bold text-slate-900 truncate">{tr.title}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold shrink-0 ${
+                        isMusic ? 'bg-indigo-100 text-indigo-800' : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {isMusic ? 'Musique' : 'Instru'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-mono truncate">
+                    {tr.source_engine === 'lyria_ai'
+                      ? 'Lyria AI'
+                      : tr.source_engine === 'admin_upload'
+                      ? 'MP3 Importé'
+                      : 'Polyphonique'}{' '}
+                    {tr.r2_key ? '· R2' : ''} · {tr.bpm} BPM · {tr.duration_sec}s
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteTrack(tr.id)}
+                  className="p-1.5 text-slate-400 hover:text-rose-600"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       </div>
 

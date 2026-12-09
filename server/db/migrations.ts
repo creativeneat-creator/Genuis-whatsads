@@ -1860,12 +1860,18 @@ export function runMigrations(): void {
     CREATE TABLE IF NOT EXISTS ai_studio_audio_tracks (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
+      track_type TEXT NOT NULL DEFAULT 'musique',
       mood TEXT NOT NULL DEFAULT 'afrobeats_upbeat',
+      genre TEXT,
+      sector_tags_json TEXT NOT NULL DEFAULT '[]',
+      source_engine TEXT NOT NULL DEFAULT 'polyphonic_studio',
       bpm INTEGER NOT NULL DEFAULT 116,
       duration_sec INTEGER NOT NULL DEFAULT 15,
       mime_type TEXT NOT NULL DEFAULT 'audio/mpeg',
       audio_url TEXT,
+      r2_key TEXT,
       data_base64 TEXT,
+      lyrics_or_prompt TEXT,
       is_official INTEGER NOT NULL DEFAULT 1,
       created_by TEXT,
       active INTEGER NOT NULL DEFAULT 1,
@@ -1890,6 +1896,8 @@ export function runMigrations(): void {
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
       category TEXT NOT NULL,
+      offer_type TEXT NOT NULL DEFAULT 'product',
+      backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand',
       event_type TEXT NOT NULL,
       channel_scope TEXT NOT NULL DEFAULT 'all',
       aspect_ratio TEXT NOT NULL DEFAULT '9:16',
@@ -1928,6 +1936,21 @@ export function runMigrations(): void {
     if (!colSet.has('r2_clean_key')) db.exec('ALTER TABLE ai_studio_assets ADD COLUMN r2_clean_key TEXT');
     db.exec("UPDATE ai_studio_assets SET expires_at = datetime(created_at, '+30 days') WHERE expires_at IS NULL AND created_at IS NOT NULL");
     db.exec('CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_expires ON ai_studio_assets(storage_purged, expires_at)');
+
+    const audioCols = (db.prepare('PRAGMA table_info(ai_studio_audio_tracks)').all() as Array<{ name: string }>).map((c) => c.name);
+    const audioColSet = new Set(audioCols);
+    if (!audioColSet.has('track_type')) db.exec("ALTER TABLE ai_studio_audio_tracks ADD COLUMN track_type TEXT NOT NULL DEFAULT 'musique'");
+    if (!audioColSet.has('genre')) db.exec('ALTER TABLE ai_studio_audio_tracks ADD COLUMN genre TEXT');
+    if (!audioColSet.has('sector_tags_json')) db.exec("ALTER TABLE ai_studio_audio_tracks ADD COLUMN sector_tags_json TEXT NOT NULL DEFAULT '[]'");
+    if (!audioColSet.has('source_engine')) db.exec("ALTER TABLE ai_studio_audio_tracks ADD COLUMN source_engine TEXT NOT NULL DEFAULT 'polyphonic_studio'");
+    if (!audioColSet.has('r2_key')) db.exec('ALTER TABLE ai_studio_audio_tracks ADD COLUMN r2_key TEXT');
+    if (!audioColSet.has('lyrics_or_prompt')) db.exec('ALTER TABLE ai_studio_audio_tracks ADD COLUMN lyrics_or_prompt TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_type ON ai_studio_audio_tracks(active, track_type, mood)');
+
+    const tplCols = (db.prepare('PRAGMA table_info(ai_studio_templates)').all() as Array<{ name: string }>).map((c) => c.name);
+    const tplColSet = new Set(tplCols);
+    if (!tplColSet.has('offer_type')) db.exec("ALTER TABLE ai_studio_templates ADD COLUMN offer_type TEXT NOT NULL DEFAULT 'product'");
+    if (!tplColSet.has('backdrop_style')) db.exec("ALTER TABLE ai_studio_templates ADD COLUMN backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand'");
   } catch {}
 }
 

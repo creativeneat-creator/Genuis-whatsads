@@ -208,7 +208,9 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                 </p>
                 <div className="flex items-center gap-1.5 text-[10px] text-cyan-300 font-medium truncate">
                   <Music2 className="w-3 h-3 shrink-0" />
-                  <span className="truncate">Son original · Lien direct en bio</span>
+                  <span className="truncate">
+                    {creative.audioTitle ? `${creative.audioTitle} · Lien direct en bio` : 'Son original · Lien direct en bio'}
+                  </span>
                 </div>
                 <div className="pt-1">
                   <span className="inline-flex items-center justify-center w-full py-1.5 px-3 rounded-lg bg-gradient-to-r from-cyan-400 via-white to-rose-500 text-slate-950 text-xs font-extrabold shadow">
@@ -373,6 +375,18 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                 <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                   Ajoutez une image ou une vidéo pour voir l’aperçu en direct
                 </span>
+              </div>
+            )}
+
+            {creative.audioUrl && isSafeHttpUrl(creative.audioUrl) && creative.mediaType !== 'audio' && (
+              <div className="px-3.5 py-2 bg-emerald-50/90 border-b border-emerald-100 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Music2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span className="text-[11px] font-semibold text-emerald-950 truncate">
+                    {creative.audioTitle || 'Musique AI Studio associée'}
+                  </span>
+                </div>
+                <audio src={creative.audioUrl} controls className="h-7 max-w-[165px] shrink-0" />
               </div>
             )}
 

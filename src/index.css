@@ -207,6 +207,168 @@
   animation-play-state: paused;
 }
 
+@keyframes waTplKenBurns {
+  0%, 100% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.14) translate3d(-2%, -2%, 0);
+  }
+}
+
+@keyframes waTplParallaxBg {
+  0%, 100% {
+    transform: scale(1.08) translate3d(-2%, 0, 0);
+  }
+  50% {
+    transform: scale(1.12) translate3d(2%, -2%, 0);
+  }
+}
+
+@keyframes waTplParallaxFloat {
+  0%, 100% {
+    transform: translate3d(0, 2px, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -8px, 0) scale(1.04);
+  }
+}
+
+@keyframes waTplPromoPulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.07);
+  }
+  55% {
+    transform: scale(0.98);
+  }
+  75% {
+    transform: scale(1.04);
+  }
+}
+
+@keyframes waTplLuxuryDrift {
+  0%, 100% {
+    transform: translate3d(-3px, 2px, 0) rotate(-1deg) scale(1.01);
+  }
+  50% {
+    transform: translate3d(4px, -5px, 0) rotate(1deg) scale(1.05);
+  }
+}
+
+@keyframes waTplLuxurySheen {
+  0%, 40% {
+    transform: translateX(-140%) skewX(-24deg);
+    opacity: 0;
+  }
+  65% {
+    opacity: 0.48;
+  }
+  100% {
+    transform: translateX(180%) skewX(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes waTplSlideReveal {
+  0%, 100% {
+    transform: translate3d(-5%, 0, 0) scale(1.04);
+  }
+  50% {
+    transform: translate3d(5%, 0, 0) scale(1.04);
+  }
+}
+
+@keyframes waTplSplitWipe {
+  0%, 100% {
+    clip-path: inset(0 68% 0 0);
+  }
+  50% {
+    clip-path: inset(0 18% 0 0);
+  }
+}
+
+@keyframes waTplSplitLine {
+  0%, 100% {
+    left: 32%;
+  }
+  50% {
+    left: 82%;
+  }
+}
+
+@keyframes waTplCtaBeat {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
+
+.wa-tpl-kenburns {
+  animation: waTplKenBurns 7.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.wa-tpl-parallax-bg {
+  animation: waTplParallaxBg 6.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.wa-tpl-parallax-fg {
+  animation: waTplParallaxFloat 3.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.wa-tpl-pulse {
+  animation: waTplPromoPulse 2.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.wa-tpl-luxury-drift {
+  animation: waTplLuxuryDrift 6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.wa-tpl-luxury-sheen {
+  animation: waTplLuxurySheen 3.6s ease-in-out infinite;
+}
+
+.wa-tpl-slide-reveal {
+  animation: waTplSlideReveal 5.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.wa-tpl-split-wipe {
+  animation: waTplSplitWipe 4.4s ease-in-out infinite;
+}
+
+.wa-tpl-split-line {
+  animation: waTplSplitLine 4.4s ease-in-out infinite;
+}
+
+.wa-tpl-cta-beat {
+  animation: waTplCtaBeat 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wa-tpl-kenburns,
+  .wa-tpl-parallax-bg,
+  .wa-tpl-parallax-fg,
+  .wa-tpl-pulse,
+  .wa-tpl-luxury-drift,
+  .wa-tpl-luxury-sheen,
+  .wa-tpl-slide-reveal,
+  .wa-tpl-split-wipe,
+  .wa-tpl-split-line,
+  .wa-tpl-cta-beat {
+    animation: none !important;
+  }
+}
+
 .no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;

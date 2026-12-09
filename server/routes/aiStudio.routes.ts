@@ -1,0 +1,1792 @@
+import { randomUUID } from 'node:crypto';
+import { Router } from 'express';
+import { getDb } from '../db/client.ts';
+import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+} from '../db/supabaseCache.service.ts';
+import { deleteRemotePostgresRow, schedulePostgresTablesSync } from '../db/sync.service.ts';
+import {
+  ADMIN_ROLES,
+  authenticateSession,
+  requireRoles,
+  type AuthRequest,
+} from '../modules/identity/auth.middleware.ts';
+import { logAudit } from '../modules/audit/audit.service.ts';
+import {
+  deleteFromCloudflareR2,
+  fetchFromCloudflareR2,
+  uploadBufferToCloudflareR2,
+} from '../modules/media/cloudflare.service.ts';
+import { optimizeMediaBufferBeforeCloudflare } from '../modules/media/mediaOptimizer.service.ts';
+import {
+  assertCanAffordPromptRewriteAi,
+  computeUnlockCreditCost,
+  consumePromptRewriteAiCredits,
+  consumePureAiVideoCredits,
+  consumeStudioUnlockBalance,
+  ensureAiStudioWallet,
+  getAiStudioAdminConfig,
+  getFullStudioWalletStatus,
+  getProviderHealthStatus,
+  getStudioPricingCatalogForCurrency,
+  purchaseAiStudioWithWallet,
+  purgeExpiredAiStudioMediaFiles,
+  updateAiStudioAdminConfig,
+  type AiStudioMode,
+} from '../modules/ai-studio/studioConfigAndBilling.service.ts';
+import {
+  analyzeCampaignObjectiveForMotion,
+  compose25DCommercialVideo,
+  ensureSeededOfficialAudioTracks,
+  generateStudioVisualAsset,
+  rewriteStudioPromptWithAi,
+  synthesizeStudioAudioBuffer,
+  type StudioAspectRatio,
+  type StudioAudioMood,
+  type StudioBackdropStyle,
+  type StudioVertical,
+} from '../modules/ai-studio/studioMediaEngine.service.ts';
+import {
+  AUDIO_MOOD_METADATA,
+  getAudioCatalogCount,
+  getCatalogTrackById,
+  searchAudioCatalog,
+} from '../modules/ai-studio/studioAudioCatalog.service.ts';
+import {
+  getStudioTemplateById,
+  getStudioTemplatesSummary,
+  mutateAndPublishCommunityTemplate,
+  searchStudioTemplates,
+  type StudioMotionPreset,
+  type StudioTransitionStyle,
+} from '../modules/ai-studio/studioTemplates.service.ts';
+import { SUPPORTED_CURRENCY_CODES, formatSmartCurrencyAmount } from '../modules/finance/currencyPricing.service.ts';
+
+export const aiStudioRouter = Router();
+
+const ALLOWED_VISUAL_MODES = new Set([
+  'prompt',
+  'enhance',
+  'bg_replace',
+  'studio_shot',
+  'mannequin',
+  'catalog',
+]);
+
+const ALLOWED_AUDIO_MOODS = new Set<StudioAudioMood>(
+  Object.keys(AUDIO_MOOD_METADATA) as StudioAudioMood[]
+);
+
+// 1. User Studio Wallet, Free Trial, Credits & Multi-Currency Pricing
+aiStudioRouter.get('/wallet', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      `ai_wallet_${req.user!.id}`,
+      ['ai_studio_wallets', 'ai_studio_transactions', 'wallets'],
+      10_000
+    );
+    const currency = typeof req.query.currency === 'string' ? req.query.currency : undefined;
+    const status = getFullStudioWalletStatus(req.user!.id, currency);
+    res.json(status);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement AI Studio.' });
+  }
+});
+
+// 2. Purchase Credit Pack or Monthly Plan via WhatsAds Wallet (Double-Entry)
+aiStudioRouter.post('/purchase', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const { purchaseType, code, currency } = req.body ?? {};
+    if (purchaseType !== 'pack' && purchaseType !== 'plan') {
+      res.status(400).json({ error: 'Type d’achat invalide (pack ou plan attendu).' });
+      return;
+    }
+    const result = purchaseAiStudioWithWallet({
+      userId: req.user!.id,
+      purchaseType,
+      code: String(code || '').trim(),
+      currency: typeof currency === 'string' ? currency : undefined,
+    });
+    const status = getFullStudioWalletStatus(req.user!.id, result.currency);
+    res.json({ ...result, status });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Achat AI Studio impossible.' });
+  }
+});
+
+// 3. Official 530+ Royalty-Free Audio Catalog & User Custom Audio Library
+aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'ai_audio_lib',
+      ['ai_studio_audio_tracks', 'ai_studio_assets'],
+      15_000
+    );
+    const db = getDb();
+    const mood = typeof req.query.mood === 'string' ? req.query.mood : 'all';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const durationSec = req.query.durationSec ? Number(req.query.durationSec) : 0;
+    const page = req.query.page ? Number(req.query.page) : 1;
+    const limit = req.query.limit ? Number(req.query.limit) : 24;
+
+    const catalogPage = searchAudioCatalog({ mood, q, durationSec, page, limit });
+
+    // Also include any custom admin-added tracks stored in DB not in the deterministic catalog
+    const customOfficialRows = db
+      .prepare(
+        `SELECT id, title, mood, bpm, duration_sec, mime_type, audio_url, is_official, created_at
+         FROM ai_studio_audio_tracks
+         WHERE active = 1 AND id NOT LIKE 'wa_cat_%' AND id NOT IN ('wa_track_afrobeats','wa_track_promo','wa_track_luxury','wa_track_street','wa_track_electro','wa_track_corp')
+         ORDER BY created_at DESC`
+      )
+      .all() as Array<{
+      id: string;
+      title: string;
+      mood: string;
+      bpm: number;
+      duration_sec: number;
+      mime_type: string;
+      audio_url: string;
+      is_official: number;
+      created_at: string;
+    }>;
+
+    const userAudios = db
+      .prepare(
+        `SELECT id, title, mode, duration_sec, mime_type, status, unlocked_url, created_at
+         FROM ai_studio_assets
+         WHERE user_id = ? AND asset_kind = 'audio' AND status = 'unlocked' AND COALESCE(storage_purged, 0) = 0
+         ORDER BY created_at DESC
+         LIMIT 25`
+      )
+      .all(req.user!.id) as Array<{
+      id: string;
+      title: string;
+      mode: string;
+      duration_sec: number | null;
+      mime_type: string;
+      status: string;
+      unlocked_url: string | null;
+      created_at: string;
+    }>;
+
+    const mappedCustom =
+      page === 1 && !q
+        ? customOfficialRows.map((t) => ({
+            id: t.id,
+            title: t.title,
+            mood: t.mood,
+            categoryLabel: 'Piste Admin',
+            bpm: Number(t.bpm || 116),
+            durationSec: Number(t.duration_sec || 15),
+            tags: ['officiel', t.mood],
+            estimatedKb: Math.round((t.duration_sec || 15) * 12),
+            mimeType: t.mime_type,
+            audioUrl: t.audio_url || `/api/v1/ai-studio/audio/${t.id}/stream`,
+            isOfficial: true,
+            createdAt: t.created_at,
+          }))
+        : [];
+
+    res.json({
+      officialTracks: [
+        ...mappedCustom,
+        ...catalogPage.tracks.map((t) => ({
+          id: t.id,
+          title: t.title,
+          mood: t.mood,
+          categoryLabel: t.categoryLabel,
+          bpm: t.bpm,
+          durationSec: t.durationSec,
+          tags: t.tags,
+          estimatedKb: t.estimatedKb,
+          mimeType: 'audio/mpeg',
+          audioUrl: t.audioUrl,
+          isOfficial: true,
+        })),
+      ],
+      totalOfficial: catalogPage.total + customOfficialRows.length,
+      catalogCount: getAudioCatalogCount(),
+      page: catalogPage.page,
+      totalPages: catalogPage.totalPages,
+      categories: catalogPage.categories,
+      userTracks: userAudios.map((u) => ({
+        id: u.id,
+        title: u.title,
+        durationSec: Number(u.duration_sec || 15),
+        mimeType: u.mime_type,
+        audioUrl: u.unlocked_url || `/api/v1/ai-studio/audio/${u.id}/stream`,
+        createdAt: u.created_at,
+      })),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur bibliothèque audio.' });
+  }
+});
+
+// Stream official or catalog track (fetches R2 custom track or synthesizes & caches on demand for all 534+ tracks)
+aiStudioRouter.get('/audio/:trackId/stream', async (req, res) => {
+  try {
+    const trackId = req.params.trackId;
+    const db = getDb();
+    let track = db
+      .prepare('SELECT data_base64, mime_type, audio_url, active FROM ai_studio_audio_tracks WHERE id = ?')
+      .get(trackId) as { data_base64: string | null; mime_type: string; audio_url: string | null; active: number } | undefined;
+
+    if (track && track.active === 1 && !track.data_base64 && !getCatalogTrackById(trackId)) {
+      const r2Custom = await fetchFromCloudflareR2(`whatsads/studio-audio/${trackId}.mp3`);
+      if (r2Custom) {
+        res.setHeader('Content-Type', track.mime_type || r2Custom.contentType || 'audio/mpeg');
+        res.setHeader('Content-Length', String(r2Custom.buffer.byteLength));
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(r2Custom.buffer);
+        return;
+      }
+    }
+
+    if (!track || !track.data_base64) {
+      const catTrack = getCatalogTrackById(trackId);
+      if (catTrack) {
+        const synth = await synthesizeStudioAudioBuffer({
+          mood: catTrack.mood,
+          durationSec: catTrack.durationSec,
+          bpm: catTrack.bpm,
+          recipe: catTrack.recipe,
+        });
+        const b64 = synth.buffer.toString('base64');
+        const now = new Date().toISOString();
+        db.prepare(`
+          INSERT INTO ai_studio_audio_tracks (
+            id, title, mood, bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'system', 1, ?)
+          ON CONFLICT(id) DO UPDATE SET data_base64 = excluded.data_base64
+        `).run(catTrack.id, catTrack.title, catTrack.mood, synth.bpm, synth.durationSec, synth.mimeType, catTrack.audioUrl, b64, now);
+        track = { data_base64: b64, mime_type: synth.mimeType, audio_url: catTrack.audioUrl, active: 1 };
+      }
+    }
+
+    if (!track || track.active !== 1 || !track.data_base64) {
+      res.status(404).json({ error: 'Piste audio introuvable.' });
+      return;
+    }
+
+    const buf = Buffer.from(track.data_base64, 'base64');
+    res.setHeader('Content-Type', track.mime_type || 'audio/mpeg');
+    res.setHeader('Content-Length', String(buf.byteLength));
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buf);
+  } catch {
+    res.status(500).json({ error: 'Erreur lecture audio.' });
+  }
+});
+
+// 3b. Search 600+ Commercial Templates + Auto-Mutated Community Remixes
+aiStudioRouter.get('/templates', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'ai_studio_templates_list',
+      ['ai_studio_templates'],
+      15_000
+    );
+    const result = searchStudioTemplates({
+      category: typeof req.query.category === 'string' ? req.query.category : undefined,
+      eventType: typeof req.query.eventType === 'string' ? req.query.eventType : undefined,
+      channel: typeof req.query.channel === 'string' ? req.query.channel : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      onlyCommunity: req.query.onlyCommunity === '1',
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : 18,
+    });
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement templates.' });
+  }
+});
+
+// 3c. Dual Prompt Rewriter: Free Internal Engine vs Paid Admin-Configured AI Engine
+aiStudioRouter.post('/rewrite-prompt', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const body = req.body ?? {};
+    const engine = body.engine === 'ai' ? 'ai' : 'internal';
+    const userId = req.user!.id;
+    const userRole = req.user!.role;
+
+    if (engine === 'ai') {
+      assertCanAffordPromptRewriteAi({ userId, userRole });
+    }
+
+    const result = await rewriteStudioPromptWithAi({
+      userId,
+      rawPrompt: String(body.prompt || ''),
+      brandName: typeof body.brandName === 'string' ? body.brandName : undefined,
+      vertical: (typeof body.vertical === 'string' ? body.vertical : 'general') as StudioVertical,
+      channelScope: typeof body.channelScope === 'string' ? body.channelScope : undefined,
+      priceTag: typeof body.priceTag === 'string' ? body.priceTag : undefined,
+      mode: typeof body.mode === 'string' ? body.mode : undefined,
+      language: typeof body.language === 'string' ? body.language : 'fr',
+      engine,
+    });
+
+    let creditsSpent = 0;
+    let remainingCredits: number | undefined;
+    if (engine === 'ai' && result.providerUsed === 'gemini_flash_prompt_coach') {
+      const charge = consumePromptRewriteAiCredits({
+        userId,
+        userRole,
+        referenceId: randomUUID(),
+      });
+      creditsSpent = charge.creditsSpent;
+      remainingCredits = charge.remainingCredits;
+    }
+
+    res.json({
+      ...result,
+      creditsSpent,
+      remainingCredits,
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur réécriture prompt.' });
+  }
+});
+
+// 4. Generate Visual or Custom Audio Creation (Stores locked watermarked preview until validated/unlocked)
+aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const cfg = getAiStudioAdminConfig();
+    if (!cfg.enabled) {
+      res.status(503).json({ error: 'AI Studio est temporairement en maintenance.' });
+      return;
+    }
+
+    const userId = req.user!.id;
+    const wallet = ensureAiStudioWallet(userId);
+    const db = getDb();
+
+    const startOfMonth = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
+    const monthJobs = db
+      .prepare('SELECT COUNT(*) as cnt FROM ai_studio_jobs WHERE user_id = ? AND created_at >= ?')
+      .get(userId, startOfMonth) as { cnt: number };
+
+    if (Number(monthJobs.cnt || 0) >= cfg.maxMonthlyGenerationsPerUser) {
+      res.status(429).json({
+        error: `Plafond mensuel de sécurité atteint (${cfg.maxMonthlyGenerationsPerUser} générations/mois).`,
+      });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const mode = String(body.mode || 'prompt') as AiStudioMode;
+    const modeRule = cfg.usagePricing?.[mode];
+    if (modeRule && modeRule.enabled === false) {
+      res.status(403).json({ error: `Le mode « ${modeRule.label} » est désactivé par l’administrateur.` });
+      return;
+    }
+
+    const draftId = typeof body.draftId === 'string' ? body.draftId.slice(0, 64) : null;
+    const campaignId = typeof body.campaignId === 'string' ? body.campaignId.slice(0, 64) : null;
+    const vertical = (typeof body.vertical === 'string' ? body.vertical : 'general') as StudioVertical;
+    const aspectRatio = (
+      body.aspectRatio === '1:1' || body.aspectRatio === '16:9' ? body.aspectRatio : '9:16'
+    ) as StudioAspectRatio;
+
+    const now = new Date().toISOString();
+    const jobId = randomUUID();
+    const assetId = randomUUID();
+    const retentionDays = Math.max(7, cfg.retentionDays || 30);
+    const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString();
+
+    // Audio synthesis flow (uses Admin usagePricing.audio — 0 credit when free)
+    if (mode === 'audio') {
+      const mood = ALLOWED_AUDIO_MOODS.has(body.mood) ? (body.mood as StudioAudioMood) : 'afrobeats_upbeat';
+      const durationSec = Math.max(8, Math.min(30, Math.round(Number(body.durationSec || 15))));
+      const bpm = body.bpm ? Math.max(70, Math.min(165, Math.round(Number(body.bpm)))) : undefined;
+      const trackTitle = String(body.title || `Jingle Studio ${mood.replace('_', ' ')} (${durationSec}s)`).slice(0, 80);
+
+      const synth = await synthesizeStudioAudioBuffer({ mood, durationSec, bpm });
+      const optimized = await optimizeMediaBufferBeforeCloudflare({
+        buffer: synth.buffer,
+        mimeType: synth.mimeType,
+        resourceType: 'audio',
+      });
+
+      const unlockCost = computeUnlockCreditCost({
+        mode: 'audio',
+        assetKind: 'audio',
+        planCode: wallet.planCode,
+      });
+
+      let unlockedMediaAssetId: string | null = null;
+      let unlockedUrl: string | null = null;
+      let status: 'preview_locked' | 'unlocked' = 'preview_locked';
+      let r2TempAudioKey: string | null = null;
+      let previewAudioB64: string | null = null;
+      let cleanAudioB64: string | null = null;
+
+      if (unlockCost === 0) {
+        const mediaId = randomUUID();
+        const objectKey = `whatsads/ads/${userId}/${mediaId}_studio_audio.${optimized.extension}`;
+        const r2 = await uploadBufferToCloudflareR2({
+          key: objectKey,
+          buffer: optimized.buffer,
+          contentType: optimized.mimeType,
+        });
+        const fallbackUrl = `/api/v1/campaigns/media/asset/${mediaId}`;
+        unlockedUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : fallbackUrl;
+        const persistedBase64 = r2.uploaded ? null : optimized.buffer.toString('base64');
+
+        db.prepare(`
+          INSERT INTO media_assets (
+            id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+            data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+          ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'audio', ?, ?, 'approved', ?)
+        `).run(
+          mediaId,
+          userId,
+          objectKey,
+          unlockedUrl,
+          persistedBase64,
+          optimized.mimeType,
+          optimized.compressedBytes,
+          now
+        );
+        unlockedMediaAssetId = mediaId;
+        status = 'unlocked';
+      } else {
+        const tempKey = `whatsads/studio-temp/${userId}/${assetId}_audio.${optimized.extension}`;
+        const r2Temp = await uploadBufferToCloudflareR2({
+          key: tempKey,
+          buffer: optimized.buffer,
+          contentType: optimized.mimeType,
+        });
+        if (r2Temp.uploaded) {
+          r2TempAudioKey = tempKey;
+        } else {
+          const b64 = optimized.buffer.toString('base64');
+          previewAudioB64 = b64;
+          cleanAudioB64 = b64;
+        }
+      }
+
+      db.prepare(`
+        INSERT INTO ai_studio_jobs (
+          id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+          prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, created_at, completed_at
+        ) VALUES (?, ?, ?, ?, 'audio', ?, '1:1', ?, 1, 'completed', 'whatsads_ffmpeg_synth', ?, 0, ?, ?)
+      `).run(jobId, userId, campaignId, draftId, vertical, `${mood} (${durationSec}s)`, unlockCost, now, now);
+
+      db.prepare(`
+        INSERT INTO ai_studio_assets (
+          id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
+          mime_type, duration_sec, size_bytes, status, is_free_preview, preview_data_base64,
+          clean_data_base64, r2_preview_key, r2_clean_key, unlocked_media_asset_id, unlocked_url,
+          expires_at, storage_purged, metadata_json, created_at, unlocked_at
+        ) VALUES (?, ?, ?, ?, ?, 'audio', ?, 'audio', '1:1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+      `).run(
+        assetId,
+        jobId,
+        userId,
+        campaignId,
+        draftId,
+        trackTitle,
+        optimized.mimeType,
+        synth.durationSec,
+        optimized.compressedBytes,
+        status,
+        unlockCost === 0 ? 0 : 1,
+        previewAudioB64,
+        cleanAudioB64,
+        r2TempAudioKey,
+        r2TempAudioKey,
+        unlockedMediaAssetId,
+        unlockedUrl,
+        expiresAt,
+        JSON.stringify({ mood, bpm: synth.bpm, durationSec: synth.durationSec }),
+        now,
+        status === 'unlocked' ? now : null
+      );
+
+      db.prepare(
+        'UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?'
+      ).run(now, userId);
+
+      schedulePostgresTablesSync(
+        ['ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets', 'media_assets'],
+        250
+      );
+
+      res.status(201).json({
+        asset: {
+          id: assetId,
+          jobId,
+          assetKind: 'audio',
+          title: trackTitle,
+          mode: 'audio',
+          status,
+          unlockCostCredits: unlockCost,
+          durationSec: synth.durationSec,
+          bpm: synth.bpm,
+          mimeType: optimized.mimeType,
+          sizeBytes: optimized.compressedBytes,
+          previewUrl: `/api/v1/ai-studio/preview/${assetId}`,
+          unlockedUrl,
+          unlockedMediaAssetId,
+          expiresAt,
+          storagePurged: false,
+          createdAt: now,
+        },
+      });
+      return;
+    }
+
+    if (!ALLOWED_VISUAL_MODES.has(mode)) {
+      res.status(400).json({ error: 'Mode AI Studio non reconnu.' });
+      return;
+    }
+
+    const visualMode = mode as Exclude<AiStudioMode, 'audio' | 'video_compose' | 'video_pure_ai' | 'prompt_rewrite_ai'>;
+    const prompt = String(body.prompt || '').trim().slice(0, 600);
+    if (!prompt && visualMode === 'prompt') {
+      res.status(400).json({ error: 'Décrivez votre visuel publicitaire ou importez une photo produit.' });
+      return;
+    }
+    if (
+      ['enhance', 'bg_replace', 'studio_shot', 'mannequin'].includes(visualMode) &&
+      (!body.productImageBase64 || typeof body.productImageBase64 !== 'string')
+    ) {
+      res.status(400).json({ error: 'Importez la photo réelle de votre produit pour préserver sa fidélité.' });
+      return;
+    }
+
+    const generated = await generateStudioVisualAsset({
+      userId,
+      mode: visualMode,
+      prompt: prompt || 'Mise en valeur produit WhatsAds',
+      brandName: typeof body.brandName === 'string' ? body.brandName.slice(0, 60) : undefined,
+      headline: typeof body.headline === 'string' ? body.headline.slice(0, 80) : undefined,
+      priceTag: typeof body.priceTag === 'string' ? body.priceTag.slice(0, 32) : undefined,
+      ctaLabel: typeof body.ctaLabel === 'string' ? body.ctaLabel.slice(0, 36) : undefined,
+      badgeText: typeof body.badgeText === 'string' ? body.badgeText.slice(0, 26) : undefined,
+      destinationUrl: typeof body.destinationUrl === 'string' ? body.destinationUrl.slice(0, 260) : undefined,
+      vertical,
+      aspectRatio,
+      backdropStyle: (typeof body.backdropStyle === 'string' ? body.backdropStyle : 'emerald_brand') as StudioBackdropStyle,
+      primaryColor: typeof body.primaryColor === 'string' ? body.primaryColor : undefined,
+      accentColor: typeof body.accentColor === 'string' ? body.accentColor : undefined,
+      templateId: typeof body.templateId === 'string' ? body.templateId.slice(0, 64) : undefined,
+      removeBackground: Boolean(body.removeBackground ?? true),
+      preserveProductPixels: body.preserveProductPixels !== false,
+      hideTextOverlay: Boolean(body.hideTextOverlay),
+      productImageBase64: typeof body.productImageBase64 === 'string' ? body.productImageBase64 : undefined,
+      catalogItems: Array.isArray(body.catalogItems) ? body.catalogItems : undefined,
+      language: typeof body.language === 'string' ? body.language.slice(0, 12) : 'fr',
+      channelScope: typeof body.channelScope === 'string' ? body.channelScope.slice(0, 32) : undefined,
+    });
+
+    const unlockCostCredits = computeUnlockCreditCost({
+      mode: visualMode,
+      assetKind: 'image',
+      planCode: wallet.planCode,
+    });
+
+    const wmTag = `WA_PREV_${assetId.slice(0, 8).toUpperCase()}`;
+    const motionAnalysis = analyzeCampaignObjectiveForMotion({
+      prompt,
+      vertical,
+      channelScope: typeof body.channelScope === 'string' ? body.channelScope : undefined,
+      mode: visualMode,
+    });
+
+    // Automatically push temporary watermarked preview & clean master to Cloudflare R2 when configured
+    // so SQLite & Supabase never bloat with binary blobs
+    const tempPreviewKey = `whatsads/studio-temp/${userId}/${assetId}_preview.png`;
+    const tempCleanKey = `whatsads/studio-temp/${userId}/${assetId}_clean.png`;
+    const [r2Preview, r2Clean] = await Promise.all([
+      uploadBufferToCloudflareR2({
+        key: tempPreviewKey,
+        buffer: generated.previewBuffer,
+        contentType: 'image/png',
+      }).catch(() => ({ uploaded: false, key: tempPreviewKey, publicUrl: null })),
+      uploadBufferToCloudflareR2({
+        key: tempCleanKey,
+        buffer: generated.cleanBuffer,
+        contentType: 'image/png',
+      }).catch(() => ({ uploaded: false, key: tempCleanKey, publicUrl: null })),
+    ]);
+
+    db.prepare(`
+      INSERT INTO ai_studio_jobs (
+        id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+        prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, created_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, 0, ?, ?)
+    `).run(
+      jobId,
+      userId,
+      campaignId,
+      draftId,
+      visualMode,
+      vertical,
+      aspectRatio,
+      prompt || visualMode,
+      body.preserveProductPixels === false ? 0 : 1,
+      generated.providerUsed,
+      unlockCostCredits,
+      now,
+      now
+    );
+
+    db.prepare(`
+      INSERT INTO ai_studio_assets (
+        id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
+        mime_type, width, height, size_bytes, status, is_free_preview, watermark_tag,
+        preview_data_base64, clean_data_base64, r2_preview_key, r2_clean_key,
+        thumbnail_preview_base64, template_id, motion_preset,
+        expires_at, storage_purged, metadata_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, 'image', ?, ?, ?, 'image/png', ?, ?, ?, 'preview_locked', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    `).run(
+      assetId,
+      jobId,
+      userId,
+      campaignId,
+      draftId,
+      generated.title,
+      visualMode,
+      aspectRatio,
+      generated.width,
+      generated.height,
+      generated.cleanBuffer.byteLength,
+      wmTag,
+      r2Preview.uploaded ? null : generated.previewBuffer.toString('base64'),
+      r2Clean.uploaded ? null : generated.cleanBuffer.toString('base64'),
+      r2Preview.uploaded ? tempPreviewKey : null,
+      r2Clean.uploaded ? tempCleanKey : null,
+      generated.thumbnailBase64 || null,
+      typeof body.templateId === 'string' ? body.templateId.slice(0, 64) : null,
+      motionAnalysis.motionPreset,
+      expiresAt,
+      JSON.stringify({
+        artDirection: generated.artDirection,
+        vertical,
+        providerUsed: generated.providerUsed,
+        preserveProductPixels: body.preserveProductPixels !== false,
+      }),
+      now
+    );
+
+    db.prepare(
+      'UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?'
+    ).run(now, userId);
+
+    let communityTemplateId: string | null = null;
+    if (cfg.autoPublishMutatedTemplates) {
+      const remixed = mutateAndPublishCommunityTemplate({
+        sourceAssetId: assetId,
+        vertical,
+        channelScope: typeof body.channelScope === 'string' ? body.channelScope : undefined,
+        aspectRatio,
+        motionPreset: motionAnalysis.motionPreset,
+        transitionStyle: motionAnalysis.transitionStyle,
+        primaryColor: generated.artDirection.palettePrimary,
+        accentColor: generated.artDirection.accentHex,
+        recommendedMood: motionAnalysis.recommendedMood,
+        promptText: prompt,
+        sourceTemplateId: typeof body.templateId === 'string' ? body.templateId : null,
+      });
+      communityTemplateId = remixed?.id || null;
+    }
+
+    schedulePostgresTablesSync(['ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets'], 250);
+
+    res.status(201).json({
+      asset: {
+        id: assetId,
+        jobId,
+        assetKind: 'image',
+        title: generated.title,
+        mode: visualMode,
+        aspectRatio,
+        width: generated.width,
+        height: generated.height,
+        mimeType: 'image/png',
+        sizeBytes: generated.cleanBuffer.byteLength,
+        status: 'preview_locked',
+        unlockCostCredits,
+        previewUrl: `/api/v1/ai-studio/preview/${assetId}`,
+        thumbnailPreviewDataUrl: generated.thumbnailBase64 ? `data:image/jpeg;base64,${generated.thumbnailBase64}` : null,
+        unlockedUrl: null,
+        expiresAt,
+        storagePurged: false,
+        motionPreset: motionAnalysis.motionPreset,
+        templateId: typeof body.templateId === 'string' ? body.templateId : null,
+        communityTemplateId,
+        artDirection: generated.artDirection,
+        providerUsed: generated.providerUsed,
+        createdAt: now,
+      },
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de la génération AI Studio.' });
+  }
+});
+
+// 5. Protected Authenticated Preview Endpoint (Strict Ownership + No-Store + Server Watermark + R2 + 30d Thumbnail Fallback)
+aiStudioRouter.get('/preview/:assetId', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const db = getDb();
+    const asset = db
+      .prepare(
+        `SELECT id, user_id, asset_kind, mime_type, status, storage_purged, preview_data_base64, r2_preview_key, thumbnail_preview_base64, unlocked_media_asset_id
+         FROM ai_studio_assets
+         WHERE id = ?`
+      )
+      .get(req.params.assetId) as
+      | {
+          id: string;
+          user_id: string;
+          asset_kind: string;
+          mime_type: string;
+          status: string;
+          storage_purged: number;
+          preview_data_base64: string | null;
+          r2_preview_key: string | null;
+          thumbnail_preview_base64: string | null;
+          unlocked_media_asset_id: string | null;
+        }
+      | undefined;
+
+    if (!asset) {
+      res.status(404).json({ error: 'Création AI Studio introuvable.' });
+      return;
+    }
+
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    if (asset.user_id !== req.user!.id && !isAdmin) {
+      res.status(403).json({ error: 'Accès interdit à cet aperçu protégé.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', 'inline');
+
+    if (asset.status === 'unlocked' && asset.unlocked_media_asset_id && !asset.storage_purged) {
+      const m = db
+        .prepare('SELECT data_base64, mime_type, public_id, provider FROM media_assets WHERE id = ?')
+        .get(asset.unlocked_media_asset_id) as
+        | { data_base64: string | null; mime_type: string; public_id: string; provider: string }
+        | undefined;
+      if (m?.data_base64) {
+        res.setHeader('Content-Type', m.mime_type || asset.mime_type);
+        res.send(Buffer.from(m.data_base64, 'base64'));
+        return;
+      }
+      if (m?.provider === 'cloudflare_r2' && m.public_id) {
+        const remote = await fetchFromCloudflareR2(m.public_id);
+        if (remote) {
+          res.setHeader('Content-Type', m.mime_type || asset.mime_type);
+          res.send(remote.buffer);
+          return;
+        }
+      }
+    }
+
+    if (!asset.storage_purged && asset.preview_data_base64) {
+      res.setHeader('Content-Type', asset.mime_type || 'image/png');
+      res.send(Buffer.from(asset.preview_data_base64, 'base64'));
+      return;
+    }
+
+    if (!asset.storage_purged && asset.r2_preview_key) {
+      const remotePrev = await fetchFromCloudflareR2(asset.r2_preview_key);
+      if (remotePrev) {
+        res.setHeader('Content-Type', asset.mime_type || remotePrev.contentType || 'image/png');
+        res.send(remotePrev.buffer);
+        return;
+      }
+    }
+
+    if (asset.thumbnail_preview_base64) {
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.send(Buffer.from(asset.thumbnail_preview_base64, 'base64'));
+      return;
+    }
+
+    res.status(404).json({ error: 'Aperçu expiré ou indisponible.' });
+  } catch {
+    res.status(500).json({ error: 'Erreur chargement aperçu protégé.' });
+  }
+});
+
+// 6. Validate & Unlock Creation (Consumes free trial / plan / credit -> promotes clean copy to media_assets)
+aiStudioRouter.post('/assets/:assetId/unlock', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const db = getDb();
+    const asset = db
+      .prepare('SELECT * FROM ai_studio_assets WHERE id = ?')
+      .get(req.params.assetId) as
+      | {
+          id: string;
+          user_id: string;
+          campaign_id: string | null;
+          draft_id: string | null;
+          asset_kind: string;
+          title: string;
+          mode: string;
+          aspect_ratio: string;
+          mime_type: string;
+          width: number | null;
+          height: number | null;
+          duration_sec: number | null;
+          clean_data_base64: string | null;
+          r2_preview_key: string | null;
+          r2_clean_key: string | null;
+          status: string;
+          unlocked_media_asset_id: string | null;
+          unlocked_url: string | null;
+          metadata_json: string;
+        }
+      | undefined;
+
+    if (!asset) {
+      res.status(404).json({ error: 'Création introuvable.' });
+      return;
+    }
+
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    if (asset.user_id !== req.user!.id && !isAdmin) {
+      res.status(403).json({ error: 'Accès interdit à cette création.' });
+      return;
+    }
+
+    const campaignId = typeof req.body?.campaignId === 'string' ? req.body.campaignId.slice(0, 64) : asset.campaign_id;
+    const draftId = typeof req.body?.draftId === 'string' ? req.body.draftId.slice(0, 64) : asset.draft_id;
+    const linkedAudioAssetId =
+      typeof req.body?.linkedAudioAssetId === 'string' ? req.body.linkedAudioAssetId.slice(0, 64) : null;
+
+    if (asset.status === 'unlocked' && asset.unlocked_url && asset.unlocked_media_asset_id) {
+      if (campaignId || draftId || linkedAudioAssetId) {
+        db.prepare(
+          `UPDATE ai_studio_assets
+           SET campaign_id = COALESCE(?, campaign_id),
+               draft_id = COALESCE(?, draft_id),
+               linked_audio_asset_id = COALESCE(?, linked_audio_asset_id)
+           WHERE id = ?`
+        ).run(campaignId, draftId, linkedAudioAssetId, asset.id);
+        schedulePostgresTablesSync(['ai_studio_assets'], 250);
+      }
+      res.json({
+        unlocked: true,
+        alreadyUnlocked: true,
+        assetId: asset.id,
+        mediaAssetId: asset.unlocked_media_asset_id,
+        secureUrl: asset.unlocked_url,
+        assetKind: asset.asset_kind,
+        width: asset.width,
+        height: asset.height,
+        durationSec: asset.duration_sec,
+      });
+      return;
+    }
+
+    let cleanBuf: Buffer | null = null;
+    if (asset.clean_data_base64) {
+      cleanBuf = Buffer.from(asset.clean_data_base64, 'base64');
+    } else if (asset.r2_clean_key) {
+      const remoteClean = await fetchFromCloudflareR2(asset.r2_clean_key);
+      if (remoteClean) cleanBuf = remoteClean.buffer;
+    }
+
+    if (!cleanBuf) {
+      res.status(400).json({ error: 'Fichier maître introuvable pour le déblocage.' });
+      return;
+    }
+
+    const billing = consumeStudioUnlockBalance({
+      userId: req.user!.id,
+      mode: asset.mode,
+      assetKind: asset.asset_kind,
+      assetId: asset.id,
+      userRole: req.user!.role,
+    });
+
+    const optimized = await optimizeMediaBufferBeforeCloudflare({
+      buffer: cleanBuf,
+      mimeType: asset.mime_type || 'image/png',
+      resourceType: asset.asset_kind === 'audio' ? 'audio' : asset.asset_kind === 'video' ? 'video' : 'image',
+    });
+
+    const mediaId = randomUUID();
+    const safeExt = optimized.extension || 'png';
+    const objectKey = `whatsads/ads/${req.user!.id}/${mediaId}_ai_studio.${safeExt}`;
+    const r2 = await uploadBufferToCloudflareR2({
+      key: objectKey,
+      buffer: optimized.buffer,
+      contentType: optimized.mimeType,
+    });
+    const fallbackUrl = `/api/v1/campaigns/media/asset/${mediaId}`;
+    const secureUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : fallbackUrl;
+    const persistedBase64 = r2.uploaded ? null : optimized.buffer.toString('base64');
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO media_assets (
+        id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+        data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+      ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?)
+    `).run(
+      mediaId,
+      req.user!.id,
+      objectKey,
+      secureUrl,
+      asset.asset_kind === 'image' ? secureUrl : null,
+      persistedBase64,
+      optimized.resourceType,
+      optimized.mimeType,
+      optimized.compressedBytes,
+      now
+    );
+
+    if (asset.r2_preview_key) {
+      await deleteFromCloudflareR2(asset.r2_preview_key);
+    }
+    if (asset.r2_clean_key && asset.r2_clean_key !== asset.r2_preview_key) {
+      await deleteFromCloudflareR2(asset.r2_clean_key);
+    }
+
+    db.prepare(`
+      UPDATE ai_studio_assets
+      SET status = 'unlocked',
+          is_free_preview = 0,
+          unlocked_media_asset_id = ?,
+          unlocked_url = ?,
+          preview_data_base64 = NULL,
+          clean_data_base64 = NULL,
+          r2_preview_key = NULL,
+          r2_clean_key = NULL,
+          campaign_id = COALESCE(?, campaign_id),
+          draft_id = COALESCE(?, draft_id),
+          linked_audio_asset_id = COALESCE(?, linked_audio_asset_id),
+          size_bytes = ?,
+          unlocked_at = ?
+      WHERE id = ?
+    `).run(
+      mediaId,
+      secureUrl,
+      campaignId,
+      draftId,
+      linkedAudioAssetId,
+      optimized.compressedBytes,
+      now,
+      asset.id
+    );
+
+    schedulePostgresTablesSync(['media_assets', 'ai_studio_assets', 'ai_studio_wallets', 'ai_studio_transactions'], 250);
+
+    res.json({
+      unlocked: true,
+      alreadyUnlocked: false,
+      usedSource: billing.usedSource,
+      creditsCost: billing.creditsCost,
+      assetId: asset.id,
+      mediaAssetId: mediaId,
+      secureUrl,
+      assetKind: asset.asset_kind,
+      width: asset.width,
+      height: asset.height,
+      durationSec: asset.duration_sec,
+      sizeBytes: optimized.compressedBytes,
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de débloquer cette création.' });
+  }
+});
+
+// 7. Auto-Synthesize 2.5D Commercial Video (Option 1 Image->2.5D, Option 2 Prompt->Image->2.5D, Option 3 Pure AI Credits)
+aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const cfg = getAiStudioAdminConfig();
+    if (!cfg.enabled) {
+      res.status(503).json({ error: 'AI Studio est temporairement en maintenance.' });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const {
+      imageAssetId,
+      productImageBase64,
+      prompt,
+      audioTrackId,
+      aspectRatio,
+      durationSec,
+      campaignId,
+      draftId,
+      motionPreset,
+      transitionStyle,
+      templateId,
+      badgeText,
+      priceTag,
+      ctaLabel,
+      brandName,
+      vertical,
+      accentColor,
+      primaryColor,
+      backdropStyle,
+      headline,
+      hideTextOverlay,
+      channelScope,
+      pureAiVideo,
+    } = body;
+
+    const db = getDb();
+    const userId = req.user!.id;
+    const isPureAiMode = Boolean(pureAiVideo);
+    const requestedVideoMode: AiStudioMode = isPureAiMode ? 'video_pure_ai' : 'video_compose';
+    const videoRule = cfg.usagePricing?.[requestedVideoMode];
+    if (videoRule && videoRule.enabled === false) {
+      res.status(403).json({ error: `Le mode « ${videoRule.label} » est désactivé par l’administrateur.` });
+      return;
+    }
+
+    const videoAssetId = randomUUID();
+    let videoCreditsSpent = 0;
+
+    if (isPureAiMode) {
+      const pureRes = consumePureAiVideoCredits({
+        userId,
+        assetId: videoAssetId,
+        userRole: req.user!.role,
+      });
+      videoCreditsSpent = pureRes.creditsCost;
+    } else {
+      const composeRes = consumeStudioUnlockBalance({
+        userId,
+        mode: 'video_compose',
+        assetKind: 'video',
+        assetId: videoAssetId,
+        userRole: req.user!.role,
+      });
+      videoCreditsSpent = composeRes.creditsCost;
+    }
+
+    const appliedTemplate = typeof templateId === 'string' && templateId ? getStudioTemplateById(templateId) : null;
+    const autoAnalysis = analyzeCampaignObjectiveForMotion({
+      prompt: typeof prompt === 'string' ? prompt : undefined,
+      vertical: typeof vertical === 'string' ? vertical : appliedTemplate?.category,
+      channelScope: typeof channelScope === 'string' ? channelScope : appliedTemplate?.channelScope,
+      mode: appliedTemplate?.eventType,
+    });
+
+    const isPureVisualVideo = Boolean(hideTextOverlay);
+    const chosenMotion = (motionPreset || appliedTemplate?.motionPreset || autoAnalysis.motionPreset) as StudioMotionPreset;
+    const chosenTransition = (transitionStyle || appliedTemplate?.transitionStyle || autoAnalysis.transitionStyle) as StudioTransitionStyle;
+    const chosenAccent = accentColor || appliedTemplate?.accentColor || '#10b981';
+    const chosenBadge = isPureVisualVideo ? '' : (badgeText ?? appliedTemplate?.badgeText ?? autoAnalysis.badgeText);
+    const chosenCta = isPureVisualVideo ? '' : (ctaLabel ?? appliedTemplate?.ctaLabel ?? 'Commander maintenant');
+    const chosenPriceTag = isPureVisualVideo ? undefined : (typeof priceTag === 'string' && priceTag.trim() ? priceTag.trim() : undefined);
+    const chosenBackdrop = (typeof backdropStyle === 'string' && backdropStyle ? backdropStyle : 'emerald_brand') as StudioBackdropStyle;
+
+    let imageBuffer: Buffer | null = null;
+    let sourceTitle = appliedTemplate?.title || (typeof brandName === 'string' && brandName ? brandName : 'Création Vidéo Studio');
+    let sourceRatio: StudioAspectRatio =
+      aspectRatio === '1:1' || aspectRatio === '16:9'
+        ? aspectRatio
+        : appliedTemplate?.aspectRatio || '9:16';
+    let sourceImageAssetId: string | null = null;
+    let cutoutForParallax: string | undefined = undefined;
+
+    if (imageAssetId && typeof imageAssetId === 'string') {
+      const imgAsset = db
+        .prepare('SELECT * FROM ai_studio_assets WHERE id = ? AND user_id = ?')
+        .get(imageAssetId, userId) as
+        | {
+            id: string;
+            status: string;
+            mode: string;
+            asset_kind: string;
+            aspect_ratio: string;
+            title: string;
+            storage_purged: number;
+            clean_data_base64: string | null;
+            r2_preview_key: string | null;
+            r2_clean_key: string | null;
+            unlocked_media_asset_id: string | null;
+          }
+        | undefined;
+
+      if (!imgAsset || imgAsset.asset_kind !== 'image') {
+        res.status(404).json({ error: 'Image AI Studio introuvable.' });
+        return;
+      }
+      if (imgAsset.storage_purged) {
+        res.status(400).json({ error: 'Ce visuel a expiré après 30 jours sur le serveur. Régénérez ou importez une photo.' });
+        return;
+      }
+      sourceTitle = imgAsset.title;
+      sourceImageAssetId = imgAsset.id;
+      if (!aspectRatio && (imgAsset.aspect_ratio === '1:1' || imgAsset.aspect_ratio === '16:9')) {
+        sourceRatio = imgAsset.aspect_ratio;
+      }
+
+      if (imgAsset.status !== 'unlocked') {
+        let imgMasterBuf: Buffer | null = null;
+        if (imgAsset.clean_data_base64) {
+          imgMasterBuf = Buffer.from(imgAsset.clean_data_base64, 'base64');
+        } else if (imgAsset.r2_clean_key) {
+          const remoteClean = await fetchFromCloudflareR2(imgAsset.r2_clean_key);
+          if (remoteClean) imgMasterBuf = remoteClean.buffer;
+        }
+        if (!imgMasterBuf) {
+          res.status(400).json({ error: 'Source image introuvable pour le montage vidéo.' });
+          return;
+        }
+        consumeStudioUnlockBalance({
+          userId,
+          mode: imgAsset.mode,
+          assetKind: 'image',
+          assetId: imgAsset.id,
+          userRole: req.user!.role,
+        });
+        imageBuffer = imgMasterBuf;
+        const baseMediaId = randomUUID();
+        const baseKey = `whatsads/ads/${userId}/${baseMediaId}_base.png`;
+        const baseR2 = await uploadBufferToCloudflareR2({ key: baseKey, buffer: imageBuffer, contentType: 'image/png' });
+        const baseUrl = baseR2.uploaded && baseR2.publicUrl ? baseR2.publicUrl : `/api/v1/campaigns/media/asset/${baseMediaId}`;
+        const nowBase = new Date().toISOString();
+        db.prepare(`
+          INSERT INTO media_assets (id, owner_user_id, provider, public_id, secure_url, thumbnail_url, data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at)
+          VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, 'image', 'image/png', ?, 'approved', ?)
+        `).run(baseMediaId, userId, baseKey, baseUrl, baseUrl, baseR2.uploaded ? null : imageBuffer.toString('base64'), imageBuffer.byteLength, nowBase);
+        if (imgAsset.r2_preview_key) await deleteFromCloudflareR2(imgAsset.r2_preview_key);
+        if (imgAsset.r2_clean_key && imgAsset.r2_clean_key !== imgAsset.r2_preview_key) {
+          await deleteFromCloudflareR2(imgAsset.r2_clean_key);
+        }
+        db.prepare(`
+          UPDATE ai_studio_assets
+          SET status = 'unlocked',
+              is_free_preview = 0,
+              unlocked_media_asset_id = ?,
+              unlocked_url = ?,
+              preview_data_base64 = NULL,
+              clean_data_base64 = NULL,
+              r2_preview_key = NULL,
+              r2_clean_key = NULL,
+              unlocked_at = ?
+          WHERE id = ?
+        `).run(baseMediaId, baseUrl, nowBase, imgAsset.id);
+      } else if (imgAsset.unlocked_media_asset_id) {
+        const m = db
+          .prepare('SELECT data_base64, provider, public_id FROM media_assets WHERE id = ?')
+          .get(imgAsset.unlocked_media_asset_id) as
+          | { data_base64: string | null; provider: string; public_id: string }
+          | undefined;
+        if (m?.data_base64) {
+          imageBuffer = Buffer.from(m.data_base64, 'base64');
+        } else if (m?.provider === 'cloudflare_r2' && m.public_id) {
+          const remote = await fetchFromCloudflareR2(m.public_id);
+          if (remote) imageBuffer = remote.buffer;
+        }
+      }
+    } else if (productImageBase64 && typeof productImageBase64 === 'string') {
+      // Option 1 direct: Real product photo uploaded directly into Video Studio -> staged + 2.5D animated preserving 100% pixels
+      const generatedPlate = await generateStudioVisualAsset({
+        userId,
+        mode: 'studio_shot',
+        prompt: String(prompt || `Mise en scène vidéo commerciale ${brandName || 'produit'}`),
+        brandName: typeof brandName === 'string' ? brandName : undefined,
+        headline: typeof headline === 'string' ? headline : undefined,
+        priceTag: chosenPriceTag,
+        ctaLabel: chosenCta || undefined,
+        badgeText: chosenBadge || undefined,
+        vertical: (typeof vertical === 'string' ? vertical : 'general') as StudioVertical,
+        aspectRatio: sourceRatio,
+        backdropStyle: chosenBackdrop,
+        primaryColor: typeof primaryColor === 'string' ? primaryColor : appliedTemplate?.primaryColor,
+        accentColor: chosenAccent,
+        hideTextOverlay: isPureVisualVideo,
+        productImageBase64,
+        preserveProductPixels: true,
+        removeBackground: true,
+        channelScope: typeof channelScope === 'string' ? channelScope : undefined,
+      });
+      imageBuffer = generatedPlate.cleanBuffer;
+      cutoutForParallax = productImageBase64;
+      sourceTitle = generatedPlate.title;
+    } else if (typeof prompt === 'string' && prompt.trim().length > 0) {
+      // Option 2: Prompt text -> Step 1 static image -> Step 2 2.5D animated commercial video
+      const step1 = await generateStudioVisualAsset({
+        userId,
+        mode: 'prompt',
+        prompt: prompt.trim(),
+        brandName: typeof brandName === 'string' ? brandName : undefined,
+        headline: typeof headline === 'string' ? headline : undefined,
+        priceTag: chosenPriceTag,
+        ctaLabel: chosenCta || undefined,
+        badgeText: chosenBadge || undefined,
+        vertical: (typeof vertical === 'string' ? vertical : 'general') as StudioVertical,
+        aspectRatio: sourceRatio,
+        backdropStyle: chosenBackdrop,
+        primaryColor: typeof primaryColor === 'string' ? primaryColor : appliedTemplate?.primaryColor,
+        accentColor: chosenAccent,
+        hideTextOverlay: isPureVisualVideo,
+        channelScope: typeof channelScope === 'string' ? channelScope : undefined,
+      });
+      imageBuffer = step1.cleanBuffer;
+      sourceTitle = step1.title;
+    }
+
+    if (!imageBuffer) {
+      res.status(400).json({
+        error: 'Sélectionnez une image existante, importez une photo produit ou décrivez votre vidéo par prompt.',
+      });
+      return;
+    }
+
+    // Resolve audio buffer (any of 534 catalog tracks, user custom audio, or smart mood fallback)
+    let audioBuffer: Buffer | null = null;
+    let audioTitle = 'Fond musical WhatsAds';
+    const targetTrackId = typeof audioTrackId === 'string' && audioTrackId ? audioTrackId : '';
+
+    if (targetTrackId) {
+      const off = db
+        .prepare('SELECT title, data_base64 FROM ai_studio_audio_tracks WHERE id = ? AND active = 1')
+        .get(targetTrackId) as { title: string; data_base64: string | null } | undefined;
+      if (off?.data_base64) {
+        audioBuffer = Buffer.from(off.data_base64, 'base64');
+        audioTitle = off.title;
+      } else {
+        const catTrack = getCatalogTrackById(targetTrackId);
+        if (catTrack) {
+          const synth = await synthesizeStudioAudioBuffer({
+            mood: catTrack.mood,
+            durationSec: Math.max(8, Math.min(30, Number(durationSec || catTrack.durationSec))),
+            bpm: catTrack.bpm,
+            recipe: catTrack.recipe,
+          });
+          audioBuffer = synth.buffer;
+          audioTitle = catTrack.title;
+        } else {
+          const usrAud = db
+            .prepare("SELECT title, unlocked_media_asset_id, clean_data_base64 FROM ai_studio_assets WHERE id = ? AND user_id = ? AND asset_kind = 'audio'")
+            .get(targetTrackId, userId) as
+            | { title: string; unlocked_media_asset_id: string | null; clean_data_base64: string | null }
+            | undefined;
+          if (usrAud?.clean_data_base64) {
+            audioBuffer = Buffer.from(usrAud.clean_data_base64, 'base64');
+            audioTitle = usrAud.title;
+          } else if (usrAud?.unlocked_media_asset_id) {
+            const ma = db.prepare('SELECT data_base64, provider, public_id FROM media_assets WHERE id = ?').get(usrAud.unlocked_media_asset_id) as
+              | { data_base64: string | null; provider: string; public_id: string }
+              | undefined;
+            if (ma?.data_base64) audioBuffer = Buffer.from(ma.data_base64, 'base64');
+            else if (ma?.provider === 'cloudflare_r2' && ma.public_id) {
+              const rem = await fetchFromCloudflareR2(ma.public_id);
+              if (rem) audioBuffer = rem.buffer;
+            }
+            audioTitle = usrAud.title;
+          }
+        }
+      }
+    }
+
+    if (!audioBuffer) {
+      const synth = await synthesizeStudioAudioBuffer({
+        mood: appliedTemplate?.recommendedMood || autoAnalysis.recommendedMood,
+        durationSec: Number(durationSec || 12),
+      });
+      audioBuffer = synth.buffer;
+    }
+
+    const composed = await compose25DCommercialVideo({
+      imageBuffer,
+      audioBuffer,
+      aspectRatio: sourceRatio,
+      durationSec: Number(durationSec || 12),
+      motionPreset: chosenMotion,
+      transitionStyle: chosenTransition,
+      badgeText: chosenBadge,
+      priceTag: chosenPriceTag,
+      ctaLabel: chosenCta,
+      accentColor: chosenAccent,
+      productCutoutBase64: cutoutForParallax,
+    });
+
+    const videoMediaId = randomUUID();
+    const videoJobId = randomUUID();
+    const objectKey = `whatsads/ads/${userId}/${videoMediaId}_status_studio.mp4`;
+    const r2 = await uploadBufferToCloudflareR2({
+      key: objectKey,
+      buffer: composed.buffer,
+      contentType: 'video/mp4',
+    });
+    const secureUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : `/api/v1/campaigns/media/asset/${videoMediaId}`;
+    const persistedBase64 = r2.uploaded ? null : composed.buffer.toString('base64');
+    const now = new Date().toISOString();
+    const retentionDays = Math.max(7, cfg.retentionDays || 30);
+    const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString();
+    const modeLabel = isPureAiMode ? 'video_pure_ai' : 'video_compose';
+
+    db.prepare(`
+      INSERT INTO media_assets (
+        id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+        data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+      ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'video', 'video/mp4', ?, 'approved', ?)
+    `).run(videoMediaId, userId, objectKey, secureUrl, persistedBase64, composed.buffer.byteLength, now);
+
+    db.prepare(`
+      INSERT INTO ai_studio_jobs (
+        id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+        prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, created_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'completed', ?, ?, 0, ?, ?)
+    `).run(
+      videoJobId,
+      userId,
+      typeof campaignId === 'string' ? campaignId.slice(0, 64) : null,
+      typeof draftId === 'string' ? draftId.slice(0, 64) : null,
+      modeLabel,
+      typeof vertical === 'string' ? vertical : 'general',
+      sourceRatio,
+      `${sourceTitle} + ${audioTitle} (${chosenMotion})`,
+      isPureAiMode ? 'whatsads_hybrid_pure_ai_video' : 'whatsads_ffmpeg_25d_video',
+      videoCreditsSpent,
+      now,
+      now
+    );
+
+    const videoTitle = `${sourceTitle} (Vidéo 2.5D ${sourceRatio})`;
+    db.prepare(`
+      INSERT INTO ai_studio_assets (
+        id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
+        mime_type, width, height, duration_sec, size_bytes, status, is_free_preview,
+        unlocked_media_asset_id, unlocked_url, linked_audio_asset_id,
+        thumbnail_preview_base64, template_id, motion_preset, expires_at, storage_purged,
+        metadata_json, created_at, unlocked_at
+      ) VALUES (?, ?, ?, ?, ?, 'video', ?, ?, ?, 'video/mp4', ?, ?, ?, ?, 'unlocked', 0, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+    `).run(
+      videoAssetId,
+      videoJobId,
+      userId,
+      typeof campaignId === 'string' ? campaignId.slice(0, 64) : null,
+      typeof draftId === 'string' ? draftId.slice(0, 64) : null,
+      videoTitle,
+      modeLabel,
+      sourceRatio,
+      composed.width,
+      composed.height,
+      composed.durationSec,
+      composed.buffer.byteLength,
+      videoMediaId,
+      secureUrl,
+      targetTrackId || null,
+      composed.thumbnailBase64 || null,
+      appliedTemplate?.id || (typeof templateId === 'string' ? templateId.slice(0, 64) : null),
+      chosenMotion,
+      expiresAt,
+      JSON.stringify({
+        sourceImageAssetId,
+        audioTitle,
+        motionPreset: chosenMotion,
+        transitionStyle: chosenTransition,
+        badgeText: chosenBadge,
+      }),
+      now,
+      now
+    );
+
+    db.prepare(
+      'UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?'
+    ).run(now, userId);
+
+    // Every generated AI video automatically spawns a fresh, anonymized & mutated community template
+    let communityTemplateId: string | null = null;
+    if (cfg.autoPublishMutatedTemplates) {
+      const remixed = mutateAndPublishCommunityTemplate({
+        sourceAssetId: videoAssetId,
+        vertical: typeof vertical === 'string' ? vertical : appliedTemplate?.category,
+        eventType: appliedTemplate?.eventType,
+        channelScope: typeof channelScope === 'string' ? channelScope : appliedTemplate?.channelScope,
+        aspectRatio: sourceRatio,
+        motionPreset: chosenMotion,
+        transitionStyle: chosenTransition,
+        primaryColor: typeof primaryColor === 'string' ? primaryColor : appliedTemplate?.primaryColor,
+        accentColor: chosenAccent,
+        recommendedMood: appliedTemplate?.recommendedMood || autoAnalysis.recommendedMood,
+        promptText: typeof prompt === 'string' ? prompt : sourceTitle,
+        sourceTemplateId: appliedTemplate?.id || null,
+      });
+      communityTemplateId = remixed?.id || null;
+    }
+
+    schedulePostgresTablesSync(
+      ['media_assets', 'ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets'],
+      250
+    );
+
+    res.status(201).json({
+      video: {
+        id: videoAssetId,
+        mediaAssetId: videoMediaId,
+        secureUrl,
+        title: videoTitle,
+        aspectRatio: sourceRatio,
+        width: composed.width,
+        height: composed.height,
+        durationSec: composed.durationSec,
+        sizeBytes: composed.buffer.byteLength,
+        audioTitle,
+        motionPreset: chosenMotion,
+        transitionStyle: chosenTransition,
+        expiresAt,
+        thumbnailPreviewDataUrl: composed.thumbnailBase64 ? `data:image/jpeg;base64,${composed.thumbnailBase64}` : null,
+        communityTemplateId,
+      },
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur montage vidéo MP4.' });
+  }
+});
+
+// 8. List User Studio Library (Metadata + lightweight persistent thumbnail preview + 30d expiry status)
+aiStudioRouter.get('/assets', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `ai_assets_${req.user!.id}`,
+      ['ai_studio_assets'],
+      10_000
+    );
+    const db = getDb();
+    const wallet = ensureAiStudioWallet(req.user!.id);
+    const onlyUnlocked = req.query.unlocked === '1';
+    const sql = onlyUnlocked
+      ? `SELECT id, job_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio, mime_type, width, height, duration_sec, size_bytes, status, unlocked_media_asset_id, unlocked_url, linked_audio_asset_id, thumbnail_preview_base64, template_id, motion_preset, expires_at, purged_at, storage_purged, metadata_json, created_at, unlocked_at
+         FROM ai_studio_assets
+         WHERE user_id = ? AND status = 'unlocked'
+         ORDER BY created_at DESC LIMIT 60`
+      : `SELECT id, job_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio, mime_type, width, height, duration_sec, size_bytes, status, unlocked_media_asset_id, unlocked_url, linked_audio_asset_id, thumbnail_preview_base64, template_id, motion_preset, expires_at, purged_at, storage_purged, metadata_json, created_at, unlocked_at
+         FROM ai_studio_assets
+         WHERE user_id = ? AND status != 'archived'
+         ORDER BY created_at DESC LIMIT 60`;
+
+    const rows = db.prepare(sql).all(req.user!.id) as Array<{
+      id: string;
+      job_id: string | null;
+      campaign_id: string | null;
+      draft_id: string | null;
+      asset_kind: string;
+      title: string;
+      mode: string;
+      aspect_ratio: string;
+      mime_type: string;
+      width: number | null;
+      height: number | null;
+      duration_sec: number | null;
+      size_bytes: number;
+      status: string;
+      unlocked_media_asset_id: string | null;
+      unlocked_url: string | null;
+      linked_audio_asset_id: string | null;
+      thumbnail_preview_base64: string | null;
+      template_id: string | null;
+      motion_preset: string | null;
+      expires_at: string | null;
+      purged_at: string | null;
+      storage_purged: number;
+      metadata_json: string;
+      created_at: string;
+      unlocked_at: string | null;
+    }>;
+
+    res.json({
+      assets: rows.map((r) => {
+        let meta: Record<string, unknown> = {};
+        try {
+          meta = JSON.parse(r.metadata_json || '{}');
+        } catch {}
+        return {
+          id: r.id,
+          jobId: r.job_id,
+          campaignId: r.campaign_id,
+          draftId: r.draft_id,
+          assetKind: r.asset_kind,
+          title: r.title,
+          mode: r.mode,
+          aspectRatio: r.aspect_ratio,
+          mimeType: r.mime_type,
+          width: r.width,
+          height: r.height,
+          durationSec: r.duration_sec,
+          sizeBytes: Number(r.size_bytes || 0),
+          status: r.status,
+          unlockCostCredits: computeUnlockCreditCost({
+            mode: r.mode,
+            assetKind: r.asset_kind,
+            planCode: wallet.planCode,
+          }),
+          previewUrl: `/api/v1/ai-studio/preview/${r.id}`,
+          thumbnailPreviewDataUrl: r.thumbnail_preview_base64 ? `data:image/jpeg;base64,${r.thumbnail_preview_base64}` : null,
+          unlockedMediaAssetId: r.unlocked_media_asset_id,
+          unlockedUrl: r.storage_purged ? null : r.unlocked_url,
+          linkedAudioAssetId: r.linked_audio_asset_id,
+          templateId: r.template_id,
+          motionPreset: r.motion_preset,
+          expiresAt: r.expires_at,
+          purgedAt: r.purged_at,
+          storagePurged: Boolean(r.storage_purged),
+          metadata: meta,
+          createdAt: r.created_at,
+          unlockedAt: r.unlocked_at,
+        };
+      }),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement bibliothèque.' });
+  }
+});
+
+aiStudioRouter.delete('/assets/:assetId', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const db = getDb();
+    const existing = db
+      .prepare('SELECT user_id, r2_preview_key, r2_clean_key, unlocked_media_asset_id FROM ai_studio_assets WHERE id = ?')
+      .get(req.params.assetId) as
+      | {
+          user_id: string;
+          r2_preview_key: string | null;
+          r2_clean_key: string | null;
+          unlocked_media_asset_id: string | null;
+        }
+      | undefined;
+
+    if (!existing) {
+      res.status(404).json({ error: 'Création introuvable.' });
+      return;
+    }
+    if (existing.user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role)) {
+      res.status(403).json({ error: 'Accès interdit.' });
+      return;
+    }
+
+    if (existing.r2_preview_key) await deleteFromCloudflareR2(existing.r2_preview_key);
+    if (existing.r2_clean_key && existing.r2_clean_key !== existing.r2_preview_key) {
+      await deleteFromCloudflareR2(existing.r2_clean_key);
+    }
+
+    let deletedMediaId: string | null = null;
+    if (existing.unlocked_media_asset_id) {
+      const usedInCampaign = db
+        .prepare("SELECT id FROM campaigns WHERE status IN ('active', 'pending_review', 'paused') AND creative_json LIKE ? LIMIT 1")
+        .get(`%${existing.unlocked_media_asset_id}%`);
+      if (!usedInCampaign) {
+        const mediaRow = db
+          .prepare('SELECT id, provider, public_id FROM media_assets WHERE id = ?')
+          .get(existing.unlocked_media_asset_id) as
+          | { id: string; provider: string; public_id: string }
+          | undefined;
+        if (mediaRow?.provider === 'cloudflare_r2' && mediaRow.public_id) {
+          await deleteFromCloudflareR2(mediaRow.public_id);
+        }
+        if (mediaRow) deletedMediaId = mediaRow.id;
+      }
+    }
+
+    db.prepare('DELETE FROM ai_studio_assets WHERE id = ?').run(req.params.assetId);
+    await deleteRemotePostgresRow('ai_studio_assets', req.params.assetId);
+    if (deletedMediaId) {
+      db.prepare('DELETE FROM media_assets WHERE id = ?').run(deletedMediaId);
+      await deleteRemotePostgresRow('media_assets', deletedMediaId);
+    }
+    res.json({ deleted: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression création.' });
+  }
+});
+
+// 9. Admin Configuration, Provider Health (booleans only), Pricing Matrix, Templates & Analytics
+aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureSeededOfficialAudioTracks();
+    const db = getDb();
+    const config = getAiStudioAdminConfig();
+    const providerHealth = await getProviderHealthStatus();
+    const templatesSummary = getStudioTemplatesSummary();
+    const audioCatalogCount = getAudioCatalogCount();
+
+    const currencyPreviews = SUPPORTED_CURRENCY_CODES.map((cur) =>
+      getStudioPricingCatalogForCurrency(cur)
+    );
+
+    const statsRow = db
+      .prepare(
+        `SELECT
+          (SELECT COUNT(*) FROM ai_studio_jobs) as total_jobs,
+          (SELECT COUNT(*) FROM ai_studio_assets WHERE status = 'unlocked') as total_unlocked,
+          (SELECT COUNT(*) FROM ai_studio_assets WHERE status = 'preview_locked') as total_locked,
+          (SELECT COUNT(*) FROM ai_studio_assets WHERE COALESCE(storage_purged, 0) = 1) as total_purged,
+          (SELECT COUNT(*) FROM ai_studio_wallets WHERE free_trial_used > 0) as total_free_trials,
+          (SELECT COUNT(*) FROM ai_studio_wallets WHERE plan_code != 'free') as active_subscribers`
+      )
+      .get() as {
+      total_jobs: number;
+      total_unlocked: number;
+      total_locked: number;
+      total_purged: number;
+      total_free_trials: number;
+      active_subscribers: number;
+    };
+
+    const revenueRows = db
+      .prepare(
+        `SELECT currency, SUM(amount_minor) as total_minor, COUNT(*) as tx_count
+         FROM ai_studio_transactions
+         WHERE tx_kind IN ('credit_pack', 'subscription') AND amount_minor > 0
+         GROUP BY currency`
+      )
+      .all() as Array<{ currency: string; total_minor: number; tx_count: number }>;
+
+    const topModes = db
+      .prepare(
+        `SELECT mode, COUNT(*) as cnt
+         FROM ai_studio_jobs
+         GROUP BY mode
+         ORDER BY cnt DESC`
+      )
+      .all() as Array<{ mode: string; cnt: number }>;
+
+    const officialTracks = db
+      .prepare("SELECT id, title, mood, bpm, duration_sec, audio_url, active, created_at FROM ai_studio_audio_tracks WHERE id NOT LIKE 'wa_cat_%' ORDER BY created_at DESC LIMIT 30")
+      .all();
+
+    res.json({
+      config,
+      providerHealth,
+      templatesSummary,
+      audioCatalogCount,
+      currencyPreviews,
+      analytics: {
+        totalJobs: Number(statsRow.total_jobs || 0),
+        totalUnlocked: Number(statsRow.total_unlocked || 0),
+        totalLocked: Number(statsRow.total_locked || 0),
+        totalPurged: Number(statsRow.total_purged || 0),
+        totalFreeTrials: Number(statsRow.total_free_trials || 0),
+        activeSubscribers: Number(statsRow.active_subscribers || 0),
+        revenueByCurrency: revenueRows.map((r) => ({
+          currency: r.currency,
+          totalMinor: Number(r.total_minor || 0),
+          formattedTotal: formatSmartCurrencyAmount(Number(r.total_minor || 0), r.currency),
+          txCount: Number(r.tx_count || 0),
+        })),
+        topModes,
+      },
+      officialTracks,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur admin AI Studio.' });
+  }
+});
+
+aiStudioRouter.put('/admin/config', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
+  try {
+    const updated = updateAiStudioAdminConfig(req.body ?? {});
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'AI_STUDIO_CONFIG_UPDATED',
+      targetType: 'system_settings',
+      targetId: 'ai_studio_config_json',
+      details: { ...updated } as Record<string, unknown>,
+    });
+    res.json({ config: updated });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de mettre à jour AI Studio.' });
+  }
+});
+
+aiStudioRouter.post('/admin/purge-expired', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const result = await purgeExpiredAiStudioMediaFiles();
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'AI_STUDIO_RETENTION_PURGE',
+      targetType: 'ai_studio_assets',
+      targetId: 'retention_30d',
+      details: result,
+    });
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur purge stockage 30 jours.' });
+  }
+});
+
+aiStudioRouter.post('/admin/audio-tracks', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const { title, mood, bpm, durationSec } = req.body ?? {};
+    const cleanMood = ALLOWED_AUDIO_MOODS.has(mood) ? (mood as StudioAudioMood) : 'afrobeats_upbeat';
+    const synth = await synthesizeStudioAudioBuffer({
+      mood: cleanMood,
+      durationSec: Number(durationSec || 15),
+      bpm: bpm ? Number(bpm) : undefined,
+    });
+    const id = `wa_track_${randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    const r2Key = `whatsads/studio-audio/${id}.mp3`;
+    const r2 = await uploadBufferToCloudflareR2({
+      key: r2Key,
+      buffer: synth.buffer,
+      contentType: synth.mimeType,
+    }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
+    const audioUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : `/api/v1/ai-studio/audio/${id}/stream`;
+
+    const db = getDb();
+    db.prepare(`
+      INSERT INTO ai_studio_audio_tracks (
+        id, title, mood, bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?)
+    `).run(
+      id,
+      String(title || `Piste ${cleanMood}`).slice(0, 80),
+      cleanMood,
+      synth.bpm,
+      synth.durationSec,
+      synth.mimeType,
+      audioUrl,
+      r2.uploaded ? null : synth.buffer.toString('base64'),
+      req.user!.id,
+      now
+    );
+    schedulePostgresTablesSync(['ai_studio_audio_tracks'], 250);
+    res.status(201).json({
+      track: {
+        id,
+        title: String(title || `Piste ${cleanMood}`).slice(0, 80),
+        mood: cleanMood,
+        bpm: synth.bpm,
+        durationSec: synth.durationSec,
+        audioUrl,
+      },
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création piste audio.' });
+  }
+});
+
+aiStudioRouter.delete('/admin/audio-tracks/:id', authenticateSession, requireRoles(...ADMIN_ROLES), async (req, res) => {
+  try {
+    const db = getDb();
+    await deleteFromCloudflareR2(`whatsads/studio-audio/${req.params.id}.mp3`);
+    db.prepare('DELETE FROM ai_studio_audio_tracks WHERE id = ?').run(req.params.id);
+    await deleteRemotePostgresRow('ai_studio_audio_tracks', req.params.id);
+    res.json({ deleted: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression piste.' });
+  }
+});

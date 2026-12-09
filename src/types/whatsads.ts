@@ -185,6 +185,46 @@ export interface CreativeData {
   tiktokUgcSourceAssets?: Array<{ url: string; label?: string }>;
   tiktokWhatsappBridge?: boolean;
   tiktokEnableCommentCode?: boolean;
+  audioUrl?: string;
+  audioTitle?: string;
+  audioAssetId?: string;
+  compiledVideoUrl?: string;
+  studioAssetIds?: string[];
+}
+
+export interface AiStudioCampaignContext {
+  draftId: string;
+  mode: CampaignMode;
+  step: number;
+  objective: CampaignObjective;
+  channelType: ChannelType;
+  brandName?: string;
+  headline?: string;
+  bodyText?: string;
+  description?: string;
+  ctaText?: string;
+  destinationUrl?: string;
+  language?: string;
+  currency?: string;
+  countryCode?: string;
+}
+
+export interface AiStudioCampaignReturnPayload {
+  nonce: number;
+  mediaUrl: string;
+  mediaType: 'image' | 'video' | 'audio';
+  aspectRatio?: '9:16' | '1:1' | '16:9';
+  width?: number | null;
+  height?: number | null;
+  sizeBytes?: number;
+  durationSec?: number | null;
+  audioUrl?: string;
+  audioTitle?: string;
+  audioAssetId?: string;
+  compiledVideoUrl?: string;
+  studioAssetIds?: string[];
+  suggestedHeadline?: string;
+  suggestedCtaText?: string;
 }
 
 export interface ForecastScenario {

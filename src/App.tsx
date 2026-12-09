@@ -39,6 +39,7 @@ import {
   Bot,
   Scale,
   Briefcase,
+  Wand2,
 } from 'lucide-react';
 import { startRegistration } from '@simplewebauthn/browser';
 import { apiRequest, getAuthToken, setAuthToken } from './lib/api.ts';
@@ -91,12 +92,18 @@ import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OnboardingGuideModal } from './components/OnboardingGuideModal.tsx';
 import { AdvisorChatWidget } from './components/AdvisorChatWidget.tsx';
 import { playHumanHandoffChime } from './lib/advisorAudioChime.ts';
-import type { MarketplacePublisher } from './types/whatsads.ts';
+import { AIStudioWorkspace } from './components/AIStudioWorkspace.tsx';
+import type {
+  AiStudioCampaignContext,
+  AiStudioCampaignReturnPayload,
+  MarketplacePublisher,
+} from './types/whatsads.ts';
 
 type WorkspaceTab =
   | 'overview'
   | 'traffic_map'
   | 'builder'
+  | 'ai_studio'
   | 'marketplace'
   | 'wallet'
   | 'billing_guide'
@@ -132,7 +139,8 @@ export type AdminSection =
   | 'legal_forensics'
   | 'database'
   | 'roles'
-  | 'advisor_supervision';
+  | 'advisor_supervision'
+  | 'ai_studio';
 
 const ADMIN_SUB_OPTIONS: Array<{
   id: AdminSection;
@@ -162,6 +170,7 @@ const ADMIN_SUB_OPTIONS: Array<{
   { id: 'legal_forensics', label: 'Dossiers Juridiques & Preuves', icon: Scale },
   { id: 'database', label: 'Base & Supabase', icon: Database },
   { id: 'roles', label: 'Rôles & Capacités', icon: UserCheck },
+  { id: 'ai_studio', label: 'AI Studio (Médias & Tarifs)', icon: Wand2 },
 ];
 
 export default function App() {
@@ -369,6 +378,8 @@ export default function App() {
   const [highlightCampaignBuilder, setHighlightCampaignBuilder] = useState(false);
   const [showPhoneCertModal, setShowPhoneCertModal] = useState(false);
   const [phoneCertReason, setPhoneCertReason] = useState<string | null>(null);
+  const [studioCampaignContext, setStudioCampaignContext] = useState<AiStudioCampaignContext | null>(null);
+  const [pendingStudioReturn, setPendingStudioReturn] = useState<AiStudioCampaignReturnPayload | null>(null);
 
   const handleLanguageChange = (nextLang: AppLanguage, autoMode = false) => {
     const resolved = normalizeAppLanguageCode(autoMode ? nextLang || detectBrowserLanguage() : nextLang);
@@ -1435,6 +1446,7 @@ export default function App() {
         case 'worth_control_room':
           return Boolean(caps.moderate_campaigns || caps.inspect_users || caps.view_telemetry_traffic);
         case 'youtube_config':
+        case 'ai_studio':
         case 'settings':
           return Boolean(caps.system_settings_oauth || user.role === 'ops_admin' || user.role === 'finance_admin');
         case 'roles':
@@ -1535,6 +1547,7 @@ export default function App() {
     { id: 'traffic_map', label: 'Carte des Visites', mobileLabel: 'Visites', group: 'Pilotage', icon: Globe, show: !isFinancier, mobilePriority: 6 },
     { id: 'agency', label: 'Agency Center', mobileLabel: 'Agence', group: 'Pilotage', icon: Building2, show: user.role === 'agency', mobilePriority: 2 },
     { id: 'builder', label: 'Créer une campagne', mobileLabel: 'Créer', group: 'Croissance & Réseau', icon: PlusCircle, show: user.role === 'advertiser' || user.role === 'agency' || (isAdmin && !isFinancier && !isSuperviseur), mobilePriority: 3 },
+    { id: 'ai_studio', label: 'AI Studio', mobileLabel: 'AI Studio', group: 'Croissance & Réseau', icon: Wand2, show: user.role === 'advertiser' || user.role === 'agency' || (isAdmin && !isFinancier && !isSuperviseur), mobilePriority: 4 },
     { id: 'agency_clients', label: 'Gestion des Clients', mobileLabel: 'Client', group: 'Pilotage', icon: Briefcase, show: user.role === 'agency', mobilePriority: 3 },
     { id: 'marketplace', label: 'Catalogue Éditeurs', mobileLabel: 'Éditeurs', group: 'Croissance & Réseau', icon: Store, show: !isFinancier, mobilePriority: 7 },
     { id: 'wallet', label: 'Portefeuille & Historique', mobileLabel: 'Solde', group: 'Finances & Sécurité', icon: Wallet, show: !isAdmin || isFinancier, mobilePriority: 4 },
@@ -1850,8 +1863,33 @@ export default function App() {
               highlightRemaining={highlightCampaignBuilder}
               onCampaignCreated={() => {
                 setHighlightCampaignBuilder(false);
+                setStudioCampaignContext(null);
+                setPendingStudioReturn(null);
                 setActiveTab('overview');
               }}
+              onOpenAiStudio={(ctx) => {
+                setStudioCampaignContext(ctx);
+                setActiveTab('ai_studio');
+              }}
+              pendingStudioReturn={pendingStudioReturn}
+              onConsumedStudioReturn={() => setPendingStudioReturn(null)}
+            />
+          )}
+          {activeTab === 'ai_studio' && (
+            <AIStudioWorkspace
+              userRole={user.role}
+              preferredCurrency={studioCampaignContext?.currency || currentCurrency}
+              campaignContext={studioCampaignContext}
+              onClearCampaignContext={() => {
+                setStudioCampaignContext(null);
+                setActiveTab('builder');
+              }}
+              onReturnToCampaign={(payload) => {
+                setPendingStudioReturn(payload);
+                setStudioCampaignContext(null);
+                setActiveTab('builder');
+              }}
+              onNavigateToWallet={() => setActiveTab('wallet')}
             />
           )}
           {(activeTab === 'agency' || activeTab === 'agency_clients') && (

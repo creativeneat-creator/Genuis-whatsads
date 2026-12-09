@@ -53,12 +53,14 @@ import {
   BookOpen,
   Pin,
   Power,
+  Wand2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { AdminSanctionsPanel } from './AdminSanctionsPanel.tsx';
 import { AdminLegalForensicsPanel } from './AdminLegalForensicsPanel.tsx';
 import { AdminFinancialManagementPanel } from './AdminFinancialManagementPanel.tsx';
 import { AdminPayoutRequestsPanel } from './AdminPayoutRequestsPanel.tsx';
+import { AdminAiStudioPanel } from './AdminAiStudioPanel.tsx';
 import { formatDateTime, formatMoney, formatCurrencyAmount, formatSmartMoney } from '../lib/formatters.ts';
 import { refreshSiteConfig } from '../lib/siteConfig.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
@@ -167,7 +169,8 @@ export type AdminSection =
   | 'legal_forensics'
   | 'database'
   | 'roles'
-  | 'advisor_supervision';
+  | 'advisor_supervision'
+  | 'ai_studio';
 
 export interface AdminBackOfficeProps {
   activeSection?: AdminSection;
@@ -2289,6 +2292,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
             {tab === 'roles' && <UserCheck className="w-4 h-4" />}
             {tab === 'advisor_supervision' && <Bot className="w-4 h-4 text-emerald-500" />}
             {tab === 'guide_admin' && <BookOpen className="w-4 h-4 text-emerald-500" />}
+            {tab === 'ai_studio' && <Wand2 className="w-4 h-4 text-emerald-400" />}
           </div>
           <div>
             <div className="text-[11px] text-slate-400 font-medium">Back-Office Administrateur</div>
@@ -2317,6 +2321,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               {tab === 'roles' && 'Gestion des Rôles & Capacités Définissables (Financier, Superviseur...)'}
               {tab === 'advisor_supervision' && 'Conseiller Intégré, Supervision & Relais Humain'}
               {tab === 'guide_admin' && 'Guide Complet Admin — Architecture pour Équipes & Partenaires'}
+              {tab === 'ai_studio' && 'AI Product Studio · Quotas Freemium, Packs Crédits & Pistes Audio'}
             </h2>
           </div>
         </div>
@@ -7133,6 +7138,9 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
 
       {/* TAB: LEGAL FORENSICS & INCIDENT DOSSIERS */}
       {tab === 'legal_forensics' && <AdminLegalForensicsPanel onMessage={setMsg} onError={setErr} />}
+
+      {/* TAB: AI PRODUCT STUDIO CONFIGURATION */}
+      {tab === 'ai_studio' && <AdminAiStudioPanel onMessage={setMsg} onError={setErr} />}
 
       {/* TAB 7: DATABASE & SYNC */}
       {tab === 'database' && dbInventory && (

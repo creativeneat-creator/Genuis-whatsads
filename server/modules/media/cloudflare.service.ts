@@ -326,6 +326,43 @@ export async function fetchFromCloudflareR2(key: string): Promise<{ buffer: Buff
   };
 }
 
+export async function deleteFromCloudflareR2(key: string): Promise<boolean> {
+  const creds = sanitizeR2Credentials();
+  if (!creds || !key) return false;
+
+  const safeKey = encodeR2ObjectKey(key);
+  if (!safeKey) return false;
+
+  const host = `${creds.accountId}.r2.cloudflarestorage.com`;
+  const canonicalUri = `/${creds.bucketName}/${safeKey}`;
+  const { amzDate, dateStamp } = formatAmzDates();
+  const payloadHash = sha256Hex('');
+  const credentialScope = `${dateStamp}/auto/s3/aws4_request`;
+
+  const canonicalHeaders = `host:${host}\n` + `x-amz-content-sha256:${payloadHash}\n` + `x-amz-date:${amzDate}\n`;
+  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+  const canonicalRequest = ['DELETE', canonicalUri, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
+  const signingKey = buildSigV4SigningKey(creds.secretAccessKey, dateStamp);
+  const signature = createHmac('sha256', signingKey).update(stringToSign).digest('hex');
+
+  const authorization = `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  try {
+    const response = await fetch(`https://${host}${canonicalUri}`, {
+      method: 'DELETE',
+      headers: {
+        'x-amz-content-sha256': payloadHash,
+        'x-amz-date': amzDate,
+        Authorization: authorization,
+      },
+    });
+    return response.ok || response.status === 204 || response.status === 404;
+  } catch {
+    return false;
+  }
+}
+
 export function validateCreativeMediaSpecs(input: {
   mimeType: string;
   sizeBytes: number;

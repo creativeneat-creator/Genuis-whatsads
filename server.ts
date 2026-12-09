@@ -58,7 +58,9 @@ import { youtubeRouter } from './server/routes/youtube.routes.ts';
 import { socialRouter } from './server/routes/social.routes.ts';
 import { communityRouter } from './server/routes/community.routes.ts';
 import { complianceRouter } from './server/routes/compliance.routes.ts';
+import { purgeExpiredAiStudioMediaFiles } from './server/modules/ai-studio/studioConfigAndBilling.service.ts';
 import { advisorRouter } from './server/routes/advisor.routes.ts';
+import { aiStudioRouter } from './server/routes/aiStudio.routes.ts';
 import { trackingAndDocsRouter } from './server/routes/openapi.ts';
 import { renderRobotsTxt, renderSitemapXml, resolvePublicBaseUrl } from './server/modules/site/siteConfig.service.ts';
 import {
@@ -189,6 +191,10 @@ async function initializePersistenceAndSeeds() {
   try {
     ensureTodayAuditAndBaselineSeeds();
   } catch {}
+  void purgeExpiredAiStudioMediaFiles().catch(() => {});
+  setInterval(() => {
+    void purgeExpiredAiStudioMediaFiles().catch(() => {});
+  }, 6 * 60 * 60 * 1000).unref();
   setInterval(() => {
     try {
       runDailySeoAudit('daily_scheduler');
@@ -299,6 +305,7 @@ app.use('/api/v1/social', socialRouter);
 app.use('/api/v1/community', communityRouter);
 app.use('/api/v1/compliance', complianceRouter);
 app.use('/api/v1/advisor', advisorRouter);
+app.use('/api/v1/ai-studio', rateLimit(60, 60_000), aiStudioRouter);
 app.use('/api/v1', trackingAndDocsRouter);
 app.use('/api/v1', workspaceRouter);
 

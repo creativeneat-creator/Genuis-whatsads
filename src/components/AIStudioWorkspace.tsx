@@ -1,0 +1,3503 @@
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Download,
+  Film,
+  FolderOpen,
+  HardDrive,
+  Image as ImageIcon,
+  Layers,
+  LayoutTemplate,
+  Lock,
+  Music2,
+  Palette,
+  Pause,
+  Play,
+  Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Unlock,
+  Upload,
+  UserCheck,
+  Video,
+  Volume2,
+  Wallet,
+  Wand2,
+  X,
+} from 'lucide-react';
+import { apiRequest, getAuthToken } from '../lib/api.ts';
+import {
+  downloadAndCacheStudioMedia,
+  getMediaBlobFromDeviceCache,
+  listCachedDeviceAssets,
+  type CachedStudioMediaMeta,
+} from '../lib/studioLocalCache.ts';
+import type { AiStudioCampaignContext, AiStudioCampaignReturnPayload } from '../types/whatsads.ts';
+import { AnimatedTemplatePreview } from './AnimatedTemplatePreview.tsx';
+
+type StudioTabMode = 'prompt' | 'product' | 'mannequin' | 'video' | 'catalog' | 'templates' | 'audio' | 'library';
+type ProductSubMode = 'enhance' | 'bg_replace' | 'studio_shot';
+type StudioAspectRatio = '9:16' | '1:1' | '16:9';
+type StudioVertical = 'mode' | 'restaurant' | 'beaute' | 'tech' | 'promo' | 'general';
+type StudioBackdropStyle =
+  | 'studio_light'
+  | 'marble_luxury'
+  | 'sunset_warm'
+  | 'emerald_brand'
+  | 'neon_tech'
+  | 'craft_table'
+  | 'kitchen_food'
+  | 'nature_fresh';
+type StudioAudioMood =
+  | 'afrobeats_upbeat'
+  | 'promo_flash'
+  | 'luxury_minimal'
+  | 'street_energetic'
+  | 'soft_corporate'
+  | 'electro_shop'
+  | 'acoustic_warm'
+  | 'trap_urban';
+type StudioMotionPreset =
+  | 'ken_burns_zoom'
+  | 'parallax_float'
+  | 'promo_pulse'
+  | 'luxury_drift'
+  | 'slide_reveal'
+  | 'before_after_split';
+type StudioTransitionStyle = 'smooth_fade' | 'zoom_burst' | 'wipe_slide' | 'flash_cut';
+
+interface StudioAssetItem {
+  id: string;
+  jobId?: string | null;
+  campaignId?: string | null;
+  draftId?: string | null;
+  assetKind: 'image' | 'audio' | 'video';
+  title: string;
+  mode: string;
+  aspectRatio: StudioAspectRatio;
+  mimeType: string;
+  width?: number | null;
+  height?: number | null;
+  durationSec?: number | null;
+  sizeBytes: number;
+  status: 'preview_locked' | 'unlocked';
+  unlockCostCredits: number;
+  previewUrl: string;
+  thumbnailPreviewDataUrl?: string | null;
+  unlockedMediaAssetId?: string | null;
+  unlockedUrl?: string | null;
+  linkedAudioAssetId?: string | null;
+  templateId?: string | null;
+  motionPreset?: string | null;
+  expiresAt?: string | null;
+  purgedAt?: string | null;
+  storagePurged?: boolean;
+  communityTemplateId?: string | null;
+  artDirection?: {
+    headline?: string;
+    subtitle?: string;
+    ctaLabel?: string;
+  };
+  providerUsed?: string;
+  createdAt: string;
+}
+
+interface StudioTemplateItem {
+  id: string;
+  title: string;
+  category: string;
+  categoryLabel: string;
+  eventType: string;
+  eventLabel: string;
+  channelScope: string;
+  aspectRatio: StudioAspectRatio;
+  motionPreset: StudioMotionPreset;
+  transitionStyle: StudioTransitionStyle;
+  primaryColor: string;
+  accentColor: string;
+  badgeText: string;
+  ctaLabel: string;
+  promptSkeleton: string;
+  recommendedMood: StudioAudioMood;
+  isCommunityRemix: boolean;
+  remixCount: number;
+}
+
+interface StudioAudioTrack {
+  id: string;
+  title: string;
+  mood?: string;
+  bpm?: number;
+  durationSec: number;
+  mimeType?: string;
+  audioUrl: string;
+  isOfficial?: boolean;
+}
+
+interface StudioWalletPayload {
+  enabled: boolean;
+  wallet: {
+    freeTrialUsed: number;
+    freeTrialRemaining: number;
+    freeTrialEligible: boolean;
+    freeTrialReason: string | null;
+    creditsBalance: number;
+    planCode: 'free' | 'starter' | 'pro';
+    monthlyQuota: number;
+    monthlyUsed: number;
+    monthlyRemaining: number;
+    totalAvailableUnlocks: number;
+    monthlyGenerationsUsed: number;
+    monthlyGenerationsCap: number;
+    subscriptionRenewsAt: string | null;
+  };
+  advertiserCashWallet: {
+    currency: string;
+    availableMinor: number;
+    formattedAvailable: string;
+  };
+  policies: {
+    freeCatalogAndAudioEnabled: boolean;
+    freeVideoComposeForSubscribers: boolean;
+    campaignCashbackThresholdXofMinor: number;
+    campaignCashbackCredits: number;
+    pureAiVideoEnabled?: boolean;
+    pureAiVideoCredits?: number;
+  };
+  usagePricing?: Record<
+    string,
+    {
+      mode: string;
+      label: string;
+      description: string;
+      isFree: boolean;
+      creditsCost: number;
+      effectiveCreditsCost: number;
+      enabled: boolean;
+    }
+  >;
+  pricing: {
+    currency: string;
+    currencySymbol: string;
+    packs: Array<{
+      id: string;
+      label: string;
+      credits: number;
+      priceMinor: number;
+      formattedPrice: string;
+      formattedUnitPrice: string;
+      badge?: string;
+    }>;
+    plans: Array<{
+      id: string;
+      label: string;
+      monthlyCredits: number;
+      monthlyPriceMinor: number;
+      formattedMonthlyPrice: string;
+      includesUnlimitedAudio: boolean;
+      includesUnlimitedVideoCompose: boolean;
+      badge?: string;
+    }>;
+  };
+}
+
+interface AIStudioWorkspaceProps {
+  userRole: string;
+  preferredCurrency: string;
+  campaignContext: AiStudioCampaignContext | null;
+  onClearCampaignContext: () => void;
+  onReturnToCampaign: (payload: AiStudioCampaignReturnPayload) => void;
+  onNavigateToWallet?: () => void;
+}
+
+const VERTICAL_OPTIONS: Array<{ id: StudioVertical; label: string }> = [
+  { id: 'general', label: 'Polyvalent' },
+  { id: 'mode', label: 'Mode & Boutique' },
+  { id: 'restaurant', label: 'Resto & Food' },
+  { id: 'beaute', label: 'Beauté & Soins' },
+  { id: 'tech', label: 'Tech & Gadgets' },
+  { id: 'promo', label: 'Promo Flash' },
+];
+
+const BACKDROP_OPTIONS: Array<{
+  id: StudioBackdropStyle;
+  label: string;
+  swatch: string;
+  primaryColor: string;
+  accentColor: string;
+}> = [
+  { id: 'kitchen_food', label: 'Cuisine & Gourmet', swatch: 'bg-amber-900 border border-orange-500', primaryColor: '#1a0c06', accentColor: '#f59e0b' },
+  { id: 'emerald_brand', label: 'Émeraude Luxe', swatch: 'bg-emerald-700', primaryColor: '#041f18', accentColor: '#10b981' },
+  { id: 'studio_light', label: 'Studio Blanc Pur', swatch: 'bg-slate-100 border border-slate-300', primaryColor: '#f8fafc', accentColor: '#0f172a' },
+  { id: 'marble_luxury', label: 'Marbre & Or', swatch: 'bg-stone-800 border border-amber-400', primaryColor: '#110f0d', accentColor: '#eab308' },
+  { id: 'sunset_warm', label: 'Chaleur Sunset', swatch: 'bg-amber-600', primaryColor: '#331209', accentColor: '#f97316' },
+  { id: 'neon_tech', label: 'Néon Tech', swatch: 'bg-indigo-900 border border-cyan-400', primaryColor: '#050b18', accentColor: '#06b6d4' },
+  { id: 'craft_table', label: 'Table Chêne & Lin', swatch: 'bg-amber-900', primaryColor: '#241811', accentColor: '#d97706' },
+  { id: 'nature_fresh', label: 'Nature & Fraîcheur', swatch: 'bg-emerald-950 border border-emerald-400', primaryColor: '#062013', accentColor: '#22c55e' },
+];
+
+const AUDIO_MOOD_OPTIONS: Array<{ id: StudioAudioMood; label: string; bpm: number }> = [
+  { id: 'afrobeats_upbeat', label: 'Afrobeats Dynamique', bpm: 112 },
+  { id: 'promo_flash', label: 'Promo Flash Énergie', bpm: 128 },
+  { id: 'luxury_minimal', label: 'Luxe Minimaliste', bpm: 92 },
+  { id: 'street_energetic', label: 'Urbain Street', bpm: 120 },
+  { id: 'soft_corporate', label: 'Corporate Doux', bpm: 100 },
+  { id: 'electro_shop', label: 'Électro Boutique', bpm: 124 },
+  { id: 'acoustic_warm', label: 'Acoustique Doux', bpm: 96 },
+  { id: 'trap_urban', label: 'Trap & Impact', bpm: 136 },
+];
+
+const MOTION_PRESET_OPTIONS: Array<{ id: StudioMotionPreset; label: string; hint: string }> = [
+  { id: 'ken_burns_zoom', label: 'Zoom Cinéma (Ken Burns)', hint: 'Approche progressive fluide sur le produit' },
+  { id: 'parallax_float', label: 'Parallaxe Produit 2.5D', hint: 'Produit flottant détaché sur décor en mouvement' },
+  { id: 'promo_pulse', label: 'Pulse Promo Flash', hint: 'Rythme vif idéal pour offres à durée limitée' },
+  { id: 'luxury_drift', label: 'Glissement Luxe Doux', hint: 'Trajectoire soyeuse mode, beauté & prestige' },
+  { id: 'slide_reveal', label: 'Révélation Panoramique', hint: 'Balayage latéral dynamique multi-angles' },
+  { id: 'before_after_split', label: 'Focus Avant / Après', hint: 'Mise en avant transformation & preuve' },
+];
+
+const TRANSITION_STYLE_OPTIONS: Array<{ id: StudioTransitionStyle; label: string }> = [
+  { id: 'smooth_fade', label: 'Fondu Cinématique' },
+  { id: 'zoom_burst', label: 'Zoom Éclair' },
+  { id: 'wipe_slide', label: 'Volet Glissé' },
+  { id: 'flash_cut', label: 'Flash Promo' },
+];
+
+const QUICK_VIDEO_PRESETS: Array<{
+  id: string;
+  label: string;
+  badgeText: string;
+  motionPreset: StudioMotionPreset;
+  transitionStyle: StudioTransitionStyle;
+  mood: StudioAudioMood;
+  accentColor: string;
+}> = [
+  {
+    id: 'promo_flash',
+    label: 'Promo Flash',
+    badgeText: 'PROMO FLASH -30%',
+    motionPreset: 'promo_pulse',
+    transitionStyle: 'flash_cut',
+    mood: 'promo_flash',
+    accentColor: '#f59e0b',
+  },
+  {
+    id: 'nouveau_produit',
+    label: 'Nouveau Produit',
+    badgeText: 'NOUVEL ARRIVAGE',
+    motionPreset: 'parallax_float',
+    transitionStyle: 'zoom_burst',
+    mood: 'afrobeats_upbeat',
+    accentColor: '#10b981',
+  },
+  {
+    id: 'avant_apres',
+    label: 'Avant / Après',
+    badgeText: 'RÉSULTAT RÉEL',
+    motionPreset: 'before_after_split',
+    transitionStyle: 'wipe_slide',
+    mood: 'electro_shop',
+    accentColor: '#06b6d4',
+  },
+  {
+    id: 'catalogue',
+    label: 'Catalogue Rapide',
+    badgeText: 'LIVRAISON EXPRESS',
+    motionPreset: 'slide_reveal',
+    transitionStyle: 'smooth_fade',
+    mood: 'luxury_minimal',
+    accentColor: '#ec4899',
+  },
+];
+
+function formatRetentionCountdown(expiresAt?: string | null, storagePurged?: boolean): string | null {
+  if (storagePurged) return 'Fichier serveur expiré (>30j) · Vignette conservée';
+  if (!expiresAt) return null;
+  const diffDays = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+  if (diffDays <= 0) return 'Purge serveur imminente';
+  return `Sauvegardé ${diffDays}j sur serveur`;
+}
+
+export interface StudioChannelMeta {
+  id: string;
+  label: string;
+  aspectRatio: StudioAspectRatio;
+  defaultCta: string;
+  urlPlaceholder: string;
+  badge: string;
+  description: string;
+}
+
+export const STUDIO_CHANNELS: StudioChannelMeta[] = [
+  {
+    id: 'whatsapp_status',
+    label: 'WhatsApp Statut',
+    aspectRatio: '9:16',
+    defaultCta: 'Commander sur WhatsApp',
+    urlPlaceholder: 'https://wa.me/2250700000000',
+    badge: '9:16 Vertical',
+    description: 'Format plein écran 9:16 pour Statuts WhatsApp et stories',
+  },
+  {
+    id: 'whatsapp_channel',
+    label: 'WhatsApp Chaîne',
+    aspectRatio: '1:1',
+    defaultCta: 'Suivre la chaîne',
+    urlPlaceholder: 'https://whatsapp.com/channel/...',
+    badge: '1:1 Carré',
+    description: 'Format carré 1:1 pour publications de Chaînes WhatsApp',
+  },
+  {
+    id: 'tiktok',
+    label: 'TikTok',
+    aspectRatio: '9:16',
+    defaultCta: 'Découvrir sur TikTok',
+    urlPlaceholder: 'https://tiktok.com/@votre_compte',
+    badge: '9:16 Vidéo',
+    description: 'Format immersif 9:16 pour annonces et vidéos TikTok',
+  },
+  {
+    id: 'instagram',
+    label: 'Instagram',
+    aspectRatio: '1:1',
+    defaultCta: 'Acheter en ligne',
+    urlPlaceholder: 'https://instagram.com/votre_boutique',
+    badge: '1:1 Feed / 9:16',
+    description: 'Format carré 1:1 ou 9:16 pour feed et stories Instagram',
+  },
+  {
+    id: 'facebook',
+    label: 'Facebook',
+    aspectRatio: '1:1',
+    defaultCta: 'En savoir plus',
+    urlPlaceholder: 'https://facebook.com/votre_page',
+    badge: '1:1 Post',
+    description: 'Format universel 1:1 pour publications sponsorisées Facebook',
+  },
+  {
+    id: 'youtube',
+    label: 'YouTube (Shorts/Vidéo)',
+    aspectRatio: '16:9',
+    defaultCta: 'Regarder la vidéo',
+    urlPlaceholder: 'https://youtube.com/@votre_chaine',
+    badge: '16:9 / Shorts 9:16',
+    description: 'Format paysage 16:9 ou vertical 9:16 pour Shorts et vidéo',
+  },
+  {
+    id: 'telegram',
+    label: 'Telegram',
+    aspectRatio: '1:1',
+    defaultCta: 'Rejoindre le canal',
+    urlPlaceholder: 'https://t.me/votre_canal',
+    badge: '1:1 Post',
+    description: 'Format carré 1:1 pour canaux et groupes Telegram',
+  },
+  {
+    id: 'web_partner',
+    label: 'Sites Partenaires & Web',
+    aspectRatio: '16:9',
+    defaultCta: 'Visiter le site',
+    urlPlaceholder: 'https://votre-site.com/offre',
+    badge: '16:9 Display',
+    description: 'Bannières web horizontales 16:9 et affichages display partenaires',
+  },
+];
+
+export function buildInitialPromptFromContext(ctx: AiStudioCampaignContext | null): string {
+  if (!ctx) return '';
+  const parts: string[] = [];
+  if (ctx.headline) {
+    parts.push(`Accroche : « ${ctx.headline} »`);
+  }
+  if (ctx.bodyText) {
+    parts.push(`Message : ${ctx.bodyText}`);
+  }
+  if (ctx.description && ctx.description !== ctx.bodyText) {
+    parts.push(`Détails : ${ctx.description}`);
+  }
+  if (ctx.brandName) {
+    parts.push(`Marque : ${ctx.brandName}`);
+  }
+  return parts.join(' — ');
+}
+
+export function generateOptimizedStudioPrompt({
+  context,
+  channelId,
+  vertical,
+  backdropStyle,
+  headline,
+  brandName,
+  priceTag,
+  productSubMode,
+}: {
+  context: AiStudioCampaignContext | null;
+  channelId: string;
+  vertical: StudioVertical;
+  backdropStyle: StudioBackdropStyle;
+  headline?: string;
+  brandName?: string;
+  priceTag?: string;
+  productSubMode?: ProductSubMode;
+}): string {
+  const channelMeta = STUDIO_CHANNELS.find((c) => c.id === channelId) || STUDIO_CHANNELS[0];
+  const brand = brandName || context?.brandName || 'Marque partenaire';
+  const head = headline || context?.headline || 'Offre promotionnelle exclusive';
+  const price = priceTag ? ` avec badge prix visible (${priceTag})` : '';
+
+  const verticalStyles: Record<StudioVertical, string> = {
+    general: 'composition publicitaire épurée et équilibrée, éclairage studio commercial impeccable',
+    mode: 'rendu haute couture contemporain, textures textiles parfaitement nettes et éclairage feutré',
+    restaurant: 'rendu gastronomique appétissant, lumière chaude dorée mettant en valeur la fraîcheur',
+    beaute: 'pureté cosmétique raffinée, lumière douce sans ombre agressive, fraîcheur éclatante',
+    tech: 'ambiance moderne et innovante, reflets métalliques soignés et éclairage high-tech contrasté',
+    promo: 'dynamisme promotionnel fort, lisibilité instantanée et fort pouvoir d’attraction visuel',
+  };
+
+  const backdropLabels: Record<StudioBackdropStyle, string> = {
+    kitchen_food: 'ambiance cuisine de chef et table gastronomique aux tons chauds et reflets cuivrés',
+    emerald_brand: 'fond dégradé vert émeraude signature WhatsAds',
+    studio_light: 'cyclorama blanc pur studio avec ombrage naturel doux',
+    marble_luxury: 'piédestal en marbre noble poli et reflets discrets',
+    sunset_warm: 'teintes chaudes crépusculaires ambrées et dorées',
+    neon_tech: 'arrière-plan moderne sombre avec accents subtils néon',
+    craft_table: 'surface authentique en bois texturé et lumière naturelle',
+    nature_fresh: 'décor frais botanique avec lumière matinale et texture minérale naturelle',
+  };
+
+  const modeContext =
+    productSubMode === 'bg_replace'
+      ? 'Détourage propre et intégration fluide du produit réel sans altération de son emballage.'
+      : productSubMode === 'enhance'
+      ? 'Sublimation et retouche HD des contours et couleurs du produit réel.'
+      : 'Packshot publicitaire professionnel de haute précision.';
+
+  return (
+    `Publicité professionnelle multi-canale pour ${channelMeta.label} (${channelMeta.aspectRatio}). ` +
+    `${modeContext} ` +
+    `Fidélité absolue au produit de « ${brand} » : maintien strict de la forme, du logo et des couleurs d’origine. ` +
+    `Mise en scène : ${verticalStyles[vertical]}. ` +
+    `Décor : ${backdropLabels[backdropStyle]}. ` +
+    `Accroche commerciale claire : « ${head} »${price}. ` +
+    `Haute résolution 4K, contraste publicitaire premium et fort taux d’engagement.`
+  );
+}
+
+function fileToNormalizedBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Lecture du fichier image impossible.'));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const targetW = Math.max(1, Math.round((img.width || 1) * scale));
+        const targetH = Math.max(1, Math.round((img.height || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const keepPng = file.type === 'image/png' || file.type === 'image/webp';
+        resolve(canvas.toDataURL(keepPng ? 'image/png' : 'image/jpeg', 0.9));
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function ProtectedStudioCanvas({
+  asset,
+  refreshKey,
+  localCachedBlobUrl,
+}: {
+  asset: StudioAssetItem;
+  refreshKey: number;
+  localCachedBlobUrl?: string | null;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [loadingCanvas, setLoadingCanvas] = useState(true);
+  const [canvasError, setCanvasError] = useState<string | null>(null);
+
+  const effectiveVideoUrl = localCachedBlobUrl || asset.unlockedUrl;
+  const effectiveAudioUrl = localCachedBlobUrl || asset.unlockedUrl || asset.previewUrl;
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+
+    async function drawProtectedPreview() {
+      if (asset.assetKind !== 'image') {
+        setLoadingCanvas(false);
+        return;
+      }
+      setLoadingCanvas(true);
+      setCanvasError(null);
+      try {
+        const directDataOrBlobUrl =
+          localCachedBlobUrl ||
+          (asset.storagePurged && asset.thumbnailPreviewDataUrl ? asset.thumbnailPreviewDataUrl : null);
+
+        if (directDataOrBlobUrl) {
+          const img = new Image();
+          img.onload = () => {
+            if (cancelled) return;
+            const canvas = canvasRef.current;
+            if (canvas) {
+              canvas.width = img.naturalWidth || img.width || 720;
+              canvas.height = img.naturalHeight || img.height || 1280;
+              const ctx = canvas.getContext('2d');
+              if (ctx) {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              }
+            }
+            setLoadingCanvas(false);
+          };
+          img.onerror = () => {
+            if (!cancelled) {
+              setCanvasError('Impossible d’afficher l’aperçu local.');
+              setLoadingCanvas(false);
+            }
+          };
+          img.src = directDataOrBlobUrl;
+          return;
+        }
+
+        const token = getAuthToken();
+        const url =
+          asset.status === 'unlocked' && asset.unlockedUrl
+            ? asset.unlockedUrl
+            : `${asset.previewUrl}?v=${refreshKey}`;
+        const headers: Record<string, string> = {};
+        if (token && url.startsWith('/api/')) {
+          headers['Authorization'] = `Bearer ${token}`;
+        }
+        const res = await fetch(url, {
+          credentials: 'include',
+          cache: 'no-store',
+          headers,
+        });
+        if (!res.ok) {
+          throw new Error('Aperçu protégé indisponible.');
+        }
+        const blob = await res.blob();
+        if (cancelled) return;
+
+        objectUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          if (cancelled) {
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+            return;
+          }
+          const canvas = canvasRef.current;
+          if (canvas) {
+            canvas.width = img.naturalWidth || img.width || 720;
+            canvas.height = img.naturalHeight || img.height || 1280;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            }
+          }
+          if (objectUrl) {
+            URL.revokeObjectURL(objectUrl);
+            objectUrl = null;
+          }
+          setLoadingCanvas(false);
+        };
+        img.onerror = () => {
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          if (!cancelled) {
+            setCanvasError('Impossible d’afficher l’aperçu.');
+            setLoadingCanvas(false);
+          }
+        };
+        img.src = objectUrl;
+      } catch (err) {
+        if (!cancelled) {
+          if (asset.thumbnailPreviewDataUrl && canvasRef.current) {
+            const fallbackImg = new Image();
+            fallbackImg.onload = () => {
+              const c = canvasRef.current;
+              if (c) {
+                c.width = fallbackImg.width || 320;
+                c.height = fallbackImg.height || 480;
+                c.getContext('2d')?.drawImage(fallbackImg, 0, 0, c.width, c.height);
+              }
+              setLoadingCanvas(false);
+            };
+            fallbackImg.src = asset.thumbnailPreviewDataUrl;
+            return;
+          }
+          setCanvasError(err instanceof Error ? err.message : 'Erreur aperçu.');
+          setLoadingCanvas(false);
+        }
+      }
+    }
+
+    drawProtectedPreview();
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [
+    asset.id,
+    asset.status,
+    asset.previewUrl,
+    asset.unlockedUrl,
+    asset.assetKind,
+    asset.storagePurged,
+    asset.thumbnailPreviewDataUrl,
+    localCachedBlobUrl,
+    refreshKey,
+  ]);
+
+  return (
+    <div
+      className="relative w-full h-full flex items-center justify-center select-none overflow-hidden rounded-2xl bg-slate-950"
+      onContextMenu={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
+      style={{ WebkitTouchCallout: 'none', userSelect: 'none' }}
+    >
+      {asset.assetKind === 'image' ? (
+        <>
+          <canvas
+            ref={canvasRef}
+            onContextMenu={(e) => e.preventDefault()}
+            className="max-w-full max-h-[500px] w-auto h-auto object-contain pointer-events-none select-none rounded-xl"
+          />
+          {/* Transparent shield blocking long-press / drag save */}
+          {asset.status === 'preview_locked' && (
+            <div
+              className="absolute inset-0 z-10 cursor-not-allowed"
+              onContextMenu={(e) => e.preventDefault()}
+              onDragStart={(e) => e.preventDefault()}
+            />
+          )}
+          {loadingCanvas && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/70 text-xs font-semibold text-white">
+              Rendu sécurisé...
+            </div>
+          )}
+          {canvasError && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center p-4 text-center text-xs text-rose-300 bg-slate-950/90">
+              {canvasError}
+            </div>
+          )}
+        </>
+      ) : asset.assetKind === 'video' ? (
+        effectiveVideoUrl ? (
+          <video
+            src={effectiveVideoUrl}
+            poster={asset.thumbnailPreviewDataUrl || undefined}
+            controls
+            playsInline
+            controlsList={asset.status === 'unlocked' ? undefined : 'nodownload'}
+            className="max-h-[480px] w-full rounded-xl bg-black"
+          />
+        ) : (
+          <div className="relative flex flex-col items-center justify-center p-4 text-center space-y-2.5 max-w-sm">
+            {asset.thumbnailPreviewDataUrl ? (
+              <img
+                src={asset.thumbnailPreviewDataUrl}
+                alt={asset.title}
+                className="max-h-[340px] rounded-xl border border-slate-700 object-contain opacity-90"
+              />
+            ) : (
+              <Film className="w-12 h-12 text-slate-400" />
+            )}
+            <div className="text-xs font-bold text-white">{asset.title}</div>
+            <p className="text-[11px] text-amber-200 bg-amber-950/70 border border-amber-700/50 px-3 py-2 rounded-xl">
+              Le fichier MP4 serveur a été purgé après 30 jours. L’aperçu reste disponible ici ; la vidéo complète demeure sur votre appareil si vous l’avez téléchargée.
+            </p>
+          </div>
+        )
+      ) : (
+        <div className="p-6 text-center space-y-3 text-white">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center">
+            <Music2 className="w-7 h-7 text-emerald-400" />
+          </div>
+          <div className="text-sm font-bold">{asset.title}</div>
+          <audio
+            src={effectiveAudioUrl}
+            controls
+            controlsList={asset.status === 'unlocked' ? undefined : 'nodownload'}
+            className="w-full max-w-xs mx-auto"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AIStudioWorkspace({
+  userRole,
+  preferredCurrency,
+  campaignContext,
+  onClearCampaignContext,
+  onReturnToCampaign,
+  onNavigateToWallet,
+}: AIStudioWorkspaceProps) {
+  const isAdminUser = Boolean(
+    userRole && (userRole.includes('admin') || ['moderator', 'superviseur', 'support'].includes(userRole))
+  );
+
+  const [walletStatus, setWalletStatus] = useState<StudioWalletPayload | null>(null);
+  const [assets, setAssets] = useState<StudioAssetItem[]>([]);
+  const [officialTracks, setOfficialTracks] = useState<StudioAudioTrack[]>([]);
+  const [userTracks, setUserTracks] = useState<StudioAudioTrack[]>([]);
+
+  const [activeTab, setActiveTab] = useState<StudioTabMode>('prompt');
+  const [productSubMode, setProductSubMode] = useState<ProductSubMode>('studio_shot');
+  const [targetChannel, setTargetChannel] = useState<string>(
+    () => campaignContext?.channelType || 'whatsapp_status'
+  );
+
+  const currentChannelMeta =
+    STUDIO_CHANNELS.find((c) => c.id === targetChannel) || STUDIO_CHANNELS[0];
+
+  const [vertical, setVertical] = useState<StudioVertical>('general');
+  const [aspectRatio, setAspectRatio] = useState<StudioAspectRatio>(() => {
+    if (campaignContext?.channelType) {
+      const found = STUDIO_CHANNELS.find((c) => c.id === campaignContext.channelType);
+      if (found) return found.aspectRatio;
+    }
+    return '9:16';
+  });
+  const [backdropStyle, setBackdropStyle] = useState<StudioBackdropStyle>('emerald_brand');
+
+  const [prompt, setPrompt] = useState(() => buildInitialPromptFromContext(campaignContext));
+  const [brandName, setBrandName] = useState(() => campaignContext?.brandName || '');
+  const [headline, setHeadline] = useState(() => campaignContext?.headline || '');
+  const [priceTag, setPriceTag] = useState('');
+  const [badgeText, setBadgeText] = useState('');
+  const [primaryColor, setPrimaryColor] = useState('#041f18');
+  const [accentColor, setAccentColor] = useState('#10b981');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const [hideTextOverlay, setHideTextOverlay] = useState(false);
+  const [ctaLabel, setCtaLabel] = useState(() => {
+    if (campaignContext?.ctaText) return campaignContext.ctaText;
+    const ch = STUDIO_CHANNELS.find((c) => c.id === (campaignContext?.channelType || 'whatsapp_status'));
+    return ch?.defaultCta || 'Commander sur WhatsApp';
+  });
+  const [destinationUrl, setDestinationUrl] = useState(() => campaignContext?.destinationUrl || '');
+  const [productImageBase64, setProductImageBase64] = useState<string>('');
+  const [removeBackground, setRemoveBackground] = useState(true);
+  const [rewritingPrompt, setRewritingPrompt] = useState<'internal' | 'ai' | null>(null);
+  const [pendingAiRewriteConfirm, setPendingAiRewriteConfirm] = useState(false);
+  const [previewingTemplate, setPreviewingTemplate] = useState<StudioTemplateItem | null>(null);
+  const [lastImageAsset, setLastImageAsset] = useState<StudioAssetItem | null>(null);
+  const [hasPendingVisualChanges, setHasPendingVisualChanges] = useState(false);
+
+  // 2.5D Video Studio Controls
+  const [videoSourceMode, setVideoSourceMode] = useState<'image_or_asset' | 'prompt_two_step'>('image_or_asset');
+  const [videoMotionPreset, setVideoMotionPreset] = useState<StudioMotionPreset>('parallax_float');
+  const [videoTransitionStyle, setVideoTransitionStyle] = useState<StudioTransitionStyle>('smooth_fade');
+  const [videoDurationSec, setVideoDurationSec] = useState<number>(12);
+  const [videoPureAiMode, setVideoPureAiMode] = useState<boolean>(false);
+
+  // 600+ Templates & Auto-Mutating Community Remixes
+  const [templatesList, setTemplatesList] = useState<StudioTemplateItem[]>([]);
+  const [templatesTotal, setTemplatesTotal] = useState<number>(600);
+  const [templatesCommunityTotal, setTemplatesCommunityTotal] = useState<number>(0);
+  const [templatesCategories, setTemplatesCategories] = useState<Array<{ id: string; label: string }>>([]);
+  const [templatesEvents, setTemplatesEvents] = useState<Array<{ id: string; label: string }>>([]);
+  const [tplCategoryFilter, setTplCategoryFilter] = useState<string>('all');
+  const [tplEventFilter, setTplEventFilter] = useState<string>('all');
+  const [tplSearch, setTplSearch] = useState<string>('');
+  const [tplOnlyCommunity, setTplOnlyCommunity] = useState<boolean>(false);
+  const [tplPage, setTplPage] = useState<number>(1);
+  const [tplTotalPages, setTplTotalPages] = useState<number>(1);
+  const [loadingTemplates, setLoadingTemplates] = useState<boolean>(false);
+
+  // 534+ Royalty-Free Audio Catalog Filters
+  const [audioSearch, setAudioSearch] = useState<string>('');
+  const [audioCategoryFilter, setAudioCategoryFilter] = useState<string>('all');
+  const [audioPage, setAudioPage] = useState<number>(1);
+  const [audioTotalPages, setAudioTotalPages] = useState<number>(1);
+  const [audioCatalogTotal, setAudioCatalogTotal] = useState<number>(534);
+
+  // IndexedDB Local Phone/Browser Cache (survives 30-day server purge)
+  const [cachedDeviceMap, setCachedDeviceMap] = useState<Record<string, CachedStudioMediaMeta>>({});
+  const [activeLocalBlobUrl, setActiveLocalBlobUrl] = useState<string | null>(null);
+  const [downloadingAssetId, setDownloadingAssetId] = useState<string | null>(null);
+
+  // Synchronisation dynamique si le contexte campagne est mis à jour
+  useEffect(() => {
+    if (campaignContext) {
+      if (!prompt.trim()) {
+        const auto = buildInitialPromptFromContext(campaignContext);
+        if (auto) setPrompt(auto);
+      }
+      if (campaignContext.brandName && !brandName) setBrandName(campaignContext.brandName);
+      if (campaignContext.headline && !headline) setHeadline(campaignContext.headline);
+      if (campaignContext.channelType && campaignContext.channelType !== targetChannel) {
+        setTargetChannel(campaignContext.channelType);
+        const meta = STUDIO_CHANNELS.find((c) => c.id === campaignContext.channelType);
+        if (meta) {
+          setAspectRatio(meta.aspectRatio);
+          if (!ctaLabel || STUDIO_CHANNELS.some((s) => s.defaultCta === ctaLabel)) {
+            setCtaLabel(campaignContext.ctaText || meta.defaultCta);
+          }
+        }
+      }
+    }
+  }, [campaignContext]);
+
+  const handleSelectChannel = (channelId: string) => {
+    setTargetChannel(channelId);
+    const meta = STUDIO_CHANNELS.find((c) => c.id === channelId);
+    if (!meta) return;
+    setAspectRatio(meta.aspectRatio);
+    const isStdCta = STUDIO_CHANNELS.some((s) => s.defaultCta === ctaLabel);
+    if (!ctaLabel.trim() || isStdCta) {
+      setCtaLabel(meta.defaultCta);
+    }
+    setHasPendingVisualChanges(true);
+  };
+
+  const handleSelectBackdrop = (styleId: StudioBackdropStyle) => {
+    setBackdropStyle(styleId);
+    const preset = BACKDROP_OPTIONS.find((b) => b.id === styleId);
+    if (preset) {
+      setPrimaryColor(preset.primaryColor);
+      setAccentColor(preset.accentColor);
+    }
+    setSelectedTemplateId(null);
+    setHasPendingVisualChanges(true);
+  };
+
+  const handleSelectVertical = (newVert: StudioVertical) => {
+    setVertical(newVert);
+    if (newVert === 'restaurant' && (backdropStyle === 'emerald_brand' || backdropStyle === 'studio_light')) {
+      handleSelectBackdrop('kitchen_food');
+    } else if (newVert === 'tech' && backdropStyle === 'emerald_brand') {
+      handleSelectBackdrop('neon_tech');
+    }
+    setHasPendingVisualChanges(true);
+  };
+
+  const aiRewriteRule = walletStatus?.usagePricing?.prompt_rewrite_ai;
+  const aiRewriteEnabled = aiRewriteRule?.enabled !== false;
+  const aiRewriteCost = aiRewriteRule?.effectiveCreditsCost ?? 1;
+
+  const executePromptRewrite = async (engine: 'internal' | 'ai') => {
+    setRewritingPrompt(engine);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const rawText =
+        prompt.trim() ||
+        buildInitialPromptFromContext(campaignContext) ||
+        `${brandName || 'Produit'} ${headline || 'Offre spéciale'}`.trim();
+      const res = await apiRequest<{
+        optimizedPrompt: string;
+        headline?: string;
+        ctaLabel?: string;
+        badgeText?: string;
+        recommendedMood?: StudioAudioMood;
+        recommendedMotion?: StudioMotionPreset;
+        recommendedTransition?: StudioTransitionStyle;
+        providerUsed?: string;
+        engineUsed?: 'internal' | 'ai';
+        creditsSpent?: number;
+      }>('/api/v1/ai-studio/rewrite-prompt', {
+        method: 'POST',
+        body: {
+          prompt: rawText,
+          brandName: brandName.trim() || undefined,
+          vertical,
+          channelScope: targetChannel,
+          priceTag: priceTag.trim() || undefined,
+          mode: activeTab,
+          language: campaignContext?.language || 'fr',
+          engine,
+        },
+      });
+      setPrompt(res.optimizedPrompt);
+      setHasPendingVisualChanges(true);
+      if (!headline.trim() && res.headline) setHeadline(res.headline);
+      if (!badgeText.trim() && res.badgeText) setBadgeText(res.badgeText);
+      if (res.recommendedMotion) setVideoMotionPreset(res.recommendedMotion);
+      if (res.recommendedTransition) setVideoTransitionStyle(res.recommendedTransition);
+      if (res.recommendedMood) setAudioMood(res.recommendedMood);
+      if (engine === 'ai') {
+        setSuccessMsg(
+          res.creditsSpent && res.creditsSpent > 0
+            ? `Prompt réécrit par l'IA avancée (${res.creditsSpent} crédit${res.creditsSpent > 1 ? 's' : ''} prélevé${res.creditsSpent > 1 ? 's' : ''}) !`
+            : `Prompt réécrit et optimisé par l'IA avancée (${currentChannelMeta.label}) !`
+        );
+        await loadStudioState();
+      } else {
+        setSuccessMsg(`Prompt optimisé gratuitement par le moteur interne WhatsAds (${currentChannelMeta.label}) !`);
+      }
+    } catch (err) {
+      if (engine === 'ai') {
+        setErrorMsg(err instanceof Error ? err.message : 'Erreur réécriture IA.');
+      } else {
+        const optimized = generateOptimizedStudioPrompt({
+          context: campaignContext,
+          channelId: targetChannel,
+          vertical,
+          backdropStyle,
+          headline,
+          brandName,
+          priceTag,
+          productSubMode,
+        });
+        setPrompt(optimized);
+        setHasPendingVisualChanges(true);
+        setSuccessMsg(`Prompt optimisé localement pour ${currentChannelMeta.label} (0 crédit) !`);
+      }
+    } finally {
+      setRewritingPrompt(null);
+    }
+  };
+
+  const handleRequestRewrite = (engine: 'internal' | 'ai') => {
+    if (engine === 'internal') {
+      void executePromptRewrite('internal');
+      return;
+    }
+    if (!aiRewriteEnabled) {
+      setErrorMsg('La réécriture par IA avancée est désactivée par l’administrateur. Utilisez l’Optimiseur Interne Gratuit.');
+      return;
+    }
+    if (aiRewriteCost > 0 && !isAdminUser) {
+      setPendingAiRewriteConfirm(true);
+      return;
+    }
+    void executePromptRewrite('ai');
+  };
+
+  // Catalog items (2-6 products)
+  const [catalogItems, setCatalogItems] = useState<
+    Array<{ id: string; title: string; priceLabel: string; imageBase64: string }>
+  >([
+    { id: 'c1', title: 'Article 1', priceLabel: '12 000 FCFA', imageBase64: '' },
+    { id: 'c2', title: 'Article 2', priceLabel: '18 500 FCFA', imageBase64: '' },
+  ]);
+
+  // Audio synthesis fields
+  const [audioMood, setAudioMood] = useState<StudioAudioMood>('afrobeats_upbeat');
+  const [audioDuration, setAudioDuration] = useState(15);
+  const [audioTitleInput, setAudioTitleInput] = useState('');
+
+  // Selected / Active Asset & Audio Pairing
+  const [activeAsset, setActiveAsset] = useState<StudioAssetItem | null>(null);
+  const [previewRefreshKey, setPreviewRefreshKey] = useState(1);
+  const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<string>('');
+  const [composeVideoOnValidate, setComposeVideoOnValidate] = useState(false);
+
+  // Playback helper for audio preview bar
+  const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+
+  // UI states
+  const [generating, setGenerating] = useState(false);
+  const [validating, setValidating] = useState(false);
+  const [composingVideo, setComposingVideo] = useState(false);
+  const [buyingCode, setBuyingCode] = useState<string | null>(null);
+  const [showPurchaseModal, setShowPurchaseModal] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const productFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshDeviceCacheMap = useCallback(async () => {
+    const map = await listCachedDeviceAssets();
+    setCachedDeviceMap(map);
+  }, []);
+
+  const loadAudioLibraryPage = useCallback(async (opts?: { mood?: string; q?: string; page?: number }) => {
+    try {
+      const m = opts?.mood ?? audioCategoryFilter;
+      const q = opts?.q ?? audioSearch;
+      const p = opts?.page ?? audioPage;
+      const res = await apiRequest<{
+        officialTracks: StudioAudioTrack[];
+        userTracks: StudioAudioTrack[];
+        totalOfficial?: number;
+        catalogCount?: number;
+        page?: number;
+        totalPages?: number;
+      }>(
+        `/api/v1/ai-studio/audio-library?mood=${encodeURIComponent(m)}&q=${encodeURIComponent(q)}&page=${p}&limit=24`
+      );
+      setOfficialTracks(res.officialTracks || []);
+      setUserTracks(res.userTracks || []);
+      if (res.catalogCount) setAudioCatalogTotal(res.catalogCount);
+      if (res.totalPages) setAudioTotalPages(res.totalPages);
+      if (res.page) setAudioPage(res.page);
+      if (!selectedAudioTrackId && res.officialTracks?.length) {
+        setSelectedAudioTrackId(res.officialTracks[0].id);
+      }
+    } catch {
+      // silent
+    }
+  }, [audioCategoryFilter, audioSearch, audioPage, selectedAudioTrackId]);
+
+  const loadTemplatesPage = useCallback(
+    async (opts?: { category?: string; eventType?: string; q?: string; onlyCommunity?: boolean; page?: number }) => {
+      setLoadingTemplates(true);
+      try {
+        const cat = opts?.category ?? tplCategoryFilter;
+        const evt = opts?.eventType ?? tplEventFilter;
+        const q = opts?.q ?? tplSearch;
+        const com = opts?.onlyCommunity ?? tplOnlyCommunity;
+        const p = opts?.page ?? tplPage;
+        const res = await apiRequest<{
+          templates: StudioTemplateItem[];
+          total: number;
+          officialTotal: number;
+          communityTotal: number;
+          page: number;
+          totalPages: number;
+          categories: Array<{ id: string; label: string }>;
+          events: Array<{ id: string; label: string }>;
+        }>(
+          `/api/v1/ai-studio/templates?category=${encodeURIComponent(cat)}&eventType=${encodeURIComponent(evt)}&q=${encodeURIComponent(q)}&onlyCommunity=${com ? '1' : '0'}&page=${p}&limit=12`
+        );
+        setTemplatesList(res.templates || []);
+        setTemplatesTotal(res.total || 600);
+        setTemplatesCommunityTotal(res.communityTotal || 0);
+        setTplTotalPages(res.totalPages || 1);
+        setTplPage(res.page || 1);
+        if (res.categories?.length) setTemplatesCategories(res.categories);
+        if (res.events?.length) setTemplatesEvents(res.events);
+      } catch {
+        // silent
+      } finally {
+        setLoadingTemplates(false);
+      }
+    },
+    [tplCategoryFilter, tplEventFilter, tplSearch, tplOnlyCommunity, tplPage]
+  );
+
+  const loadStudioState = useCallback(async () => {
+    try {
+      const [wRes, libRes] = await Promise.all([
+        apiRequest<StudioWalletPayload>(`/api/v1/ai-studio/wallet?currency=${encodeURIComponent(preferredCurrency)}`),
+        apiRequest<{ assets: StudioAssetItem[] }>('/api/v1/ai-studio/assets'),
+      ]);
+      setWalletStatus(wRes);
+      const loadedAssets = libRes.assets || [];
+      setAssets(loadedAssets);
+      await Promise.all([loadAudioLibraryPage(), loadTemplatesPage(), refreshDeviceCacheMap()]);
+      setActiveAsset((prev) => {
+        if (prev) {
+          const refreshed = loadedAssets.find((a) => a.id === prev.id);
+          return refreshed || prev;
+        }
+        return loadedAssets[0] || null;
+      });
+      const latestImg = loadedAssets.find((a) => a.assetKind === 'image' && !a.storagePurged) || null;
+      if (latestImg) {
+        setLastImageAsset((prev) => prev || latestImg);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur chargement AI Studio.');
+    }
+  }, [preferredCurrency, loadAudioLibraryPage, loadTemplatesPage, refreshDeviceCacheMap]);
+
+  useEffect(() => {
+    loadStudioState();
+  }, [loadStudioState]);
+
+  // Synchronize local IndexedDB cached blob URL whenever activeAsset changes
+  useEffect(() => {
+    let cancelled = false;
+    let createdUrl: string | null = null;
+
+    async function resolveCachedBlob() {
+      if (!activeAsset) {
+        setActiveLocalBlobUrl(null);
+        return;
+      }
+      const cached = await getMediaBlobFromDeviceCache(activeAsset.id);
+      if (cancelled) return;
+      if (cached?.blob && cached.blob.size > 0) {
+        createdUrl = URL.createObjectURL(cached.blob);
+        setActiveLocalBlobUrl(createdUrl);
+      } else {
+        setActiveLocalBlobUrl(null);
+      }
+    }
+
+    resolveCachedBlob();
+    return () => {
+      cancelled = true;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [activeAsset?.id, activeAsset?.storagePurged]);
+
+  useEffect(() => {
+    return () => {
+      if (audioPlayerRef.current) {
+        audioPlayerRef.current.pause();
+        audioPlayerRef.current = null;
+      }
+    };
+  }, []);
+
+  const togglePlayTrack = (track: StudioAudioTrack) => {
+    if (playingTrackId === track.id && audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      setPlayingTrackId(null);
+      return;
+    }
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+    }
+    const el = new Audio(track.audioUrl);
+    el.onended = () => setPlayingTrackId(null);
+    el.onerror = () => setPlayingTrackId(null);
+    el.play().catch(() => setPlayingTrackId(null));
+    audioPlayerRef.current = el;
+    setPlayingTrackId(track.id);
+  };
+
+  const handleProductFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const b64 = await fileToNormalizedBase64(file);
+      setProductImageBase64(b64);
+      setHasPendingVisualChanges(true);
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Impossible de lire cette photo.');
+    }
+  };
+
+  const handleCatalogFileSelect = async (index: number, e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const b64 = await fileToNormalizedBase64(file);
+      setCatalogItems((prev) => prev.map((it, idx) => (idx === index ? { ...it, imageBase64: b64 } : it)));
+      setHasPendingVisualChanges(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur lecture photo article.');
+    }
+  };
+
+  const handleGenerate = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    if (activeTab === 'audio') {
+      setGenerating(true);
+      try {
+        const res = await apiRequest<{ asset: StudioAssetItem }>('/api/v1/ai-studio/generate', {
+          method: 'POST',
+          body: {
+            mode: 'audio',
+            mood: audioMood,
+            durationSec: audioDuration,
+            title: audioTitleInput.trim() || undefined,
+            draftId: campaignContext?.draftId,
+            vertical,
+          },
+        });
+        setSelectedAudioTrackId(res.asset.id);
+        setSuccessMsg(`Musique « ${res.asset.title} » générée et ajoutée à votre bibliothèque !`);
+        await loadStudioState();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Erreur génération musicale.');
+      } finally {
+        setGenerating(false);
+      }
+      return;
+    }
+
+    const modeToSend =
+      activeTab === 'prompt'
+        ? 'prompt'
+        : activeTab === 'product'
+        ? productSubMode
+        : activeTab === 'mannequin'
+        ? 'mannequin'
+        : 'catalog';
+
+    if (modeToSend === 'prompt' && !prompt.trim() && !productImageBase64) {
+      setErrorMsg('Décrivez votre visuel publicitaire ou importez la photo de votre produit.');
+      return;
+    }
+
+    if (['enhance', 'bg_replace', 'studio_shot', 'mannequin'].includes(modeToSend) && !productImageBase64) {
+      setErrorMsg('Importez d’abord la photo réelle de votre produit pour préserver sa fidélité.');
+      return;
+    }
+
+    if (modeToSend === 'catalog') {
+      const validItems = catalogItems.filter((c) => c.imageBase64 && c.title.trim());
+      if (validItems.length < 2) {
+        setErrorMsg('Ajoutez au moins 2 produits avec photo et titre pour générer une planche catalogue.');
+        return;
+      }
+    }
+
+    const effectiveRemoveBackground = modeToSend === 'enhance' ? false : removeBackground;
+
+    setGenerating(true);
+    try {
+      const res = await apiRequest<{ asset: StudioAssetItem }>('/api/v1/ai-studio/generate', {
+        method: 'POST',
+        body: {
+          mode: modeToSend,
+          prompt: prompt.trim() || headline.trim() || 'Mise en valeur produit',
+          brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
+          headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
+          priceTag: hideTextOverlay ? undefined : (priceTag.trim() || undefined),
+          ctaLabel: hideTextOverlay ? undefined : (ctaLabel.trim() || undefined),
+          badgeText: hideTextOverlay ? undefined : (badgeText.trim() || undefined),
+          destinationUrl: destinationUrl.trim() || undefined,
+          vertical,
+          aspectRatio,
+          backdropStyle,
+          primaryColor,
+          accentColor,
+          templateId: selectedTemplateId || undefined,
+          channelScope: targetChannel,
+          removeBackground: effectiveRemoveBackground,
+          preserveProductPixels: true,
+          hideTextOverlay,
+          productImageBase64: productImageBase64 || undefined,
+          catalogItems:
+            modeToSend === 'catalog'
+              ? catalogItems
+                  .filter((c) => c.imageBase64)
+                  .map((c) => ({
+                    imageBase64: c.imageBase64,
+                    title: c.title.trim() || 'Article',
+                    priceLabel: c.priceLabel.trim() || undefined,
+                  }))
+              : undefined,
+          draftId: campaignContext?.draftId,
+          language: campaignContext?.language || 'fr',
+        },
+      });
+      setActiveAsset(res.asset);
+      if (res.asset.assetKind === 'image') {
+        setLastImageAsset(res.asset);
+      }
+      setHasPendingVisualChanges(false);
+      setPreviewingTemplate(null);
+      setPreviewRefreshKey((k) => k + 1);
+      setSuccessMsg(
+        res.asset.communityTemplateId
+          ? 'Aperçu HD prêt ! Un template anonymisé muté a aussi été publié comme source d’idée.'
+          : 'Aperçu généré ! Validez pour débloquer la version HD sans filigrane.'
+      );
+      await loadStudioState();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur lors de la génération.');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const allAudioChoices = [...userTracks, ...officialTracks];
+  const selectedTrack = allAudioChoices.find((t) => t.id === selectedAudioTrackId) || null;
+  const reusableImageAsset =
+    activeAsset?.assetKind === 'image' && !activeAsset.storagePurged
+      ? activeAsset
+      : lastImageAsset && !lastImageAsset.storagePurged
+      ? lastImageAsset
+      : null;
+
+  const handleApplyTemplate = (tpl: StudioTemplateItem) => {
+    setSelectedTemplateId(tpl.id);
+    setPreviewingTemplate(null);
+    setPrompt(
+      `${tpl.promptSkeleton}${brandName ? ` Marque : ${brandName}.` : ''}${priceTag ? ` Offre : ${priceTag}.` : ''}`
+    );
+    setPrimaryColor(tpl.primaryColor);
+    setAccentColor(tpl.accentColor);
+    setAspectRatio(tpl.aspectRatio);
+    setVideoMotionPreset(tpl.motionPreset);
+    setVideoTransitionStyle(tpl.transitionStyle);
+    setBadgeText(tpl.badgeText);
+    setCtaLabel(tpl.ctaLabel);
+    setAudioMood(tpl.recommendedMood);
+    const matchingTrack = allAudioChoices.find((tr) => tr.mood === tpl.recommendedMood);
+    if (matchingTrack) setSelectedAudioTrackId(matchingTrack.id);
+    setHasPendingVisualChanges(true);
+    setActiveTab(productImageBase64 ? 'video' : 'prompt');
+    setSuccessMsg(`Template animé « ${tpl.title} » appliqué ! Personnalisez les couleurs, le produit ou lancez la génération.`);
+  };
+
+  const handleComposeVideo25D = async (opts?: { fromActiveImage?: boolean }) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    const useActive = Boolean(opts?.fromActiveImage && reusableImageAsset);
+    const isPromptFlow = !useActive && videoSourceMode === 'prompt_two_step';
+
+    if (!useActive && !isPromptFlow && !productImageBase64 && !reusableImageAsset) {
+      setErrorMsg('Importez une photo de votre produit ou sélectionnez un visuel généré pour lancer l’animation 2.5D.');
+      return;
+    }
+    if (isPromptFlow && !prompt.trim()) {
+      setErrorMsg('Saisissez une description texte pour générer votre vidéo commerciale en 2 étapes.');
+      return;
+    }
+
+    setComposingVideo(true);
+    try {
+      const payload: Record<string, unknown> = {
+        audioTrackId: selectedAudioTrackId || undefined,
+        aspectRatio: useActive && reusableImageAsset?.aspectRatio ? reusableImageAsset.aspectRatio : aspectRatio,
+        durationSec: videoDurationSec,
+        draftId: campaignContext?.draftId,
+        motionPreset: videoMotionPreset,
+        transitionStyle: videoTransitionStyle,
+        templateId: selectedTemplateId || undefined,
+        badgeText: hideTextOverlay ? '' : (badgeText.trim() || undefined),
+        priceTag: hideTextOverlay ? '' : (priceTag.trim() || undefined),
+        ctaLabel: hideTextOverlay ? '' : (ctaLabel.trim() || undefined),
+        brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
+        headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
+        hideTextOverlay,
+        vertical,
+        backdropStyle,
+        primaryColor,
+        accentColor,
+        channelScope: targetChannel,
+        pureAiVideo: videoPureAiMode,
+      };
+
+      if (useActive && reusableImageAsset) {
+        payload.imageAssetId = reusableImageAsset.id;
+      } else if (!isPromptFlow && productImageBase64) {
+        payload.productImageBase64 = productImageBase64;
+        payload.prompt = prompt.trim() || undefined;
+      } else if (!isPromptFlow && reusableImageAsset) {
+        payload.imageAssetId = reusableImageAsset.id;
+      } else {
+        payload.prompt = prompt.trim();
+      }
+
+      const res = await apiRequest<{
+        video: {
+          id: string;
+          mediaAssetId: string;
+          secureUrl: string;
+          title: string;
+          aspectRatio: StudioAspectRatio;
+          width: number;
+          height: number;
+          durationSec: number;
+          sizeBytes: number;
+          audioTitle: string;
+          motionPreset?: string;
+          transitionStyle?: string;
+          expiresAt?: string;
+          thumbnailPreviewDataUrl?: string | null;
+          communityTemplateId?: string | null;
+        };
+      }>('/api/v1/ai-studio/compose-video', {
+        method: 'POST',
+        body: payload,
+      });
+
+      const composeEffectiveCost =
+        walletStatus?.usagePricing?.[videoPureAiMode ? 'video_pure_ai' : 'video_compose']?.effectiveCreditsCost ?? 0;
+
+      const createdVideoAsset: StudioAssetItem = {
+        id: res.video.id,
+        assetKind: 'video',
+        title: res.video.title,
+        mode: videoPureAiMode ? 'video_pure_ai' : 'video_compose',
+        aspectRatio: res.video.aspectRatio,
+        mimeType: 'video/mp4',
+        width: res.video.width,
+        height: res.video.height,
+        durationSec: res.video.durationSec,
+        sizeBytes: res.video.sizeBytes,
+        status: 'unlocked',
+        unlockCostCredits: composeEffectiveCost,
+        previewUrl: res.video.secureUrl,
+        thumbnailPreviewDataUrl: res.video.thumbnailPreviewDataUrl || null,
+        expiresAt: res.video.expiresAt || null,
+        storagePurged: false,
+        motionPreset: res.video.motionPreset,
+        communityTemplateId: res.video.communityTemplateId || null,
+        unlockedMediaAssetId: res.video.mediaAssetId,
+        unlockedUrl: res.video.secureUrl,
+        createdAt: new Date().toISOString(),
+      };
+
+      setActiveAsset(createdVideoAsset);
+      setHasPendingVisualChanges(false);
+      setPreviewingTemplate(null);
+      setSuccessMsg(
+        `Vidéo 2.5D HD générée (${Math.round(res.video.sizeBytes / 1024)} Ko) avec « ${res.video.audioTitle} » !${
+          res.video.communityTemplateId ? ' Remix anonyme partagé dans Templates.' : ''
+        }`
+      );
+      // Save video silently to device IndexedDB cache so it remains playable even after 30-day server purge
+      downloadAndCacheStudioMedia({
+        assetId: createdVideoAsset.id,
+        url: res.video.secureUrl,
+        title: createdVideoAsset.title,
+        assetKind: 'video',
+        mimeType: 'video/mp4',
+        token: getAuthToken(),
+        triggerFileSave: false,
+      })
+        .then(() => refreshDeviceCacheMap())
+        .catch(() => {});
+
+      await loadStudioState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Impossible de composer la vidéo.';
+      setErrorMsg(msg);
+      if (msg.toLowerCase().includes('crédit') || msg.toLowerCase().includes('essai')) {
+        setShowPurchaseModal(true);
+      }
+    } finally {
+      setComposingVideo(false);
+    }
+  };
+
+  const handleDownloadAndCacheAsset = async (asset: StudioAssetItem) => {
+    const sourceUrl = asset.unlockedUrl || asset.previewUrl;
+    if (!sourceUrl && !cachedDeviceMap[asset.id]) {
+      setErrorMsg('Fichier expiré sur le serveur et absent de cet appareil.');
+      return;
+    }
+    setDownloadingAssetId(asset.id);
+    setErrorMsg(null);
+    try {
+      const res = await downloadAndCacheStudioMedia({
+        assetId: asset.id,
+        url: sourceUrl,
+        title: asset.title,
+        assetKind: asset.assetKind,
+        mimeType: asset.mimeType,
+        token: getAuthToken(),
+        triggerFileSave: true,
+      });
+      await refreshDeviceCacheMap();
+      setActiveLocalBlobUrl(res.blobUrl);
+      setSuccessMsg(
+        `Téléchargé sur votre appareil (${Math.round(res.sizeBytes / 1024)} Ko) et conservé dans votre cache local hors-ligne même après la purge serveur de 30 jours.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Téléchargement impossible.');
+    } finally {
+      setDownloadingAssetId(null);
+    }
+  };
+
+  const handleValidateAndUseInCampaign = async () => {
+    if (!activeAsset) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setValidating(true);
+
+    try {
+      let finalUrl = activeAsset.unlockedUrl || '';
+      let finalKind: 'image' | 'video' | 'audio' = activeAsset.assetKind;
+      let finalWidth = activeAsset.width ?? null;
+      let finalHeight = activeAsset.height ?? null;
+      let finalSize = activeAsset.sizeBytes;
+      let finalDuration = activeAsset.durationSec ?? null;
+      let compiledVideoUrl: string | undefined;
+      const usedAssetIds = [activeAsset.id];
+
+      // 1. Unlock if still preview_locked
+      if (activeAsset.status !== 'unlocked') {
+        const unlockRes = await apiRequest<{
+          unlocked: boolean;
+          secureUrl: string;
+          assetKind: 'image' | 'video' | 'audio';
+          width?: number | null;
+          height?: number | null;
+          durationSec?: number | null;
+          sizeBytes?: number;
+        }>(`/api/v1/ai-studio/assets/${activeAsset.id}/unlock`, {
+          method: 'POST',
+          body: {
+            draftId: campaignContext?.draftId,
+            linkedAudioAssetId: selectedAudioTrackId || undefined,
+          },
+        });
+        finalUrl = unlockRes.secureUrl;
+        finalKind = unlockRes.assetKind;
+        finalWidth = unlockRes.width ?? finalWidth;
+        finalHeight = unlockRes.height ?? finalHeight;
+        finalSize = unlockRes.sizeBytes ?? finalSize;
+        finalDuration = unlockRes.durationSec ?? finalDuration;
+      }
+
+      // 2. Optionally compose 9:16 MP4 video with selected audio track
+      if (composeVideoOnValidate && activeAsset.assetKind === 'image' && selectedAudioTrackId) {
+        const vidRes = await apiRequest<{
+          video: {
+            id: string;
+            secureUrl: string;
+            width: number;
+            height: number;
+            durationSec: number;
+            sizeBytes: number;
+            aspectRatio: StudioAspectRatio;
+          };
+        }>('/api/v1/ai-studio/compose-video', {
+          method: 'POST',
+          body: {
+            imageAssetId: activeAsset.id,
+            audioTrackId: selectedAudioTrackId,
+            aspectRatio: activeAsset.aspectRatio || aspectRatio,
+            durationSec: selectedTrack?.durationSec ? Math.min(18, selectedTrack.durationSec) : 12,
+            draftId: campaignContext?.draftId,
+          },
+        });
+        compiledVideoUrl = vidRes.video.secureUrl;
+        finalUrl = vidRes.video.secureUrl;
+        finalKind = 'video';
+        finalWidth = vidRes.video.width;
+        finalHeight = vidRes.video.height;
+        finalSize = vidRes.video.sizeBytes;
+        finalDuration = vidRes.video.durationSec;
+        usedAssetIds.push(vidRes.video.id);
+      }
+
+      if (selectedTrack) {
+        usedAssetIds.push(selectedTrack.id);
+      }
+
+      if (finalUrl) {
+        downloadAndCacheStudioMedia({
+          assetId: usedAssetIds[usedAssetIds.length - 1] || activeAsset.id,
+          url: finalUrl,
+          title: activeAsset.title,
+          assetKind: finalKind,
+          mimeType: finalKind === 'video' ? 'video/mp4' : finalKind === 'audio' ? 'audio/mpeg' : 'image/png',
+          token: getAuthToken(),
+          triggerFileSave: false,
+        })
+          .then(() => refreshDeviceCacheMap())
+          .catch(() => {});
+      }
+
+      await loadStudioState();
+
+      onReturnToCampaign({
+        nonce: Date.now(),
+        mediaUrl: finalUrl,
+        mediaType: finalKind,
+        aspectRatio: activeAsset.aspectRatio || aspectRatio,
+        width: finalWidth,
+        height: finalHeight,
+        sizeBytes: finalSize,
+        durationSec: finalDuration,
+        audioUrl: selectedTrack?.audioUrl,
+        audioTitle: selectedTrack?.title,
+        audioAssetId: selectedTrack?.id,
+        compiledVideoUrl,
+        studioAssetIds: usedAssetIds,
+        suggestedHeadline: activeAsset.artDirection?.headline || headline.trim() || undefined,
+        suggestedCtaText: activeAsset.artDirection?.ctaLabel || ctaLabel.trim() || undefined,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Déblocage impossible.';
+      setErrorMsg(msg);
+      if (
+        msg.toLowerCase().includes('crédit') ||
+        msg.toLowerCase().includes('essai') ||
+        msg.toLowerCase().includes('vérifi')
+      ) {
+        setShowPurchaseModal(true);
+      }
+    } finally {
+      setValidating(false);
+    }
+  };
+
+  const handlePurchase = async (purchaseType: 'pack' | 'plan', code: string) => {
+    setBuyingCode(code);
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        creditsAdded: number;
+        status: StudioWalletPayload;
+      }>('/api/v1/ai-studio/purchase', {
+        method: 'POST',
+        body: { purchaseType, code, currency: preferredCurrency },
+      });
+      setWalletStatus(res.status);
+      setShowPurchaseModal(false);
+      setSuccessMsg(`Achat validé ! +${res.creditsAdded} crédit(s) AI Studio disponibles.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Achat impossible.');
+    } finally {
+      setBuyingCode(null);
+    }
+  };
+
+  const handleDeleteAsset = async (id: string) => {
+    try {
+      await apiRequest(`/api/v1/ai-studio/assets/${id}`, { method: 'DELETE' });
+      if (activeAsset?.id === id) setActiveAsset(null);
+      setLastImageAsset((prev) => (prev?.id === id ? null : prev));
+      await loadStudioState();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Suppression impossible.');
+    }
+  };
+
+  const w = walletStatus?.wallet;
+  const freeBadgeLabel = isAdminUser
+    ? 'Mode Admin Illimité'
+    : w?.freeTrialRemaining
+    ? `${w.freeTrialRemaining} essai gratuit`
+    : w?.planCode && w.planCode !== 'free'
+    ? `Plan ${w.planCode.toUpperCase()} (${w.monthlyRemaining} restants)`
+    : `${w?.creditsBalance ?? 0} crédit(s)`;
+
+  const activeModeKey =
+    activeTab === 'product'
+      ? productSubMode
+      : activeTab === 'video'
+      ? videoPureAiMode
+        ? 'video_pure_ai'
+        : 'video_compose'
+      : activeTab === 'prompt' || activeTab === 'mannequin' || activeTab === 'catalog' || activeTab === 'audio'
+      ? activeTab
+      : 'prompt';
+  const activeUsageRule = walletStatus?.usagePricing?.[activeModeKey];
+  const videoComposeRule = walletStatus?.usagePricing?.video_compose;
+  const pureAiVideoRule = walletStatus?.usagePricing?.video_pure_ai;
+
+  const formatCostPill = (cost?: number, enabled = true) => {
+    if (!enabled) return 'Désactivé';
+    if (isAdminUser) return 'Admin (0 cr.)';
+    if (!cost || cost === 0) return 'Gratuit (0 crédit)';
+    return `${cost} crédit${cost > 1 ? 's' : ''}`;
+  };
+
+  return (
+    <div className="space-y-4 pb-24 lg:pb-6">
+      {/* Campaign Return Banner */}
+      {campaignContext && (
+        <div className="bg-emerald-950 text-white rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-600 flex items-center justify-center shrink-0">
+              <Wand2 className="w-4 h-4 text-white" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold truncate">
+                Campagne en cours : {campaignContext.headline || campaignContext.brandName || campaignContext.channelType}
+              </div>
+              <div className="text-[11px] text-emerald-200/90">
+                Brouillon sauvegardé · Validez votre création pour l’injecter automatiquement dans la campagne
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClearCampaignContext}
+            className="px-3 py-2 min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Retour au formulaire
+          </button>
+        </div>
+      )}
+
+      {/* Compact Studio Header & Credits Bar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+            <Wand2 className="w-5 h-5 text-emerald-600" />
+            WhatsAds AI Product Studio
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Fidélité produit réel garantie · Visuels HD multi-canaux (WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram, Web), catalogues QR, audio &amp; vidéos
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="text-right pr-2 border-r border-slate-200 dark:border-slate-700">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Solde Studio</div>
+            <div className="text-xs font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+              {freeBadgeLabel}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowPurchaseModal(true)}
+            className="px-3.5 py-2.5 min-h-[44px] rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 dark:hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
+          >
+            <CreditCard className="w-3.5 h-3.5" />
+            Packs &amp; Crédits
+          </button>
+        </div>
+      </div>
+
+      {/* Multi-Channel Target Selector */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-3.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Canal publicitaire ciblé :
+            </span>
+            <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-0.5 rounded-lg flex items-center gap-1.5">
+              <span>{currentChannelMeta.label}</span>
+              <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">({currentChannelMeta.badge})</span>
+            </span>
+          </div>
+          <span className="text-[11px] text-slate-400 dark:text-slate-500 hidden sm:inline">
+            {currentChannelMeta.description}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          {STUDIO_CHANNELS.map((ch) => {
+            const isSelected = targetChannel === ch.id;
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => handleSelectChannel(ch.id)}
+                className={`px-3 py-1.5 min-h-[38px] rounded-xl text-xs font-bold whitespace-nowrap transition-all border ${
+                  isSelected
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 border-slate-900 dark:border-white shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+              >
+                {ch.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Notifications */}
+      {errorMsg && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-3 text-xs flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            {errorMsg}
+          </span>
+          <button type="button" onClick={() => setErrorMsg(null)} className="p-1">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {successMsg && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-xs flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            {successMsg}
+          </span>
+          <button type="button" onClick={() => setSuccessMsg(null)} className="p-1">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Mode Switcher (Mobile-First Horizontal Scroll + Desktop Grid) */}
+      <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+        {[
+          { id: 'prompt', label: 'Créer (Prompt)', icon: Sparkles },
+          { id: 'product', label: 'Retouche & Décor', icon: ImageIcon },
+          { id: 'mannequin', label: 'Mannequin / Scène', icon: UserCheck },
+          { id: 'video', label: 'Vidéo & Anim 2.5D', icon: Video },
+          { id: 'catalog', label: 'Catalogue 2–6', icon: Layers },
+          { id: 'templates', label: `Templates (${templatesTotal}+)`, icon: LayoutTemplate },
+          { id: 'audio', label: `Musique (${audioCatalogTotal}+)`, icon: Music2 },
+          { id: 'library', label: `Bibliothèque (${assets.length})`, icon: FolderOpen },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id as StudioTabMode)}
+              className={`px-3.5 py-2.5 min-h-[44px] rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border transition-colors ${
+                active
+                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Main 60-30-10 Responsive Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* LEFT PANEL — Creation Controls */}
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+          {activeTab === 'library' ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Mes créations AI Studio</h3>
+                <span className="text-[11px] text-slate-500">
+                  {assets.filter((a) => a.status === 'unlocked').length} débloqué(s)
+                </span>
+              </div>
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-2.5 text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-2">
+                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Stockage serveur optimisé <strong>30 jours</strong> : après 1 mois, la vignette d’aperçu reste visible ici mais les gros fichiers sont supprimés du serveur (vos fichiers déjà téléchargés restent dans votre cache appareil).
+                </span>
+              </div>
+              {assets.length === 0 ? (
+                <div className="text-xs text-slate-500 py-8 text-center border border-dashed border-slate-200 rounded-xl">
+                  Aucune création enregistrée pour le moment.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+                  {assets.map((item) => {
+                    const selected = activeAsset?.id === item.id;
+                    const cachedOnDevice = Boolean(cachedDeviceMap[item.id]);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`p-3 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                          selected
+                            ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                            : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveAsset(item);
+                            if (item.assetKind === 'image' && !item.storagePurged) {
+                              setLastImageAsset(item);
+                            }
+                            setHasPendingVisualChanges(false);
+                            setPreviewingTemplate(null);
+                            setPreviewRefreshKey((k) => k + 1);
+                          }}
+                          className="flex-1 text-left min-w-0 flex items-center gap-2.5"
+                        >
+                          {item.thumbnailPreviewDataUrl && (
+                            <img
+                              src={item.thumbnailPreviewDataUrl}
+                              alt={item.title}
+                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                              <span>{item.mode}</span>
+                              <span>·</span>
+                              <span>{item.aspectRatio}</span>
+                              <span>·</span>
+                              <span
+                                className={
+                                  item.storagePurged
+                                    ? 'text-slate-500 font-semibold'
+                                    : item.status === 'unlocked'
+                                    ? 'text-emerald-700 font-semibold'
+                                    : 'text-amber-600 font-semibold'
+                                }
+                              >
+                                {item.storagePurged
+                                  ? 'Purgé >30j (Aperçu seul)'
+                                  : item.status === 'unlocked'
+                                  ? 'Débloqué HD'
+                                  : 'Aperçu protégé'}
+                              </span>
+                              {cachedOnDevice && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                                  Sur appareil
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAsset(item.id)}
+                          className="p-2 min-w-[36px] min-h-[36px] rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                          title="Supprimer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : activeTab === 'templates' ? (
+            <div className="space-y-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <LayoutTemplate className="w-4 h-4 text-emerald-600" />
+                    Modèles &amp; Sources d’Idées ({templatesTotal}+)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    600+ templates personnalisables + {templatesCommunityTotal} remix IA mutés anonymement (couleurs &amp; animations adaptées, jamais de données privées).
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={tplSearch}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTplSearch(val);
+                      loadTemplatesPage({ q: val, page: 1 });
+                    }}
+                    placeholder="Rechercher (Tabaski, Promo, Luxe...)"
+                    className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                  />
+                </div>
+                <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 px-2.5 h-9 rounded-xl border border-slate-200 dark:border-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={tplOnlyCommunity}
+                    onChange={(e) => {
+                      const val = e.target.checked;
+                      setTplOnlyCommunity(val);
+                      loadTemplatesPage({ onlyCommunity: val, page: 1 });
+                    }}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  Remix IA
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={tplCategoryFilter}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setTplCategoryFilter(val);
+                    loadTemplatesPage({ category: val, page: 1 });
+                  }}
+                  className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                >
+                  <option value="all">Tous secteurs (10)</option>
+                  {templatesCategories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={tplEventFilter}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setTplEventFilter(val);
+                    loadTemplatesPage({ eventType: val, page: 1 });
+                  }}
+                  className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                >
+                  <option value="all">Tous événements (10)</option>
+                  {templatesEvents.map((ev) => (
+                    <option key={ev.id} value={ev.id}>
+                      {ev.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {loadingTemplates ? (
+                <div className="text-xs text-slate-400 py-8 text-center">Chargement des templates visuels animés...</div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[470px] overflow-y-auto pr-1">
+                  {templatesList.map((tpl) => (
+                    <AnimatedTemplatePreview
+                      key={tpl.id}
+                      template={tpl}
+                      size="card"
+                      isSelected={selectedTemplateId === tpl.id}
+                      isPreviewing={previewingTemplate?.id === tpl.id}
+                      onPreview={(item) => setPreviewingTemplate(item)}
+                      onCustomize={(item) => handleApplyTemplate(item)}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                <span>
+                  Page {tplPage} / {tplTotalPages}
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={tplPage <= 1}
+                    onClick={() => loadTemplatesPage({ page: tplPage - 1 })}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 disabled:opacity-40 font-semibold"
+                  >
+                    Préc.
+                  </button>
+                  <button
+                    type="button"
+                    disabled={tplPage >= tplTotalPages}
+                    onClick={() => loadTemplatesPage({ page: tplPage + 1 })}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 disabled:opacity-40 font-semibold"
+                  >
+                    Suiv.
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : activeTab === 'video' ? (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Video className="w-4 h-4 text-emerald-600" />
+                  Studio Vidéo Commerciale 2.5D
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Anime votre photo produit réelle ou un visuel généré (Option 1), crée une vidéo en 2 étapes depuis un texte (Option 2), ou active la Vidéo IA Pure (Option 3). Format HD léger optimisé mobile.
+                </p>
+              </div>
+
+              {/* 1-Click Presets */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Préréglages Commerciaux 1-Clic
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {QUICK_VIDEO_PRESETS.map((pr) => (
+                    <button
+                      key={pr.id}
+                      type="button"
+                      onClick={() => {
+                        setBadgeText(pr.badgeText);
+                        setVideoMotionPreset(pr.motionPreset);
+                        setVideoTransitionStyle(pr.transitionStyle);
+                        setAudioMood(pr.mood);
+                        setAccentColor(pr.accentColor);
+                        const matching = allAudioChoices.find((t) => t.mood === pr.mood);
+                        if (matching) setSelectedAudioTrackId(matching.id);
+                      }}
+                      className={`p-2 rounded-xl border text-left text-[11px] font-bold transition-colors ${
+                        videoMotionPreset === pr.motionPreset
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {pr.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Option 1 vs Option 2 */}
+              <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setVideoSourceMode('image_or_asset')}
+                  className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-colors ${
+                    videoSourceMode === 'image_or_asset'
+                      ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  1. Depuis Image Produit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVideoSourceMode('prompt_two_step')}
+                  className={`py-2 px-2 rounded-lg text-[11px] font-bold transition-colors ${
+                    videoSourceMode === 'prompt_two_step'
+                      ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  2. Prompt → Image → Vidéo
+                </button>
+              </div>
+
+              {videoSourceMode === 'image_or_asset' ? (
+                <div className="space-y-2">
+                  <input
+                    ref={productFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleProductFileSelect}
+                    className="hidden"
+                  />
+                  {productImageBase64 ? (
+                    <div className="flex items-center gap-3 p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60">
+                      <img
+                        src={productImageBase64}
+                        alt="Produit"
+                        className="w-14 h-14 object-contain rounded-lg bg-white border border-slate-200 shrink-0"
+                      />
+                      <div className="flex-1 min-w-0 text-[11px]">
+                        <div className="font-bold text-emerald-950">Photo produit prête pour Parallaxe 2.5D</div>
+                        <div className="text-emerald-700">Produit verrouillé sans déformation</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => productFileInputRef.current?.click()}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-bold"
+                      >
+                        Changer
+                      </button>
+                    </div>
+                  ) : reusableImageAsset ? (
+                    <div className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 flex items-center justify-between gap-2 text-[11px]">
+                      <span className="truncate">
+                        Visuel Studio mémorisé : <strong>{reusableImageAsset.title}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => productFileInputRef.current?.click()}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-bold shrink-0"
+                      >
+                        Ou importer photo
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => productFileInputRef.current?.click()}
+                      className="w-full py-3.5 px-3 rounded-xl border-2 border-dashed border-slate-300 hover:border-emerald-500 text-xs font-semibold text-slate-600 flex flex-col items-center gap-1"
+                    >
+                      <Upload className="w-4 h-4 text-emerald-600" />
+                      <span>Importer la photo du produit à animer</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Prompt Vidéo Commerciale (2 étapes éco)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={rewritingPrompt !== null}
+                        onClick={() => handleRequestRewrite('internal')}
+                        className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-[10px] font-bold flex items-center gap-1"
+                        title="Optimisation instantanée par notre moteur interne sans consommer de crédit"
+                      >
+                        <Wand2 className="w-3 h-3 text-emerald-600" />
+                        {rewritingPrompt === 'internal' ? 'Moteur...' : 'Optimiser (Gratuit)'}
+                      </button>
+                      {aiRewriteEnabled && (
+                        <button
+                          type="button"
+                          disabled={rewritingPrompt !== null}
+                          onClick={() => handleRequestRewrite('ai')}
+                          className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold flex items-center gap-1"
+                          title="Réécriture avancée par IA (crédit configuré par l'admin)"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          {rewritingPrompt === 'ai'
+                            ? 'IA...'
+                            : `Réécrire IA (${aiRewriteCost === 0 || isAdminUser ? 'Gratuit' : `${aiRewriteCost} cr.`})`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={prompt}
+                    onChange={(e) => {
+                      setPrompt(e.target.value);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    placeholder="Décrivez votre produit, le décor souhaité et l'ambiance commerciale..."
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
+                  />
+                </div>
+              )}
+
+              {/* Décor Studio compact dans l'onglet Vidéo */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Décor de la scène vidéo
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {BACKDROP_OPTIONS.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => handleSelectBackdrop(b.id)}
+                      className={`p-1.5 min-h-[36px] rounded-lg border text-[10px] font-semibold flex items-center gap-1.5 text-left ${
+                        backdropStyle === b.id
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${b.swatch}`} />
+                      <span className="truncate">{b.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Motion, Transition, Duration */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Mouvement Caméra 2.5D
+                  </label>
+                  <select
+                    value={videoMotionPreset}
+                    onChange={(e) => {
+                      setVideoMotionPreset(e.target.value as StudioMotionPreset);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                  >
+                    {MOTION_PRESET_OPTIONS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Transition &amp; Durée
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={videoTransitionStyle}
+                      onChange={(e) => {
+                        setVideoTransitionStyle(e.target.value as StudioTransitionStyle);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className="flex-1 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-semibold"
+                    >
+                      {TRANSITION_STYLE_OPTIONS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={videoDurationSec}
+                      onChange={(e) => {
+                        setVideoDurationSec(Number(e.target.value));
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className="w-16 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-1.5 text-xs font-mono font-bold"
+                    >
+                      <option value={8}>8s</option>
+                      <option value={12}>12s</option>
+                      <option value={15}>15s</option>
+                      <option value={20}>20s</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Pure visual option + Custom Overlay Badge, Price, Colors */}
+              <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={hideTextOverlay}
+                  onChange={(e) => {
+                    setHideTextOverlay(e.target.checked);
+                    setHasPendingVisualChanges(true);
+                  }}
+                  className="rounded border-slate-300 text-emerald-600"
+                />
+                <span>Vidéo pure sans texte incrusté (scène &amp; produit uniquement)</span>
+              </label>
+
+              {!hideTextOverlay && (
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={badgeText}
+                    onChange={(e) => {
+                      setBadgeText(e.target.value);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    placeholder="Badge (ex: LIVRAISON 24H)"
+                    className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={priceTag}
+                    onChange={(e) => {
+                      setPriceTag(e.target.value);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    placeholder="Prix animé (ex: 15 000 F)"
+                    className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <label className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300">
+                  <Palette className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Couleurs :</span>
+                  <input
+                    type="color"
+                    value={primaryColor}
+                    onChange={(e) => {
+                      setPrimaryColor(e.target.value);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    className="w-7 h-7 rounded cursor-pointer border-0"
+                    title="Couleur principale"
+                  />
+                  <input
+                    type="color"
+                    value={accentColor}
+                    onChange={(e) => {
+                      setAccentColor(e.target.value);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    className="w-7 h-7 rounded cursor-pointer border-0"
+                    title="Couleur accent"
+                  />
+                </label>
+                <select
+                  value={aspectRatio}
+                  onChange={(e) => {
+                    setAspectRatio(e.target.value as StudioAspectRatio);
+                    setHasPendingVisualChanges(true);
+                  }}
+                  className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                >
+                  <option value="9:16">9:16 Statut/Reels</option>
+                  <option value="1:1">1:1 Carré</option>
+                  <option value="16:9">16:9 Paysage</option>
+                </select>
+              </div>
+
+              {/* Option 3: Pure AI Paid Mode Toggle */}
+              {(!pureAiVideoRule || pureAiVideoRule.enabled !== false) && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-200 bg-amber-50/70 cursor-pointer text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={videoPureAiMode}
+                    onChange={(e) => {
+                      setVideoPureAiMode(e.target.checked);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    className="rounded border-amber-400 text-amber-600 mt-0.5"
+                  />
+                  <span>
+                    <strong className="text-amber-950">
+                      Option 3 — Vidéo IA Pure Avancée ({formatCostPill(pureAiVideoRule?.effectiveCreditsCost ?? 10)})
+                    </strong>
+                    <span className="block text-amber-800">
+                      Décochez pour rester sur l’Animation 2.5D ({formatCostPill(videoComposeRule?.effectiveCreditsCost ?? 0)}). Cocher consomme {pureAiVideoRule?.effectiveCreditsCost ?? 10} crédit(s).
+                    </span>
+                  </span>
+                </label>
+              )}
+
+              <button
+                type="button"
+                disabled={composingVideo || activeUsageRule?.enabled === false}
+                onClick={() => handleComposeVideo25D()}
+                className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm"
+              >
+                <Film className="w-4 h-4" />
+                {composingVideo
+                  ? 'Rendu Vidéo 2.5D HD en cours...'
+                  : activeUsageRule?.enabled === false
+                  ? 'Mode désactivé par l’administrateur'
+                  : hasPendingVisualChanges && activeAsset?.assetKind === 'video'
+                  ? `Mettre à jour ma Vidéo HD · ${formatCostPill(activeUsageRule?.effectiveCreditsCost ?? 0)}`
+                  : `Générer ma Vidéo HD · ${formatCostPill(activeUsageRule?.effectiveCreditsCost ?? 0)}`}
+              </button>
+            </div>
+          ) : activeTab === 'audio' ? (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Bibliothèque ({audioCatalogTotal}+ titres libres de droits) &amp; Jingle IA
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  0 FCFA de droits d’auteur · MP3 ultra-léger (15s–30s) optimisé Statuts WhatsApp, TikTok, Reels &amp; Shorts.
+                </p>
+              </div>
+
+              {/* Search + Mood filter over 534+ tracks */}
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={audioSearch}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAudioSearch(val);
+                      loadAudioLibraryPage({ q: val, page: 1 });
+                    }}
+                    placeholder="Chercher dans les 534+ pistes (Afrobeats, Luxe, Promo...)"
+                    className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                  />
+                </div>
+                <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAudioCategoryFilter('all');
+                      loadAudioLibraryPage({ mood: 'all', page: 1 });
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border ${
+                      audioCategoryFilter === 'all'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Tous ({audioCatalogTotal})
+                  </button>
+                  {AUDIO_MOOD_OPTIONS.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setAudioCategoryFilter(m.id);
+                        setAudioMood(m.id);
+                        loadAudioLibraryPage({ mood: m.id, page: 1 });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border ${
+                        audioCategoryFilter === m.id
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Official 534+ Track Picker */}
+              <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                {allAudioChoices.map((tr) => {
+                  const isSelected = selectedAudioTrackId === tr.id;
+                  const isPlaying = playingTrackId === tr.id;
+                  return (
+                    <div
+                      key={tr.id}
+                      className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                        isSelected ? 'border-emerald-500 bg-emerald-50/70' : 'border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => togglePlayTrack(tr)}
+                        className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0"
+                      >
+                        {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      </button>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{tr.title}</div>
+                        <div className="text-[10px] text-slate-500 font-mono">
+                          {tr.durationSec}s · {tr.bpm || 116} BPM
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedAudioTrackId(tr.id);
+                          setSuccessMsg(`Musique sélectionnée : ${tr.title}`);
+                        }}
+                        className={`px-3 py-1.5 min-h-[36px] rounded-lg text-[11px] font-bold ${
+                          isSelected
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        {isSelected ? 'Sélectionnée' : 'Choisir'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span>
+                  Page {audioPage} / {audioTotalPages}
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={audioPage <= 1}
+                    onClick={() => loadAudioLibraryPage({ page: audioPage - 1 })}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 disabled:opacity-40 font-semibold"
+                  >
+                    Préc.
+                  </button>
+                  <button
+                    type="button"
+                    disabled={audioPage >= audioTotalPages}
+                    onClick={() => loadAudioLibraryPage({ page: audioPage + 1 })}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 disabled:opacity-40 font-semibold"
+                  >
+                    Suiv.
+                  </button>
+                </div>
+              </div>
+
+              {/* Optional Custom Jingle Synthesizer */}
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  Ou synthétiser un Jingle sur mesure (0 crédit)
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <select
+                    value={audioMood}
+                    onChange={(e) => setAudioMood(e.target.value as StudioAudioMood)}
+                    className="col-span-2 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                  >
+                    {AUDIO_MOOD_OPTIONS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} ({m.bpm} BPM)
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={audioDuration}
+                    onChange={(e) => setAudioDuration(Number(e.target.value))}
+                    className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-mono font-bold"
+                  >
+                    <option value={15}>15s</option>
+                    <option value={20}>20s</option>
+                    <option value={30}>30s</option>
+                  </select>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={audioTitleInput}
+                    onChange={(e) => setAudioTitleInput(e.target.value)}
+                    placeholder="Nom jingle (ex: Promo Tabaski)"
+                    className="flex-1 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={generating || walletStatus?.usagePricing?.audio?.enabled === false}
+                    onClick={handleGenerate}
+                    className="px-3.5 h-10 rounded-xl bg-slate-900 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Music2 className="w-3.5 h-3.5" />
+                    {generating
+                      ? '...'
+                      : walletStatus?.usagePricing?.audio?.effectiveCreditsCost
+                      ? `Créer (${walletStatus.usagePricing.audio.effectiveCreditsCost} cr.)`
+                      : 'Créer'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Submode picker for Product Photo */}
+              {activeTab === 'product' && (
+                <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                  {[
+                    { id: 'studio_shot', label: 'Shoot Studio' },
+                    { id: 'bg_replace', label: 'Détourage' },
+                    { id: 'enhance', label: 'Retouche HD' },
+                  ].map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        setProductSubMode(s.id as ProductSubMode);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className={`py-2 min-h-[40px] rounded-lg text-[11px] font-bold transition-colors ${
+                        productSubMode === s.id
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Real product upload area */}
+              {activeTab !== 'catalog' && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      {activeTab === 'prompt'
+                        ? 'Photo produit réelle (optionnelle — recommandée)'
+                        : 'Photo réelle du produit (obligatoire)'}
+                    </label>
+                    {productImageBase64 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProductImageBase64('');
+                          setHasPendingVisualChanges(true);
+                        }}
+                        className="text-[11px] text-rose-600 font-semibold"
+                      >
+                        Retirer
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={productFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleProductFileSelect}
+                    className="hidden"
+                  />
+                  {productImageBase64 ? (
+                    <div className="flex items-center gap-3 p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/50">
+                      <img
+                        src={productImageBase64}
+                        alt="Produit réel"
+                        className="w-16 h-16 object-contain rounded-lg bg-white border border-slate-200 shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-bold text-emerald-900 flex items-center gap-1">
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                          Pixels produit verrouillés
+                        </div>
+                        <p className="text-[11px] text-emerald-700 mt-0.5">
+                          Forme, logo et packaging conservés à l’identique.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => productFileInputRef.current?.click()}
+                        className="px-2.5 py-2 min-h-[38px] rounded-lg bg-white border border-slate-200 text-[11px] font-semibold"
+                      >
+                        Changer
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => productFileInputRef.current?.click()}
+                      className="w-full py-4 px-3 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 text-xs font-semibold text-slate-600 dark:text-slate-300 flex flex-col items-center gap-1.5"
+                    >
+                      <Upload className="w-5 h-5 text-emerald-600" />
+                      <span>Importer la photo de votre produit</span>
+                      <span className="text-[10px] text-slate-400">PNG / JPG / WebP · Produit réel préservé sans déformation</span>
+                    </button>
+                  )}
+
+                  {productImageBase64 && (
+                    activeTab === 'product' && productSubMode === 'enhance' ? (
+                      <div className="text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg px-2.5 py-1.5">
+                        Retouche HD active : la photo originale complète est conservée et sublimée sans détourage.
+                      </div>
+                    ) : (
+                      <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          checked={removeBackground}
+                          onChange={(e) => {
+                            setRemoveBackground(e.target.checked);
+                            setHasPendingVisualChanges(true);
+                          }}
+                          className="rounded border-slate-300 text-emerald-600"
+                        />
+                        Détourer automatiquement l’arrière-plan clair du produit
+                      </label>
+                    )
+                  )}
+                </div>
+              )}
+
+              {/* Catalog Multi-Product Editor */}
+              {activeTab === 'catalog' && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Produits du catalogue ({catalogItems.length}/6)
+                    </span>
+                    {catalogItems.length < 6 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCatalogItems((prev) => [
+                            ...prev,
+                            {
+                              id: `c${Date.now()}`,
+                              title: `Article ${prev.length + 1}`,
+                              priceLabel: '',
+                              imageBase64: '',
+                            },
+                          ]);
+                          setHasPendingVisualChanges(true);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-bold flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Ajouter
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                    {catalogItems.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center gap-2.5"
+                      >
+                        <label className="w-12 h-12 rounded-lg border border-dashed border-slate-300 flex items-center justify-center cursor-pointer overflow-hidden shrink-0 bg-slate-50">
+                          {item.imageBase64 ? (
+                            <img src={item.imageBase64} alt={item.title} className="w-full h-full object-contain" />
+                          ) : (
+                            <Upload className="w-4 h-4 text-slate-400" />
+                          )}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={(e) => handleCatalogFileSelect(idx, e)}
+                          />
+                        </label>
+                        <div className="flex-1 grid grid-cols-2 gap-1.5">
+                          <input
+                            type="text"
+                            value={item.title}
+                            onChange={(e) => {
+                              setCatalogItems((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, title: e.target.value } : it))
+                              );
+                              setHasPendingVisualChanges(true);
+                            }}
+                            placeholder="Nom produit"
+                            className="h-9 rounded-lg border border-slate-200 px-2 text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={item.priceLabel}
+                            onChange={(e) => {
+                              setCatalogItems((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, priceLabel: e.target.value } : it))
+                              );
+                              setHasPendingVisualChanges(true);
+                            }}
+                            placeholder="Prix (ex: 15 000 F)"
+                            className="h-9 rounded-lg border border-slate-200 px-2 text-xs font-mono"
+                          />
+                        </div>
+                        {catalogItems.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCatalogItems((prev) => prev.filter((_, i) => i !== idx));
+                              setHasPendingVisualChanges(true);
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-rose-600"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Prompt / Brief */}
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    {activeTab === 'mannequin'
+                      ? 'Description de la mise en scène / mannequin'
+                      : 'Prompt / Ambiance publicitaire'}
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={rewritingPrompt !== null}
+                      onClick={() => handleRequestRewrite('internal')}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1.5 transition-colors"
+                      title="Optimisation intelligente via notre moteur interne WhatsAds (0 crédit)"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>{rewritingPrompt === 'internal' ? 'Optimisation...' : 'Optimiser (Gratuit)'}</span>
+                    </button>
+                    {aiRewriteEnabled && (
+                      <button
+                        type="button"
+                        disabled={rewritingPrompt !== null}
+                        onClick={() => handleRequestRewrite('ai')}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1.5 transition-colors shadow-2xs"
+                        title="Réécriture publicitaire avancée via Gemini IA"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>
+                          {rewritingPrompt === 'ai'
+                            ? 'Réécriture IA...'
+                            : `Réécrire IA (${aiRewriteCost === 0 || isAdminUser ? 'Gratuit' : `${aiRewriteCost} cr.`})`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  rows={3}
+                  value={prompt}
+                  onChange={(e) => {
+                    setPrompt(e.target.value);
+                    setHasPendingVisualChanges(true);
+                  }}
+                  placeholder={
+                    activeTab === 'mannequin'
+                      ? `Ex : Mannequin élégant mettant en valeur le produit dans un décor urbain chic pour ${currentChannelMeta.label}...`
+                      : `Ex : Scène studio élégante pour ${currentChannelMeta.label}, éclairage professionnel, respect strict du produit...`
+                  }
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all"
+                />
+                <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1">
+                  <span>Décrit la scène IA uniquement (jamais imprimé sur votre affiche finale).</span>
+                  {campaignContext && (
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                      Synchronisé avec votre campagne
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Vertical, Format & Backdrop */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Secteur
+                  </label>
+                  <select
+                    value={vertical}
+                    onChange={(e) => handleSelectVertical(e.target.value as StudioVertical)}
+                    className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                  >
+                    {VERTICAL_OPTIONS.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Format
+                  </label>
+                  <select
+                    value={aspectRatio}
+                    onChange={(e) => {
+                      setAspectRatio(e.target.value as StudioAspectRatio);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                  >
+                    <option value="9:16">9:16 (Statut / TikTok / Shorts)</option>
+                    <option value="1:1">1:1 (Carré / Feed / Catalogue)</option>
+                    <option value="16:9">16:9 (Paysage / YouTube / Web)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    Décor Studio
+                  </label>
+                  <span className="text-[10px] text-slate-400">8 décors haute définition</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {BACKDROP_OPTIONS.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => handleSelectBackdrop(b.id)}
+                      className={`p-2 min-h-[42px] rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 text-left transition-all ${
+                        backdropStyle === b.id
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-950 shadow-2xs'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span className={`w-3 h-3 rounded-full shrink-0 ${b.swatch}`} />
+                      <span className="truncate">{b.label}</span>
+                    </button>
+                  ))}
+                </div>
+                {activeAsset && hasPendingVisualChanges && (
+                  <button
+                    type="button"
+                    disabled={generating}
+                    onClick={handleGenerate}
+                    className="mt-2 w-full py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                    {generating ? 'Mise à jour de l’aperçu...' : 'Actualiser l’aperçu avec vos nouveaux réglages'}
+                  </button>
+                )}
+              </div>
+
+              {/* Pure visual mode toggle + Copy Inputs */}
+              <div className="space-y-2.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                <label className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <span>Visuel pur sans texte (photo &amp; décor uniquement)</span>
+                  <input
+                    type="checkbox"
+                    checked={hideTextOverlay}
+                    onChange={(e) => {
+                      setHideTextOverlay(e.target.checked);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    className="rounded border-slate-300 text-emerald-600 w-4 h-4"
+                  />
+                </label>
+
+                {!hideTextOverlay && (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      value={brandName}
+                      onChange={(e) => {
+                        setBrandName(e.target.value);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      placeholder="Nom de marque (optionnel)"
+                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={priceTag}
+                      onChange={(e) => {
+                        setPriceTag(e.target.value);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      placeholder="Prix / Offre (ex: 15 000 F)"
+                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={headline}
+                      onChange={(e) => {
+                        setHeadline(e.target.value);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      placeholder="Accroche principale sur le visuel"
+                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs col-span-2"
+                    />
+                    <input
+                      type="text"
+                      value={ctaLabel}
+                      onChange={(e) => {
+                        setCtaLabel(e.target.value);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      placeholder={`Bouton (ex: ${currentChannelMeta.defaultCta})`}
+                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                    />
+                    <input
+                      type="url"
+                      value={destinationUrl}
+                      onChange={(e) => {
+                        setDestinationUrl(e.target.value);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      placeholder={`Lien / QR (${currentChannelMeta.urlPlaceholder})`}
+                      className="h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={generating || activeUsageRule?.enabled === false}
+                onClick={handleGenerate}
+                className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm"
+              >
+                <Sparkles className="w-4 h-4" />
+                {generating
+                  ? 'Création Studio en cours...'
+                  : activeUsageRule?.enabled === false
+                  ? 'Mode désactivé par l’administrateur'
+                  : hasPendingVisualChanges && activeAsset
+                  ? `Mettre à jour l’aperçu · ${formatCostPill(activeUsageRule?.effectiveCreditsCost)}`
+                  : `Générer l’aperçu · ${formatCostPill(activeUsageRule?.effectiveCreditsCost)}`}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* RIGHT STAGE — Protected Canvas + Audio Pairing + Validate CTA */}
+        <div className="lg:col-span-7 space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {previewingTemplate ? (
+                  <LayoutTemplate className="w-4 h-4 text-emerald-600" />
+                ) : activeAsset?.status === 'unlocked' ? (
+                  <Unlock className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <Lock className="w-4 h-4 text-amber-600" />
+                )}
+                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                  {previewingTemplate
+                    ? `Aperçu Template Animé · ${previewingTemplate.title}`
+                    : activeAsset
+                    ? activeAsset.title
+                    : 'Zone de rendu AI Studio'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {previewingTemplate ? (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewingTemplate(null)}
+                    className="text-[11px] font-bold px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                  >
+                    Fermer aperçu
+                  </button>
+                ) : (
+                  <>
+                    {activeAsset && formatRetentionCountdown(activeAsset.expiresAt, activeAsset.storagePurged) && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {formatRetentionCountdown(activeAsset.expiresAt, activeAsset.storagePurged)}
+                      </span>
+                    )}
+                    {activeAsset && cachedDeviceMap[activeAsset.id] && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 flex items-center gap-1">
+                        <HardDrive className="w-3 h-3" />
+                        En cache sur cet appareil
+                      </span>
+                    )}
+                    {activeAsset && (
+                      <span className="text-[11px] text-slate-500 font-mono">
+                        {activeAsset.status === 'unlocked'
+                          ? 'HD Débloqué · Prêt pour campagne'
+                          : activeAsset.unlockCostCredits === 0
+                          ? 'Aperçu protégé · Déblocage 0 crédit'
+                          : `Aperçu protégé · ${activeAsset.unlockCostCredits} crédit ou essai gratuit`}
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {hasPendingVisualChanges &&
+              activeAsset &&
+              !previewingTemplate &&
+              !['library', 'templates', 'audio'].includes(activeTab) && (
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-amber-900 dark:text-amber-200 font-semibold">
+                    Paramètres modifiés — l’aperçu affiché date de la version précédente.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={generating || composingVideo}
+                    onClick={() => (activeTab === 'video' ? handleComposeVideo25D() : handleGenerate())}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-extrabold shrink-0"
+                  >
+                    {generating || composingVideo ? 'Mise à jour...' : 'Mettre à jour l’aperçu'}
+                  </button>
+                </div>
+              )}
+
+            <div className="min-h-[340px] sm:min-h-[420px] rounded-2xl bg-slate-950 flex items-center justify-center p-3">
+              {previewingTemplate ? (
+                <AnimatedTemplatePreview
+                  template={previewingTemplate}
+                  size="stage"
+                  onCustomize={(tpl) => handleApplyTemplate(tpl)}
+                />
+              ) : activeAsset ? (
+                <ProtectedStudioCanvas
+                  asset={activeAsset}
+                  refreshKey={previewRefreshKey}
+                  localCachedBlobUrl={activeLocalBlobUrl}
+                />
+              ) : (
+                <div className="text-center max-w-xs space-y-2 text-slate-400 p-6">
+                  <Wand2 className="w-8 h-8 mx-auto text-emerald-500" />
+                  <div className="text-xs font-bold text-white">Prêt à créer votre visuel ou vidéo publicitaire</div>
+                  <p className="text-[11px]">
+                    Choisissez un mode à gauche (ou piochez dans les 600+ Templates animés), puis cliquez sur « Générer ».
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {activeAsset?.status === 'preview_locked' && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-[11px] text-amber-900 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  Protection active : l’aperçu filigrané reste non téléchargeable tant qu’il n’est pas validé pour votre campagne.
+                </span>
+              </div>
+            )}
+
+            {activeAsset?.status === 'unlocked' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5">
+                <span className="text-[11px] text-emerald-900 dark:text-emerald-200">
+                  Création débloquée : enregistrez-la sur votre téléphone pour la garder même après la purge serveur de 30 jours.
+                </span>
+                <button
+                  type="button"
+                  disabled={downloadingAssetId === activeAsset.id}
+                  onClick={() => handleDownloadAndCacheAsset(activeAsset)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {downloadingAssetId === activeAsset.id ? 'Enregistrement...' : 'Télécharger & Garder hors-ligne'}
+                </button>
+              </div>
+            )}
+
+            {/* Audio Pairing & 9:16 MP4 Status Video Composer */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 bg-slate-50/70 dark:bg-slate-800/30">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+                  <Volume2 className="w-4 h-4 text-emerald-600" />
+                  Fond musical &amp; Vidéo courte ({currentChannelMeta.badge})
+                </div>
+                {selectedTrack && (
+                  <button
+                    type="button"
+                    onClick={() => togglePlayTrack(selectedTrack)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[11px] font-semibold flex items-center gap-1"
+                  >
+                    {playingTrackId === selectedTrack.id ? (
+                      <>
+                        <Pause className="w-3 h-3" /> Pause
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3" /> Écouter ({selectedTrack.durationSec}s)
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                <select
+                  value={selectedAudioTrackId}
+                  onChange={(e) => {
+                    setSelectedAudioTrackId(e.target.value);
+                    setHasPendingVisualChanges(true);
+                  }}
+                  className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold"
+                >
+                  <option value="">Aucune musique (visuel seul)</option>
+                  {allAudioChoices.map((tr) => (
+                    <option key={tr.id} value={tr.id}>
+                      {tr.title} · {tr.durationSec}s
+                    </option>
+                  ))}
+                </select>
+
+                {reusableImageAsset && selectedAudioTrackId && (
+                  <button
+                    type="button"
+                    disabled={composingVideo}
+                    onClick={() => handleComposeVideo25D({ fromActiveImage: true })}
+                    className="h-11 px-3 rounded-xl border border-emerald-600 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 text-xs font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <Film className="w-4 h-4" />
+                    {composingVideo
+                      ? 'Montage Vidéo 2.5D...'
+                      : activeAsset?.assetKind === 'video'
+                      ? 'Ré-animer en Vidéo 2.5D HD'
+                      : 'Animer en Vidéo 2.5D HD'}
+                  </button>
+                )}
+              </div>
+
+              {activeAsset?.assetKind === 'image' && selectedAudioTrackId && (
+                <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={composeVideoOnValidate}
+                    onChange={(e) => setComposeVideoOnValidate(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <Video className="w-3.5 h-3.5 text-emerald-600" />
+                  Convertir automatiquement en vidéo ({currentChannelMeta.badge}) avec cette musique lors de la validation
+                </label>
+              )}
+            </div>
+
+            {/* Desktop Validation Bar */}
+            <div className="hidden lg:flex items-center justify-between gap-3 pt-1">
+              <div className="text-xs text-slate-500">
+                {activeAsset
+                  ? activeAsset.status === 'unlocked'
+                    ? 'Création déjà débloquée : injection directe sans frais.'
+                    : 'Validez pour retirer le filigrane et pré-remplir votre campagne.'
+                  : 'Générez ou sélectionnez une création pour l’injecter dans votre campagne.'}
+              </div>
+              <button
+                type="button"
+                disabled={!activeAsset || validating}
+                onClick={handleValidateAndUseInCampaign}
+                className="px-5 py-3 min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-2 shrink-0"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {validating
+                  ? 'Validation...'
+                  : campaignContext
+                  ? 'Valider & Utiliser dans ma campagne'
+                  : 'Valider & Créer une campagne'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Mobile Sticky Primary CTA Bar */}
+      <div className="lg:hidden fixed bottom-16 left-0 right-0 z-30 px-3 py-2.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setShowPurchaseModal(true)}
+          className="px-3 min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0"
+        >
+          {w?.creditsBalance ?? 0} cr.
+        </button>
+        <button
+          type="button"
+          disabled={!activeAsset || validating}
+          onClick={handleValidateAndUseInCampaign}
+          className="flex-1 min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          {validating ? 'Validation...' : 'Valider & Utiliser en campagne'}
+        </button>
+      </div>
+
+      {/* Low-Cost Credit Packs & Monthly Plans Modal */}
+      {showPurchaseModal && walletStatus && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-emerald-600" />
+                  Crédits &amp; Packs AI Studio à coût mini
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Paiement instantané via votre Portefeuille WhatsAds ({walletStatus.advertiserCashWallet.formattedAvailable} disponibles)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPurchaseModal(false)}
+                className="p-2 rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {walletStatus.advertiserCashWallet.availableMinor <= 0 && onNavigateToWallet && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+                <span>Votre portefeuille publicitaire est vide. Rechargez-le pour acheter des crédits.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPurchaseModal(false);
+                    onNavigateToWallet();
+                  }}
+                  className="px-3 py-2 rounded-xl bg-amber-600 text-white font-bold flex items-center gap-1.5"
+                >
+                  <Wallet className="w-3.5 h-3.5" />
+                  Recharger mon Portefeuille
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Packs à l’unité (sans abonnement)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {walletStatus.pricing.packs.map((pack) => (
+                  <div
+                    key={pack.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 p-3.5 flex flex-col justify-between gap-3"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-white">{pack.label}</div>
+                      <div className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
+                        {pack.formattedPrice}
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-mono">
+                        {pack.formattedUnitPrice} / visuel HD
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={buyingCode !== null}
+                      onClick={() => handlePurchase('pack', pack.id)}
+                      className="w-full min-h-[42px] rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold"
+                    >
+                      {buyingCode === pack.id ? 'Validation...' : `Acheter ${pack.credits} crédit(s)`}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Formules Mensuelles Créateurs &amp; Agences (30 jours)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {walletStatus.pricing.plans.map((plan) => (
+                  <div
+                    key={plan.id}
+                    className="rounded-xl border border-emerald-200 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 flex flex-col justify-between gap-3"
+                  >
+                    <div>
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white">{plan.label}</div>
+                      <div className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
+                        {plan.formattedMonthlyPrice} / mois
+                      </div>
+                      <div className="text-[11px] text-slate-600 mt-1">
+                        {plan.monthlyCredits} visuels HD/mois · Audio illimité
+                        {plan.includesUnlimitedVideoCompose ? ' · Vidéo MP4 illimitée' : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={buyingCode !== null}
+                      onClick={() => handlePurchase('plan', plan.id)}
+                      className="w-full min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                    >
+                      {buyingCode === plan.id ? 'Activation...' : 'Activer cette formule'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Free Trial, Zero-Cost Tools & Cashback Information Box */}
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2 text-xs">
+              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                <span>Règles d’essai gratuit, gratuités incluses &amp; Cashback</span>
+              </div>
+              <ul className="space-y-1.5 text-slate-600 dark:text-slate-300 text-[11px] list-disc list-inside">
+                <li>
+                  <strong className="text-slate-900 dark:text-white">1 visuel HD offert :</strong> Tout compte annonceur vérifié bénéficie automatiquement d'un déblocage HD gratuit pour tester la qualité studio.
+                </li>
+                <li>
+                  <strong className="text-slate-900 dark:text-white">Catalogues &amp; Jingles audio à 0 crédit :</strong> La composition de planches catalogues (2 à 6 articles avec QR codes) et la bibliothèque/synthèse musicale sont 100% incluses à 0 crédit.
+                </li>
+                <li>
+                  <strong className="text-slate-900 dark:text-white">Cashback Campagne automatique :</strong> +2 crédits offerts automatiquement pour tout lancement de campagne sponsorisée d'un montant supérieur ou égal à 25 000 FCFA.
+                </li>
+                <li>
+                  <strong className="text-slate-900 dark:text-white">Sans engagement :</strong> Les crédits des packs n'expirent pas et restent utilisables sur toutes vos campagnes futures.
+                </li>
+                <li>
+                  <strong className="text-slate-900 dark:text-white">Rétention serveur 30 jours &amp; Cache local :</strong> Pour alléger le stockage, les médias originaux expirent sur serveur après 30 jours (hors campagnes actives). Leur vignette aperçu reste toujours visible et vos vidéos/images téléchargées restent conservées sur votre appareil.
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Paid AI Prompt Rewrite Confirmation Modal */}
+      {pendingAiRewriteConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    Réécrire ce prompt avec l’IA avancée ?
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Tarif défini par l’administrateur : <strong>{aiRewriteCost} crédit{aiRewriteCost > 1 ? 's' : ''}</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingAiRewriteConfirm(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-700 dark:text-slate-200 space-y-1.5">
+              <p>
+                L’option <strong>Coach Prompt IA (Gemini)</strong> prélèvera{' '}
+                <strong>{aiRewriteCost} crédit{aiRewriteCost > 1 ? 's' : ''}</strong> de votre compte (solde actuel :{' '}
+                <strong className="font-mono">{w?.creditsBalance ?? 0} cr.</strong>) uniquement si l’IA réussit.
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Vous pouvez aussi utiliser gratuitement notre <strong>Optimiseur Interne WhatsAds (0 crédit)</strong>.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingAiRewriteConfirm(false);
+                  void executePromptRewrite('internal');
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 flex items-center gap-1.5"
+              >
+                <Wand2 className="w-3.5 h-3.5 text-emerald-600" />
+                Utiliser Gratuit (0 cr.)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingAiRewriteConfirm(false);
+                  void executePromptRewrite('ai');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Confirmer IA ({aiRewriteCost} cr.)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

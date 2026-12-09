@@ -216,6 +216,18 @@ const PRIVACY_ARTICLES: PrivacyArticle[] = [
       'En cas de mise à jour importante de la présente Politique de Confidentialité, une notification est affichée dans votre tableau de bord avant l’entrée en vigueur des changements.',
     ],
   },
+  {
+    id: 'ai-studio-confidentialite',
+    num: '10',
+    title: 'Confidentialité des photos produits, rétention 30 jours & remix anonymisés AI Product Studio',
+    summary: 'Protection stricte de vos photos produits, purge serveur automatique après 30 jours, vignette aperçu persistante et zéro exposition de marque.',
+    bullets: [
+      'Confidentialité des photos de produits réels : toute photo de produit, planche catalogue ou ressource graphique importée dans l’AI Product Studio est hébergée sur des volumes privés sécurisés.',
+      'Rétention serveur limitée à 30 jours (1 mois) : afin de maîtriser les coûts de stockage, les fichiers sources lourds (images HD et vidéos MP4 non liés à une campagne en cours d’exécution) sont automatiquement supprimés des serveurs après 30 jours. Une vignette d’aperçu légère demeure visible dans votre historique Studio, tandis que les fichiers que vous avez téléchargés restent conservés localement sur votre téléphone et dans le cache sécurisé de votre navigateur.',
+      'Zéro réutilisation pour modèles publics & remix communautaires anonymisés : vos photos de produits réels, logos, numéros, prix et marques ne sont jamais exposés ni utilisés pour entraîner des modèles tiers. Seule la structure générique de mise en scène (couleurs automatiquement décalées et style de transition muté) peut générer une source d’inspiration anonymisée pour la communauté.',
+      'Protection contre le piratage d’aperçus : les prévisualisations d’essai sont protégées par un bouclier anti-téléchargement et un filigrane numérique empêchant l’appropriation non autorisée avant validation officielle.',
+    ],
+  },
 ];
 
 const PUBLISHER_RULES: LegalRuleItem[] = [
@@ -297,6 +309,10 @@ const ADVERTISER_RULES: LegalRuleItem[] = [
   {
     title: '9. Arrêt de campagne en cours, déblocage immédiat & sécurisation stricte du séquestre engagé',
     body: 'L’Annonceur peut à tout moment stopper une campagne active d’un simple clic depuis son tableau de bord. Le protocole applique une double protection équitable : la portion du budget sous séquestre non encore engagée (propositions non acceptées par des éditeurs) est instantanément débloquée et replacée sur son solde disponible (0 frais d’annulation). Les fonds couvrant les réservations déjà acceptées par des éditeurs, les diffusions en cours de créneau ou les litiges ouverts restent temporairement réservés sous séquestre (statut « Arrêt en cours ») afin de garantir la rémunération stricte des créateurs ayant loyalement exécuté leur mission. Dès validation définitive des preuves ou à l’expiration du créneau de soumission, tout reliquat non consommé est automatiquement restitué à 100 % à l’Annonceur et la campagne passe en statut « Arrêtée ».',
+  },
+  {
+    title: '10. WhatsAds AI Product Studio : Vidéo 2.5D, 530+ Audio Libres de Droits, Templates & Rétention 30 jours',
+    body: 'L’accès à l’AI Product Studio permet la génération d’images HD, l’animation commerciale Vidéo 2.5D (depuis photo produit ou prompt en 2 étapes), l’accès à 600+ templates personnalisables et à 530+ pistes musicales libres de droits d’auteur sur l’ensemble des {channelsCount} canaux. Règles applicables :\n• Fidélité absolue au produit réel & licence audio libre de droits : la forme, le logo et le packaging des produits importés sont préservés ; toutes les pistes musicales intégrées au catalogue Studio sont libres de droits commerciaux à 0 {currency}.\n• Propriété, téléchargement & purge serveur à 30 jours : tout média validé vous confère une licence commerciale mondiale illimitée. Les fichiers binaires stockés sur les serveurs {siteName} expirent automatiquement après 30 jours (hors campagnes actives) ; il appartient à l’Annonceur de télécharger ses vidéos/visuels pour les conserver sur son appareil et en cache local, la vignette d’aperçu restant consultable dans l’interface.\n• Inspiration communautaire mutée : chaque création vidéo peut enrichir automatiquement le catalogue de templates communautaires via une variante structurelle mutée et anonymisée (palette et animation différentes), sans jamais divulguer vos visuels, marques, prix ou contacts privés.',
   },
 ];
 

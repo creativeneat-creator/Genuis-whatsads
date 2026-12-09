@@ -54,6 +54,7 @@ import {
 } from '../db/supabaseCache.service.ts';
 import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
 import { autoApproveExpiredTikTokDrafts } from '../modules/tiktok/tiktokUgc.service.ts';
+import { grantCampaignStudioCashbackIfEligible } from '../modules/ai-studio/studioConfigAndBilling.service.ts';
 import type { CreativeData, TargetingGroup } from '../../src/types/whatsads.ts';
 
 export const campaignsRouter = Router();
@@ -1208,6 +1209,31 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
       destinationUrl: safeDestinationUrl,
       appBaseUrl,
     });
+
+    if (Array.isArray(creative?.studioAssetIds) && creative.studioAssetIds.length > 0) {
+      const updateAssetStmt = db.prepare(
+        'UPDATE ai_studio_assets SET campaign_id = ? WHERE id = ? AND user_id = ?'
+      );
+      for (const sid of creative.studioAssetIds.slice(0, 10)) {
+        if (typeof sid === 'string' && sid.trim()) {
+          updateAssetStmt.run(campaignId, sid.trim(), req.user!.id);
+        }
+      }
+      schedulePostgresTablesSync(['ai_studio_assets'], 250);
+    }
+
+    if (launchNow && !skipPayment) {
+      try {
+        grantCampaignStudioCashbackIfEligible({
+          userId: req.user!.id,
+          campaignId,
+          budgetTotalMinor,
+          currency,
+        });
+      } catch {
+        // non-blocking bonus
+      }
+    }
 
     // Smart Matching / manual publisher proposals (computing real matchScore & matchReasons)
     const computedMatches = matchPublishersForCampaign({

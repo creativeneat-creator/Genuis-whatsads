@@ -1,5 +1,5 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
-import { Sparkles, Rocket, Save, AlertCircle, CheckCircle2, ShieldCheck, Users, Upload, Clock, X, CreditCard, Zap, Layers, ShoppingBag, Repeat, Calculator, ChevronDown, Landmark, Smartphone, Wallet, Video, Plus } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { Sparkles, Rocket, Save, AlertCircle, CheckCircle2, ShieldCheck, Users, Upload, Clock, X, CreditCard, Zap, Layers, ShoppingBag, Repeat, Calculator, ChevronDown, Landmark, Smartphone, Wallet, Video, Plus, Music2, Wand2, FolderOpen, Image as ImageIcon } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatMoney, formatSmartMoney, getDefaultCurrencyForCountry } from '../lib/formatters.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
@@ -12,6 +12,8 @@ import { TargetingBuilder } from './TargetingBuilder.tsx';
 import type {
   AdFormat,
   AdvertiserPaymentMethod,
+  AiStudioCampaignContext,
+  AiStudioCampaignReturnPayload,
   BillingModel,
   CampaignMode,
   CampaignObjective,
@@ -30,6 +32,9 @@ interface CampaignBuilderProps {
   userRole?: string;
   highlightRemaining?: boolean;
   onCampaignCreated: () => void;
+  onOpenAiStudio?: (context: AiStudioCampaignContext) => void;
+  pendingStudioReturn?: AiStudioCampaignReturnPayload | null;
+  onConsumedStudioReturn?: () => void;
 }
 
 const EXPRESS_STEPS = ['1. Objectif & Canal', '2. Annonce & Aperçu', '3. Zone & Budget', '4. Prévisions & Lancement'];
@@ -56,6 +61,9 @@ export function CampaignBuilder({
   userRole,
   highlightRemaining,
   onCampaignCreated,
+  onOpenAiStudio,
+  pendingStudioReturn,
+  onConsumedStudioReturn,
 }: CampaignBuilderProps) {
   const isAdminUser = Boolean(
     userRole && (userRole.includes('admin') || ['moderator', 'compliance_officer'].includes(userRole))
@@ -285,6 +293,30 @@ export function CampaignBuilder({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [mediaUploading, setMediaUploading] = useState(false);
+  const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [showMediaChoiceModal, setShowMediaChoiceModal] = useState(false);
+  const [showStudioLibraryModal, setShowStudioLibraryModal] = useState(false);
+  const [studioLibraryLoading, setStudioLibraryLoading] = useState(false);
+  const [studioLibraryTargetVariantIdx, setStudioLibraryTargetVariantIdx] = useState<number | null>(null);
+  const [studioLibraryAssets, setStudioLibraryAssets] = useState<
+    Array<{
+      id: string;
+      assetKind: 'image' | 'video' | 'audio';
+      title: string;
+      mode: string;
+      aspectRatio: string;
+      width?: number | null;
+      height?: number | null;
+      durationSec?: number | null;
+      sizeBytes?: number;
+      unlockedUrl: string | null;
+      createdAt: string;
+    }>
+  >([]);
+  const [studioOfficialTracks, setStudioOfficialTracks] = useState<
+    Array<{ id: string; title: string; mood: string; durationSec: number; audioUrl: string }>
+  >([]);
+  const consumedStudioNonceRef = useRef<number>(0);
   const [targetingAnalysis, setTargetingAnalysis] = useState<{
     valid: boolean;
     errors: string[];
@@ -568,7 +600,7 @@ export function CampaignBuilder({
   useEffect(() => {
     if (!draftLoaded) return;
     const t = setTimeout(() => {
-      if (!title && !creative.headline) return;
+      if (!title && !creative.headline && !creative.mediaUrl) return;
       apiRequest<{ updatedAt: string }>(`/api/v1/campaigns/drafts/${draftId}`, {
         method: 'PUT',
         body: {
@@ -582,6 +614,97 @@ export function CampaignBuilder({
     }, 800);
     return () => clearTimeout(t);
   }, [draftLoaded, draftId, mode, step, title, objective, channelType, billingModel, countryCode, budgetTotalMinor, durationDays, creative, targeting]);
+
+  // Apply AI Studio returned creative & audio automatically once draft is restored
+  useEffect(() => {
+    if (!draftLoaded || !pendingStudioReturn) return;
+    if (consumedStudioNonceRef.current === pendingStudioReturn.nonce) return;
+    consumedStudioNonceRef.current = pendingStudioReturn.nonce;
+
+    setCreative((prev) => {
+      const nextFormat: AdFormat =
+        pendingStudioReturn.mediaType === 'video'
+          ? 'video'
+          : pendingStudioReturn.mediaType === 'audio'
+          ? 'audio'
+          : pendingStudioReturn.aspectRatio === '9:16'
+          ? 'story_status'
+          : 'image';
+      const mergedAssetIds = Array.from(
+        new Set([...(prev.studioAssetIds || []), ...(pendingStudioReturn.studioAssetIds || [])])
+      );
+      return {
+        ...prev,
+        mediaUrl: pendingStudioReturn.compiledVideoUrl || pendingStudioReturn.mediaUrl || prev.mediaUrl,
+        mediaType: pendingStudioReturn.compiledVideoUrl ? 'video' : pendingStudioReturn.mediaType,
+        mediaWidth: pendingStudioReturn.width ?? prev.mediaWidth,
+        mediaHeight: pendingStudioReturn.height ?? prev.mediaHeight,
+        mediaSizeBytes: pendingStudioReturn.sizeBytes ?? prev.mediaSizeBytes,
+        mediaDurationSec: pendingStudioReturn.durationSec ?? prev.mediaDurationSec,
+        format: nextFormat,
+        audioUrl: pendingStudioReturn.audioUrl ?? prev.audioUrl,
+        audioTitle: pendingStudioReturn.audioTitle ?? prev.audioTitle,
+        audioAssetId: pendingStudioReturn.audioAssetId ?? prev.audioAssetId,
+        compiledVideoUrl: pendingStudioReturn.compiledVideoUrl ?? prev.compiledVideoUrl,
+        studioAssetIds: mergedAssetIds,
+        headline: prev.headline.trim() ? prev.headline : pendingStudioReturn.suggestedHeadline || prev.headline,
+        ctaText: prev.ctaText.trim() ? prev.ctaText : pendingStudioReturn.suggestedCtaText || prev.ctaText,
+      };
+    });
+    setSuccessMsg('Création AI Studio débloquée et pré-sélectionnée dans votre campagne.');
+    onConsumedStudioReturn?.();
+  }, [draftLoaded, pendingStudioReturn, onConsumedStudioReturn]);
+
+  const handleOpenAiStudioWithContext = async () => {
+    setShowMediaChoiceModal(false);
+    try {
+      await apiRequest(`/api/v1/campaigns/drafts/${draftId}`, {
+        method: 'PUT',
+        body: {
+          mode,
+          currentStep: step,
+          payload: { title, objective, channelType, billingModel, countryCode, budgetTotalMinor, durationDays, creative, targeting },
+        },
+      });
+    } catch {
+      // ignore offline draft error
+    }
+    onOpenAiStudio?.({
+      draftId,
+      mode,
+      step,
+      objective,
+      channelType,
+      brandName: creative.brandName || clientName,
+      headline: creative.headline,
+      bodyText: creative.bodyText,
+      description: creative.description,
+      ctaText: creative.ctaText,
+      destinationUrl: creative.destinationUrl,
+      language: creative.language,
+      currency,
+      countryCode,
+    });
+  };
+
+  const handleOpenStudioLibrary = async (variantIdx: number | null = null) => {
+    setShowMediaChoiceModal(false);
+    setStudioLibraryTargetVariantIdx(variantIdx);
+    setShowStudioLibraryModal(true);
+    setStudioLibraryLoading(true);
+    try {
+      const [assetsRes, audioRes] = await Promise.all([
+        apiRequest<{ assets: typeof studioLibraryAssets }>('/api/v1/ai-studio/assets?unlocked=1'),
+        apiRequest<{ officialTracks: typeof studioOfficialTracks }>('/api/v1/ai-studio/audio-library'),
+      ]);
+      setStudioLibraryAssets((assetsRes.assets || []).filter((a) => Boolean(a.unlockedUrl)));
+      setStudioOfficialTracks(audioRes.officialTracks || []);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Impossible de charger la bibliothèque AI Studio.');
+    } finally {
+      setStudioLibraryLoading(false);
+    }
+  };
 
   const handleCountryChange = (code: string) => {
     const upper = code.toUpperCase();
@@ -1991,20 +2114,26 @@ export function CampaignBuilder({
                       type="text"
                       value={creative.mediaUrl}
                       onChange={(e) => setCreative({ ...creative, mediaUrl: e.target.value })}
-                      placeholder="https://... ou importez un fichier"
+                      placeholder="https://... ou cliquez sur Média"
                       className="flex-1 min-w-0 text-sm border border-slate-300 rounded-lg px-3 py-2"
                     />
-                    <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0 whitespace-nowrap">
-                      <Upload className="w-3.5 h-3.5" />
-                      {mediaUploading ? 'Compression...' : 'Choisir un fichier'}
-                      <input
-                        type="file"
-                        accept="image/*,video/*,audio/*"
-                        onChange={handleMediaFileUpload}
-                        disabled={mediaUploading}
-                        className="hidden"
-                      />
-                    </label>
+                    <input
+                      ref={mediaFileInputRef}
+                      type="file"
+                      accept="image/*,video/*,audio/*"
+                      onChange={handleMediaFileUpload}
+                      disabled={mediaUploading}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={mediaUploading}
+                      onClick={() => setShowMediaChoiceModal(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0 whitespace-nowrap transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                      {mediaUploading ? 'Compression...' : 'Média'}
+                    </button>
                   </div>
                   {creative.mediaUrl && (
                     <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
@@ -2018,15 +2147,15 @@ export function CampaignBuilder({
                         )}
                         <span className="text-[11px] font-medium text-emerald-700 truncate">
                           {creative.mediaType === 'video'
-                            ? 'Vidéo compressée prête'
+                            ? 'Vidéo prête pour diffusion'
                             : creative.mediaType === 'audio'
-                            ? 'Audio / Musique compressé prêt'
-                            : 'Image compressée prête'}
+                            ? 'Audio / Musique prêt'
+                            : 'Visuel prêt pour diffusion'}
                         </span>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setCreative((prev) => ({ ...prev, mediaUrl: '' }))}
+                        onClick={() => setCreative((prev) => ({ ...prev, mediaUrl: '', compiledVideoUrl: undefined }))}
                         className="p-1 text-slate-400 hover:text-rose-600 rounded"
                         title="Retirer le média"
                       >
@@ -2034,8 +2163,34 @@ export function CampaignBuilder({
                       </button>
                     </div>
                   )}
+                  {creative.audioUrl && creative.mediaType !== 'audio' && (
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <Music2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span className="text-[11px] font-semibold text-emerald-900 truncate">
+                          {creative.audioTitle || 'Musique AI Studio associée'}
+                        </span>
+                      </div>
+                      <audio src={creative.audioUrl} controls className="h-7 max-w-[155px] shrink-0" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCreative((prev) => ({
+                            ...prev,
+                            audioUrl: undefined,
+                            audioTitle: undefined,
+                            audioAssetId: undefined,
+                          }))
+                        }
+                        className="p-1 text-emerald-700 hover:text-rose-600 rounded"
+                        title="Retirer la musique"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   <p className="text-[11px] text-slate-500">
-                    Toutes les photos, pistes audio/musique et vidéos sont compressées automatiquement au maximum (qualité préservée) avant stockage Cloudflare.
+                    Créez un visuel produit + fond musical via <strong>AI Studio</strong> ou importez votre fichier (compressé auto avant stockage).
                   </p>
                 </div>
               </div>
@@ -2331,17 +2486,26 @@ export function CampaignBuilder({
                         placeholder="Texte alternatif ou angle marketing..."
                         className="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5"
                       />
-                      <input
-                        type="text"
-                        value={v.mediaUrl}
-                        onChange={(e) =>
-                          setAbVariants((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, mediaUrl: e.target.value } : item))
-                          )
-                        }
-                        placeholder="URL image/vidéo alternative (optionnel)"
-                        className="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono"
-                      />
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={v.mediaUrl}
+                          onChange={(e) =>
+                            setAbVariants((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, mediaUrl: e.target.value } : item))
+                            )
+                          }
+                          placeholder="URL image/vidéo alternative (optionnel)"
+                          className="flex-1 text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenStudioLibrary(idx)}
+                          className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-semibold shrink-0"
+                        >
+                          AI Studio
+                        </button>
+                      </div>
                     </div>
                   ))}
                   {abVariants.length < 2 && (
@@ -3018,6 +3182,256 @@ export function CampaignBuilder({
         {...confirmState}
         onClose={() => setConfirmState((prev) => ({ ...prev, isOpen: false }))}
       />
+
+      {showMediaChoiceModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowMediaChoiceModal(false);
+          }}
+        >
+          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 space-y-3 shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Ajouter un média publicitaire</h4>
+                <p className="text-xs text-slate-500">Choisissez comment préparer votre visuel ou musique</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMediaChoiceModal(false)}
+                className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 pt-1">
+              {onOpenAiStudio && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenAiStudioWithContext()}
+                  className="w-full min-h-[60px] p-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-left flex items-center justify-between gap-3 transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                      <Wand2 className="w-5 h-5 text-white" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold">Générer avec l’IA (AI Studio)</div>
+                      <div className="text-[11px] text-emerald-100 truncate">
+                        Retouche produit réel, décor studio, catalogue, mannequin &amp; musique
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-bold bg-white/20 px-2 py-1 rounded shrink-0">1er offert</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMediaChoiceModal(false);
+                  mediaFileInputRef.current?.click();
+                }}
+                className="w-full min-h-[56px] p-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-900 text-left flex items-center gap-3 transition-colors"
+              >
+                <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                  <Upload className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold">Importer un fichier (Upload)</div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    Photo, vidéo ou musique depuis votre appareil (compression auto)
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleOpenStudioLibrary(null)}
+                className="w-full min-h-[56px] p-3.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-900 text-left flex items-center gap-3 transition-colors"
+              >
+                <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                  <FolderOpen className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold">Bibliothèque AI Studio</div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    Réutiliser vos visuels débloqués, catalogues &amp; musiques enregistrées
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showStudioLibraryModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowStudioLibraryModal(false);
+          }}
+        >
+          <div className="bg-white w-full sm:max-w-2xl max-h-[85vh] flex flex-col rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">
+                  {studioLibraryTargetVariantIdx !== null
+                    ? `Choisir un visuel AI Studio (Variante ${abVariants[studioLibraryTargetVariantIdx]?.variantLabel || 'B'})`
+                    : 'Bibliothèque AI Studio'}
+                </h4>
+                <p className="text-xs text-slate-500">Créations débloquées et pistes musicales prêtes pour vos campagnes</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStudioLibraryModal(false)}
+                className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5 flex-1">
+              {studioLibraryLoading ? (
+                <div className="text-center py-10 text-xs text-slate-500">Chargement de vos créations AI Studio...</div>
+              ) : (
+                <>
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-bold text-slate-800 flex items-center justify-between">
+                      <span>Visuels &amp; Vidéos débloqués ({studioLibraryAssets.filter((a) => a.assetKind !== 'audio').length})</span>
+                      {onOpenAiStudio && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowStudioLibraryModal(false);
+                            void handleOpenAiStudioWithContext();
+                          }}
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                        >
+                          + Créer dans AI Studio
+                        </button>
+                      )}
+                    </div>
+                    {studioLibraryAssets.filter((a) => a.assetKind !== 'audio').length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500">
+                        Aucune création visuelle débloquée pour le moment.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                        {studioLibraryAssets
+                          .filter((a) => a.assetKind !== 'audio')
+                          .map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => {
+                                if (!item.unlockedUrl) return;
+                                if (studioLibraryTargetVariantIdx !== null) {
+                                  setAbVariants((prev) =>
+                                    prev.map((v, i) =>
+                                      i === studioLibraryTargetVariantIdx ? { ...v, mediaUrl: item.unlockedUrl! } : v
+                                    )
+                                  );
+                                } else {
+                                  setCreative((prev) => ({
+                                    ...prev,
+                                    mediaUrl: item.unlockedUrl!,
+                                    mediaType: item.assetKind === 'video' ? 'video' : 'image',
+                                    mediaWidth: item.width ?? prev.mediaWidth,
+                                    mediaHeight: item.height ?? prev.mediaHeight,
+                                    format:
+                                      item.assetKind === 'video'
+                                        ? 'video'
+                                        : item.aspectRatio === '9:16'
+                                        ? 'story_status'
+                                        : 'image',
+                                    studioAssetIds: Array.from(new Set([...(prev.studioAssetIds || []), item.id])),
+                                  }));
+                                  setSuccessMsg(`Création "${item.title}" attachée à la campagne.`);
+                                }
+                                setShowStudioLibraryModal(false);
+                              }}
+                              className="group rounded-xl border border-slate-200 hover:border-emerald-500 overflow-hidden bg-slate-50 text-left transition-all"
+                            >
+                              <div className="aspect-[4/3] bg-slate-900 relative overflow-hidden">
+                                {item.assetKind === 'video' && item.unlockedUrl ? (
+                                  <video src={item.unlockedUrl} className="w-full h-full object-cover" muted />
+                                ) : item.unlockedUrl ? (
+                                  <img src={item.unlockedUrl} alt={item.title} className="w-full h-full object-cover" />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center text-slate-400">
+                                    <ImageIcon className="w-6 h-6" />
+                                  </div>
+                                )}
+                                <span className="absolute bottom-1.5 right-1.5 bg-slate-950/80 text-white text-[10px] font-mono px-1.5 py-0.5 rounded">
+                                  {item.aspectRatio}
+                                </span>
+                              </div>
+                              <div className="p-2">
+                                <div className="text-[11px] font-semibold text-slate-900 truncate">{item.title}</div>
+                                <div className="text-[10px] text-slate-500">{item.assetKind === 'video' ? 'Vidéo MP4' : 'Image HD'}</div>
+                              </div>
+                            </button>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {studioLibraryTargetVariantIdx === null && (
+                    <div className="space-y-2.5 border-t border-slate-100 pt-4">
+                      <div className="text-xs font-bold text-slate-800">
+                        Musiques &amp; Jingles AI Studio (à associer au visuel)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {[
+                          ...studioLibraryAssets
+                            .filter((a) => a.assetKind === 'audio' && a.unlockedUrl)
+                            .map((a) => ({
+                              id: a.id,
+                              title: a.title,
+                              durationSec: a.durationSec || 15,
+                              audioUrl: a.unlockedUrl!,
+                            })),
+                          ...studioOfficialTracks,
+                        ].map((track) => (
+                          <div
+                            key={track.id}
+                            className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-semibold text-slate-900 truncate">{track.title}</div>
+                              <div className="text-[10px] font-mono text-slate-500">{track.durationSec}s · Libre de droits</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCreative((prev) => ({
+                                  ...prev,
+                                  audioUrl: track.audioUrl,
+                                  audioTitle: track.title,
+                                  audioAssetId: track.id,
+                                  mediaUrl: prev.mediaUrl || track.audioUrl,
+                                  mediaType: prev.mediaUrl ? prev.mediaType : 'audio',
+                                }));
+                                setSuccessMsg(`Fond musical "${track.title}" associé.`);
+                                setShowStudioLibraryModal(false);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0"
+                            >
+                              Associer
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <GlobalPaymentModal
         isOpen={showPaymentModal}

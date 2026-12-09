@@ -111,6 +111,12 @@ export const ALL_TABLES_ORDER: readonly string[] = [
   'audit_logs',
   'ai_cache_logs',
   'translation_cache',
+  'ai_studio_wallets',
+  'ai_studio_jobs',
+  'ai_studio_assets',
+  'ai_studio_audio_tracks',
+  'ai_studio_transactions',
+  'ai_studio_templates',
   'data_sync_runs',
 ];
 
@@ -192,6 +198,10 @@ const BOOLEAN_COLUMNS: Record<string, Set<string>> = {
   community_certifications: new Set(['active']),
   community_user_certifications: new Set(['passed']),
   legal_forensic_incidents: new Set(['webrtc_leak']),
+  ai_studio_jobs: new Set(['preserve_product_pixels', 'is_free_trial']),
+  ai_studio_assets: new Set(['is_free_preview', 'storage_purged']),
+  ai_studio_audio_tracks: new Set(['is_official', 'active']),
+  ai_studio_templates: new Set(['is_community_remix', 'active']),
 };
 
 export interface AggregateSyncSummary {
@@ -487,6 +497,7 @@ const TABLE_PRIMARY_KEY: Record<string, string> = {
   community_profiles: 'user_id',
   webauthn_challenges: 'token',
   legal_user_dossiers: 'user_id',
+  ai_studio_wallets: 'user_id',
 };
 
 export function checkpointLocalDatabaseWal(): void {
@@ -587,6 +598,15 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     ALTER TABLE tracking_events ADD COLUMN IF NOT EXISTS device_sig_hash TEXT;
     CREATE INDEX IF NOT EXISTS idx_tracking_events_cgnat ON tracking_events(campaign_id, ip_hash, device_sig_hash, event_type, created_at);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS advisor_memory_json TEXT DEFAULT '{}';
+    ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+    ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS purged_at TIMESTAMPTZ;
+    ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS storage_purged BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS thumbnail_preview_base64 TEXT;
+    ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS template_id TEXT;
+    ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS motion_preset TEXT;
+    ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS r2_preview_key TEXT;
+    ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS r2_clean_key TEXT;
+    CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_expires ON ai_studio_assets(storage_purged, expires_at);
   `);
   await activeClient.query(`
     DO $$
@@ -1144,17 +1164,21 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
           );
           if (meta.colNames.length === 0) continue;
 
-          // Never pull R2 binary fallbacks over Postgres egress when R2 public URL is active
-          const selectColsSql =
-            tableName === 'media_assets'
-              ? meta.colNames
-                  .map((c) =>
-                    c === 'data_base64'
-                      ? `CASE WHEN provider = 'cloudflare_r2' THEN NULL ELSE "data_base64" END AS "data_base64"`
-                      : `"${c}"`
-                  )
-                  .join(', ')
-              : meta.colNames.map((c) => `"${c}"`).join(', ');
+          // Never pull R2 binary fallbacks or heavy AI Studio binary blobs over Postgres egress
+          const selectColsSql = meta.colNames
+            .map((c) => {
+              if (tableName === 'media_assets' && c === 'data_base64') {
+                return `CASE WHEN provider = 'cloudflare_r2' THEN NULL ELSE "data_base64" END AS "data_base64"`;
+              }
+              if (tableName === 'ai_studio_assets' && (c === 'preview_data_base64' || c === 'clean_data_base64')) {
+                return `NULL AS "${c}"`;
+              }
+              if (tableName === 'ai_studio_audio_tracks' && c === 'data_base64') {
+                return `NULL AS "data_base64"`;
+              }
+              return `"${c}"`;
+            })
+            .join(', ');
 
           const remoteRes = await activeClient.query(`SELECT ${selectColsSql} FROM "${safeName}"`);
           if (remoteRes.rows.length === 0) continue;
@@ -1483,6 +1507,16 @@ async function reconcileAndUpsertTablesToPostgres(
 
     const rows = rawRows.map((orig) => {
       const row: Record<string, unknown> = { ...orig };
+      // Zero-Egress Protection: never transfer AI Studio heavy binary blobs to/from Supabase Postgres
+      // (heavy assets live in Cloudflare R2; only metadata & small <10KB JPEG thumbnails sync via Postgres)
+      if (tableName === 'ai_studio_assets') {
+        row.preview_data_base64 = null;
+        row.clean_data_base64 = null;
+      } else if (tableName === 'ai_studio_audio_tracks') {
+        row.data_base64 = null;
+      } else if (tableName === 'media_assets' && row.provider === 'cloudflare_r2' && String(row.secure_url || '').startsWith('https://')) {
+        row.data_base64 = null;
+      }
       for (const col of meta.colNames) {
         if (USER_FK_COLS.has(col)) {
           row[col] = remapVal(userIdRemap, row[col]);

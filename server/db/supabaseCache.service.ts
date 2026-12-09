@@ -134,6 +134,11 @@ const OPERATIONAL_VERSION_EXPR: Record<string, { pk: string; versionExpr: string
   community_user_certifications: { pk: 'id', versionExpr: `COALESCE(MAX(issued_at)::text, '') || '|' || COUNT(*)::text` },
   audit_logs: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
   ga4_comparison_snapshots: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
+  ai_studio_wallets: { pk: 'user_id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  ai_studio_transactions: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
+  ai_studio_assets: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(purged_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  ai_studio_audio_tracks: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  ai_studio_templates: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(remix_count)::text, '0') || '|' || COUNT(*)::text` },
 };
 
 const BOOLEAN_COLS_BY_TABLE: Record<string, Set<string>> = {
@@ -175,6 +180,10 @@ const BOOLEAN_COLS_BY_TABLE: Record<string, Set<string>> = {
   community_certifications: new Set(['active']),
   community_user_certifications: new Set(['passed']),
   legal_forensic_incidents: new Set(['webrtc_leak']),
+  ai_studio_jobs: new Set(['preserve_product_pixels', 'is_free_trial']),
+  ai_studio_assets: new Set(['is_free_preview', 'storage_purged']),
+  ai_studio_audio_tracks: new Set(['is_official', 'active']),
+  ai_studio_templates: new Set(['is_community_remix', 'active']),
 };
 
 const CONFIG_TTL_MS = 25_000;
@@ -851,17 +860,24 @@ export async function ensureOperationalTablesFreshFromSupabase(
         try {
           let rows: Array<Record<string, unknown>> = [];
           if (!isEmpty) {
-            if (tableName === 'media_assets') {
+            if (tableName === 'media_assets' || tableName === 'ai_studio_assets' || tableName === 'ai_studio_audio_tracks') {
               const db = getDb();
-              const localCols = db.prepare('PRAGMA table_info("media_assets")').all() as Array<{ name: string }>;
+              const localCols = db.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{ name: string }>;
               const colSql = localCols
-                .map((c) =>
-                  c.name === 'data_base64'
-                    ? `CASE WHEN provider = 'cloudflare_r2' THEN NULL ELSE "data_base64" END AS "data_base64"`
-                    : `"${c.name}"`
-                )
+                .map((c) => {
+                  if (tableName === 'media_assets' && c.name === 'data_base64') {
+                    return `CASE WHEN provider = 'cloudflare_r2' THEN NULL ELSE "data_base64" END AS "data_base64"`;
+                  }
+                  if (tableName === 'ai_studio_assets' && (c.name === 'preview_data_base64' || c.name === 'clean_data_base64')) {
+                    return `NULL AS "${c.name}"`;
+                  }
+                  if (tableName === 'ai_studio_audio_tracks' && c.name === 'data_base64') {
+                    return `NULL AS "data_base64"`;
+                  }
+                  return `"${c.name}"`;
+                })
                 .join(', ');
-              const res = await pgQuery<Record<string, unknown>>(`SELECT ${colSql} FROM "media_assets"`);
+              const res = await pgQuery<Record<string, unknown>>(`SELECT ${colSql} FROM "${tableName}"`);
               rows = res.rows;
             } else {
               const res = await pgQuery<Record<string, unknown>>(`SELECT * FROM "${tableName}"`);
@@ -903,7 +919,16 @@ export async function ensureOperationalTablesFreshFromSupabase(
 export async function fetchSingleMediaAssetFromSupabase(assetId: string): Promise<boolean> {
   if (!getPgPool() || !assetId) return false;
   try {
-    const res = await pgQuery<Record<string, unknown>>('SELECT * FROM media_assets WHERE id = $1 LIMIT 1', [assetId]);
+    const db = getDb();
+    const localCols = db.prepare('PRAGMA table_info("media_assets")').all() as Array<{ name: string }>;
+    const colSql = localCols
+      .map((c) =>
+        c.name === 'data_base64'
+          ? `CASE WHEN provider = 'cloudflare_r2' THEN NULL ELSE "data_base64" END AS "data_base64"`
+          : `"${c.name}"`
+      )
+      .join(', ');
+    const res = await pgQuery<Record<string, unknown>>(`SELECT ${colSql} FROM media_assets WHERE id = $1 LIMIT 1`, [assetId]);
     if (res.rows.length > 0) {
       upsertRemoteRowsIntoSqlite('media_assets', 'id', res.rows, false);
       return true;

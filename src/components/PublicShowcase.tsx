@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Wand2,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
@@ -1841,8 +1842,20 @@ export function PublicShowcase({
           </div>
         </div>
 
-        {/* Avantages Exclusifs Geo-Matrix Pro & Traçabilité Juridique */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Avantages Exclusifs Geo-Matrix Pro, AI Product Studio & Traçabilité Juridique */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white border border-emerald-200/80 rounded-2xl p-5 space-y-2 shadow-2xs">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 text-[11px] font-bold">
+              <Wand2 className="w-3.5 h-3.5 text-emerald-600" />
+              <span>AI Product Studio Multi-Canaux</span>
+            </div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Fidélité Produit Réel &amp; Son IA
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Créez des visuels publicitaires 4K pour WhatsApp, TikTok, Instagram, Facebook ou YouTube sans déformer votre produit réel (pixels &amp; logo verrouillés). Catalogues QR et jingles audio inclus à 0 crédit.
+            </p>
+          </div>
           <div className="bg-white border border-emerald-200/80 rounded-2xl p-5 space-y-2 shadow-2xs">
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 text-[11px] font-bold">
               <MapPin className="w-3.5 h-3.5 text-emerald-600" />

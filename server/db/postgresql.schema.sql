@@ -1692,3 +1692,141 @@ CREATE TABLE IF NOT EXISTS translation_cache (
 
 CREATE INDEX IF NOT EXISTS idx_translation_cache_lang ON translation_cache(target_lang, updated_at DESC);
 
+-- WhatsAds AI Product Studio (5 tables)
+CREATE TABLE IF NOT EXISTS ai_studio_wallets (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  free_trial_used INTEGER NOT NULL DEFAULT 0,
+  credits_balance INTEGER NOT NULL DEFAULT 0,
+  plan_code TEXT NOT NULL DEFAULT 'free',
+  monthly_quota INTEGER NOT NULL DEFAULT 0,
+  monthly_used INTEGER NOT NULL DEFAULT 0,
+  subscription_renews_at TIMESTAMPTZ,
+  total_generations INTEGER NOT NULL DEFAULT 0,
+  total_unlocked INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ai_studio_jobs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  campaign_id TEXT REFERENCES campaigns(id) ON DELETE SET NULL,
+  draft_id TEXT,
+  mode TEXT NOT NULL,
+  business_vertical TEXT NOT NULL DEFAULT 'general',
+  aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+  prompt_text TEXT NOT NULL,
+  preserve_product_pixels BOOLEAN NOT NULL DEFAULT TRUE,
+  status TEXT NOT NULL DEFAULT 'completed',
+  provider_used TEXT NOT NULL DEFAULT 'whatsads_local_studio',
+  cost_credits INTEGER NOT NULL DEFAULT 0,
+  is_free_trial BOOLEAN NOT NULL DEFAULT FALSE,
+  error_message TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  completed_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS ai_studio_assets (
+  id TEXT PRIMARY KEY,
+  job_id TEXT REFERENCES ai_studio_jobs(id) ON DELETE SET NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  campaign_id TEXT REFERENCES campaigns(id) ON DELETE SET NULL,
+  draft_id TEXT,
+  asset_kind TEXT NOT NULL DEFAULT 'image',
+  title TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+  mime_type TEXT NOT NULL DEFAULT 'image/png',
+  width INTEGER,
+  height INTEGER,
+  duration_sec INTEGER,
+  size_bytes BIGINT NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'preview_locked',
+  is_free_preview BOOLEAN NOT NULL DEFAULT TRUE,
+  watermark_tag TEXT,
+  preview_data_base64 TEXT,
+  clean_data_base64 TEXT,
+  unlocked_media_asset_id TEXT REFERENCES media_assets(id) ON DELETE SET NULL,
+  unlocked_url TEXT,
+  linked_audio_asset_id TEXT,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  expires_at TIMESTAMPTZ,
+  purged_at TIMESTAMPTZ,
+  storage_purged BOOLEAN NOT NULL DEFAULT FALSE,
+  thumbnail_preview_base64 TEXT,
+  template_id TEXT,
+  motion_preset TEXT,
+  r2_preview_key TEXT,
+  r2_clean_key TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  unlocked_at TIMESTAMPTZ
+);
+
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS purged_at TIMESTAMPTZ;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS storage_purged BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS thumbnail_preview_base64 TEXT;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS template_id TEXT;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS motion_preset TEXT;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS r2_preview_key TEXT;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS r2_clean_key TEXT;
+
+CREATE TABLE IF NOT EXISTS ai_studio_audio_tracks (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  mood TEXT NOT NULL DEFAULT 'afrobeats_upbeat',
+  bpm INTEGER NOT NULL DEFAULT 116,
+  duration_sec INTEGER NOT NULL DEFAULT 15,
+  mime_type TEXT NOT NULL DEFAULT 'audio/mpeg',
+  audio_url TEXT,
+  data_base64 TEXT,
+  is_official BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by TEXT,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ai_studio_transactions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  tx_kind TEXT NOT NULL,
+  pack_or_plan_code TEXT,
+  credits_delta INTEGER NOT NULL DEFAULT 0,
+  amount_minor BIGINT NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  ledger_tx_id TEXT,
+  reference_id TEXT,
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS ai_studio_templates (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  channel_scope TEXT NOT NULL DEFAULT 'all',
+  aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+  motion_preset TEXT NOT NULL DEFAULT 'ken_burns_zoom',
+  transition_style TEXT NOT NULL DEFAULT 'smooth_fade',
+  primary_color TEXT NOT NULL DEFAULT '#10b981',
+  accent_color TEXT NOT NULL DEFAULT '#f59e0b',
+  badge_text TEXT,
+  cta_label TEXT,
+  prompt_skeleton TEXT NOT NULL,
+  recommended_mood TEXT NOT NULL DEFAULT 'afrobeats_upbeat',
+  is_community_remix BOOLEAN NOT NULL DEFAULT FALSE,
+  parent_mutation_seed TEXT,
+  remix_count INTEGER NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_studio_jobs_user ON ai_studio_jobs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_user ON ai_studio_assets(user_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_expires ON ai_studio_assets(storage_purged, expires_at);
+CREATE INDEX IF NOT EXISTS idx_ai_studio_tx_user ON ai_studio_transactions(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_active ON ai_studio_audio_tracks(active, mood);
+CREATE INDEX IF NOT EXISTS idx_ai_studio_templates_filter ON ai_studio_templates(active, category, event_type, is_community_remix);
+
+

@@ -1394,6 +1394,166 @@ function ensureDefaultFaqsSeeded(): void {
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }
+
+  const faqV18Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v18_ai_product_studio'")
+    .get() as { value: string } | undefined;
+
+  if (faqV18Flag?.value !== 'true') {
+    const v18Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'advertiser',
+        question: 'Comment fonctionne le module WhatsAds AI Product Studio et comment garantit-il la fidélité absolue à mon produit réel ?',
+        answer:
+          'L’AI Product Studio WhatsAds permet aux annonceurs de transformer des photos réelles de leurs produits en visuels publicitaires professionnels haute conversion, d’éditer les décors d’arrière-plan, de mettre en scène des mannequins, de générer des catalogues 2 à 6 articles avec QR codes et d’associer un jingle audio sur mesure. Contrairement aux outils IA génératifs qui recréent une image à partir de zéro et déforment logos ou emballages, notre moteur préserve strictement au pixel près la forme, les couleurs, le packaging et les inscriptions d’origine du produit réel, tout en générant un éclairage studio commercial et un appel à l’action percutant.',
+        tags: 'ai product studio fidelite produit reel pixel logo emballage retouche decor mannequin accroche cta',
+        sortOrder: 1,
+      },
+      {
+        category: 'general',
+        question: 'Quels sont les formats et canaux publicitaires supportés par l’AI Product Studio (WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram, Web) ?',
+        answer:
+          'L’AI Product Studio est 100 % multi-canaux. Il permet d’adapter vos créations en un clic selon le canal publicitaire ciblé : format vertical 9:16 pour Statuts WhatsApp, TikTok et YouTube Shorts ; format carré 1:1 pour Chaînes WhatsApp, Instagram Feed, Facebook et Telegram ; format paysage 16:9 pour vidéos YouTube et bannières Web partenaires. Les appels à l’action (« Commander sur WhatsApp », « Découvrir sur TikTok », « Acheter en ligne », etc.) et les codes QR interactifs s’adaptent automatiquement à chaque destination.',
+        tags: 'ai studio multi canaux formats 9 16 1 1 16 9 whatsapp statut tiktok instagram facebook youtube telegram web',
+        sortOrder: 2,
+      },
+      {
+        category: 'advertiser',
+        question: 'Quels sont les tarifs d’AI Studio, les règles d’essai gratuit et les fonctionnalités 100 % gratuites ?',
+        answer:
+          'WhatsAds propose une politique tarifaire transparente à coût minimal :\n1. **Essai gratuit :** 1 visuel HD débloqué est offert sans carte bancaire à tout compte annonceur vérifié (OTP téléphone / email actif).\n2. **Gratuités incluses à 0 crédit à vie :** la composition de planches catalogues (2 à 6 produits avec QR codes interactifs), le générateur de jingles audio libres de droits et les prévisualisations protégées sont 100 % gratuites à 0 crédit décompté.\n3. **Paliers ultra-compétitifs :** Pack Solo (150 FCFA / 0.23 €), Pack 10 (1 000 FCFA / 1.52 €), Pack 50 (4 000 FCFA / 6.10 €) et formules mensuelles Starter (2 500 FCFA/mois = 30 visuels) ou Pro (7 500 FCFA/mois = 120 visuels + audio/vidéo illimités).\n4. **Cashback Campagne :** tout lancement de campagne sponsorisée ≥ 25 000 FCFA crédite automatiquement +2 crédits offerts sur votre solde Studio.',
+        tags: 'tarifs ai studio essai gratuit 150 fcfa packs credits catalogues gratuits 0 credit jingles audio cashback 25000 fcfa',
+        sortOrder: 2,
+      },
+      {
+        category: 'general',
+        question: 'Ai-je la pleine propriété commerciale des visuels, catalogues et jingles audio créés dans AI Studio ?',
+        answer:
+          'Oui, absolument. Dès qu’un visuel, un catalogue ou une vidéo est validé et débloqué dans votre compte, vous disposez d’une licence d’exploitation commerciale exclusive, mondiale et illimitée dans le temps. WhatsAds ne revendique aucun droit de propriété sur vos photos de produits ni sur les créations générées, et ne réutilise jamais vos visuels privés pour l’entraînement public de modèles tiers.',
+        tags: 'propriete commerciale droits visuels licence exploitation illimitee confidentialite protection donnees',
+        sortOrder: 3,
+      },
+    ];
+
+    const existingRowsV18 = db
+      .prepare('SELECT id, question FROM faq_items')
+      .all() as Array<{ id: string; question: string }>;
+    const existingByKeyV18 = new Map<string, string>();
+    for (const er of existingRowsV18) {
+      const k = normalizeFaqQuestionKey(er.question);
+      if (k && !existingByKeyV18.has(k)) {
+        existingByKeyV18.set(k, er.id);
+      }
+    }
+
+    const updateV18 = db.prepare(
+      'UPDATE faq_items SET category = ?, question = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?'
+    );
+    const insertV18 = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v18Seeds) {
+      const targetKey = normalizeFaqQuestionKey(item.question);
+      const existingId = existingByKeyV18.get(targetKey);
+      if (existingId) {
+        updateV18.run(item.category, item.question, item.answer, item.tags, item.sortOrder, now, existingId);
+      } else {
+        const newId = randomUUID();
+        insertV18.run(newId, item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+        existingByKeyV18.set(targetKey, newId);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v18_ai_product_studio', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV19Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v19_ai_studio_30d_templates_audio'")
+    .get() as { value: string } | undefined;
+
+  if (faqV19Flag?.value !== 'true') {
+    const v19Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'advertiser',
+        question: 'Comment fonctionne le Studio Vidéo 2.5D (photo produit ou prompt texte) et la bibliothèque de 530+ musiques libres de droits ?',
+        answer:
+          'Le Studio Vidéo WhatsAds offre trois approches intelligentes :\n1. **Depuis la photo réelle de votre produit :** notre moteur fige votre produit au pixel près (logo, couleurs et packaging conservés) et l’anime en parallaxe 2.5D fluide avec badges promotionnels, CTA dynamique et piste musicale HD optimisée pour mobile.\n2. **Depuis un prompt texte en 2 étapes :** une image studio fixe économique est générée puis animée en vidéo commerciale MP4 HD, sans exploser vos coûts.\n3. **Vidéo IA Pure (option crédits avancée) :** disponible à la carte pour des scènes animées complexes.\nCôté audio, plus de **530 instrumentaux, beats Afrobeats, jingles promo et ambiances musicales 100 % libres de droits d’auteur** (catégorisés et encodés en MP3 léger 15s–30s) sont utilisables gratuitement à vie, sans aucun risque juridique ni frais de licence.',
+        tags: 'video 2.5d animation produit prompt 2 etapes video ia pure 530 musiques libre de droit mp3 statut',
+        sortOrder: 3,
+      },
+      {
+        category: 'general',
+        question: 'Que deviennent mes vidéos et images AI Studio après 30 jours sur le serveur ? Sont-elles perdues après téléchargement ?',
+        answer:
+          'Pour garantir des tarifs ultra-accessibles et préserver des performances serveur optimales, les fichiers lourds (vidéos MP4 et visuels haute définition non rattachés à une campagne active) sont automatiquement purgés des serveurs WhatsAds après **30 jours (1 mois)**.\n• **Aperçu toujours visible :** la vignette légère d’aperçu et l’historique de vos créations restent consultables dans votre bibliothèque AI Studio.\n• **Conservation sur votre appareil :** dès que vous cliquez sur « Télécharger & Garder hors-ligne », le fichier complet est enregistré sur votre téléphone ET mémorisé dans le cache local sécurisé de votre navigateur. Il reste lisible chez vous même après la suppression serveur des 30 jours.',
+        tags: 'retention 30 jours purge serveur suppression cache appareil telephone apercu vignette telechargement',
+        sortOrder: 4,
+      },
+      {
+        category: 'advertiser',
+        question: 'Comment fonctionnent les 600+ Templates personnalisables et la transformation automatique des nouvelles créations en sources d’idées ?',
+        answer:
+          'L’onglet **Templates (600+)** propose plus de 600 modèles classés par secteur (Mode, Beauté, Restaurant, Tech, Services, etc.) et par événement commercial (Promo Flash, Nouvel Arrivage, Avant/Après, Catalogue, Ramadan/Aïd, Tabaski, Noël, Rentrée, Black Friday, Saint-Valentin).\nDe plus, chaque nouvelle création vidéo générée alimente la communauté sous forme d’un **remix structurel automatiquement muté et 100 % anonymisé** : la palette de couleurs, le mouvement caméra et la transition sont automatiquement modifiés pour rester uniques, tandis que vos photos produits réelles, marques, logos, prix et contacts ne sont **jamais** copiés ni exposés.',
+        tags: '600 templates personnalisables tabaski ramadan promo flash remix communaute anonymise mutation',
+        sortOrder: 5,
+      },
+    ];
+
+    const existingRowsV19 = db
+      .prepare('SELECT id, question FROM faq_items')
+      .all() as Array<{ id: string; question: string }>;
+    const existingByKeyV19 = new Map<string, string>();
+    for (const er of existingRowsV19) {
+      const k = normalizeFaqQuestionKey(er.question);
+      if (k && !existingByKeyV19.has(k)) {
+        existingByKeyV19.set(k, er.id);
+      }
+    }
+
+    const updateV19 = db.prepare(
+      'UPDATE faq_items SET category = ?, question = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?'
+    );
+    const insertV19 = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v19Seeds) {
+      const targetKey = normalizeFaqQuestionKey(item.question);
+      const existingId = existingByKeyV19.get(targetKey);
+      if (existingId) {
+        updateV19.run(item.category, item.question, item.answer, item.tags, item.sortOrder, now, existingId);
+      } else {
+        const newId = randomUUID();
+        insertV19.run(newId, item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+        existingByKeyV19.set(targetKey, newId);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v19_ai_studio_30d_templates_audio', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
 }
 
 function applyDynamicSiteTokens(

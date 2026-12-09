@@ -9,6 +9,11 @@ import { LanguageMultiSelector, LanguageChipsBar } from './LanguageMultiSelector
 import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
 import { LiveAdPreview } from './LiveAdPreview.tsx';
 import { TargetingBuilder } from './TargetingBuilder.tsx';
+import {
+  StudioProtectedAudio,
+  StudioProtectedImage,
+  StudioProtectedVideo,
+} from './ai-studio/StudioProtectedMedia.tsx';
 import type {
   AdFormat,
   AdvertiserPaymentMethod,
@@ -2141,7 +2146,7 @@ export function CampaignBuilder({
                     <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         {creative.mediaType === 'video' ? (
-                          <video
+                          <StudioProtectedVideo
                             src={creative.mediaUrl}
                             preload="metadata"
                             playsInline
@@ -2157,7 +2162,7 @@ export function CampaignBuilder({
                             className="w-10 h-10 rounded object-cover border border-slate-200 shrink-0"
                           />
                         ) : creative.mediaType === 'audio' ? (
-                          <audio
+                          <StudioProtectedAudio
                             src={creative.mediaUrl}
                             controls
                             controlsList="nodownload"
@@ -2165,7 +2170,7 @@ export function CampaignBuilder({
                             className="h-8 max-w-[210px]"
                           />
                         ) : (
-                          <img
+                          <StudioProtectedImage
                             src={creative.mediaUrl}
                             alt="Aperçu média"
                             draggable={false}
@@ -2199,7 +2204,7 @@ export function CampaignBuilder({
                           {creative.audioTitle || 'Musique AI Studio associée'}
                         </span>
                       </div>
-                      <audio
+                      <StudioProtectedAudio
                         src={creative.audioUrl}
                         controls
                         controlsList="nodownload"
@@ -3390,7 +3395,7 @@ export function CampaignBuilder({
                             >
                               <div className="aspect-[4/3] bg-slate-900 relative overflow-hidden select-none">
                                 {item.assetKind === 'video' && item.unlockedUrl ? (
-                                  <video
+                                  <StudioProtectedVideo
                                     src={item.unlockedUrl}
                                     preload="metadata"
                                     playsInline
@@ -3406,7 +3411,7 @@ export function CampaignBuilder({
                                     className="w-full h-full object-cover"
                                   />
                                 ) : item.unlockedUrl ? (
-                                  <img
+                                  <StudioProtectedImage
                                     src={item.unlockedUrl}
                                     alt={item.title}
                                     draggable={false}

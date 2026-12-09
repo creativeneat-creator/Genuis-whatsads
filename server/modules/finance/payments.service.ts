@@ -7,7 +7,12 @@ import { logAudit } from '../audit/audit.service.ts';
 import { decryptSensitivePii, encryptSensitivePii, maskSensitiveAccount } from '../security/piiCrypto.ts';
 import { checkWithdrawalAnomaly } from './anomaly.service.ts';
 import { resolvePublicBaseUrl } from '../site/siteConfig.service.ts';
-import { formatSmartCurrencyAmount, getCurrencyPricingPolicy, normalizeCurrencyCode } from './currencyPricing.service.ts';
+import {
+  convertCurrencyMinor,
+  formatSmartCurrencyAmount,
+  getCurrencyPricingPolicy,
+  normalizeCurrencyCode,
+} from './currencyPricing.service.ts';
 
 function getFeexPayRuntimeConfig() {
   let dbApiKey = '';
@@ -324,11 +329,24 @@ export async function initiateDeposit(params: {
       throw new Error('Mode de paiement sélectionné introuvable ou désactivé par l’administrateur.');
     }
     const method = parsePaymentMethodRow(methodRow);
-    if (params.amountMinor < method.min_amount_minor) {
-      throw new Error(`Le montant minimum pour ${method.name} est de ${method.min_amount_minor} ${params.currency}.`);
+    const depositCurrency = normalizeCurrencyCode(params.currency);
+    const minInDepositCurrency =
+      method.min_amount_minor > 0
+        ? convertCurrencyMinor(method.min_amount_minor, 'XOF', depositCurrency)
+        : 0;
+    const maxInDepositCurrency =
+      method.max_amount_minor > 0
+        ? convertCurrencyMinor(method.max_amount_minor, 'XOF', depositCurrency)
+        : 0;
+    if (minInDepositCurrency > 0 && params.amountMinor < minInDepositCurrency) {
+      throw new Error(
+        `Le montant minimum pour ${method.name} est de ${formatSmartCurrencyAmount(minInDepositCurrency, depositCurrency)}.`
+      );
     }
-    if (method.max_amount_minor > 0 && params.amountMinor > method.max_amount_minor) {
-      throw new Error(`Le montant maximum pour ${method.name} est de ${method.max_amount_minor} ${params.currency}.`);
+    if (maxInDepositCurrency > 0 && params.amountMinor > maxInDepositCurrency) {
+      throw new Error(
+        `Le montant maximum pour ${method.name} est de ${formatSmartCurrencyAmount(maxInDepositCurrency, depositCurrency)}.`
+      );
     }
 
     resolvedProvider = method.gateway_provider || 'feexpay';

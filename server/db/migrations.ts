@@ -1803,6 +1803,7 @@ export function runMigrations(): void {
       plan_code TEXT NOT NULL DEFAULT 'free',
       monthly_quota INTEGER NOT NULL DEFAULT 0,
       monthly_used INTEGER NOT NULL DEFAULT 0,
+      auto_renew INTEGER NOT NULL DEFAULT 0,
       subscription_renews_at TEXT,
       total_generations INTEGER NOT NULL DEFAULT 0,
       total_unlocked INTEGER NOT NULL DEFAULT 0,
@@ -1821,6 +1822,9 @@ export function runMigrations(): void {
       prompt_text TEXT NOT NULL,
       preserve_product_pixels INTEGER NOT NULL DEFAULT 1,
       status TEXT NOT NULL DEFAULT 'completed',
+      progress_pct INTEGER NOT NULL DEFAULT 100,
+      stage_label TEXT,
+      result_json TEXT,
       provider_used TEXT NOT NULL DEFAULT 'whatsads_local_studio',
       cost_credits INTEGER NOT NULL DEFAULT 0,
       is_free_trial INTEGER NOT NULL DEFAULT 0,
@@ -1957,6 +1961,17 @@ export function runMigrations(): void {
     const tplColSet = new Set(tplCols);
     if (!tplColSet.has('offer_type')) db.exec("ALTER TABLE ai_studio_templates ADD COLUMN offer_type TEXT NOT NULL DEFAULT 'product'");
     if (!tplColSet.has('backdrop_style')) db.exec("ALTER TABLE ai_studio_templates ADD COLUMN backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand'");
+
+    const walletCols = (db.prepare('PRAGMA table_info(ai_studio_wallets)').all() as Array<{ name: string }>).map((c) => c.name);
+    if (!new Set(walletCols).has('auto_renew')) {
+      db.exec('ALTER TABLE ai_studio_wallets ADD COLUMN auto_renew INTEGER NOT NULL DEFAULT 0');
+    }
+
+    const jobCols = (db.prepare('PRAGMA table_info(ai_studio_jobs)').all() as Array<{ name: string }>).map((c) => c.name);
+    const jobColSet = new Set(jobCols);
+    if (!jobColSet.has('progress_pct')) db.exec('ALTER TABLE ai_studio_jobs ADD COLUMN progress_pct INTEGER NOT NULL DEFAULT 100');
+    if (!jobColSet.has('stage_label')) db.exec('ALTER TABLE ai_studio_jobs ADD COLUMN stage_label TEXT');
+    if (!jobColSet.has('result_json')) db.exec('ALTER TABLE ai_studio_jobs ADD COLUMN result_json TEXT');
   } catch {}
 }
 

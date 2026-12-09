@@ -752,6 +752,73 @@ export function analyzeLocalPartEntropy(localPart: string): {
   return { entropy: Number(entropy.toFixed(2)), looksAutomated: false };
 }
 
+export function isQuickDisposableEmail(rawEmail: string): {
+  disposable: boolean;
+  reason?: string;
+  canonicalEmail: string;
+} {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  const canonicalEmail = canonicalizeEmail(email);
+  if (!email || !email.includes('@')) {
+    return { disposable: true, reason: 'Format d’adresse e-mail invalide.', canonicalEmail };
+  }
+  const parts = email.split('@');
+  if (parts.length !== 2) {
+    return { disposable: true, reason: 'Adresse e-mail malformée.', canonicalEmail };
+  }
+  const [localPart, domain] = parts;
+  if (!localPart || !domain || domain.length < 3 || !domain.includes('.')) {
+    return { disposable: true, reason: 'Domaine e-mail invalide.', canonicalEmail };
+  }
+  if (localPart.includes('+')) {
+    return {
+      disposable: true,
+      reason: 'Les alias avec « + » ne sont pas éligibles à l’essai gratuit.',
+      canonicalEmail,
+    };
+  }
+  const dotCount = (localPart.match(/\./g) || []).length;
+  if ((domain === 'gmail.com' || domain === 'googlemail.com') && dotCount >= 3) {
+    return {
+      disposable: true,
+      reason: 'Abus de points Gmail détecté : utilisez votre adresse principale.',
+      canonicalEmail,
+    };
+  }
+  if (DISPOSABLE_EMAIL_DOMAINS.has(domain) || isDynamicDisposableDomain(domain)) {
+    return {
+      disposable: true,
+      reason: `Domaine e-mail temporaire (${domain}) non éligible à l’essai gratuit.`,
+      canonicalEmail,
+    };
+  }
+  for (const disp of DISPOSABLE_EMAIL_DOMAINS) {
+    if (domain.endsWith(`.${disp}`)) {
+      return {
+        disposable: true,
+        reason: 'Sous-domaine d’e-mail temporaire non éligible à l’essai gratuit.',
+        canonicalEmail,
+      };
+    }
+  }
+  if (BURNER_DOMAIN_HEURISTIC.test(domain)) {
+    return {
+      disposable: true,
+      reason: `Le domaine « ${domain} » correspond à un service d’e-mails temporaires.`,
+      canonicalEmail,
+    };
+  }
+  const entropyCheck = analyzeLocalPartEntropy(localPart);
+  if (entropyCheck.looksAutomated) {
+    return {
+      disposable: true,
+      reason: entropyCheck.reason,
+      canonicalEmail,
+    };
+  }
+  return { disposable: false, canonicalEmail };
+}
+
 export async function validateEmailRealness(rawEmail: string): Promise<{
   valid: boolean;
   reason?: string;

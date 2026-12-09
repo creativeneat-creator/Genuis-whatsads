@@ -12,31 +12,38 @@ import {
   Layers,
   LayoutTemplate,
   Lock,
+  Mic,
   Music2,
   Palette,
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Trash2,
   Unlock,
   Upload,
   UserCheck,
   Video,
   Volume2,
-  Wallet,
   Wand2,
   X,
 } from 'lucide-react';
-import { apiRequest, getAuthToken } from '../lib/api.ts';
+import { ApiError, apiRequest, getAuthToken } from '../lib/api.ts';
 import type { AiStudioCampaignContext, AiStudioCampaignReturnPayload } from '../types/whatsads.ts';
 import { AnimatedTemplatePreview } from './AnimatedTemplatePreview.tsx';
+import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
 import { LiveStudioStagePreview, type CatalogLayoutStyle } from './LiveStudioStagePreview.tsx';
 import { StudioColorCustomizer, type StudioColorPalette } from './StudioColorCustomizer.tsx';
 import { StudioPhotoEditorModal } from './StudioPhotoEditorModal.tsx';
+import {
+  StudioPurchaseModal,
+  computeGatewayMinimumMinor,
+} from './ai-studio/StudioPurchaseModal.tsx';
 import backdropLuxuryMarble from '../assets/images/backdrop_luxury_marble_1796811644881.jpg';
 import backdropGourmetDining from '../assets/images/backdrop_gourmet_dining_1796811644847.jpg';
 import backdropTechCyber from '../assets/images/backdrop_tech_cyber_1796811645210.jpg';
@@ -54,7 +61,7 @@ type StudioTabMode = 'prompt' | 'product' | 'mannequin' | 'video' | 'catalog' | 
 type ProductSubMode = 'enhance' | 'bg_replace' | 'studio_shot';
 type StudioAspectRatio = '9:16' | '1:1' | '16:9';
 type StudioOfferType = 'product' | 'service' | 'both';
-type StudioAudioTrackType = 'instru' | 'musique';
+type StudioAudioTrackType = 'instru' | 'musique' | 'voiceover';
 type StudioVertical =
   | 'general'
   | 'promo'
@@ -238,13 +245,14 @@ interface StudioWalletPayload {
     freeTrialEligible: boolean;
     freeTrialReason: string | null;
     creditsBalance: number;
-    planCode: 'free' | 'starter' | 'pro';
+    planCode: 'free' | string;
     monthlyQuota: number;
     monthlyUsed: number;
     monthlyRemaining: number;
     totalAvailableUnlocks: number;
     monthlyGenerationsUsed: number;
     monthlyGenerationsCap: number;
+    autoRenew?: boolean;
     subscriptionRenewsAt: string | null;
   };
   advertiserCashWallet: {
@@ -259,6 +267,7 @@ interface StudioWalletPayload {
     campaignCashbackCredits: number;
     pureAiVideoEnabled?: boolean;
     pureAiVideoCredits?: number;
+    pureAiVideoPricingMatrix?: Record<'360p' | '720p', Record<number, number>>;
   };
   usagePricing?: Record<
     string,
@@ -1152,12 +1161,41 @@ export function AIStudioWorkspace({
     { kind: 'product' } | { kind: 'catalog'; index: number } | null
   >(null);
 
-  // 2.5D Video Studio Controls
+  // Video Studio Controls (2.5D, Low-Cost Storyboard, Async Veo)
   const [videoSourceMode, setVideoSourceMode] = useState<'image_or_asset' | 'prompt_two_step'>('image_or_asset');
+  const [videoMode, setVideoMode] = useState<'25d' | 'storyboard' | 'pure_ai'>('25d');
+  const [veoResolution, setVeoResolution] = useState<'360p' | '720p'>('360p');
   const [videoMotionPreset, setVideoMotionPreset] = useState<StudioMotionPreset>('parallax_float');
   const [videoTransitionStyle, setVideoTransitionStyle] = useState<StudioTransitionStyle>('smooth_fade');
   const [videoDurationSec, setVideoDurationSec] = useState<number>(12);
   const [videoPureAiMode, setVideoPureAiMode] = useState<boolean>(false);
+  const [selectedVoiceoverId, setSelectedVoiceoverId] = useState<string>('');
+  const [activeVideoJobId, setActiveVideoJobId] = useState<string | null>(null);
+  const [videoJobProgress, setVideoJobProgress] = useState<number>(0);
+  const [videoJobStage, setVideoJobStage] = useState<string>('');
+  const [remixingVideo, setRemixingVideo] = useState<boolean>(false);
+  const videoPollTimerRef = useRef<number | null>(null);
+
+  // Voix Off Studio (Micro gratuit 0 cr. + Gemini TTS)
+  const [voiceoverSource, setVoiceoverSource] = useState<'mic' | 'tts'>('mic');
+  const [isRecordingVoice, setIsRecordingVoice] = useState<boolean>(false);
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
+  const [recordedAudioBlob, setRecordedAudioBlob] = useState<Blob | null>(null);
+  const [recordedAudioUrl, setRecordedAudioUrl] = useState<string | null>(null);
+  const [voiceoverTtsText, setVoiceoverTtsText] = useState<string>('');
+  const [voiceoverTtsVoice, setVoiceoverTtsVoice] = useState<'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr'>('Kore');
+  const [voiceoverTitleInput, setVoiceoverTitleInput] = useState<string>('');
+  const [savingVoiceover, setSavingVoiceover] = useState<boolean>(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordingChunksRef = useRef<BlobPart[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
+
+  // Auto-renew & Deposit Resume
+  const [pendingAutoPurchase, setPendingAutoPurchase] = useState<{
+    purchaseType: 'pack' | 'plan';
+    code: string;
+  } | null>(null);
+  const [togglingAutoRenew, setTogglingAutoRenew] = useState<boolean>(false);
 
   // 1040+ Templates & Auto-Mutating Community Remixes
   const [templatesList, setTemplatesList] = useState<StudioTemplateItem[]>([]);
@@ -1473,6 +1511,7 @@ export function AIStudioWorkspace({
   const [activeAsset, setActiveAsset] = useState<StudioAssetItem | null>(null);
   const [previewRefreshKey, setPreviewRefreshKey] = useState(1);
   const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<string>('');
+  const [cachedSelectedTrack, setCachedSelectedTrack] = useState<StudioAudioTrack | null>(null);
   const [composeVideoOnValidate, setComposeVideoOnValidate] = useState(false);
 
   // Playback helper for audio preview bar
@@ -1485,6 +1524,8 @@ export function AIStudioWorkspace({
   const [composingVideo, setComposingVideo] = useState(false);
   const [buyingCode, setBuyingCode] = useState<string | null>(null);
   const [showPurchaseModal, setShowPurchaseModal] = useState(false);
+  const [inlineDepositOpen, setInlineDepositOpen] = useState(false);
+  const [inlineDepositAmountMinor, setInlineDepositAmountMinor] = useState<number>(500);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -1510,14 +1551,20 @@ export function AIStudioWorkspace({
             m
           )}&q=${encodeURIComponent(q)}&page=${p}&limit=24`
         );
-        setOfficialTracks(res.officialTracks || []);
-        setUserTracks(res.userTracks || []);
+        const fetchedOfficial = res.officialTracks || [];
+        const fetchedUser = res.userTracks || [];
+        setOfficialTracks(fetchedOfficial);
+        setUserTracks(fetchedUser);
         if (res.catalogCount) setAudioCatalogTotal(res.catalogCount);
         if (res.counts) setAudioCounts(res.counts);
         if (res.totalPages) setAudioTotalPages(res.totalPages);
         if (res.page) setAudioPage(res.page);
-        if (!selectedAudioTrackId && res.officialTracks?.length) {
-          setSelectedAudioTrackId(res.officialTracks[0].id);
+        if (!selectedAudioTrackId && fetchedOfficial.length) {
+          setSelectedAudioTrackId(fetchedOfficial[0].id);
+          setCachedSelectedTrack(fetchedOfficial[0]);
+        } else if (selectedAudioTrackId) {
+          const matchInPage = [...fetchedUser, ...fetchedOfficial].find((t) => t.id === selectedAudioTrackId);
+          if (matchInPage) setCachedSelectedTrack(matchInPage);
         }
       } catch {
         // silent
@@ -1630,6 +1677,14 @@ export function AIStudioWorkspace({
       if (audioObjectUrlRef.current) {
         URL.revokeObjectURL(audioObjectUrlRef.current);
         audioObjectUrlRef.current = null;
+      }
+      if (videoPollTimerRef.current) {
+        window.clearTimeout(videoPollTimerRef.current);
+        videoPollTimerRef.current = null;
+      }
+      if (recordingTimerRef.current) {
+        window.clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
       }
     };
   }, []);
@@ -1833,8 +1888,18 @@ export function AIStudioWorkspace({
     }
   };
 
-  const allAudioChoices = [...userTracks, ...officialTracks];
+  const audioChoicesMap = new Map<string, StudioAudioTrack>();
+  if (cachedSelectedTrack && cachedSelectedTrack.id === selectedAudioTrackId) {
+    audioChoicesMap.set(cachedSelectedTrack.id, cachedSelectedTrack);
+  }
+  for (const tr of [...userTracks, ...officialTracks]) {
+    audioChoicesMap.set(tr.id, tr);
+  }
+  const allAudioChoicesRaw = Array.from(audioChoicesMap.values());
+  const voiceoverTracks = allAudioChoicesRaw.filter((t) => t.trackType === 'voiceover');
+  const allAudioChoices = allAudioChoicesRaw.filter((t) => t.trackType !== 'voiceover');
   const selectedTrack = allAudioChoices.find((t) => t.id === selectedAudioTrackId) || null;
+  const selectedVoiceoverTrack = voiceoverTracks.find((t) => t.id === selectedVoiceoverId) || null;
   const reusableImageAsset =
     activeAsset?.assetKind === 'image' && !activeAsset.storagePurged
       ? activeAsset
@@ -1883,31 +1948,136 @@ export function AIStudioWorkspace({
     );
   };
 
+  const selectVideoMode = (nextMode: '25d' | 'storyboard' | 'pure_ai') => {
+    setVideoMode(nextMode);
+    setVideoPureAiMode(nextMode === 'pure_ai');
+    if (nextMode === 'pure_ai') {
+      setVideoDurationSec((prev) => (prev > 15 ? 5 : prev < 3 ? 5 : prev));
+    } else if (nextMode === 'storyboard') {
+      setVideoDurationSec((prev) => (prev < 8 ? 12 : prev > 20 ? 15 : prev));
+    } else {
+      setVideoDurationSec((prev) => (prev < 8 ? 12 : prev));
+    }
+    setHasPendingVisualChanges(true);
+  };
+
+  const applyComposedVideoResult = useCallback(
+    async (
+      video: {
+        id: string;
+        mediaAssetId: string;
+        secureUrl: string;
+        previewUrl?: string;
+        title: string;
+        mode?: string;
+        providerUsed?: string;
+        creditsSpent?: number;
+        aspectRatio: StudioAspectRatio;
+        width: number;
+        height: number;
+        durationSec: number;
+        sizeBytes: number;
+        audioTitle: string;
+        motionPreset?: string;
+        transitionStyle?: string;
+        expiresAt?: string;
+        thumbnailPreviewDataUrl?: string | null;
+        communityTemplateId?: string | null;
+      },
+      fallbackMode: '25d' | 'storyboard' | 'pure_ai'
+    ) => {
+      const resolvedMode =
+        video.mode ||
+        (fallbackMode === 'pure_ai'
+          ? 'video_pure_ai'
+          : fallbackMode === 'storyboard'
+          ? 'video_storyboard'
+          : 'video_compose');
+      const composeEffectiveCost =
+        video.creditsSpent ??
+        walletStatus?.usagePricing?.[resolvedMode]?.effectiveCreditsCost ??
+        0;
+
+      const createdVideoAsset: StudioAssetItem = {
+        id: video.id,
+        campaignId: activeCampaignId,
+        draftId: activeDraftId,
+        assetKind: 'video',
+        title: video.title,
+        mode: resolvedMode,
+        aspectRatio: video.aspectRatio,
+        mimeType: 'video/mp4',
+        width: video.width,
+        height: video.height,
+        durationSec: video.durationSec,
+        sizeBytes: video.sizeBytes,
+        status: 'unlocked',
+        unlockCostCredits: composeEffectiveCost,
+        previewUrl: video.previewUrl || `/api/v1/ai-studio/preview/${video.id}`,
+        thumbnailPreviewDataUrl: video.thumbnailPreviewDataUrl || null,
+        expiresAt: video.expiresAt || null,
+        storagePurged: false,
+        motionPreset: video.motionPreset,
+        providerUsed: video.providerUsed,
+        communityTemplateId: video.communityTemplateId || null,
+        unlockedMediaAssetId: video.mediaAssetId,
+        unlockedUrl: video.secureUrl,
+        createdAt: new Date().toISOString(),
+      };
+
+      setActiveAsset(createdVideoAsset);
+      setHasPendingVisualChanges(false);
+      setPreviewingTemplate(null);
+      setStageViewMode('server');
+      setPreviewRefreshKey((k) => k + 1);
+      setSuccessMsg(
+        resolvedMode === 'video_pure_ai'
+          ? `Vidéo IA Pure Veo (+ « ${video.audioTitle} » mixé) prête avec aperçu filigrané !`
+          : resolvedMode === 'video_storyboard'
+          ? `Vidéo Storyboard Multi-Scènes (+ « ${video.audioTitle} ») générée !`
+          : `Vidéo 2.5D (+ « ${video.audioTitle} » mixé) générée avec aperçu filigrané !`
+      );
+      await loadStudioState();
+    },
+    [activeCampaignId, activeDraftId, loadStudioState, walletStatus?.usagePricing]
+  );
+
   const handleComposeVideo25D = async (opts?: { fromActiveImage?: boolean }) => {
     setErrorMsg(null);
     setSuccessMsg(null);
 
     if (!hasCampaignBinding && !isAdminUser) {
-      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de composer une vidéo 2.5D.');
+      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de composer une vidéo.');
       return;
     }
 
+    const effectiveVideoMode = opts?.fromActiveImage ? '25d' : videoMode;
     const useActive = Boolean(opts?.fromActiveImage && reusableImageAsset);
     const isPromptFlow = !useActive && videoSourceMode === 'prompt_two_step';
 
     if (!useActive && !isPromptFlow && !productImageBase64 && !reusableImageAsset) {
-      setErrorMsg('Importez une photo de votre produit ou sélectionnez un visuel généré pour lancer l’animation 2.5D.');
+      setErrorMsg('Importez une photo de votre produit ou sélectionnez un visuel généré pour lancer la vidéo.');
       return;
     }
     if (isPromptFlow && !prompt.trim()) {
-      setErrorMsg('Saisissez une description texte pour générer votre vidéo commerciale en 2 étapes.');
+      setErrorMsg('Saisissez une description texte pour générer votre vidéo commerciale.');
       return;
     }
 
+    if (videoPollTimerRef.current) {
+      window.clearTimeout(videoPollTimerRef.current);
+      videoPollTimerRef.current = null;
+    }
+
     setComposingVideo(true);
+    setActiveVideoJobId(null);
+    setVideoJobProgress(0);
+    setVideoJobStage('');
+
     try {
       const payload: Record<string, unknown> = {
         audioTrackId: selectedAudioTrackId || undefined,
+        voiceoverAssetId: selectedVoiceoverId || undefined,
         aspectRatio: useActive && reusableImageAsset?.aspectRatio ? reusableImageAsset.aspectRatio : aspectRatio,
         durationSec: videoDurationSec,
         campaignId: activeCampaignId || undefined,
@@ -1927,7 +2097,9 @@ export function AIStudioWorkspace({
         accentColor,
         colorOverrides: currentColorPalette,
         channelScope: targetChannel,
-        pureAiVideo: videoPureAiMode,
+        videoMode: effectiveVideoMode,
+        pureAiVideo: effectiveVideoMode === 'pure_ai',
+        veoResolution: effectiveVideoMode === 'pure_ai' ? veoResolution : undefined,
       };
 
       if (useActive && reusableImageAsset) {
@@ -1942,12 +2114,20 @@ export function AIStudioWorkspace({
       }
 
       const res = await apiRequest<{
-        video: {
+        async?: boolean;
+        jobId?: string;
+        status?: string;
+        progressPct?: number;
+        stageLabel?: string;
+        video?: {
           id: string;
           mediaAssetId: string;
           secureUrl: string;
           previewUrl?: string;
           title: string;
+          mode?: string;
+          providerUsed?: string;
+          creditsSpent?: number;
           aspectRatio: StudioAspectRatio;
           width: number;
           height: number;
@@ -1965,53 +2145,225 @@ export function AIStudioWorkspace({
         body: payload,
       });
 
-      const composeEffectiveCost =
-        walletStatus?.usagePricing?.[videoPureAiMode ? 'video_pure_ai' : 'video_compose']?.effectiveCreditsCost ?? 0;
+      if (res.async && res.jobId) {
+        const jobId = res.jobId;
+        setActiveVideoJobId(jobId);
+        setVideoJobProgress(Number(res.progressPct ?? 5));
+        setVideoJobStage(res.stageLabel || 'Initialisation du moteur Veo...');
 
-      const createdVideoAsset: StudioAssetItem = {
-        id: res.video.id,
-        campaignId: activeCampaignId,
-        draftId: activeDraftId,
-        assetKind: 'video',
-        title: res.video.title,
-        mode: videoPureAiMode ? 'video_pure_ai' : 'video_compose',
-        aspectRatio: res.video.aspectRatio,
-        mimeType: 'video/mp4',
-        width: res.video.width,
-        height: res.video.height,
-        durationSec: res.video.durationSec,
-        sizeBytes: res.video.sizeBytes,
-        status: 'unlocked',
-        unlockCostCredits: composeEffectiveCost,
-        previewUrl: res.video.previewUrl || `/api/v1/ai-studio/preview/${res.video.id}`,
-        thumbnailPreviewDataUrl: res.video.thumbnailPreviewDataUrl || null,
-        expiresAt: res.video.expiresAt || null,
-        storagePurged: false,
-        motionPreset: res.video.motionPreset,
-        communityTemplateId: res.video.communityTemplateId || null,
-        unlockedMediaAssetId: res.video.mediaAssetId,
-        unlockedUrl: res.video.secureUrl,
-        createdAt: new Date().toISOString(),
-      };
+        const pollJob = async () => {
+          try {
+            const job = await apiRequest<{
+              id: string;
+              status: string;
+              progressPct: number;
+              stageLabel?: string | null;
+              errorMessage?: string | null;
+              video?: Parameters<typeof applyComposedVideoResult>[0];
+            }>(`/api/v1/ai-studio/jobs/${jobId}`);
 
-      setActiveAsset(createdVideoAsset);
-      setHasPendingVisualChanges(false);
-      setPreviewingTemplate(null);
-      setStageViewMode('server');
-      setPreviewRefreshKey((k) => k + 1);
-      setSuccessMsg(
-        `Vidéo 2.5D (vidéo + « ${res.video.audioTitle} » mixés) générée avec aperçu filigrané ! Le téléchargement unique se débloquera après publication de votre campagne.`
-      );
+            setVideoJobProgress(Number(job.progressPct || 0));
+            if (job.stageLabel) setVideoJobStage(job.stageLabel);
 
-      await loadStudioState();
+            if (job.status === 'completed' && job.video) {
+              setActiveVideoJobId(null);
+              setComposingVideo(false);
+              await applyComposedVideoResult(job.video, 'pure_ai');
+              return;
+            }
+            if (job.status === 'failed') {
+              setActiveVideoJobId(null);
+              setComposingVideo(false);
+              setErrorMsg(job.errorMessage || 'Échec de la génération Veo (aucun crédit débité).');
+              return;
+            }
+            videoPollTimerRef.current = window.setTimeout(pollJob, 2500);
+          } catch (pollErr) {
+            setActiveVideoJobId(null);
+            setComposingVideo(false);
+            setErrorMsg(pollErr instanceof Error ? pollErr.message : 'Erreur suivi génération Veo.');
+          }
+        };
+
+        videoPollTimerRef.current = window.setTimeout(pollJob, 2200);
+        return;
+      }
+
+      if (res.video) {
+        await applyComposedVideoResult(res.video, effectiveVideoMode);
+      }
+      setComposingVideo(false);
     } catch (err) {
+      setComposingVideo(false);
       const msg = err instanceof Error ? err.message : 'Impossible de composer la vidéo.';
       setErrorMsg(msg);
-      if (msg.toLowerCase().includes('crédit') || msg.toLowerCase().includes('essai')) {
+      if (
+        (err instanceof ApiError && err.status === 402) ||
+        msg.toLowerCase().includes('crédit') ||
+        msg.toLowerCase().includes('essai')
+      ) {
+        setShowPurchaseModal(true);
+      }
+    }
+  };
+
+  const handleRemixActiveVideo = async () => {
+    if (!activeAsset || activeAsset.assetKind !== 'video') return;
+    setRemixingVideo(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiRequest<{
+        remixed: boolean;
+        creditsSpent: number;
+        video: Parameters<typeof applyComposedVideoResult>[0];
+      }>(`/api/v1/ai-studio/videos/${activeAsset.id}/remix`, {
+        method: 'POST',
+        body: {
+          audioTrackId: selectedAudioTrackId || '',
+          voiceoverAssetId: selectedVoiceoverId || '',
+          badgeText: hideTextOverlay ? '' : badgeText.trim(),
+          priceTag: hideTextOverlay ? '' : priceTag.trim(),
+          ctaLabel: hideTextOverlay ? '' : ctaLabel.trim(),
+          accentColor,
+          hideTextOverlay,
+        },
+      });
+      await applyComposedVideoResult(
+        res.video,
+        activeAsset.mode === 'video_pure_ai'
+          ? 'pure_ai'
+          : activeAsset.mode === 'video_storyboard'
+          ? 'storyboard'
+          : '25d'
+      );
+      setSuccessMsg(`Vidéo remixée gratuitement (0 crédit) avec « ${res.video.audioTitle} » !`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Remix vidéo impossible.');
+    } finally {
+      setRemixingVideo(false);
+    }
+  };
+
+  const startMicRecording = async () => {
+    setErrorMsg(null);
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setErrorMsg('Enregistrement micro non supporté par ce navigateur. Utilisez la voix IA Gemini TTS.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeCandidate = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : '';
+      const recorder = mimeCandidate ? new MediaRecorder(stream, { mimeType: mimeCandidate }) : new MediaRecorder(stream);
+      recordingChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordingChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(recordingChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        setRecordedAudioBlob(blob);
+        if (recordedAudioUrl) URL.revokeObjectURL(recordedAudioUrl);
+        setRecordedAudioUrl(URL.createObjectURL(blob));
+        setIsRecordingVoice(false);
+        if (recordingTimerRef.current) {
+          window.clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecordingVoice(true);
+      setRecordingSeconds(0);
+      if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((s) => {
+          if (s >= 29) {
+            recorder.stop();
+            return 30;
+          }
+          return s + 1;
+        });
+      }, 1000);
+    } catch {
+      setErrorMsg('Autorisation microphone refusée.');
+    }
+  };
+
+  const stopMicRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const handleSaveVoiceover = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (!hasCampaignBinding && !isAdminUser) {
+      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de créer une voix off.');
+      return;
+    }
+    if (voiceoverSource === 'mic' && !recordedAudioBlob) {
+      setErrorMsg('Enregistrez d’abord votre voix au micro.');
+      return;
+    }
+    if (voiceoverSource === 'tts' && !voiceoverTtsText.trim()) {
+      setErrorMsg('Saisissez le texte publicitaire à lire par la voix IA.');
+      return;
+    }
+
+    setSavingVoiceover(true);
+    try {
+      let audioBase64: string | undefined;
+      if (voiceoverSource === 'mic' && recordedAudioBlob) {
+        audioBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('Lecture audio micro impossible.'));
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(recordedAudioBlob);
+        });
+      }
+
+      const res = await apiRequest<{
+        voiceover: { id: string; title: string; durationSec: number; creditsSpent: number; audioUrl: string };
+      }>('/api/v1/ai-studio/voiceover', {
+        method: 'POST',
+        body: {
+          source: voiceoverSource === 'tts' ? 'gemini_tts' : 'mic_upload',
+          title: voiceoverTitleInput.trim() || undefined,
+          audioBase64,
+          mimeType: recordedAudioBlob?.type || 'audio/webm',
+          scriptText: voiceoverSource === 'tts' ? voiceoverTtsText.trim() : undefined,
+          voice: voiceoverSource === 'tts' ? voiceoverTtsVoice : undefined,
+          language: campaignContext?.language || 'fr',
+          campaignId: activeCampaignId || undefined,
+          draftId: activeDraftId || undefined,
+        },
+      });
+
+      setSelectedVoiceoverId(res.voiceover.id);
+      setRecordedAudioBlob(null);
+      if (recordedAudioUrl) {
+        URL.revokeObjectURL(recordedAudioUrl);
+        setRecordedAudioUrl(null);
+      }
+      setVoiceoverTitleInput('');
+      setSuccessMsg(
+        `Voix off « ${res.voiceover.title} » prête (${res.voiceover.creditsSpent === 0 ? 'Gratuit' : `${res.voiceover.creditsSpent} cr.`}) et sélectionnée pour vos vidéos !`
+      );
+      await loadStudioState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erreur enregistrement voix off.';
+      setErrorMsg(msg);
+      if (err instanceof ApiError && err.status === 402) {
         setShowPurchaseModal(true);
       }
     } finally {
-      setComposingVideo(false);
+      setSavingVoiceover(false);
     }
   };
 
@@ -2092,9 +2444,13 @@ export function AIStudioWorkspace({
       let finalDuration = activeAsset.durationSec ?? null;
       let compiledVideoUrl: string | undefined;
       const usedAssetIds = [activeAsset.id];
+      const willAutoComposeVideo = Boolean(
+        composeVideoOnValidate && activeAsset.assetKind === 'image' && selectedAudioTrackId
+      );
 
-      // 1. Unlock for campaign delivery if still preview_locked
-      if (activeAsset.status !== 'unlocked') {
+      // 1. Unlock directly when keeping the standalone image/audio/video asset.
+      // When converting image -> video on validate, /compose-video unlocks atomically AFTER synthesis succeeds.
+      if (activeAsset.status !== 'unlocked' && !willAutoComposeVideo) {
         const unlockRes = await apiRequest<{
           unlocked: boolean;
           secureUrl: string;
@@ -2119,8 +2475,8 @@ export function AIStudioWorkspace({
         finalDuration = unlockRes.durationSec ?? finalDuration;
       }
 
-      // 2. Optionally compose MP4 video with selected audio track
-      if (composeVideoOnValidate && activeAsset.assetKind === 'image' && selectedAudioTrackId) {
+      // 2. Optionally compose MP4 video with selected audio track (atomic image unlock + video synthesis)
+      if (willAutoComposeVideo) {
         const vidRes = await apiRequest<{
           video: {
             id: string;
@@ -2179,6 +2535,7 @@ export function AIStudioWorkspace({
       const msg = err instanceof Error ? err.message : 'Validation impossible.';
       setErrorMsg(msg);
       if (
+        (err instanceof ApiError && err.status === 402) ||
         msg.toLowerCase().includes('crédit') ||
         msg.toLowerCase().includes('essai') ||
         msg.toLowerCase().includes('vérifi')
@@ -2203,12 +2560,47 @@ export function AIStudioWorkspace({
         body: { purchaseType, code, currency: preferredCurrency },
       });
       setWalletStatus(res.status);
+      setPendingAutoPurchase(null);
       setShowPurchaseModal(false);
       setSuccessMsg(`Achat validé ! +${res.creditsAdded} crédit(s) AI Studio disponibles.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Achat impossible.');
+      if (err instanceof ApiError && err.status === 402 && err.data?.code === 'INSUFFICIENT_WALLET_BALANCE') {
+        const suggested = Number(
+          err.data.suggestedDepositMinor || computeGatewayMinimumMinor(preferredCurrency)
+        );
+        setPendingAutoPurchase({ purchaseType, code });
+        setErrorMsg(err.message);
+        setInlineDepositAmountMinor(suggested);
+        setInlineDepositOpen(true);
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Achat impossible.');
+      }
     } finally {
       setBuyingCode(null);
+    }
+  };
+
+  const handleToggleAutoRenew = async (next: boolean) => {
+    setTogglingAutoRenew(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; autoRenew: boolean; status: StudioWalletPayload }>(
+        '/api/v1/ai-studio/subscription/auto-renew',
+        {
+          method: 'POST',
+          body: { autoRenew: next },
+        }
+      );
+      setWalletStatus(res.status);
+      setSuccessMsg(
+        res.autoRenew
+          ? 'Renouvellement automatique activé sur votre abonnement AI Studio.'
+          : 'Renouvellement automatique désactivé (50% de vos crédits mensuels non utilisés seront conservés).'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Modification du renouvellement auto impossible.');
+    } finally {
+      setTogglingAutoRenew(false);
     }
   };
 
@@ -2236,15 +2628,31 @@ export function AIStudioWorkspace({
     activeTab === 'product'
       ? productSubMode
       : activeTab === 'video'
-      ? videoPureAiMode
+      ? videoMode === 'pure_ai'
         ? 'video_pure_ai'
+        : videoMode === 'storyboard'
+        ? 'video_storyboard'
         : 'video_compose'
       : activeTab === 'prompt' || activeTab === 'mannequin' || activeTab === 'catalog' || activeTab === 'audio'
       ? activeTab
       : 'prompt';
   const activeUsageRule = walletStatus?.usagePricing?.[activeModeKey];
   const videoComposeRule = walletStatus?.usagePricing?.video_compose;
+  const storyboardVideoRule = walletStatus?.usagePricing?.video_storyboard;
   const pureAiVideoRule = walletStatus?.usagePricing?.video_pure_ai;
+  const voiceoverTtsRule = walletStatus?.usagePricing?.voiceover_tts;
+  const clampedVeoDuration = Math.min(15, Math.max(3, videoDurationSec));
+  const closestVeoKey = ([3, 5, 8, 12, 15].find((d) => d === clampedVeoDuration) ?? 5);
+  const dynamicPureAiCost =
+    walletStatus?.policies?.pureAiVideoPricingMatrix?.[veoResolution]?.[closestVeoKey] ??
+    pureAiVideoRule?.effectiveCreditsCost ??
+    10;
+  const activeVideoCost =
+    videoMode === 'pure_ai'
+      ? dynamicPureAiCost
+      : videoMode === 'storyboard'
+      ? storyboardVideoRule?.effectiveCreditsCost ?? 2
+      : videoComposeRule?.effectiveCreditsCost ?? 1;
 
   const formatCostPill = (cost?: number, enabled = true, modeKey?: string) => {
     const rule = modeKey ? walletStatus?.usagePricing?.[modeKey] : undefined;
@@ -2768,12 +3176,107 @@ export function AIStudioWorkspace({
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Video className="w-4 h-4 text-emerald-600" />
-                  Studio Vidéo Commerciale 2.5D
+                  Studio Vidéo Commerciale
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Anime votre photo produit réelle ou un visuel généré (Option 1), crée une vidéo en 2 étapes depuis un texte (Option 2), ou active la Vidéo IA Pure (Option 3). Format HD léger optimisé mobile.
+                  Choisissez le moteur adapté à votre budget : Animation 2.5D, Storyboard 3 angles ou Vidéo IA Pure Veo.
                 </p>
               </div>
+
+              {/* 3-Mode Selector */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => selectVideoMode('25d')}
+                  className={`p-2.5 rounded-xl border text-left transition-colors ${
+                    videoMode === '25d'
+                      ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold">
+                    <span>Animation 2.5D</span>
+                    <span className="font-mono text-[10px] text-emerald-700">
+                      {formatCostPill(videoComposeRule?.effectiveCreditsCost ?? 1, videoComposeRule?.enabled !== false, 'video_compose')}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">Zoom/parallaxe HD sur votre produit</div>
+                </button>
+
+                {(!storyboardVideoRule || storyboardVideoRule.enabled !== false) && (
+                  <button
+                    type="button"
+                    onClick={() => selectVideoMode('storyboard')}
+                    className={`p-2.5 rounded-xl border text-left transition-colors ${
+                      videoMode === 'storyboard'
+                        ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold">
+                      <span>Storyboard 3×</span>
+                      <span className="font-mono text-[10px] text-emerald-700">
+                        {formatCostPill(storyboardVideoRule?.effectiveCreditsCost ?? 2, storyboardVideoRule?.enabled !== false, 'video_storyboard')}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">3 plans xfade dynamiques (éco IA)</div>
+                  </button>
+                )}
+
+                {(!pureAiVideoRule || pureAiVideoRule.enabled !== false) && (
+                  <button
+                    type="button"
+                    onClick={() => selectVideoMode('pure_ai')}
+                    className={`p-2.5 rounded-xl border text-left transition-colors ${
+                      videoMode === 'pure_ai'
+                        ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-100'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold">
+                      <span>Vidéo IA Veo</span>
+                      <span className="font-mono text-[10px] text-amber-700">
+                        {isAdminUser ? 'Admin' : `${dynamicPureAiCost} cr.`}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">Séquence 100% générée par IA Veo</div>
+                  </button>
+                )}
+              </div>
+
+              {/* Veo Economic Options */}
+              {videoMode === 'pure_ai' && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 dark:bg-amber-950/20 p-3 space-y-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-amber-950 dark:text-amber-200">
+                      Qualité &amp; tarif dynamique Veo
+                    </span>
+                    <div className="flex rounded-lg bg-white/80 dark:bg-slate-900 p-0.5 border border-amber-200 font-bold text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setVeoResolution('360p')}
+                        className={`px-2 py-1 rounded-md ${
+                          veoResolution === '360p' ? 'bg-amber-600 text-white' : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        360p Éco (-30%)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVeoResolution('720p')}
+                        className={`px-2 py-1 rounded-md ${
+                          veoResolution === '720p' ? 'bg-amber-600 text-white' : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        720p HD
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-amber-900/90 dark:text-amber-300">
+                    Astuce budget : un format court <strong>3s ou 5s en 360p</strong> coûte jusqu’à 65% de crédits en moins, et l’exécution tourne en arrière-plan sans perte de crédit si elle échoue.
+                  </p>
+                </div>
+              )}
 
               {/* 1-Click Presets */}
               <div>
@@ -2849,7 +3352,7 @@ export function AIStudioWorkspace({
                         className="w-14 h-14 object-contain rounded-lg bg-white border border-slate-200 shrink-0"
                       />
                       <div className="flex-1 min-w-[120px] text-[11px]">
-                        <div className="font-bold text-emerald-950">Photo produit prête pour Parallaxe 2.5D</div>
+                        <div className="font-bold text-emerald-950">Photo produit prête pour la scène vidéo</div>
                         <div className="text-emerald-700">Produit verrouillé sans déformation</div>
                       </div>
                       <div className="flex items-center gap-1.5 w-full sm:w-auto">
@@ -2898,7 +3401,7 @@ export function AIStudioWorkspace({
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                      Prompt Vidéo Commerciale (2 étapes éco)
+                      Prompt Vidéo Commerciale
                     </label>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -3015,20 +3518,61 @@ export function AIStudioWorkspace({
                       ))}
                     </select>
                     <select
-                      value={videoDurationSec}
+                      value={videoMode === 'pure_ai' ? clampedVeoDuration : videoDurationSec}
                       onChange={(e) => {
                         setVideoDurationSec(Number(e.target.value));
                         setHasPendingVisualChanges(true);
                       }}
                       className="w-16 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-1.5 text-xs font-mono font-bold"
                     >
-                      <option value={8}>8s</option>
-                      <option value={12}>12s</option>
-                      <option value={15}>15s</option>
-                      <option value={20}>20s</option>
+                      {videoMode === 'pure_ai' ? (
+                        <>
+                          <option value={3}>3s</option>
+                          <option value={5}>5s</option>
+                          <option value={8}>8s</option>
+                          <option value={12}>12s</option>
+                          <option value={15}>15s</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value={8}>8s</option>
+                          <option value={12}>12s</option>
+                          <option value={15}>15s</option>
+                          <option value={20}>20s</option>
+                        </>
+                      )}
                     </select>
                   </div>
                 </div>
+              </div>
+
+              {/* Voice-over Pairing Selector inside Video tab */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    Voix Off (avec atténuation musicale auto)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('audio')}
+                    className="text-[10px] font-bold text-emerald-600 hover:underline flex items-center gap-1"
+                  >
+                    <Mic className="w-3 h-3" />
+                    Enregistrer / IA Voix Off
+                  </button>
+                </div>
+                <select
+                  value={selectedVoiceoverId}
+                  onChange={(e) => setSelectedVoiceoverId(e.target.value)}
+                  className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                >
+                  <option value="">Aucune voix off (musique seule)</option>
+                  {voiceoverTracks.map((vo) => (
+                    <option key={vo.id} value={vo.id}>
+                      [Voix Off] {vo.title} · {vo.durationSec}s
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {/* Pure visual option + Custom Overlay Badge, Price, Colors */}
@@ -3100,44 +3644,59 @@ export function AIStudioWorkspace({
                 </select>
               </div>
 
-              {/* Option 3: Pure AI Paid Mode Toggle */}
-              {(!pureAiVideoRule || pureAiVideoRule.enabled !== false) && (
-                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-200 bg-amber-50/70 cursor-pointer text-[11px]">
-                  <input
-                    type="checkbox"
-                    checked={videoPureAiMode}
-                    onChange={(e) => {
-                      setVideoPureAiMode(e.target.checked);
-                      setHasPendingVisualChanges(true);
-                    }}
-                    className="rounded border-amber-400 text-amber-600 mt-0.5"
-                  />
-                  <span>
-                    <strong className="text-amber-950">
-                      Option 3 — Vidéo IA Pure Avancée ({formatCostPill(pureAiVideoRule?.effectiveCreditsCost ?? 10)})
-                    </strong>
-                    <span className="block text-amber-800">
-                      Décochez pour rester sur l’Animation 2.5D ({formatCostPill(videoComposeRule?.effectiveCreditsCost ?? 0)}). Cocher consomme {pureAiVideoRule?.effectiveCreditsCost ?? 10} crédit(s).
-                    </span>
-                  </span>
-                </label>
+              {/* Async Job Live Progress */}
+              {activeVideoJobId && (
+                <div className="rounded-xl border border-emerald-300 bg-emerald-50/90 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-emerald-950">
+                    <span>{videoJobStage || 'Rendu Veo en cours...'}</span>
+                    <span className="font-mono">{videoJobProgress}%</span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-emerald-200 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 transition-all duration-500"
+                      style={{ width: `${Math.max(5, Math.min(100, videoJobProgress))}%` }}
+                    />
+                  </div>
+                </div>
               )}
 
-              <button
-                type="button"
-                disabled={composingVideo || activeUsageRule?.enabled === false}
-                onClick={() => handleComposeVideo25D()}
-                className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm"
-              >
-                <Film className="w-4 h-4" />
-                {composingVideo
-                  ? 'Rendu Vidéo 2.5D HD en cours...'
-                  : activeUsageRule?.enabled === false
-                  ? 'Mode désactivé par l’administrateur'
-                  : hasPendingVisualChanges && activeAsset?.assetKind === 'video'
-                  ? `Mettre à jour ma Vidéo HD · ${formatCostPill(activeUsageRule?.effectiveCreditsCost ?? 0)}`
-                  : `Générer ma Vidéo HD · ${formatCostPill(activeUsageRule?.effectiveCreditsCost ?? 0)}`}
-              </button>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={composingVideo || activeUsageRule?.enabled === false}
+                  onClick={() => handleComposeVideo25D()}
+                  className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <Film className="w-4 h-4" />
+                  {composingVideo
+                    ? activeVideoJobId
+                      ? `Veo IA en cours (${videoJobProgress}%)...`
+                      : videoMode === 'storyboard'
+                      ? 'Montage Storyboard 3 scènes...'
+                      : 'Rendu Vidéo 2.5D HD en cours...'
+                    : activeUsageRule?.enabled === false
+                    ? 'Mode désactivé par l’administrateur'
+                    : videoMode === 'pure_ai'
+                    ? `Générer Vidéo IA Veo (${veoResolution}, ${clampedVeoDuration}s) · ${isAdminUser ? 'Admin' : `${dynamicPureAiCost} cr.`}`
+                    : videoMode === 'storyboard'
+                    ? `Générer Storyboard 3 angles · ${formatCostPill(activeVideoCost, true, 'video_storyboard')}`
+                    : `Générer Vidéo 2.5D HD · ${formatCostPill(activeVideoCost, true, 'video_compose')}`}
+                </button>
+
+                {activeAsset?.assetKind === 'video' && !activeAsset.storagePurged && (
+                  <button
+                    type="button"
+                    disabled={remixingVideo || composingVideo}
+                    onClick={handleRemixActiveVideo}
+                    className="w-full min-h-[40px] rounded-xl border border-emerald-600 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-50 text-[11px] font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${remixingVideo ? 'animate-spin' : ''}`} />
+                    {remixingVideo
+                      ? 'Remix audio & textes en cours...'
+                      : 'Mettre à jour musique / voix off / textes sur cette vidéo (0 cr.)'}
+                  </button>
+                )}
+              </div>
             </div>
           ) : activeTab === 'audio' ? (
             <div className="space-y-4">
@@ -3279,6 +3838,7 @@ export function AIStudioWorkspace({
                         type="button"
                         onClick={() => {
                           setSelectedAudioTrackId(tr.id);
+                          setCachedSelectedTrack(tr);
                           setSuccessMsg(`${isMusic ? 'Musique' : 'Instru'} sélectionnée : ${tr.title}`);
                         }}
                         className={`px-3 py-1.5 min-h-[36px] rounded-lg text-[11px] font-bold ${
@@ -3395,6 +3955,128 @@ export function AIStudioWorkspace({
                       : walletStatus?.usagePricing?.audio?.effectiveCreditsCost
                       ? `Créer (${walletStatus.usagePricing.audio.effectiveCreditsCost} cr.)`
                       : 'Créer'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Voix Off Studio: Micro Gratuit (0 cr.) ou Voix IA Gemini TTS */}
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <Mic className="w-3.5 h-3.5 text-emerald-600" />
+                    Studio Voix Off (Mixée avec atténuation musicale)
+                  </span>
+                  <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setVoiceoverSource('mic')}
+                      className={`px-2 py-1 rounded-md ${
+                        voiceoverSource === 'mic'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Micro (Gratuit 0 cr.)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVoiceoverSource('tts')}
+                      className={`px-2 py-1 rounded-md ${
+                        voiceoverSource === 'tts'
+                          ? 'bg-white dark:bg-slate-900 text-indigo-700 shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Voix IA ({voiceoverTtsRule?.effectiveCreditsCost ?? 1} cr.)
+                    </button>
+                  </div>
+                </div>
+
+                {voiceoverSource === 'mic' ? (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2 bg-slate-50/70 dark:bg-slate-800/40">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!isRecordingVoice ? (
+                        <button
+                          type="button"
+                          onClick={startMicRecording}
+                          className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1.5"
+                        >
+                          <Mic className="w-3.5 h-3.5" />
+                          Enregistrer au micro (max 30s)
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={stopMicRecording}
+                          className="px-3 py-2 rounded-lg bg-slate-900 text-white text-[11px] font-bold flex items-center gap-1.5 animate-pulse"
+                        >
+                          <Square className="w-3.5 h-3.5" />
+                          Arrêter ({recordingSeconds}s / 30s)
+                        </button>
+                      )}
+                      {recordedAudioUrl && !isRecordingVoice && (
+                        <audio src={recordedAudioUrl} controls className="h-8 flex-1 min-w-[140px]" />
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={voiceoverTtsVoice}
+                        onChange={(e) =>
+                          setVoiceoverTtsVoice(e.target.value as 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr')
+                        }
+                        className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                      >
+                        <option value="Kore">Voix Kore (Claire &amp; Dynamique)</option>
+                        <option value="Puck">Voix Puck (Jeune &amp; Rythmée)</option>
+                        <option value="Charon">Voix Charon (Posée &amp; Corporate)</option>
+                        <option value="Fenrir">Voix Fenrir (Impact Promo)</option>
+                        <option value="Zephyr">Voix Zephyr (Chaleureuse)</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVoiceoverTtsText(
+                            `${headline || 'Offre exclusive'}${priceTag ? ` à seulement ${priceTag}` : ''}. Commandez dès maintenant sur WhatsApp !`
+                          )
+                        }
+                        className="px-2.5 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-[10px] font-bold hover:bg-slate-100"
+                      >
+                        Texte auto
+                      </button>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={voiceoverTtsText}
+                      onChange={(e) => setVoiceoverTtsText(e.target.value)}
+                      placeholder="Ex: Découvrez notre nouvelle collection livrée en 24h partout..."
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
+                    />
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={voiceoverTitleInput}
+                    onChange={(e) => setVoiceoverTitleInput(e.target.value)}
+                    placeholder="Titre voix off (ex: Voix Off Promo Tabaski)"
+                    className="flex-1 h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingVoiceover || isRecordingVoice}
+                    onClick={handleSaveVoiceover}
+                    className="px-3.5 h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Mic className="w-3.5 h-3.5" />
+                    {savingVoiceover
+                      ? 'Traitement...'
+                      : voiceoverSource === 'tts'
+                      ? `Créer Voix IA (${voiceoverTtsRule?.effectiveCreditsCost ?? 1} cr.)`
+                      : 'Sauver Voix (0 cr.)'}
                   </button>
                 </div>
               </div>
@@ -4331,14 +5013,22 @@ export function AIStudioWorkspace({
                 <select
                   value={selectedAudioTrackId}
                   onChange={(e) => {
-                    setSelectedAudioTrackId(e.target.value);
+                    const nextId = e.target.value;
+                    setSelectedAudioTrackId(nextId);
+                    const found = allAudioChoices.find((t) => t.id === nextId) || null;
+                    setCachedSelectedTrack(found);
                     setHasPendingVisualChanges(true);
                   }}
                   className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold"
                 >
                   <option value="">Aucune musique (visuel seul)</option>
                   {allAudioChoices
-                    .filter((tr) => rightAudioTypeFilter === 'all' || (tr.trackType || 'musique') === rightAudioTypeFilter)
+                    .filter(
+                      (tr) =>
+                        tr.id === selectedAudioTrackId ||
+                        rightAudioTypeFilter === 'all' ||
+                        (tr.trackType || 'musique') === rightAudioTypeFilter
+                    )
                     .map((tr) => (
                       <option key={tr.id} value={tr.id}>
                         [{(tr.trackType || 'musique') === 'musique' ? 'Musique' : 'Instru'}] {tr.title} · {tr.durationSec}s
@@ -4362,6 +5052,48 @@ export function AIStudioWorkspace({
                   </button>
                 )}
               </div>
+
+              {voiceoverTracks.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Mic className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <select
+                    value={selectedVoiceoverId}
+                    onChange={(e) => setSelectedVoiceoverId(e.target.value)}
+                    className="flex-1 min-w-[160px] h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-semibold"
+                  >
+                    <option value="">Sans voix off</option>
+                    {voiceoverTracks.map((vo) => (
+                      <option key={vo.id} value={vo.id}>
+                        [Voix Off] {vo.title} · {vo.durationSec}s
+                      </option>
+                    ))}
+                  </select>
+                  {selectedVoiceoverTrack && (
+                    <button
+                      type="button"
+                      onClick={() => togglePlayTrack(selectedVoiceoverTrack)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[10px] font-bold flex items-center gap-1"
+                    >
+                      {playingTrackId === selectedVoiceoverTrack.id ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                      Écouter voix
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {activeAsset?.assetKind === 'video' && !activeAsset.storagePurged && (
+                <button
+                  type="button"
+                  disabled={remixingVideo || composingVideo}
+                  onClick={handleRemixActiveVideo}
+                  className="w-full py-2 px-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-500/60 hover:bg-emerald-50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${remixingVideo ? 'animate-spin' : ''}`} />
+                  {remixingVideo
+                    ? 'Remix en cours...'
+                    : 'Appliquer ce son / cette voix off à la vidéo active (0 cr.)'}
+                </button>
+              )}
 
               {activeAsset?.assetKind === 'image' && selectedAudioTrackId && (
                 <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
@@ -4420,138 +5152,61 @@ export function AIStudioWorkspace({
         </button>
       </div>
 
-      {/* Low-Cost Credit Packs & Monthly Plans Modal */}
-      {showPurchaseModal && walletStatus && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-emerald-600" />
-                  Crédits &amp; Packs AI Studio à coût mini
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Paiement instantané via votre Portefeuille WhatsAds ({walletStatus.advertiserCashWallet.formattedAvailable} disponibles)
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPurchaseModal(false)}
-                className="p-2 rounded-xl text-slate-500 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* Credit Packs & Monthly Plans Modal + Direct Inline Gateway Top-Up */}
+      <StudioPurchaseModal
+        isOpen={showPurchaseModal}
+        onClose={() => setShowPurchaseModal(false)}
+        walletStatus={walletStatus}
+        preferredCurrency={preferredCurrency}
+        buyingCode={buyingCode}
+        onPurchase={handlePurchase}
+        onToggleAutoRenew={handleToggleAutoRenew}
+        togglingAutoRenew={togglingAutoRenew}
+        onOpenInlineDeposit={(suggestedMinor, pendingItem) => {
+          setPendingAutoPurchase(pendingItem || null);
+          setInlineDepositAmountMinor(suggestedMinor);
+          setInlineDepositOpen(true);
+        }}
+        onNavigateToWallet={onNavigateToWallet}
+      />
 
-            {walletStatus.advertiserCashWallet.availableMinor <= 0 && onNavigateToWallet && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
-                <span>Votre portefeuille publicitaire est vide. Rechargez-le pour acheter des crédits.</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowPurchaseModal(false);
-                    onNavigateToWallet();
-                  }}
-                  className="px-3 py-2 rounded-xl bg-amber-600 text-white font-bold flex items-center gap-1.5"
-                >
-                  <Wallet className="w-3.5 h-3.5" />
-                  Recharger mon Portefeuille
-                </button>
-              </div>
-            )}
-
-            <div className="space-y-2.5">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Packs à l’unité (sans abonnement)
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {walletStatus.pricing.packs.map((pack) => (
-                  <div
-                    key={pack.id}
-                    className="rounded-xl border border-slate-200 dark:border-slate-700 p-3.5 flex flex-col justify-between gap-3"
-                  >
-                    <div>
-                      <div className="text-xs font-bold text-slate-900 dark:text-white">{pack.label}</div>
-                      <div className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
-                        {pack.formattedPrice}
-                      </div>
-                      <div className="text-[11px] text-slate-500 font-mono">
-                        {pack.formattedUnitPrice} / visuel HD
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={buyingCode !== null}
-                      onClick={() => handlePurchase('pack', pack.id)}
-                      className="w-full min-h-[42px] rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold"
-                    >
-                      {buyingCode === pack.id ? 'Validation...' : `Acheter ${pack.credits} crédit(s)`}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2.5">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Formules Mensuelles Créateurs &amp; Agences (30 jours)
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {walletStatus.pricing.plans.map((plan) => (
-                  <div
-                    key={plan.id}
-                    className="rounded-xl border border-emerald-200 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 flex flex-col justify-between gap-3"
-                  >
-                    <div>
-                      <div className="text-xs font-extrabold text-slate-900 dark:text-white">{plan.label}</div>
-                      <div className="text-lg font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
-                        {plan.formattedMonthlyPrice} / mois
-                      </div>
-                      <div className="text-[11px] text-slate-600 mt-1">
-                        {plan.monthlyCredits} visuels HD/mois · Audio illimité
-                        {plan.includesUnlimitedVideoCompose ? ' · Vidéo MP4 illimitée' : ''}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={buyingCode !== null}
-                      onClick={() => handlePurchase('plan', plan.id)}
-                      className="w-full min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
-                    >
-                      {buyingCode === plan.id ? 'Activation...' : 'Activer cette formule'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Free Trial, Zero-Cost Tools & Cashback Information Box */}
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2 text-xs">
-              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>Règles d’essai gratuit, gratuités incluses &amp; Cashback</span>
-              </div>
-              <ul className="space-y-1.5 text-slate-600 dark:text-slate-300 text-[11px] list-disc list-inside">
-                <li>
-                  <strong className="text-slate-900 dark:text-white">1 visuel HD offert :</strong> Tout compte annonceur vérifié bénéficie automatiquement d'un déblocage HD gratuit pour tester la qualité studio.
-                </li>
-                <li>
-                  <strong className="text-slate-900 dark:text-white">Catalogues &amp; Bibliothèque musicale :</strong> La composition de planches catalogues (2 à 6 articles avec QR codes) et l’accès à la bibliothèque musicale sont directement inclus.
-                </li>
-                <li>
-                  <strong className="text-slate-900 dark:text-white">Cashback Campagne automatique :</strong> +2 crédits offerts automatiquement pour tout lancement de campagne sponsorisée d'un montant supérieur ou égal à 25 000 FCFA.
-                </li>
-                <li>
-                  <strong className="text-slate-900 dark:text-white">Sans engagement :</strong> Les crédits des packs n'expirent pas et restent utilisables sur toutes vos campagnes futures.
-                </li>
-                <li>
-                  <strong className="text-slate-900 dark:text-white">Usage exclusif campagnes &amp; Téléchargement unique :</strong> Toute création (gratuite ou payante) est liée à un brouillon ou une campagne WhatsAds. Les aperçus restent filigranés ; chaque image ou vidéo devient téléchargeable 1 seule fois après publication par nos éditeurs (l’audio seul reste non téléchargeable, mixé dans la vidéo).
-                </li>
-              </ul>
-            </div>
-          </div>
-        </div>
-      )}
+      <GlobalPaymentModal
+        isOpen={inlineDepositOpen}
+        onClose={() => {
+          setInlineDepositOpen(false);
+          setPendingAutoPurchase(null);
+        }}
+        initialAmountMinor={inlineDepositAmountMinor}
+        currency={preferredCurrency}
+        countryCode={
+          preferredCurrency === 'EUR'
+            ? 'FR'
+            : preferredCurrency === 'USD'
+            ? 'US'
+            : preferredCurrency === 'CAD'
+            ? 'CA'
+            : preferredCurrency === 'GNF'
+            ? 'GN'
+            : preferredCurrency === 'NGN'
+            ? 'NG'
+            : preferredCurrency === 'XAF'
+            ? 'CM'
+            : 'BJ'
+        }
+        walletAvailableMinor={walletStatus?.advertiserCashWallet?.availableMinor || 0}
+        onSuccess={() => {
+          setInlineDepositOpen(false);
+          const nextAuto = pendingAutoPurchase;
+          setPendingAutoPurchase(null);
+          if (nextAuto) {
+            setSuccessMsg('Portefeuille crédité ! Finalisation automatique de votre achat AI Studio...');
+            void handlePurchase(nextAuto.purchaseType, nextAuto.code);
+          } else {
+            setSuccessMsg('Portefeuille crédité ! Vous pouvez maintenant acheter vos crédits ou activer votre formule AI Studio.');
+            void loadStudioState();
+          }
+        }}
+      />
 
       {/* Paid AI Prompt Rewrite Confirmation Modal */}
       {pendingAiRewriteConfirm && (

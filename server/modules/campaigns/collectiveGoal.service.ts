@@ -8,6 +8,7 @@ import {
   releaseCampaignUnusedEscrow,
   type CampaignEscrowBreakdown,
 } from '../finance/ledger.service.ts';
+import { clawbackUnusedCampaignStudioCashback } from '../ai-studio/studioConfigAndBilling.service.ts';
 
 export interface CollectiveGoalState {
   campaignId: string;
@@ -724,6 +725,18 @@ export function stopCampaignWithEscrowProtection(params: {
     proposedPubUserIds,
   } = stopMeta;
   const finalBreakdown = getCampaignEscrowBreakdown(params.campaignId);
+
+  if (
+    finalStatus === 'cancelled' &&
+    Number(finalBreakdown?.budgetSpentMinor || 0) === 0 &&
+    initialBreakdown.acceptedOrPublishedCount === 0
+  ) {
+    clawbackUnusedCampaignStudioCashback({
+      userId: initialBreakdown.advertiserUserId,
+      campaignId: params.campaignId,
+      currency: initialBreakdown.currency,
+    });
+  }
 
   sendNotification({
     userId: initialBreakdown.advertiserUserId,

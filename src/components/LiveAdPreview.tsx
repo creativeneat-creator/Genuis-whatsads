@@ -15,6 +15,11 @@ import {
 } from 'lucide-react';
 import type { ChannelType, CreativeData } from '../types/whatsads.ts';
 import { isSafeHttpUrl, isSafeMediaSrc } from '../lib/formatters.ts';
+import {
+  StudioProtectedAudio,
+  StudioProtectedImage,
+  StudioProtectedVideo,
+} from './ai-studio/StudioProtectedMedia.tsx';
 
 interface LiveAdPreviewProps {
   creative: CreativeData;
@@ -132,7 +137,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
             <div className="relative aspect-[9/15] bg-slate-900">
               {hasValidMedia ? (
                 isVideoMedia ? (
-                  <video
+                  <StudioProtectedVideo
                     src={creative.mediaUrl}
                     controls
                     playsInline
@@ -143,7 +148,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <img
+                  <StudioProtectedImage
                     src={creative.mediaUrl}
                     alt={creative.headline || 'Aperçu TikTok'}
                     referrerPolicy="no-referrer"
@@ -250,7 +255,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
             <div className="relative aspect-video bg-slate-900">
               {hasValidMedia ? (
                 isVideoMedia ? (
-                  <video
+                  <StudioProtectedVideo
                     src={creative.mediaUrl}
                     controls
                     playsInline
@@ -261,7 +266,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <img
+                  <StudioProtectedImage
                     src={creative.mediaUrl}
                     alt={creative.headline || 'Aperçu YouTube'}
                     referrerPolicy="no-referrer"
@@ -395,7 +400,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                   <span className="text-xs font-semibold text-emerald-200">
                     {creative.audioTitle || 'Piste audio publicitaire'}
                   </span>
-                  <audio
+                  <StudioProtectedAudio
                     src={creative.mediaUrl}
                     controls
                     controlsList="nodownload"
@@ -409,7 +414,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                   onContextMenu={(e) => e.preventDefault()}
                 >
                   {isVideoMedia ? (
-                    <video
+                    <StudioProtectedVideo
                       src={creative.mediaUrl}
                       controls
                       playsInline
@@ -420,7 +425,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <img
+                    <StudioProtectedImage
                       src={creative.mediaUrl}
                       alt={creative.headline || 'Aperçu créatif'}
                       referrerPolicy="no-referrer"
@@ -450,7 +455,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     {creative.audioTitle || 'Musique AI Studio associée'}
                   </span>
                 </div>
-                <audio
+                <StudioProtectedAudio
                   src={creative.audioUrl}
                   controls
                   controlsList="nodownload"

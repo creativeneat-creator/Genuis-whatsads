@@ -1731,7 +1731,17 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
       actorRole: req.user!.role,
     });
     schedulePostgresTablesSync(
-      ['campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'worth_cases', 'notifications'],
+      [
+        'campaigns',
+        'reservations',
+        'wallets',
+        'ledger_transactions',
+        'ledger_entries',
+        'worth_cases',
+        'notifications',
+        'ai_studio_wallets',
+        'ai_studio_transactions',
+      ],
       200
     );
     invalidatePublicTrustCache();
@@ -1798,7 +1808,22 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
       }
     }
   }
-  schedulePostgresTablesSync(['campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries'], 200);
+  if (
+    status === 'active' &&
+    camp.current_status === 'draft' &&
+    Number(camp.is_admin_sponsored || 0) !== 1
+  ) {
+    grantCampaignStudioCashbackIfEligible({
+      userId: camp.advertiser_user_id,
+      campaignId: camp.id,
+      budgetTotalMinor: Number(camp.budget_total_minor || 0),
+      currency: camp.currency || 'XOF',
+    });
+  }
+  schedulePostgresTablesSync(
+    ['campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'ai_studio_wallets', 'ai_studio_transactions'],
+    200
+  );
   invalidatePublicTrustCache();
   res.json({ updated: true, status });
   } catch (err: unknown) {

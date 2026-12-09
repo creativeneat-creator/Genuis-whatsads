@@ -16,7 +16,7 @@ import {
   Video,
   Wand2,
 } from 'lucide-react';
-import { apiRequest } from '../lib/api.ts';
+import { apiRequest, getAuthToken } from '../lib/api.ts';
 
 interface AdminStudioPack {
   id: string;
@@ -47,7 +47,9 @@ type AdminUsageMode =
   | 'mannequin'
   | 'catalog'
   | 'audio'
+  | 'voiceover_tts'
   | 'video_compose'
+  | 'video_storyboard'
   | 'video_pure_ai'
   | 'prompt_rewrite_ai';
 
@@ -191,6 +193,7 @@ export function AdminAiStudioPanel({
 
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
+  const audioObjectUrlRef = useRef<string | null>(null);
 
   const loadAdminStudio = useCallback(async () => {
     setLoading(true);
@@ -224,6 +227,10 @@ export function AdminAiStudioPanel({
     loadAdminStudio();
     return () => {
       audioEl?.pause();
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+        audioObjectUrlRef.current = null;
+      }
     };
   }, [loadAdminStudio]);
 
@@ -385,18 +392,38 @@ export function AdminAiStudioPanel({
     }
   };
 
-  const togglePlay = (tr: AdminAudioTrack) => {
+  const togglePlay = async (tr: AdminAudioTrack) => {
     if (playingId === tr.id && audioEl) {
       audioEl.pause();
       setPlayingId(null);
       return;
     }
     audioEl?.pause();
-    const el = new Audio(tr.audio_url);
-    el.onended = () => setPlayingId(null);
-    el.play().catch(() => setPlayingId(null));
-    setAudioEl(el);
-    setPlayingId(tr.id);
+    if (audioObjectUrlRef.current) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+      audioObjectUrlRef.current = null;
+    }
+    try {
+      let playUrl = tr.audio_url;
+      if (playUrl.startsWith('/api/')) {
+        const token = getAuthToken();
+        const headers: Record<string, string> = {};
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        const res = await fetch(playUrl, { credentials: 'include', cache: 'no-store', headers });
+        if (!res.ok) throw new Error('Lecture audio indisponible');
+        const blob = await res.blob();
+        playUrl = URL.createObjectURL(blob);
+        audioObjectUrlRef.current = playUrl;
+      }
+      const el = new Audio(playUrl);
+      el.onended = () => setPlayingId(null);
+      await el.play();
+      setAudioEl(el);
+      setPlayingId(tr.id);
+    } catch (err) {
+      setPlayingId(null);
+      onError?.(err instanceof Error ? err.message : 'Lecture audio impossible.');
+    }
   };
 
   if (loading || !config) {
@@ -1061,59 +1088,157 @@ export function AdminAiStudioPanel({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
-          <div className="text-xs font-extrabold text-slate-900">Abonnements Mensuels (Prix base FCFA XOF)</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-extrabold text-slate-900">Abonnements Mensuels (Prix base FCFA XOF)</div>
+              <p className="text-[11px] text-slate-500">
+                1 crédit unitaire est acheté sur le portefeuille (ex. 150 F) · Dépôt externe passerelle min. 500 F.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const slug = `custom_${Date.now().toString(36).slice(-4)}`;
+                setConfig({
+                  ...config,
+                  plans: [
+                    ...config.plans,
+                    {
+                      id: slug,
+                      label: 'Formule Agence',
+                      monthlyCredits: 100,
+                      baseMonthlyPriceXofMinor: 12000,
+                      includesUnlimitedAudio: true,
+                      includesUnlimitedVideoCompose: true,
+                      badge: 'Agence',
+                      active: true,
+                    },
+                  ],
+                });
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Ajouter une formule
+            </button>
+          </div>
+
           {config.plans.map((plan, idx) => (
-            <div key={plan.id} className="p-3 rounded-xl border border-slate-200 grid grid-cols-12 gap-2 items-center text-xs">
-              <input
-                type="text"
-                value={plan.label}
-                onChange={(e) =>
-                  setConfig({
-                    ...config,
-                    plans: config.plans.map((p, i) => (i === idx ? { ...p, label: e.target.value } : p)),
-                  })
-                }
-                className="col-span-6 h-9 rounded-lg border border-slate-200 px-2 font-semibold"
-              />
-              <input
-                type="number"
-                value={plan.monthlyCredits}
-                onChange={(e) =>
-                  setConfig({
-                    ...config,
-                    plans: config.plans.map((p, i) =>
-                      i === idx ? { ...p, monthlyCredits: Number(e.target.value) } : p
-                    ),
-                  })
-                }
-                className="col-span-2 h-9 rounded-lg border border-slate-200 px-2 font-mono text-center"
-                title="Quota mensuel"
-              />
-              <input
-                type="number"
-                value={plan.baseMonthlyPriceXofMinor}
-                onChange={(e) =>
-                  setConfig({
-                    ...config,
-                    plans: config.plans.map((p, i) =>
-                      i === idx ? { ...p, baseMonthlyPriceXofMinor: Number(e.target.value) } : p
-                    ),
-                  })
-                }
-                className="col-span-3 h-9 rounded-lg border border-slate-200 px-2 font-mono font-bold"
-                title="Prix mensuel FCFA"
-              />
-              <input
-                type="checkbox"
-                checked={plan.active}
-                onChange={(e) =>
-                  setConfig({
-                    ...config,
-                    plans: config.plans.map((p, i) => (i === idx ? { ...p, active: e.target.checked } : p)),
-                  })
-                }
-                className="col-span-1 justify-self-center rounded border-slate-300 text-emerald-600"
-              />
+            <div key={plan.id} className="p-3 rounded-xl border border-slate-200 space-y-2 text-xs">
+              <div className="grid grid-cols-12 gap-2 items-center">
+                <input
+                  type="text"
+                  value={plan.label}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      plans: config.plans.map((p, i) => (i === idx ? { ...p, label: e.target.value } : p)),
+                    })
+                  }
+                  className="col-span-5 h-9 rounded-lg border border-slate-200 px-2 font-semibold"
+                  placeholder="Nom de formule"
+                />
+                <input
+                  type="number"
+                  value={plan.monthlyCredits}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      plans: config.plans.map((p, i) =>
+                        i === idx ? { ...p, monthlyCredits: Number(e.target.value) } : p
+                      ),
+                    })
+                  }
+                  className="col-span-2 h-9 rounded-lg border border-slate-200 px-2 font-mono text-center"
+                  title="Quota mensuel crédits"
+                />
+                <input
+                  type="number"
+                  value={plan.baseMonthlyPriceXofMinor}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      plans: config.plans.map((p, i) =>
+                        i === idx ? { ...p, baseMonthlyPriceXofMinor: Number(e.target.value) } : p
+                      ),
+                    })
+                  }
+                  className="col-span-3 h-9 rounded-lg border border-slate-200 px-2 font-mono font-bold"
+                  title="Prix mensuel FCFA"
+                />
+                <input
+                  type="checkbox"
+                  checked={plan.active}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      plans: config.plans.map((p, i) => (i === idx ? { ...p, active: e.target.checked } : p)),
+                    })
+                  }
+                  className="col-span-1 justify-self-center rounded border-slate-300 text-emerald-600"
+                  title="Actif"
+                />
+                <button
+                  type="button"
+                  disabled={config.plans.length <= 1}
+                  onClick={() =>
+                    setConfig({
+                      ...config,
+                      plans: config.plans.filter((_, i) => i !== idx),
+                    })
+                  }
+                  className="col-span-1 justify-self-center p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30 cursor-pointer"
+                  title="Supprimer cette formule"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] text-slate-600">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(plan.includesUnlimitedAudio)}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        plans: config.plans.map((p, i) =>
+                          i === idx ? { ...p, includesUnlimitedAudio: e.target.checked } : p
+                        ),
+                      })
+                    }
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Audio illimité</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(plan.includesUnlimitedVideoCompose)}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        plans: config.plans.map((p, i) =>
+                          i === idx ? { ...p, includesUnlimitedVideoCompose: e.target.checked } : p
+                        ),
+                      })
+                    }
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Vidéo 2.5D illimitée</span>
+                </label>
+                <input
+                  type="text"
+                  value={plan.badge || ''}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      plans: config.plans.map((p, i) => (i === idx ? { ...p, badge: e.target.value } : p)),
+                    })
+                  }
+                  placeholder="Badge (ex: Populaire)"
+                  className="h-7 rounded-lg border border-slate-200 px-2 text-[11px] w-36"
+                />
+              </div>
             </div>
           ))}
         </div>

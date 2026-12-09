@@ -278,17 +278,36 @@ function applyGuidedRegionRefinement(params: {
   }
 }
 
+let activeCutoutWorkers = 0;
+const cutoutWorkerQueue: Array<() => void> = [];
+
+async function withCutoutWorkerSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeCutoutWorkers >= 2) {
+    await new Promise<void>((resolve) => cutoutWorkerQueue.push(resolve));
+  }
+  activeCutoutWorkers += 1;
+  try {
+    return await fn();
+  } finally {
+    activeCutoutWorkers = Math.max(0, activeCutoutWorkers - 1);
+    const next = cutoutWorkerQueue.shift();
+    if (next) next();
+  }
+}
+
 async function runImglyOnPngBuffer(pngBuf: Buffer): Promise<Buffer> {
-  const blobInput = new Blob([new Uint8Array(pngBuf)], { type: 'image/png' });
-  const resultBlob = await imglyRemoveBackground(blobInput, {
-    ...(IMGLY_PUBLIC_PATH ? { publicPath: IMGLY_PUBLIC_PATH } : {}),
-    model: 'medium',
-    output: {
-      format: 'image/png',
-      quality: 1,
-    },
+  return withCutoutWorkerSlot(async () => {
+    const blobInput = new Blob([new Uint8Array(pngBuf)], { type: 'image/png' });
+    const resultBlob = await imglyRemoveBackground(blobInput, {
+      ...(IMGLY_PUBLIC_PATH ? { publicPath: IMGLY_PUBLIC_PATH } : {}),
+      model: 'medium',
+      output: {
+        format: 'image/png',
+        quality: 1,
+      },
+    });
+    return Buffer.from(await resultBlob.arrayBuffer());
   });
-  return Buffer.from(await resultBlob.arrayBuffer());
 }
 
 export async function runInternalStudioCutout(options: StudioCutoutOptions): Promise<StudioCutoutResult> {

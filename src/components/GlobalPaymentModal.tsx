@@ -16,7 +16,12 @@ import {
   Lock,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import { formatMoney } from '../lib/formatters.ts';
+import {
+  convertMoney,
+  formatMoney,
+  formatSmartMoney,
+  getMinorFactorForCurrency,
+} from '../lib/formatters.ts';
 import { useSiteConfig } from '../lib/siteConfig.ts';
 import { useTheme } from '../lib/theme.ts';
 import type { AdvertiserPaymentMethod } from '../types/whatsads.ts';
@@ -236,20 +241,25 @@ export function GlobalPaymentModal({
     return m.provider_type === 'mobile_money';
   });
 
+  const minorFactor = getMinorFactorForCurrency(currency);
+  const rawAdminMinXof =
+    matchingAdminMethod?.min_amount_minor && matchingAdminMethod.min_amount_minor > 0
+      ? matchingAdminMethod.min_amount_minor
+      : 500;
+  const convertedMinThreshold =
+    currency === 'XOF' || currency === 'XAF'
+      ? rawAdminMinXof
+      : Math.round(convertMoney(rawAdminMinXof, 'XOF', currency) * minorFactor);
+  const minAmountThreshold =
+    minorFactor === 100
+      ? Math.max(100, convertedMinThreshold)
+      : Math.max(currency === 'GNF' ? 5000 : 500, convertedMinThreshold);
+
   const validateCurrentForm = (): boolean => {
     const errors: Record<string, string> = {};
 
-    const minAmountThreshold =
-      matchingAdminMethod?.min_amount_minor && matchingAdminMethod.min_amount_minor > 0
-        ? matchingAdminMethod.min_amount_minor
-        : ['EUR', 'USD', 'CAD'].includes(currency)
-        ? 100
-        : currency === 'GNF'
-        ? 5000
-        : 500;
-
     if (!Number.isFinite(amount) || amount < minAmountThreshold) {
-      errors.amount = `Le montant minimum est de ${minAmountThreshold} ${currency}.`;
+      errors.amount = `Le montant minimum est de ${formatSmartMoney(minAmountThreshold, currency)}.`;
     }
 
     if (activeMode === 'mobile_money') {
@@ -541,13 +551,15 @@ export function GlobalPaymentModal({
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between">
                   <span>Montant du paiement ({currency}) *</span>
-                  <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">Min. 500 {currency}</span>
+                  <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                    Min. {formatSmartMoney(minAmountThreshold, currency)}
+                  </span>
                 </label>
                 <div className="relative">
                   <input
                     type="number"
-                    min="500"
-                    step="100"
+                    min={minAmountThreshold}
+                    step={minorFactor === 100 ? '50' : '100'}
                     value={amount}
                     onChange={(e) => {
                       setAmount(Number(e.target.value) || 0);

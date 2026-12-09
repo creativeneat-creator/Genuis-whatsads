@@ -1,4 +1,55 @@
-import { execFile } from 'node:child_process';
+import { execFile }
+
+export type StudioVideoResolution = '360p' | '480p' | '720p' | '1080p';
+
+export function getDimensionsForAspectAndResolution(
+  ratio: StudioAspectRatio,
+  resolution: StudioVideoResolution = '720p'
+): { width: number; height: number } {
+  switch (resolution) {
+    case '360p':
+      switch (ratio) {
+        case '1:1':
+          return { width: 360, height: 360 };
+        case '16:9':
+          return { width: 640, height: 360 };
+        case '9:16':
+        default:
+          return { width: 360, height: 640 };
+      }
+    case '480p':
+      switch (ratio) {
+        case '1:1':
+          return { width: 480, height: 480 };
+        case '16:9':
+          return { width: 854, height: 480 };
+        case '9:16':
+        default:
+          return { width: 480, height: 854 };
+      }
+    case '1080p':
+      switch (ratio) {
+        case '1:1':
+          return { width: 1080, height: 1080 };
+        case '16:9':
+          return { width: 1920, height: 1080 };
+        case '9:16':
+        default:
+          return { width: 1080, height: 1920 };
+      }
+    case '720p':
+    default:
+      switch (ratio) {
+        case '1:1':
+          return { width: 720, height: 720 };
+        case '16:9':
+          return { width: 1280, height: 720 };
+        case '9:16':
+        default:
+          return { width: 720, height: 1280 };
+      }
+  }
+} from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,6 +101,38 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
   });
 }
 
+/**
+ * Gemini TTS (`gemini-3.8-flash-lite-tts`) MUST use apiVersion: 'v1beta' on the Interactions API.
+ */
+function createGeminiAudioClient(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+let activeMediaWorkers = 0;
+const mediaWorkerQueue: Array<() => void> = [];
+
+export async function withMediaWorkerSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeMediaWorkers >= 3) {
+    await new Promise<void>((resolve) => mediaWorkerQueue.push(resolve));
+  }
+  activeMediaWorkers += 1;
+  try {
+    return await fn();
+  } finally {
+    activeMediaWorkers = Math.max(0, activeMediaWorkers - 1);
+    const next = mediaWorkerQueue.shift();
+    if (next) next();
+  }
+}
+
 export type StudioAspectRatio = '9:16' | '1:1' | '16:9';
 export type StudioVertical = 'general' | 'promo' | TemplateCategory;
 export type StudioBackdropStyle = TemplateBackdropKey;
@@ -64,7 +147,10 @@ export interface CatalogItemInput {
 
 export interface StudioGenerateInput {
   userId: string;
-  mode: Exclude<AiStudioMode, 'audio' | 'video_compose' | 'video_pure_ai' | 'prompt_rewrite_ai'>;
+  mode: Exclude<
+    AiStudioMode,
+    'audio' | 'voiceover_tts' | 'video_compose' | 'video_storyboard' | 'video_pure_ai' | 'prompt_rewrite_ai'
+  >;
   prompt: string;
   brandName?: string;
   headline?: string;
@@ -121,6 +207,7 @@ export interface PromptRewriteResult {
   recommendedTransition: StudioTransitionStyle;
   providerUsed: string;
   engineUsed: 'internal' | 'ai';
+  cached?: boolean;
 }
 
 function getDimensionsForAspect(ratio: StudioAspectRatio): { width: number; height: number } {
@@ -132,6 +219,57 @@ function getDimensionsForAspect(ratio: StudioAspectRatio): { width: number; heig
     case '9:16':
     default:
       return { width: 720, height: 1280 };
+  }
+}
+
+export type StudioVideoResolution = '360p' | '480p' | '720p' | '1080p';
+
+export function getDimensionsForAspectAndResolution(
+  ratio: StudioAspectRatio,
+  resolution: StudioVideoResolution = '720p'
+): { width: number; height: number } {
+  switch (resolution) {
+    case '360p':
+      switch (ratio) {
+        case '1:1':
+          return { width: 360, height: 360 };
+        case '16:9':
+          return { width: 640, height: 360 };
+        case '9:16':
+        default:
+          return { width: 360, height: 640 };
+      }
+    case '480p':
+      switch (ratio) {
+        case '1:1':
+          return { width: 480, height: 480 };
+        case '16:9':
+          return { width: 854, height: 480 };
+        case '9:16':
+        default:
+          return { width: 480, height: 854 };
+      }
+    case '1080p':
+      switch (ratio) {
+        case '1:1':
+          return { width: 1080, height: 1080 };
+        case '16:9':
+          return { width: 1920, height: 1080 };
+        case '9:16':
+        default:
+          return { width: 1080, height: 1920 };
+      }
+    case '720p':
+    default:
+      switch (ratio) {
+        case '1:1':
+          return { width: 720, height: 720 };
+        case '16:9':
+          return { width: 1280, height: 720 };
+        case '9:16':
+        default:
+          return { width: 720, height: 1280 };
+      }
   }
 }
 
@@ -775,6 +913,7 @@ export async function rewriteStudioPromptWithAi(params: {
     recommendedTransition: analysis.transitionStyle,
     providerUsed: 'whatsads_local_optimizer',
     engineUsed: 'internal',
+    cached: false,
   };
 
   if (params.engine !== 'ai') {
@@ -787,6 +926,54 @@ export async function rewriteStudioPromptWithAi(params: {
     throw new Error(
       'Le moteur IA avancé (Gemini) n’est pas configuré côté serveur. Aucun crédit prélevé : utilisez l’Optimiseur Interne Gratuit.'
     );
+  }
+
+  const rewriteCacheHash =
+    'studio_rw_' +
+    createHash('sha256')
+      .update(
+        JSON.stringify({
+          p: cleanRaw,
+          b: params.brandName || '',
+          v: params.vertical || 'general',
+          c: params.channelScope || 'whatsapp_status',
+          pr: params.priceTag || '',
+          m: params.mode || 'prompt',
+          l: params.language || 'fr',
+        })
+      )
+      .digest('hex');
+
+  const db = getDb();
+  const cachedRow = db
+    .prepare('SELECT response_json FROM ai_cache_logs WHERE prompt_hash = ?')
+    .get(rewriteCacheHash) as { response_json: string } | undefined;
+
+  if (cachedRow?.response_json) {
+    try {
+      const parsedCached = JSON.parse(cachedRow.response_json) as {
+        optimizedPrompt?: string;
+        headline?: string;
+        ctaLabel?: string;
+        badgeText?: string;
+      };
+      if (parsedCached.optimizedPrompt) {
+        return {
+          optimizedPrompt: String(parsedCached.optimizedPrompt).slice(0, 520),
+          headline: String(parsedCached.headline || internalResult.headline).slice(0, 44),
+          ctaLabel: String(parsedCached.ctaLabel || internalResult.ctaLabel).slice(0, 26),
+          badgeText: String(parsedCached.badgeText || internalResult.badgeText).slice(0, 24).toUpperCase(),
+          recommendedMood: analysis.recommendedMood,
+          recommendedMotion: analysis.motionPreset,
+          recommendedTransition: analysis.transitionStyle,
+          providerUsed: 'gemini_flash_prompt_coach',
+          engineUsed: 'ai',
+          cached: true,
+        };
+      }
+    } catch {
+      // ignore corrupted cache row and re-fetch
+    }
   }
 
   try {
@@ -825,33 +1012,67 @@ Retourne JSON avec:
     if (!parsed.optimizedPrompt) {
       throw new Error('Réponse IA vide.');
     }
-    return {
+    const normalized = {
       optimizedPrompt: String(parsed.optimizedPrompt).slice(0, 520),
       headline: String(parsed.headline || internalResult.headline).slice(0, 44),
       ctaLabel: String(parsed.ctaLabel || internalResult.ctaLabel).slice(0, 26),
       badgeText: String(parsed.badgeText || internalResult.badgeText).slice(0, 24).toUpperCase(),
+    };
+
+    db.prepare(`
+      INSERT OR REPLACE INTO ai_cache_logs (prompt_hash, user_id, task_type, response_json, tokens_estimated, created_at)
+      VALUES (?, ?, 'studio_prompt_rewrite', ?, 240, ?)
+    `).run(rewriteCacheHash, params.userId, JSON.stringify(normalized), new Date().toISOString());
+
+    return {
+      ...normalized,
       recommendedMood: analysis.recommendedMood,
       recommendedMotion: analysis.motionPreset,
       recommendedTransition: analysis.transitionStyle,
       providerUsed: 'gemini_flash_prompt_coach',
       engineUsed: 'ai',
+      cached: false,
     };
   } catch (err) {
     throw new Error(
       err instanceof Error && err.message.includes('crédit')
         ? err.message
-        : 'Le service de réécriture IA est momentanément indisponible. Aucun crédit n’a été prélevé ; vous pouvez utiliser l’Optimiseur Interne Gratuit.'
+        : `Le service de réécriture IA a renvoyé une erreur (${sanitizeProviderErrorMessage(err)}). Aucun crédit n’a été prélevé ; utilisez l’Optimiseur Interne Gratuit.`
     );
   }
+}
+
+function sanitizeProviderErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'erreur inconnue');
+  const clean = raw
+    .replace(/AIza[0-9A-Za-z_-]{16,}/g, '[KEY]')
+    .replace(/Key\s+[0-9A-Za-z_:-]{10,}/gi, '[KEY]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/401|403|permission|unauth|api[_\s]?key/i.test(clean)) {
+    return 'Clé API refusée ou invalide (401/403)';
+  }
+  if (/429|quota|rate[_\s]?limit|resource_exhausted/i.test(clean)) {
+    return 'Quota API dépassé (429)';
+  }
+  if (/timeout|aborted|timed out/i.test(clean)) {
+    return 'Délai d’attente du fournisseur dépassé';
+  }
+  return clean.slice(0, 140) || 'erreur fournisseur';
+}
+
+interface ProviderBufferResult {
+  buffer: Buffer | null;
+  error?: string;
 }
 
 async function tryGenerateFluxBackdropBuffer(params: {
   prompt: string;
   width: number;
   height: number;
-}): Promise<Buffer | null> {
+}): Promise<ProviderBufferResult> {
   const fluxKey = process.env.FAL_KEY?.trim() || process.env.FLUX_API_KEY?.trim();
-  if (!fluxKey) return null;
+  if (!fluxKey) return { buffer: null, error: 'FAL_KEY non configurée' };
   const endpoint = process.env.FLUX_API_ENDPOINT?.trim() || 'https://fal.run/fal-ai/flux/schnell';
   try {
     const resp = await fetch(endpoint, {
@@ -868,15 +1089,23 @@ async function tryGenerateFluxBackdropBuffer(params: {
       }),
       signal: AbortSignal.timeout(22_000),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      return {
+        buffer: null,
+        error: `FLUX HTTP ${resp.status}${errText ? ` (${sanitizeProviderErrorMessage(errText)})` : ''}`,
+      };
+    }
     const data = (await resp.json()) as { images?: Array<{ url?: string }> };
     const imageUrl = data?.images?.[0]?.url;
-    if (!imageUrl) return null;
+    if (!imageUrl) return { buffer: null, error: 'FLUX n’a renvoyé aucune image' };
     const imgResp = await fetch(imageUrl, { signal: AbortSignal.timeout(15_000) });
-    if (!imgResp.ok) return null;
-    return Buffer.from(await imgResp.arrayBuffer());
-  } catch {
-    return null;
+    if (!imgResp.ok) {
+      return { buffer: null, error: `Téléchargement image FLUX HTTP ${imgResp.status}` };
+    }
+    return { buffer: Buffer.from(await imgResp.arrayBuffer()) };
+  } catch (err) {
+    return { buffer: null, error: `FLUX : ${sanitizeProviderErrorMessage(err)}` };
   }
 }
 
@@ -886,9 +1115,11 @@ async function tryGenerateGeminiImageBuffer(params: {
   productImageBase64?: string;
   mode: string;
   preserveProductPixels: boolean;
-}): Promise<Buffer | null> {
+}): Promise<ProviderBufferResult> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return { buffer: null, error: 'GEMINI_API_KEY non configurée' };
+  }
 
   try {
     const ai = createGeminiClient(apiKey);
@@ -927,12 +1158,12 @@ async function tryGenerateGeminiImageBuffer(params: {
     for (const part of response.candidates?.[0]?.content?.parts ?? []) {
       if ((part as { thought?: boolean }).thought) continue;
       if (part.inlineData?.data) {
-        return Buffer.from(part.inlineData.data, 'base64');
+        return { buffer: Buffer.from(part.inlineData.data, 'base64') };
       }
     }
-    return null;
-  } catch {
-    return null;
+    return { buffer: null, error: 'Gemini Image n’a retourné aucun visuel' };
+  } catch (err) {
+    return { buffer: null, error: `Gemini Image : ${sanitizeProviderErrorMessage(err)}` };
   }
 }
 
@@ -991,6 +1222,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
     let aiBackdropBuffer: Buffer | null = null;
     let aiStagedFullImageBuffer: Buffer | null = null;
     let routingProviderLabel = direction.providerUsed;
+    const providerErrors: string[] = [];
 
     const hasRealProductPhoto = Boolean(input.productImageBase64);
     const routingMode = cfg.providerRoutingMode || 'hybrid_flux_gemini';
@@ -999,51 +1231,60 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
 
     if (input.mode !== 'catalog' && routingMode !== 'local_zero_cost') {
       if (hasRealProductPhoto && (input.mode === 'mannequin' || input.mode === 'studio_shot' || input.mode === 'bg_replace' || routingMode === 'gemini_first')) {
-        aiStagedFullImageBuffer = await tryGenerateGeminiImageBuffer({
+        const gemRes = await tryGenerateGeminiImageBuffer({
           prompt: enrichedScenePrompt,
           aspectRatio: ratio,
           productImageBase64: input.productImageBase64,
           mode: input.mode,
           preserveProductPixels: input.preserveProductPixels !== false,
         });
+        aiStagedFullImageBuffer = gemRes.buffer;
+        if (gemRes.error) providerErrors.push(gemRes.error);
         if (aiStagedFullImageBuffer) {
           routingProviderLabel = 'gemini_3.1_flash_image';
         }
       }
 
-      if (!aiStagedFullImageBuffer && routingMode !== 'gemini_first') {
-        aiBackdropBuffer = await tryGenerateFluxBackdropBuffer({
+      // Ne pas appeler Flux inutilement pour mannequin (qui exige un rendu produit/mannequin complet)
+      if (!aiStagedFullImageBuffer && input.mode !== 'mannequin' && routingMode !== 'gemini_first') {
+        const fluxRes = await tryGenerateFluxBackdropBuffer({
           prompt: enrichedScenePrompt,
           width,
           height,
         });
+        aiBackdropBuffer = fluxRes.buffer;
+        if (fluxRes.error) providerErrors.push(fluxRes.error);
         if (aiBackdropBuffer) {
           routingProviderLabel = 'flux_2_klein_hybrid';
         }
       }
 
       if (!aiStagedFullImageBuffer && !aiBackdropBuffer && input.mode === 'prompt') {
-        aiBackdropBuffer = await tryGenerateGeminiImageBuffer({
+        const gemPromptRes = await tryGenerateGeminiImageBuffer({
           prompt: enrichedScenePrompt,
           aspectRatio: ratio,
           mode: input.mode,
           preserveProductPixels: true,
         });
+        aiBackdropBuffer = gemPromptRes.buffer;
+        if (gemPromptRes.error) providerErrors.push(gemPromptRes.error);
         if (aiBackdropBuffer) {
           routingProviderLabel = 'gemini_3.1_flash_image';
         }
       }
     }
 
+    const providerDetail = providerErrors.length > 0 ? ` Détail : ${providerErrors.join(' · ')}.` : '';
+
     if (input.mode === 'mannequin' && !aiStagedFullImageBuffer) {
       throw new Error(
-        'Le mode « Mannequin & Lookbook » nécessite un moteur IA d’images actif (GEMINI_API_KEY ou FLUX). Aucun crédit n’a été prélevé. Utilisez le mode « Shoot Studio Décor » avec nos décors haute définition embarqués ou configurez votre clé API.'
+        `Le mode « Mannequin & Lookbook » nécessite un moteur IA d’images actif (GEMINI_API_KEY).${providerDetail} Aucun crédit n’a été prélevé. Utilisez le mode « Shoot Studio Décor » avec nos décors haute définition embarqués ou vérifiez la configuration serveur.`
       );
     }
 
     if (input.mode === 'prompt' && !hasRealProductPhoto && !aiBackdropBuffer && !aiStagedFullImageBuffer) {
       throw new Error(
-        'La génération 100% IA par prompt sans photo produit nécessite un moteur IA d’images actif (GEMINI_API_KEY ou FLUX). Aucun crédit n’a été prélevé. Importez une photo de votre produit pour profiter immédiatement de nos décors studio HD embarqués.'
+        `La génération 100% IA par prompt sans photo produit nécessite un moteur IA d’images actif (GEMINI_API_KEY ou FLUX).${providerDetail} Aucun crédit n’a été prélevé. Importez une photo de votre produit pour profiter immédiatement de nos décors studio HD embarqués.`
       );
     }
 
@@ -1182,7 +1423,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       const stageBoxW = isLandscape ? Math.round(width * 0.44) : Math.round(width * 0.70);
       const stageBoxH = ratio === '9:16' ? Math.round(safeHeight * 0.56) : Math.round(safeHeight * 0.62);
 
-      if (hasProductPhoto && input.productImageBase64) {
+      // Skip expensive local ONNX cutout when Gemini already generated the complete staged product photo
+      if (hasProductPhoto && input.productImageBase64 && !aiStagedFullImageBuffer) {
         const prodBuf = decodeBase64ImageBuffer(input.productImageBase64);
         const shouldRemoveBg =
           input.mode === 'enhance'
@@ -2028,9 +2270,153 @@ export async function ensureSeededOfficialAudioTracks(): Promise<void> {
   }
 }
 
+async function renderOverlayPngForDimensions(params: {
+  evenW: number;
+  evenH: number;
+  workDir: string;
+  outPngPath: string;
+  badgeText?: string;
+  priceTag?: string;
+  ctaLabel?: string;
+  accentColor?: string;
+  productCutoutBase64?: string;
+  hideTextOverlay?: boolean;
+}): Promise<boolean> {
+  const accent = sanitizeHexColor(params.accentColor, '#10b981');
+  const badge = !params.hideTextOverlay && params.badgeText?.trim()
+    ? escapeDrawText(params.badgeText.trim().slice(0, 26).toUpperCase())
+    : '';
+  const price = !params.hideTextOverlay && params.priceTag?.trim()
+    ? escapeDrawText(params.priceTag.trim().slice(0, 18))
+    : '';
+  const cta = !params.hideTextOverlay && params.ctaLabel?.trim()
+    ? escapeDrawText(params.ctaLabel.trim().slice(0, 28))
+    : '';
+  const hasOverlay = Boolean(badge || price || cta || params.productCutoutBase64);
+  if (!hasOverlay) return false;
+
+  const { evenW, evenH } = params;
+  const ovArgs: string[] = ['-size', `${evenW}x${evenH}`, 'xc:none', '-gravity', 'NorthWest'];
+  if (badge) {
+    const bw = Math.min(evenW - 80, Math.max(180, badge.length * 13 + 36));
+    ovArgs.push(
+      '-fill',
+      accent,
+      '-draw',
+      `roundrectangle 32,36 ${32 + bw},76 12,12`,
+      '-font',
+      'DejaVu-Sans-Bold',
+      '-pointsize',
+      '15',
+      '-fill',
+      '#ffffff',
+      '-annotate',
+      '+48+48',
+      badge
+    );
+  }
+  if (price) {
+    const px = Math.max(32, evenW - 210);
+    ovArgs.push(
+      '-fill',
+      'rgba(15,23,42,0.88)',
+      '-stroke',
+      accent,
+      '-strokewidth',
+      '2',
+      '-draw',
+      `roundrectangle ${px},36 ${evenW - 32},78 12,12`,
+      '-stroke',
+      'none',
+      '-font',
+      'DejaVu-Sans-Bold',
+      '-pointsize',
+      '17',
+      '-fill',
+      '#ffffff',
+      '-annotate',
+      `+${px + 18}+47`,
+      price
+    );
+  }
+  if (cta) {
+    const cy = evenH - 104;
+    const cw = Math.min(440, evenW - 80);
+    const cx0 = Math.round((evenW - cw) / 2);
+    ovArgs.push(
+      '-fill',
+      'rgba(15,23,42,0.82)',
+      '-stroke',
+      accent,
+      '-strokewidth',
+      '2',
+      '-draw',
+      `roundrectangle ${cx0},${cy} ${cx0 + cw},${cy + 50} 14,14`,
+      '-stroke',
+      'none',
+      '-gravity',
+      'South',
+      '-font',
+      'DejaVu-Sans-Bold',
+      '-pointsize',
+      '16',
+      '-fill',
+      '#ffffff',
+      '-annotate',
+      `+0+${evenH - (cy + 34)}`,
+      cta
+    );
+  }
+
+  const baseOvPath = path.join(params.workDir, 'overlay_base_tmp.png');
+  ovArgs.push(baseOvPath);
+  await execFileAsync('convert', ovArgs, { timeout: 15_000 });
+
+  if (params.productCutoutBase64) {
+    const prodBuf = decodeBase64ImageBuffer(params.productCutoutBase64);
+    const cutoutPath = await prepareProductCutoutFile({
+      sourceBuffer: prodBuf,
+      workDir: params.workDir,
+      fileStem: 'vid_prod',
+      removeBackground: true,
+      enhanceLighting: true,
+      maxWidth: Math.round(evenW * 0.68),
+      maxHeight: Math.round(evenH * 0.50),
+    });
+    await execFileAsync(
+      'convert',
+      [baseOvPath, cutoutPath, '-gravity', 'Center', '-composite', params.outPngPath],
+      { timeout: 20_000 }
+    );
+  } else {
+    fs.copyFileSync(baseOvPath, params.outPngPath);
+  }
+  return true;
+}
+
+function buildZoompanExpr(motion: StudioMotionPreset, evenW: number, evenH: number, totalFrames: number): string {
+  if (motion === 'luxury_drift') {
+    return `zoompan=z='1.08':x='(iw-iw/zoom)*(0.15+0.7*on/${totalFrames})':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
+  }
+  if (motion === 'promo_pulse') {
+    return `zoompan=z='1.02+0.05*abs(sin(2*PI*on/42))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
+  }
+  if (motion === 'parallax_float') {
+    return `zoompan=z='1.07':x='iw/2-(iw/zoom/2)+18*sin(2*PI*on/96)':y='ih/2-(ih/zoom/2)+12*cos(2*PI*on/96)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
+  }
+  if (motion === 'slide_reveal') {
+    return `zoompan=z='1.10-0.08*on/${totalFrames}':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/${totalFrames})':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
+  }
+  if (motion === 'before_after_split') {
+    return `zoompan=z='1.06':x='(iw-iw/zoom)*(0.08+0.84*on/${totalFrames})':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
+  }
+  return `zoompan=z='min(zoom+0.0009,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
+}
+
 export async function compose25DCommercialVideo(params: {
   imageBuffer: Buffer;
   audioBuffer: Buffer;
+  voiceoverBuffer?: Buffer | null;
   aspectRatio: StudioAspectRatio;
   durationSec?: number;
   motionPreset?: StudioMotionPreset;
@@ -2048,240 +2434,408 @@ export async function compose25DCommercialVideo(params: {
   height: number;
   durationSec: number;
 }> {
-  const { width, height } = getDimensionsForAspect(params.aspectRatio);
-  const duration = Math.max(6, Math.min(20, Math.round(params.durationSec || 12)));
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-vid25d-'));
-  try {
-    const imgRaw = path.join(workDir, 'img_in');
-    const imgPrepared = path.join(workDir, 'img_ready.png');
-    const overlayPng = path.join(workDir, 'overlay.png');
-    const audPath = path.join(workDir, 'audio.mp3');
-    const outPath = path.join(workDir, 'status.mp4');
-    const thumbPath = path.join(workDir, 'thumb.jpg');
+  return withMediaWorkerSlot(async () => {
+    const { width, height } = getDimensionsForAspect(params.aspectRatio);
+    const duration = Math.max(6, Math.min(20, Math.round(params.durationSec || 12)));
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-vid25d-'));
+    try {
+      const imgRaw = path.join(workDir, 'img_in');
+      const imgPrepared = path.join(workDir, 'img_ready.png');
+      const overlayPng = path.join(workDir, 'overlay.png');
+      const audPath = path.join(workDir, 'audio.mp3');
+      const voPath = path.join(workDir, 'voiceover.mp3');
+      const outPath = path.join(workDir, 'status.mp4');
+      const thumbPath = path.join(workDir, 'thumb.jpg');
 
-    fs.writeFileSync(imgRaw, params.imageBuffer);
-    fs.writeFileSync(audPath, params.audioBuffer);
+      fs.writeFileSync(imgRaw, params.imageBuffer);
+      fs.writeFileSync(audPath, params.audioBuffer);
 
+      const hasVoiceover = Boolean(params.voiceoverBuffer && params.voiceoverBuffer.byteLength > 256);
+      if (hasVoiceover && params.voiceoverBuffer) {
+        fs.writeFileSync(voPath, params.voiceoverBuffer);
+      }
+
+      const evenW = width & ~1;
+      const evenH = height & ~1;
+      await execFileAsync(
+        'convert',
+        [
+          imgRaw,
+          '-auto-orient',
+          '-resize',
+          `${evenW}x${evenH}^`,
+          '-gravity',
+          'center',
+          '-extent',
+          `${evenW}x${evenH}`,
+          imgPrepared,
+        ],
+        { timeout: 20_000 }
+      );
+
+      const hasOverlayElements = await renderOverlayPngForDimensions({
+        evenW,
+        evenH,
+        workDir,
+        outPngPath: overlayPng,
+        badgeText: params.badgeText,
+        priceTag: params.priceTag,
+        ctaLabel: params.ctaLabel,
+        accentColor: params.accentColor,
+        productCutoutBase64: params.productCutoutBase64,
+      });
+
+      const totalFrames = duration * 24;
+      const zoompanExpr = buildZoompanExpr(params.motionPreset || 'ken_burns_zoom', evenW, evenH, totalFrames);
+
+      const transition = params.transitionStyle || 'smooth_fade';
+      const fadeOutStart = Math.max(1, duration - 0.6);
+      let fadeFilter = `,fade=t=in:st=0:d=0.45,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.6`;
+      if (transition === 'flash_cut') {
+        fadeFilter = `,fade=t=in:st=0:d=0.15,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
+      } else if (transition === 'zoom_burst') {
+        fadeFilter = `,fade=t=in:st=0:d=0.20,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
+      } else if (transition === 'wipe_slide') {
+        fadeFilter = `,fade=t=in:st=0:d=0.35,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.5`;
+      }
+
+      const ffmpegArgs: string[] = [
+        '-y',
+        '-loop',
+        '1',
+        '-framerate',
+        '24',
+        '-i',
+        imgPrepared,
+      ];
+      let nextIdx = 1;
+      let overlayIdx: number | null = null;
+      if (hasOverlayElements) {
+        ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', overlayPng);
+        overlayIdx = nextIdx++;
+      }
+      const audioInputIdx = nextIdx++;
+      ffmpegArgs.push('-stream_loop', '-1', '-i', audPath);
+
+      let voInputIdx: number | null = null;
+      if (hasVoiceover) {
+        voInputIdx = nextIdx++;
+        ffmpegArgs.push('-i', voPath);
+      }
+
+      const videoChain = overlayIdx !== null
+        ? `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[bg];[${overlayIdx}:v]format=rgba[fg];[bg][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
+        : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter},format=yuv420p[v]`;
+
+      let audioChain = `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.88[aout]`;
+      if (voInputIdx !== null) {
+        // Sidechain ducking lowers music smoothly under active voiceover narration
+        audioChain = `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.65[mus];[${voInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.18,asplit=2[vo1][vo2];[mus][vo1]sidechaincompress=threshold=0.02:ratio=5:attack=45:release=350[ducked];[vo2]apad=whole_dur=${duration}[vopad];[ducked][vopad]amix=inputs=2:duration=first:normalize=0[aout]`;
+      }
+
+      ffmpegArgs.push(
+        '-filter_complex',
+        `${videoChain};${audioChain}`,
+        '-map',
+        '[v]',
+        '-map',
+        '[aout]',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '27',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '96k',
+        '-t',
+        String(duration),
+        '-movflags',
+        '+faststart',
+        outPath
+      );
+
+      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 60_000 });
+
+      let thumbnailBase64 = '';
+      try {
+        await execFileAsync(
+          'ffmpeg',
+          ['-y', '-ss', '1.0', '-i', outPath, '-vframes', '1', '-vf', 'scale=280:-1', '-q:v', '6', thumbPath],
+          { timeout: 10_000 }
+        );
+        if (fs.existsSync(thumbPath)) {
+          thumbnailBase64 = fs.readFileSync(thumbPath).toString('base64');
+        }
+      } catch {
+        thumbnailBase64 = await generateThumbnailPreviewJpegBase64(fs.readFileSync(imgPrepared));
+      }
+
+      return {
+        buffer: fs.readFileSync(outPath),
+        thumbnailBase64,
+        mimeType: 'video/mp4',
+        width: evenW,
+        height: evenH,
+        durationSec: duration,
+      };
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+}
+
+/**
+ * Low-cost multi-scene storyboard commercial composer (3 dynamic camera/composition angles stitched with FFmpeg xfade).
+ * Uses `gemini-3.1-flash-lite-image` when external Gemini key is set (if prompt mode without photo),
+ * or generates 3 genuinely varied local studio compositions/crops when offline / zero-API-key mode is active.
+ */
+export async function composeMultiSceneStoryboardVideo(params: {
+  sceneBuffers: Buffer[];
+  audioBuffer: Buffer;
+  voiceoverBuffer?: Buffer | null;
+  aspectRatio: StudioAspectRatio;
+  durationSec?: number;
+  transitionStyle?: StudioTransitionStyle;
+  badgeText?: string;
+  priceTag?: string;
+  ctaLabel?: string;
+  accentColor?: string;
+  hideTextOverlay?: boolean;
+}): Promise<{
+  buffer: Buffer;
+  thumbnailBase64: string;
+  mimeType: 'video/mp4';
+  width: number;
+  height: number;
+  durationSec: number;
+}> {
+  return withMediaWorkerSlot(async () => {
+    if (!params.sceneBuffers.length) {
+      throw new Error('Au moins une scène est requise pour le storyboard vidéo.');
+    }
+    const { width, height } = getDimensionsForAspect(params.aspectRatio);
     const evenW = width & ~1;
     const evenH = height & ~1;
-    await execFileAsync(
-      'convert',
-      [
-        imgRaw,
-        '-auto-orient',
-        '-resize',
-        `${evenW}x${evenH}^`,
-        '-gravity',
-        'center',
-        '-extent',
-        `${evenW}x${evenH}`,
-        imgPrepared,
-      ],
-      { timeout: 20_000 }
-    );
+    const totalDur = Math.max(9, Math.min(18, Math.round(params.durationSec || 12)));
+    const fadeOverlap = 0.5;
 
-    const accent = sanitizeHexColor(params.accentColor, '#10b981');
-    const badge = params.badgeText?.trim() ? escapeDrawText(params.badgeText.trim().slice(0, 26).toUpperCase()) : '';
-    const price = params.priceTag?.trim() ? escapeDrawText(params.priceTag.trim().slice(0, 18)) : '';
-    const cta = params.ctaLabel?.trim() ? escapeDrawText(params.ctaLabel.trim().slice(0, 28)) : '';
-    const hasOverlayElements = Boolean(badge || price || cta || params.productCutoutBase64);
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-story-'));
+    try {
+      // Ensure 3 varied visual frames (derive zoom/color/angle crops if fewer than 3 unique buffers passed)
+      const scenePaths: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const srcBuf = params.sceneBuffers[i % params.sceneBuffers.length];
+        const rawP = path.join(workDir, `scene_raw_${i}.png`);
+        const normP = path.join(workDir, `scene_ready_${i}.png`);
+        fs.writeFileSync(rawP, srcBuf);
 
-    if (hasOverlayElements) {
-      const ovArgs: string[] = ['-size', `${evenW}x${evenH}`, 'xc:none', '-gravity', 'NorthWest'];
-      if (badge) {
-        const bw = Math.min(evenW - 80, Math.max(180, badge.length * 13 + 36));
-        ovArgs.push(
-          '-fill',
-          accent,
-          '-draw',
-          `roundrectangle 32,36 ${32 + bw},76 12,12`,
-          '-font',
-          'DejaVu-Sans-Bold',
-          '-pointsize',
-          '15',
-          '-fill',
-          '#ffffff',
-          '-annotate',
-          '+48+48',
-          badge
-        );
-      }
-      if (price) {
-        const px = Math.max(32, evenW - 210);
-        ovArgs.push(
-          '-fill',
-          'rgba(15,23,42,0.88)',
-          '-stroke',
-          accent,
-          '-strokewidth',
-          '2',
-          '-draw',
-          `roundrectangle ${px},36 ${evenW - 32},78 12,12`,
-          '-stroke',
-          'none',
-          '-font',
-          'DejaVu-Sans-Bold',
-          '-pointsize',
-          '17',
-          '-fill',
-          '#ffffff',
-          '-annotate',
-          `+${px + 18}+47`,
-          price
-        );
-      }
-      if (cta) {
-        const cy = evenH - 104;
-        const cw = Math.min(440, evenW - 80);
-        const cx0 = Math.round((evenW - cw) / 2);
-        ovArgs.push(
-          '-fill',
-          'rgba(15,23,42,0.82)',
-          '-stroke',
-          accent,
-          '-strokewidth',
-          '2',
-          '-draw',
-          `roundrectangle ${cx0},${cy} ${cx0 + cw},${cy + 50} 14,14`,
-          '-stroke',
-          'none',
-          '-gravity',
-          'South',
-          '-font',
-          'DejaVu-Sans-Bold',
-          '-pointsize',
-          '16',
-          '-fill',
-          '#ffffff',
-          '-annotate',
-          `+0+${evenH - (cy + 34)}`,
-          cta
-        );
+        if (i === 1 && params.sceneBuffers.length === 1) {
+          // Scene 2: Dynamic close-up crop + slight warm contrast boost
+          const cropW = Math.round(evenW * 0.82);
+          const cropH = Math.round(evenH * 0.82);
+          await execFileAsync(
+            'convert',
+            [
+              rawP,
+              '-auto-orient',
+              '-resize',
+              `${evenW}x${evenH}^`,
+              '-gravity',
+              'Center',
+              '-crop',
+              `${cropW}x${cropH}+0-${Math.round(evenH * 0.04)}`,
+              '+repage',
+              '-resize',
+              `${evenW}x${evenH}!`,
+              '-modulate',
+              '104,112,100',
+              normP,
+            ],
+            { timeout: 20_000 }
+          );
+        } else if (i === 2 && params.sceneBuffers.length < 3) {
+          // Scene 3: Pan right detail crop + dramatic vignette
+          const cropW = Math.round(evenW * 0.86);
+          const cropH = Math.round(evenH * 0.86);
+          await execFileAsync(
+            'convert',
+            [
+              rawP,
+              '-auto-orient',
+              '-resize',
+              `${evenW}x${evenH}^`,
+              '-gravity',
+              'East',
+              '-crop',
+              `${cropW}x${cropH}+0+0`,
+              '+repage',
+              '-resize',
+              `${evenW}x${evenH}!`,
+              '-modulate',
+              '98,108,100',
+              normP,
+            ],
+            { timeout: 20_000 }
+          );
+        } else {
+          await execFileAsync(
+            'convert',
+            [
+              rawP,
+              '-auto-orient',
+              '-resize',
+              `${evenW}x${evenH}^`,
+              '-gravity',
+              'center',
+              '-extent',
+              `${evenW}x${evenH}`,
+              normP,
+            ],
+            { timeout: 20_000 }
+          );
+        }
+        scenePaths.push(normP);
       }
 
-      const baseOvPath = path.join(workDir, 'overlay_base.png');
-      ovArgs.push(baseOvPath);
-      await execFileAsync('convert', ovArgs, { timeout: 15_000 });
+      const overlayPng = path.join(workDir, 'overlay.png');
+      const hasOverlay = await renderOverlayPngForDimensions({
+        evenW,
+        evenH,
+        workDir,
+        outPngPath: overlayPng,
+        badgeText: params.badgeText,
+        priceTag: params.priceTag,
+        ctaLabel: params.ctaLabel,
+        accentColor: params.accentColor,
+        hideTextOverlay: params.hideTextOverlay,
+      });
 
-      if (params.productCutoutBase64) {
-        const prodBuf = decodeBase64ImageBuffer(params.productCutoutBase64);
-        const cutoutPath = await prepareProductCutoutFile({
-          sourceBuffer: prodBuf,
-          workDir,
-          fileStem: 'vid_prod',
-          removeBackground: true,
-          enhanceLighting: true,
-          maxWidth: Math.round(evenW * 0.68),
-          maxHeight: Math.round(evenH * 0.50),
-        });
-        await execFileAsync(
-          'convert',
-          [baseOvPath, cutoutPath, '-gravity', 'Center', '-composite', overlayPng],
-          { timeout: 20_000 }
+      const audPath = path.join(workDir, 'audio.mp3');
+      const voPath = path.join(workDir, 'voiceover.mp3');
+      const outPath = path.join(workDir, 'storyboard.mp4');
+      const thumbPath = path.join(workDir, 'thumb.jpg');
+      fs.writeFileSync(audPath, params.audioBuffer);
+
+      const hasVoiceover = Boolean(params.voiceoverBuffer && params.voiceoverBuffer.byteLength > 256);
+      if (hasVoiceover && params.voiceoverBuffer) {
+        fs.writeFileSync(voPath, params.voiceoverBuffer);
+      }
+
+      // Compute exact per-clip duration so xfade of 2 transitions matches totalDur cleanly
+      const clipDur = Number(((totalDur + 2 * fadeOverlap) / 3).toFixed(2));
+      const clipFrames = Math.max(48, Math.round(clipDur * 24));
+      const offset1 = Number((clipDur - fadeOverlap).toFixed(2));
+      const offset2 = Number((2 * clipDur - 2 * fadeOverlap).toFixed(2));
+
+      const xfadeTransition =
+        params.transitionStyle === 'wipe_slide'
+          ? 'wipeleft'
+          : params.transitionStyle === 'zoom_burst'
+          ? 'smoothleft'
+          : params.transitionStyle === 'flash_cut'
+          ? 'fadewhite'
+          : 'fade';
+
+      const ffmpegArgs: string[] = ['-y'];
+      scenePaths.forEach((p) => {
+        ffmpegArgs.push('-loop', '1', '-framerate', '24', '-t', String(clipDur), '-i', p);
+      });
+      let nextIdx = scenePaths.length;
+      let overlayIdx: number | null = null;
+      if (hasOverlay) {
+        ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', overlayPng);
+        overlayIdx = nextIdx++;
+      }
+      const audioIdx = nextIdx++;
+      ffmpegArgs.push('-stream_loop', '-1', '-i', audPath);
+
+      let voIdx: number | null = null;
+      if (hasVoiceover) {
+        voIdx = nextIdx++;
+        ffmpegArgs.push('-i', voPath);
+      }
+
+      const m0 = buildZoompanExpr('ken_burns_zoom', evenW, evenH, clipFrames);
+      const m1 = buildZoompanExpr('luxury_drift', evenW, evenH, clipFrames);
+      const m2 = buildZoompanExpr('slide_reveal', evenW, evenH, clipFrames);
+
+      const vFilters = [
+        `[0:v]scale=${evenW * 2}:${evenH * 2},${m0},setpts=PTS-STARTPTS[s0]`,
+        `[1:v]scale=${evenW * 2}:${evenH * 2},${m1},setpts=PTS-STARTPTS[s1]`,
+        `[2:v]scale=${evenW * 2}:${evenH * 2},${m2},setpts=PTS-STARTPTS[s2]`,
+        `[s0][s1]xfade=transition=${xfadeTransition}:duration=${fadeOverlap}:offset=${offset1}[x01]`,
+        `[x01][s2]xfade=transition=${xfadeTransition}:duration=${fadeOverlap}:offset=${offset2}[xbase]`,
+      ];
+      if (overlayIdx !== null) {
+        vFilters.push(
+          `[${overlayIdx}:v]format=rgba[fg];[xbase][fg]overlay=0:'4*sin(t*1.8)':shortest=1,fade=t=out:st=${Math.max(1, totalDur - 0.5).toFixed(2)}:d=0.5,format=yuv420p[vout]`
         );
       } else {
-        fs.copyFileSync(baseOvPath, overlayPng);
+        vFilters.push(
+          `[xbase]fade=t=out:st=${Math.max(1, totalDur - 0.5).toFixed(2)}:d=0.5,format=yuv420p[vout]`
+        );
       }
-    }
 
-    const totalFrames = duration * 24;
-    const motion = params.motionPreset || 'ken_burns_zoom';
-    let zoompanExpr = `zoompan=z='min(zoom+0.0009,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
-    if (motion === 'luxury_drift') {
-      zoompanExpr = `zoompan=z='1.08':x='(iw-iw/zoom)*(0.15+0.7*on/${totalFrames})':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
-    } else if (motion === 'promo_pulse') {
-      zoompanExpr = `zoompan=z='1.02+0.05*abs(sin(2*PI*on/42))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
-    } else if (motion === 'parallax_float') {
-      zoompanExpr = `zoompan=z='1.07':x='iw/2-(iw/zoom/2)+18*sin(2*PI*on/96)':y='ih/2-(ih/zoom/2)+12*cos(2*PI*on/96)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
-    } else if (motion === 'slide_reveal') {
-      zoompanExpr = `zoompan=z='1.10-0.08*on/${totalFrames}':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/${totalFrames})':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
-    } else if (motion === 'before_after_split') {
-      zoompanExpr = `zoompan=z='1.06':x='(iw-iw/zoom)*(0.08+0.84*on/${totalFrames})':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
-    }
+      let aFilter = `[${audioIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.88[aout]`;
+      if (voIdx !== null) {
+        aFilter = `[${audioIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.65[mus];[${voIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.18,asplit=2[vo1][vo2];[mus][vo1]sidechaincompress=threshold=0.02:ratio=5:attack=45:release=350[ducked];[vo2]apad=whole_dur=${totalDur}[vopad];[ducked][vopad]amix=inputs=2:duration=first:normalize=0[aout]`;
+      }
 
-    const transition = params.transitionStyle || 'smooth_fade';
-    const fadeOutStart = Math.max(1, duration - 0.6);
-    let fadeFilter = `,fade=t=in:st=0:d=0.45,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.6`;
-    if (transition === 'flash_cut') {
-      fadeFilter = `,fade=t=in:st=0:d=0.15,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
-    } else if (transition === 'zoom_burst') {
-      fadeFilter = `,fade=t=in:st=0:d=0.20,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
-    } else if (transition === 'wipe_slide') {
-      fadeFilter = `,fade=t=in:st=0:d=0.35,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.5`;
-    }
-
-    const ffmpegArgs: string[] = [
-      '-y',
-      '-loop',
-      '1',
-      '-framerate',
-      '24',
-      '-i',
-      imgPrepared,
-    ];
-    if (hasOverlayElements) {
-      ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', overlayPng);
-    }
-    ffmpegArgs.push('-i', audPath);
-
-    const audioInputIdx = hasOverlayElements ? 2 : 1;
-    const filterComplex = hasOverlayElements
-      ? `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[bg];[1:v]format=rgba[fg];[bg][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
-      : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter},format=yuv420p[v]`;
-
-    ffmpegArgs.push(
-      '-filter_complex',
-      filterComplex,
-      '-map',
-      '[v]',
-      '-map',
-      `${audioInputIdx}:a`,
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '27',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '96k',
-      '-t',
-      String(duration),
-      '-shortest',
-      '-movflags',
-      '+faststart',
-      outPath
-    );
-
-    await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 55_000 });
-
-    // Generate compact <10KB JPEG poster frame for eternal preview after 30-day server purge
-    let thumbnailBase64 = '';
-    try {
-      await execFileAsync(
-        'ffmpeg',
-        ['-y', '-ss', '1.0', '-i', outPath, '-vframes', '1', '-vf', 'scale=280:-1', '-q:v', '6', thumbPath],
-        { timeout: 10_000 }
+      ffmpegArgs.push(
+        '-filter_complex',
+        `${vFilters.join(';')};${aFilter}`,
+        '-map',
+        '[vout]',
+        '-map',
+        '[aout]',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '26',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '96k',
+        '-t',
+        String(totalDur),
+        '-movflags',
+        '+faststart',
+        outPath
       );
-      if (fs.existsSync(thumbPath)) {
-        thumbnailBase64 = fs.readFileSync(thumbPath).toString('base64');
-      }
-    } catch {
-      thumbnailBase64 = await generateThumbnailPreviewJpegBase64(fs.readFileSync(imgPrepared));
-    }
 
-    return {
-      buffer: fs.readFileSync(outPath),
-      thumbnailBase64,
-      mimeType: 'video/mp4',
-      width: evenW,
-      height: evenH,
-      durationSec: duration,
-    };
-  } finally {
-    fs.rmSync(workDir, { recursive: true, force: true });
-  }
+      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 75_000 });
+
+      let thumbnailBase64 = '';
+      try {
+        await execFileAsync(
+          'ffmpeg',
+          ['-y', '-ss', '1.2', '-i', outPath, '-vframes', '1', '-vf', 'scale=280:-1', '-q:v', '6', thumbPath],
+          { timeout: 10_000 }
+        );
+        if (fs.existsSync(thumbPath)) {
+          thumbnailBase64 = fs.readFileSync(thumbPath).toString('base64');
+        }
+      } catch {
+        thumbnailBase64 = await generateThumbnailPreviewJpegBase64(fs.readFileSync(scenePaths[0]));
+      }
+
+      return {
+        buffer: fs.readFileSync(outPath),
+        thumbnailBase64,
+        mimeType: 'video/mp4',
+        width: evenW,
+        height: evenH,
+        durationSec: totalDur,
+      };
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 }
 
 export async function composeStatusVideoFromImageAndAudio(params: {
@@ -2292,4 +2846,681 @@ export async function composeStatusVideoFromImageAndAudio(params: {
 }): Promise<{ buffer: Buffer; thumbnailBase64: string; mimeType: 'video/mp4'; width: number; height: number; durationSec: number }> {
   return compose25DCommercialVideo(params);
 }
+
+/**
+ * Generates up to 2 complementary lightweight scenes via Gemini 3.1 Flash Lite Image when GEMINI_API_KEY is available
+ * for Prompt -> Multi-Scene Storyboard mode (keeps cost tiny compared to Veo). Falls back seamlessly to empty array.
+ */
+export async function generateStoryboardVariantScenes(params: {
+  prompt: string;
+  aspectRatio: StudioAspectRatio;
+  brandName?: string;
+  vertical?: StudioVertical;
+  baseSceneBuffer: Buffer;
+}): Promise<Buffer[]> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return [];
+
+  const cfg = getAiStudioAdminConfig();
+  if (cfg.providerRoutingMode === 'local_zero_cost') return [];
+
+  const ai = createGeminiClient(apiKey);
+  const { width, height } = getDimensionsForAspect(params.aspectRatio);
+  const prompts = [
+    `Close-up macro commercial product angle of: ${params.prompt}. Dramatic studio rim lighting, clean background, zero text or logos.`,
+    `Dynamic lifestyle showcase angle of: ${params.prompt}${params.brandName ? ` (${params.brandName})` : ''}. Warm depth-of-field bokeh, vibrant high-contrast commercial lighting, zero baked-in text.`,
+  ];
+
+  const out: Buffer[] = [];
+  for (const p of prompts) {
+    try {
+      const resp = await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite-image',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType: 'image/png', data: params.baseSceneBuffer.toString('base64') } },
+              { text: p },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['IMAGE'],
+          imageConfig: { aspectRatio: params.aspectRatio },
+        },
+      });
+      const b64 = resp.candidates?.[0]?.content?.parts?.find((pt) => pt.inlineData?.data)?.inlineData?.data;
+      if (b64) {
+        const buf = Buffer.from(b64, 'base64');
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-var-'));
+        try {
+          const inF = path.join(tmpDir, 'in.png');
+          const outF = path.join(tmpDir, 'out.png');
+          fs.writeFileSync(inF, buf);
+          await execFileAsync(
+            'convert',
+            [inF, '-resize', `${width}x${height}^`, '-gravity', 'Center', '-extent', `${width}x${height}`, outF],
+            { timeout: 15_000 }
+          );
+          out.push(fs.readFileSync(outF));
+        } finally {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }
+    } catch {
+      // ignore individual variant failure; local crop handles variety seamlessly
+    }
+  }
+  return out;
+}
+
+/**
+ * Generates real commercial voiceover MP3 using Gemini TTS (`gemini-3.8-flash-lite-tts` on `v1beta`),
+ * transcoding 24kHz mono WAV into normalized 44.1kHz stereo MP3.
+ */
+export async function generateVoiceoverWithGeminiTts(params: {
+  scriptText: string;
+  language?: string;
+  voice?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+  styleHint?: string;
+}): Promise<{ buffer: Buffer; mimeType: 'audio/mpeg'; durationSec: number; voiceUsed: string }> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error(
+      'La synthèse Voix Off IA nécessite GEMINI_API_KEY côté serveur. Enregistrez ou importez votre voix au micro (0 crédit) ou configurez GEMINI_API_KEY.'
+    );
+  }
+  const cleanText = String(params.scriptText || '').trim().slice(0, 800);
+  if (cleanText.length < 4) {
+    throw new Error('Saisissez un texte d’au moins 4 caractères pour générer la voix off.');
+  }
+
+  const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+  const voice = params.voice && allowedVoices.has(params.voice) ? params.voice : 'Kore';
+  const lang = params.language === 'en' || params.language === 'en-US' ? 'en-US' : 'fr-FR';
+  const audioAi = createGeminiAudioClient(apiKey);
+
+  let wavBase64 = '';
+  try {
+    const interaction = await audioAi.interactions.create(
+      {
+        model: 'gemini-3.8-flash-lite-tts',
+        input: cleanText,
+        generation_config: {
+          speech_config: [{ language: lang, voice }],
+          ...(params.styleHint ? { speech_metadata: { style: params.styleHint } } : {}),
+        } as Record<string, unknown>,
+      },
+      { timeout: 60_000 }
+    );
+    wavBase64 = interaction?.output_audio?.data || '';
+  } catch (err) {
+    throw new Error(
+      `Synthèse Voix Off IA indisponible (${sanitizeProviderErrorMessage(err)}). Aucun crédit n’a été prélevé.`
+    );
+  }
+
+  if (!wavBase64) {
+    throw new Error('Le modèle Voix Off n’a renvoyé aucun flux audio valide.');
+  }
+
+  return withMediaWorkerSlot(async () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-tts-'));
+    try {
+      const wavPath = path.join(workDir, 'tts.wav');
+      const mp3Path = path.join(workDir, 'tts.mp3');
+      fs.writeFileSync(wavPath, Buffer.from(wavBase64, 'base64'));
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-i', wavPath, '-af', 'alimiter=limit=0.95', '-ar', '44100', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '128k', mp3Path],
+        { timeout: 30_000 }
+      );
+      let durationSec = 8;
+      try {
+        const { stdout } = await execFileAsync(
+          'ffprobe',
+          ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', mp3Path],
+          { timeout: 8_000 }
+        );
+        const parsed = Math.round(Number(stdout.trim()));
+        if (Number.isFinite(parsed) && parsed > 0) durationSec = parsed;
+      } catch {}
+
+      return {
+        buffer: fs.readFileSync(mp3Path),
+        mimeType: 'audio/mpeg',
+        durationSec,
+        voiceUsed: voice,
+      };
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+}
+
+/**
+ * Normalizes browser MediaRecorder / uploaded microphone voiceover recordings (webm/ogg/wav/mp3/m4a) into clean stereo MP3.
+ */
+export async function transcodeUploadedVoiceoverToMp3(params: {
+  rawBuffer: Buffer;
+  mimeType?: string;
+}): Promise<{ buffer: Buffer; mimeType: 'audio/mpeg'; durationSec: number }> {
+  if (!params.rawBuffer || params.rawBuffer.byteLength < 256) {
+    throw new Error('Enregistrement voix off invalide ou vide.');
+  }
+  if (params.rawBuffer.byteLength > 15 * 1024 * 1024) {
+    throw new Error('Enregistrement voix off trop volumineux (max 15 Mo).');
+  }
+  return withMediaWorkerSlot(async () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-vo-up-'));
+    try {
+      const mime = String(params.mimeType || 'audio/webm').toLowerCase();
+      const ext = mime.includes('webm')
+        ? 'webm'
+        : mime.includes('ogg')
+        ? 'ogg'
+        : mime.includes('wav')
+        ? 'wav'
+        : mime.includes('mp4') || mime.includes('m4a')
+        ? 'm4a'
+        : 'mp3';
+      const rawPath = path.join(workDir, `voice.${ext}`);
+      const outPath = path.join(workDir, 'voice_norm.mp3');
+      fs.writeFileSync(rawPath, params.rawBuffer);
+
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-i', rawPath, '-vn', '-af', 'highpass=f=80,alimiter=limit=0.95', '-ar', '44100', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '128k', outPath],
+        { timeout: 30_000 }
+      );
+
+      let durationSec = 10;
+      try {
+        const { stdout } = await execFileAsync(
+          'ffprobe',
+          ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', outPath],
+          { timeout: 8_000 }
+        );
+        const parsed = Math.round(Number(stdout.trim()));
+        if (Number.isFinite(parsed) && parsed > 0) durationSec = Math.min(180, parsed);
+      } catch {}
+
+      return {
+        buffer: fs.readFileSync(outPath),
+        mimeType: 'audio/mpeg',
+        durationSec,
+      };
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+}
+
+/**
+ * Instant 0-credit video remix: replaces background music, voiceover ducking, or badge/price/CTA overlay
+ * on an existing clean MP4 master WITHOUT re-running Veo or re-encoding raw frames from scratch.
+ */
+export async function remixStudioVideoAudioAndOverlay(params: {
+  sourceVideoBuffer: Buffer;
+  audioBuffer?: Buffer | null;
+  voiceoverBuffer?: Buffer | null;
+  width: number;
+  height: number;
+  durationSec: number;
+  badgeText?: string;
+  priceTag?: string;
+  ctaLabel?: string;
+  accentColor?: string;
+  hideTextOverlay?: boolean;
+}): Promise<{
+  buffer: Buffer;
+  thumbnailBase64: string;
+  mimeType: 'video/mp4';
+  width: number;
+  height: number;
+  durationSec: number;
+}> {
+  return withMediaWorkerSlot(async () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-remix-'));
+    try {
+      const evenW = params.width & ~1;
+      const evenH = params.height & ~1;
+      const inVid = path.join(workDir, 'src.mp4');
+      const ovPng = path.join(workDir, 'overlay.png');
+      const audPath = path.join(workDir, 'audio.mp3');
+      const voPath = path.join(workDir, 'vo.mp3');
+      const outPath = path.join(workDir, 'remixed.mp4');
+      const thumbPath = path.join(workDir, 'thumb.jpg');
+
+      fs.writeFileSync(inVid, params.sourceVideoBuffer);
+
+      const hasOverlay = await renderOverlayPngForDimensions({
+        evenW,
+        evenH,
+        workDir,
+        outPngPath: ovPng,
+        badgeText: params.badgeText,
+        priceTag: params.priceTag,
+        ctaLabel: params.ctaLabel,
+        accentColor: params.accentColor,
+        hideTextOverlay: params.hideTextOverlay,
+      });
+
+      const hasAudio = Boolean(params.audioBuffer && params.audioBuffer.byteLength > 256);
+      const hasVo = Boolean(params.voiceoverBuffer && params.voiceoverBuffer.byteLength > 256);
+      if (hasAudio && params.audioBuffer) fs.writeFileSync(audPath, params.audioBuffer);
+      if (hasVo && params.voiceoverBuffer) fs.writeFileSync(voPath, params.voiceoverBuffer);
+
+      let hasOrigAudio = false;
+      try {
+        const { stdout } = await execFileAsync(
+          'ffprobe',
+          ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', inVid],
+          { timeout: 6_000 }
+        );
+        hasOrigAudio = stdout.trim().length > 0;
+      } catch {}
+
+      const ffmpegArgs: string[] = ['-y', '-i', inVid];
+      let nextIdx = 1;
+      let ovIdx: number | null = null;
+      let audIdx: number | null = null;
+      let voIdx: number | null = null;
+      if (hasOverlay) {
+        ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', ovPng);
+        ovIdx = nextIdx++;
+      }
+      if (hasAudio) {
+        ffmpegArgs.push('-stream_loop', '-1', '-i', audPath);
+        audIdx = nextIdx++;
+      }
+      if (hasVo) {
+        ffmpegArgs.push('-i', voPath);
+        voIdx = nextIdx++;
+      }
+
+      const filterParts: string[] = [];
+      let vMap = '0:v';
+      if (ovIdx !== null) {
+        filterParts.push(`[0:v]scale=${evenW}:${evenH}[vb];[${ovIdx}:v]format=rgba[fg];[vb][fg]overlay=0:0:shortest=1,format=yuv420p[vout]`);
+        vMap = '[vout]';
+      }
+
+      let aMap = '';
+      if (audIdx !== null && voIdx !== null) {
+        filterParts.push(
+          `[${audIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.65[mus];[${voIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.18,asplit=2[vo1][vo2];[mus][vo1]sidechaincompress=threshold=0.02:ratio=5:attack=45:release=350[ducked];[vo2]apad=whole_dur=${params.durationSec}[vopad];[ducked][vopad]amix=inputs=2:duration=first:normalize=0[aout]`
+        );
+        aMap = '[aout]';
+      } else if (audIdx !== null) {
+        filterParts.push(`[${audIdx}:a]aresample=44100,volume=0.9[aout]`);
+        aMap = '[aout]';
+      } else if (voIdx !== null && hasOrigAudio) {
+        filterParts.push(
+          `[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.55[mus];[${voIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.18,asplit=2[vo1][vo2];[mus][vo1]sidechaincompress=threshold=0.02:ratio=5:attack=45:release=350[ducked];[vo2]apad=whole_dur=${params.durationSec}[vopad];[ducked][vopad]amix=inputs=2:duration=first:normalize=0[aout]`
+        );
+        aMap = '[aout]';
+      } else if (voIdx !== null) {
+        aMap = `${voIdx}:a`;
+      } else if (hasOrigAudio) {
+        aMap = '0:a';
+      }
+
+      if (filterParts.length > 0) {
+        ffmpegArgs.push('-filter_complex', filterParts.join(';'));
+      }
+      ffmpegArgs.push('-map', vMap);
+      if (aMap) {
+        ffmpegArgs.push('-map', aMap, '-c:a', 'aac', '-b:a', '96k');
+      } else {
+        ffmpegArgs.push('-an');
+      }
+
+      if (ovIdx === null && filterParts.length === 0) {
+        ffmpegArgs.push('-c:v', 'copy');
+      } else if (ovIdx === null) {
+        ffmpegArgs.push('-c:v', 'copy');
+      } else {
+        ffmpegArgs.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24');
+      }
+      ffmpegArgs.push('-t', String(params.durationSec), '-movflags', '+faststart', outPath);
+
+      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 45_000 });
+
+      let thumbnailBase64 = '';
+      try {
+        await execFileAsync(
+          'ffmpeg',
+          ['-y', '-ss', '0.8', '-i', outPath, '-vframes', '1', '-vf', 'scale=280:-1', '-q:v', '6', thumbPath],
+          { timeout: 8_000 }
+        );
+        if (fs.existsSync(thumbPath)) thumbnailBase64 = fs.readFileSync(thumbPath).toString('base64');
+      } catch {}
+
+      return {
+        buffer: fs.readFileSync(outPath),
+        thumbnailBase64,
+        mimeType: 'video/mp4',
+        width: evenW,
+        height: evenH,
+        durationSec: params.durationSec,
+      };
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+}
+
+/**
+ * Generates a real AI video clip via Wan 2.1 (`fal-ai/wan/v2.1/image-to-video` or `text-to-video`),
+ * using asynchronous queue polling (avoiding HTTP timeouts), normalizes target dimensions
+ * across all resolutions (360p, 480p, 720p, 1080p), applies optional commercial overlay,
+ * and mixes selected music + voiceover ducking. Never falls back silently to 2.5D.
+ */
+export async function generatePureAiVideoWithWan21(params: {
+  prompt: string;
+  aspectRatio: StudioAspectRatio;
+  durationSec?: number;
+  resolution?: StudioVideoResolution;
+  imageBuffer?: Buffer | null;
+  audioBuffer?: Buffer | null;
+  voiceoverBuffer?: Buffer | null;
+  brandName?: string;
+  vertical?: StudioVertical;
+  channelScope?: string;
+  badgeText?: string;
+  priceTag?: string;
+  ctaLabel?: string;
+  accentColor?: string;
+  hideTextOverlay?: boolean;
+  onProgress?: (pct: number, stage: string) => void;
+}): Promise<{
+  buffer: Buffer;
+  thumbnailBase64: string;
+  mimeType: 'video/mp4';
+  width: number;
+  height: number;
+  durationSec: number;
+  modelUsed: string;
+}> {
+  const falKey = process.env.FAL_KEY?.trim() || process.env.FLUX_API_KEY?.trim();
+  if (!falKey) {
+    throw new Error(
+      'Le moteur Vidéo IA Pure (Wan 2.1) nécessite une clé FAL_KEY configurée côté serveur. Aucun crédit n’a été prélevé : vous pouvez utiliser l’Animation Vidéo 2.5D HD ou le Storyboard Multi-Scènes.'
+    );
+  }
+
+  const targetRes: StudioVideoResolution = params.resolution || '720p';
+  const { width, height } = getDimensionsForAspectAndResolution(params.aspectRatio, targetRes);
+  const evenW = width & ~1;
+  const evenH = height & ~1;
+  const clampedDuration = Math.max(3, Math.min(15, Math.round(params.durationSec || 5)));
+
+  const cleanPrompt = String(params.prompt || '').trim();
+  const baseDirection =
+    cleanPrompt ||
+    `Cinematic high-conversion commercial advertisement showcase${params.brandName ? ` for ${params.brandName}` : ''}, smooth camera tracking motion, studio lighting, realistic reflections.`;
+
+  const channelHint = params.channelScope
+    ? ` Optimized framing for ${params.channelScope} (${params.aspectRatio}).`
+    : '';
+  const isImageToVideo = Boolean(params.imageBuffer && params.imageBuffer.byteLength > 256);
+  const fidelityNote = isImageToVideo
+    ? ' STRICT PRODUCT FIDELITY: Animate the attached reference product/scene with realistic camera orbit, subtle lighting shifts, and natural motion while keeping logos, colors, and proportions accurate. Do NOT render baked-in text banners or watermarks.'
+    : ' Clean cinematic visual without text overlays or watermarks.';
+
+  const fullWanPrompt = `${baseDirection}${channelHint}${fidelityNote}`.slice(0, 1000);
+  const modelUsed = 'wan_v2.1';
+
+  params.onProgress?.(10, 'Envoi du scénario à Wan 2.1...');
+
+  const endpoint = isImageToVideo
+    ? 'https://queue.fal.run/fal-ai/wan/v2.1/image-to-video'
+    : 'https://queue.fal.run/fal-ai/wan/v2.1/text-to-video';
+
+  const falResolution = targetRes === '1080p' ? '1080p' : targetRes === '720p' ? '720p' : '480p';
+  const reqBody: Record<string, unknown> = {
+    prompt: fullWanPrompt,
+    aspect_ratio: params.aspectRatio,
+    resolution: falResolution,
+  };
+  if (isImageToVideo) {
+    reqBody.image_url = `data:image/png;base64,${params.imageBuffer!.toString('base64')}`;
+  }
+
+  let rawVideoBuf: Buffer | null = null;
+  try {
+    const queueResp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Key ${falKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(reqBody),
+      signal: AbortSignal.timeout(35_000),
+    });
+
+    if (!queueResp.ok) {
+      const errText = await queueResp.text().catch(() => '');
+      throw new Error(`Wan 2.1 HTTP ${queueResp.status} (${sanitizeProviderErrorMessage(errText)})`);
+    }
+
+    const queueData = (await queueResp.json()) as {
+      request_id?: string;
+      status_url?: string;
+      response_url?: string;
+      video?: { url?: string };
+      video_url?: string;
+    };
+
+    let videoUrl = queueData.video?.url || queueData.video_url;
+    const statusUrl = queueData.status_url;
+    const responseUrl = queueData.response_url;
+
+    if (!videoUrl && (statusUrl || responseUrl)) {
+      let attempts = 0;
+      while (!videoUrl && attempts < 90) {
+        attempts += 1;
+        const pct = Math.min(80, 15 + Math.round((attempts / 45) * 65));
+        params.onProgress?.(pct, 'Rendu vidéo IA Wan 2.1 en cours...');
+        await new Promise((r) => setTimeout(r, 2500));
+
+        const pollTarget = statusUrl || responseUrl!;
+        const pollResp = await fetch(pollTarget, {
+          headers: { Authorization: `Key ${falKey}` },
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!pollResp.ok) continue;
+
+        const pollJson = (await pollResp.json()) as {
+          status?: string;
+          video?: { url?: string };
+          video_url?: string;
+          error?: string;
+        };
+        if (pollJson.status === 'FAILED') {
+          throw new Error(`Rendu Wan 2.1 échoué côté fournisseur : ${pollJson.error || 'Erreur inconnue'}`);
+        }
+        if (pollJson.video?.url) {
+          videoUrl = pollJson.video.url;
+          break;
+        }
+        if (pollJson.video_url) {
+          videoUrl = pollJson.video_url;
+          break;
+        }
+        if (pollJson.status === 'COMPLETED' && responseUrl && pollTarget !== responseUrl) {
+          const finalResp = await fetch(responseUrl, {
+            headers: { Authorization: `Key ${falKey}` },
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (finalResp.ok) {
+            const finalJson = (await finalResp.json()) as { video?: { url?: string }; video_url?: string };
+            videoUrl = finalJson.video?.url || finalJson.video_url;
+          }
+        }
+      }
+    }
+
+    if (!videoUrl) {
+      throw new Error('Le modèle Wan 2.1 n’a renvoyé aucun lien vidéo après le rendu.');
+    }
+
+    params.onProgress?.(82, 'Téléchargement du flux vidéo Wan 2.1...');
+    const dlResp = await fetch(videoUrl, { signal: AbortSignal.timeout(60_000) });
+    if (!dlResp.ok) {
+      throw new Error(`HTTP ${dlResp.status} lors du téléchargement du flux Wan 2.1`);
+    }
+    rawVideoBuf = Buffer.from(await dlResp.arrayBuffer());
+  } catch (err) {
+    throw new Error(
+      `Échec génération Vidéo IA Wan 2.1 (${sanitizeProviderErrorMessage(err)}). Aucun crédit n’a été prélevé.`
+    );
+  }
+
+  if (!rawVideoBuf || rawVideoBuf.byteLength < 1024) {
+    throw new Error(
+      'Le modèle Vidéo IA Wan 2.1 n’a renvoyé aucun flux vidéo valide. Aucun crédit n’a été prélevé.'
+    );
+  }
+
+  params.onProgress?.(88, 'Normalisation résolution, mixage audio & voix off...');
+
+  return withMediaWorkerSlot(async () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-wan-'));
+    try {
+      const rawMp4Path = path.join(workDir, 'wan_raw.mp4');
+      const overlayPngPath = path.join(workDir, 'overlay.png');
+      const audPath = path.join(workDir, 'audio.mp3');
+      const voPath = path.join(workDir, 'voiceover.mp3');
+      const outPath = path.join(workDir, 'wan_final.mp4');
+      const thumbPath = path.join(workDir, 'thumb.jpg');
+
+      fs.writeFileSync(rawMp4Path, rawVideoBuf);
+
+      const hasOverlayElements = await renderOverlayPngForDimensions({
+        evenW,
+        evenH,
+        workDir,
+        outPngPath: overlayPngPath,
+        badgeText: params.badgeText,
+        priceTag: params.priceTag,
+        ctaLabel: params.ctaLabel,
+        accentColor: params.accentColor,
+        hideTextOverlay: params.hideTextOverlay,
+      });
+
+      const hasExternalAudio = Boolean(params.audioBuffer && params.audioBuffer.byteLength > 256);
+      const hasVoiceover = Boolean(params.voiceoverBuffer && params.voiceoverBuffer.byteLength > 256);
+      if (hasExternalAudio && params.audioBuffer) fs.writeFileSync(audPath, params.audioBuffer);
+      if (hasVoiceover && params.voiceoverBuffer) fs.writeFileSync(voPath, params.voiceoverBuffer);
+
+      const scaleCropFilter = `scale=${evenW}:${evenH}:force_original_aspect_ratio=increase,crop=${evenW}:${evenH},setsar=1`;
+      const ffmpegArgs: string[] = ['-y', '-i', rawMp4Path];
+      let nextInputIdx = 1;
+      let overlayInputIdx: number | null = null;
+      let audioInputIdx: number | null = null;
+      let voInputIdx: number | null = null;
+
+      if (hasOverlayElements) {
+        ffmpegArgs.push('-loop', '1', '-i', overlayPngPath);
+        overlayInputIdx = nextInputIdx++;
+      }
+      if (hasExternalAudio) {
+        ffmpegArgs.push('-stream_loop', '-1', '-i', audPath);
+        audioInputIdx = nextInputIdx++;
+      }
+      if (hasVoiceover) {
+        ffmpegArgs.push('-i', voPath);
+        voInputIdx = nextInputIdx++;
+      }
+
+      const filterParts: string[] = [];
+      if (overlayInputIdx !== null) {
+        filterParts.push(
+          `[0:v]${scaleCropFilter}[vbase];[${overlayInputIdx}:v]format=rgba[fg];[vbase][fg]overlay=0:0:shortest=1,format=yuv420p[vout]`
+        );
+      } else {
+        filterParts.push(`[0:v]${scaleCropFilter},format=yuv420p[vout]`);
+      }
+
+      let audioMapArg = '';
+      if (audioInputIdx !== null && voInputIdx !== null) {
+        filterParts.push(
+          `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.62[mus];[${voInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.18,asplit=2[vo1][vo2];[mus][vo1]sidechaincompress=threshold=0.02:ratio=5:attack=45:release=350[ducked];[vo2]apad=whole_dur=${clampedDuration}[vopad];[ducked][vopad]amix=inputs=2:duration=first:normalize=0[aout]`
+        );
+        audioMapArg = '[aout]';
+      } else if (audioInputIdx !== null) {
+        audioMapArg = `${audioInputIdx}:a`;
+      } else if (voInputIdx !== null) {
+        audioMapArg = `${voInputIdx}:a`;
+      }
+
+      ffmpegArgs.push('-filter_complex', filterParts.join(';'), '-map', '[vout]');
+      if (audioMapArg) {
+        ffmpegArgs.push('-map', audioMapArg, '-c:a', 'aac', '-b:a', '96k');
+      } else {
+        ffmpegArgs.push('-an');
+      }
+      ffmpegArgs.push(
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        targetRes === '360p' ? '28' : targetRes === '480p' ? '26' : '23',
+        '-t',
+        String(clampedDuration),
+        '-movflags',
+        '+faststart',
+        outPath
+      );
+
+      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 60_000 });
+
+      let probedDuration = clampedDuration;
+      try {
+        const { stdout: durOut } = await execFileAsync(
+          'ffprobe',
+          ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', outPath],
+          { timeout: 8_000 }
+        );
+        const parsedDur = Math.round(Number(durOut.trim()));
+        if (Number.isFinite(parsedDur) && parsedDur > 0) probedDuration = parsedDur;
+      } catch {}
+
+      let thumbnailBase64 = '';
+      try {
+        await execFileAsync(
+          'ffmpeg',
+          ['-y', '-ss', '0.8', '-i', outPath, '-vframes', '1', '-vf', 'scale=280:-1', '-q:v', '6', thumbPath],
+          { timeout: 10_000 }
+        );
+        if (fs.existsSync(thumbPath)) {
+          thumbnailBase64 = fs.readFileSync(thumbPath).toString('base64');
+        }
+      } catch {
+        if (params.imageBuffer) {
+          thumbnailBase64 = await generateThumbnailPreviewJpegBase64(params.imageBuffer);
+        }
+      }
+
+      return {
+        buffer: fs.readFileSync(outPath),
+        thumbnailBase64,
+        mimeType: 'video/mp4',
+        width: evenW,
+        height: evenH,
+        durationSec: probedDuration,
+        modelUsed,
+      };
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+}
+
+export const generatePureAiVideoWithVeo = generatePureAiVideoWithWan21;
+
 

@@ -15,10 +15,41 @@ import {
 import { getUserPrimaryCurrency, postDoubleEntryTransaction } from '../finance/ledger.service.ts';
 import { deleteFromCloudflareR2, getCloudflareStorageStatus } from '../media/cloudflare.service.ts';
 
+import { isQuickDisposableEmail } from '../security/disposableEmail.service.ts';
+
 const execFileAsync = promisify(execFile);
 
-export type AiStudioPackId = 'pack_1' | 'pack_10' | 'pack_50';
-export type AiStudioPlanId = 'free' | 'starter' | 'pro';
+export type AiStudioPackId = string;
+export type AiStudioPlanId = 'free' | string;
+
+export class StudioInsufficientWalletError extends Error {
+  code = 'INSUFFICIENT_WALLET_BALANCE' as const;
+  requiredAmountMinor: number;
+  availableMinor: number;
+  deficitMinor: number;
+  gatewayMinMinor: number;
+  suggestedDepositMinor: number;
+  currency: SupportedCurrencyCode;
+
+  constructor(params: {
+    message: string;
+    requiredAmountMinor: number;
+    availableMinor: number;
+    deficitMinor: number;
+    gatewayMinMinor: number;
+    suggestedDepositMinor: number;
+    currency: SupportedCurrencyCode;
+  }) {
+    super(params.message);
+    this.name = 'StudioInsufficientWalletError';
+    this.requiredAmountMinor = params.requiredAmountMinor;
+    this.availableMinor = params.availableMinor;
+    this.deficitMinor = params.deficitMinor;
+    this.gatewayMinMinor = params.gatewayMinMinor;
+    this.suggestedDepositMinor = params.suggestedDepositMinor;
+    this.currency = params.currency;
+  }
+}
 export type AiStudioProviderRoutingMode =
   | 'hybrid_flux_gemini'
   | 'flux_first'
@@ -34,7 +65,9 @@ export type AiStudioMode =
   | 'mannequin'
   | 'catalog'
   | 'audio'
+  | 'voiceover_tts'
   | 'video_compose'
+  | 'video_storyboard'
   | 'video_pure_ai'
   | 'prompt_rewrite_ai';
 
@@ -223,9 +256,19 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
     mode: 'audio',
     featureGroup: 'catalog_audio',
     label: 'Musique & Jingle publicitaire IA',
-    description: '530+ pistes libres de droits et création jingle MP3/AAC',
+    description: '646+ pistes libres de droits et création jingle MP3/AAC',
     isFree: true,
     creditsCost: 0,
+    enabled: true,
+    monthlyLimit: 0,
+  },
+  voiceover_tts: {
+    mode: 'voiceover_tts',
+    featureGroup: 'catalog_audio',
+    label: 'Voix Off Studio IA (TTS)',
+    description: 'Synthèse vocale publicitaire réaliste (enregistrement micro gratuit à 0 crédit)',
+    isFree: false,
+    creditsCost: 1,
     enabled: true,
     monthlyLimit: 0,
   },
@@ -233,19 +276,29 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
     mode: 'video_compose',
     featureGroup: 'video_motion',
     label: 'Animation Vidéo 2.5D HD (MP4)',
-    description: 'Animation fluide Ken Burns, parallaxe et musique sur image ou prompt',
-    isFree: true,
-    creditsCost: 0,
+    description: 'Animation fluide Ken Burns, parallaxe et musique sur image ou prompt (incluse pour abonnés Pro)',
+    isFree: false,
+    creditsCost: 1,
+    enabled: true,
+    monthlyLimit: 0,
+  },
+  video_storyboard: {
+    mode: 'video_storyboard',
+    featureGroup: 'video_motion',
+    label: 'Vidéo Storyboard Multi-Scènes (3 plans)',
+    description: 'Montage dynamique 3 scènes variées avec transitions xfade et mixage audio à coût réduit',
+    isFree: false,
+    creditsCost: 2,
     enabled: true,
     monthlyLimit: 0,
   },
   video_pure_ai: {
     mode: 'video_pure_ai',
     featureGroup: 'video_motion',
-    label: 'Vidéo IA Pure Avancée',
-    description: 'Option vidéo IA avancée de bout en bout (coût crédits premium)',
+    label: 'Vidéo IA Pure Wan 2.1',
+    description: 'Génération vidéo 100% IA Wan 2.1 (tarif dynamique selon durée 3s–15s et résolution 360p, 480p, 720p, 1080p)',
     isFree: false,
-    creditsCost: 10,
+    creditsCost: 2,
     enabled: true,
     monthlyLimit: 0,
   },
@@ -270,7 +323,9 @@ const ALL_USAGE_MODES: readonly AiStudioMode[] = [
   'mannequin',
   'catalog',
   'audio',
+  'voiceover_tts',
   'video_compose',
+  'video_storyboard',
   'video_pure_ai',
   'prompt_rewrite_ai',
 ];
@@ -485,7 +540,7 @@ export function getAiStudioAdminConfig(): AiStudioAdminConfig {
       packs:
         Array.isArray(parsed.packs) && parsed.packs.length > 0
           ? parsed.packs.map((p, idx) => ({
-              id: (p.id || DEFAULT_AI_STUDIO_CONFIG.packs[idx]?.id || 'pack_1') as AiStudioPackId,
+              id: String(p.id || DEFAULT_AI_STUDIO_CONFIG.packs[idx]?.id || `pack_${idx + 1}`).trim(),
               label: String(p.label || DEFAULT_AI_STUDIO_CONFIG.packs[idx]?.label || 'Pack Studio'),
               credits: Math.max(1, Math.round(Number(p.credits || 1))),
               basePriceXofMinor: Math.max(25, Math.round(Number(p.basePriceXofMinor || 150))),
@@ -495,16 +550,23 @@ export function getAiStudioAdminConfig(): AiStudioAdminConfig {
           : DEFAULT_AI_STUDIO_CONFIG.packs,
       plans:
         Array.isArray(parsed.plans) && parsed.plans.length > 0
-          ? parsed.plans.map((p, idx) => ({
-              id: (p.id === 'pro' ? 'pro' : 'starter') as Exclude<AiStudioPlanId, 'free'>,
-              label: String(p.label || DEFAULT_AI_STUDIO_CONFIG.plans[idx]?.label || 'Abonnement Studio'),
-              monthlyCredits: Math.max(5, Math.round(Number(p.monthlyCredits || 30))),
-              baseMonthlyPriceXofMinor: Math.max(100, Math.round(Number(p.baseMonthlyPriceXofMinor || 2500))),
-              includesUnlimitedAudio: p.includesUnlimitedAudio !== false,
-              includesUnlimitedVideoCompose: Boolean(p.includesUnlimitedVideoCompose),
-              badge: p.badge ? String(p.badge) : undefined,
-              active: p.active !== false,
-            }))
+          ? parsed.plans.map((p, idx) => {
+              const rawId = String(p.id || DEFAULT_AI_STUDIO_CONFIG.plans[idx]?.id || `plan_${idx + 1}`)
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]/g, '_');
+              const safeId = rawId && rawId !== 'free' ? rawId : `plan_${idx + 1}`;
+              return {
+                id: safeId,
+                label: String(p.label || DEFAULT_AI_STUDIO_CONFIG.plans[idx]?.label || 'Abonnement Studio'),
+                monthlyCredits: Math.max(5, Math.round(Number(p.monthlyCredits || 30))),
+                baseMonthlyPriceXofMinor: Math.max(100, Math.round(Number(p.baseMonthlyPriceXofMinor || 2500))),
+                includesUnlimitedAudio: p.includesUnlimitedAudio !== false,
+                includesUnlimitedVideoCompose: Boolean(p.includesUnlimitedVideoCompose),
+                badge: p.badge ? String(p.badge) : undefined,
+                active: p.active !== false,
+              };
+            })
           : DEFAULT_AI_STUDIO_CONFIG.plans,
       updatedAt: row.updated_at || parsed.updatedAt || new Date().toISOString(),
     };
@@ -622,6 +684,8 @@ export function updateAiStudioAdminConfig(updates: Partial<AiStudioAdminConfig>)
   return next;
 }
 
+const renewingUsersGuard = new Set<string>();
+
 export function ensureAiStudioWallet(userId: string): {
   userId: string;
   freeTrialUsed: number;
@@ -629,6 +693,7 @@ export function ensureAiStudioWallet(userId: string): {
   planCode: AiStudioPlanId;
   monthlyQuota: number;
   monthlyUsed: number;
+  autoRenew: boolean;
   subscriptionRenewsAt: string | null;
   totalGenerations: number;
   totalUnlocked: number;
@@ -645,6 +710,7 @@ export function ensureAiStudioWallet(userId: string): {
         plan_code: string;
         monthly_quota: number;
         monthly_used: number;
+        auto_renew?: number;
         subscription_renews_at: string | null;
         total_generations: number;
         total_unlocked: number;
@@ -654,9 +720,9 @@ export function ensureAiStudioWallet(userId: string): {
   if (!row) {
     db.prepare(`
       INSERT INTO ai_studio_wallets (
-        user_id, free_trial_used, credits_balance, plan_code, monthly_quota, monthly_used,
+        user_id, free_trial_used, credits_balance, plan_code, monthly_quota, monthly_used, auto_renew,
         subscription_renews_at, total_generations, total_unlocked, created_at, updated_at
-      ) VALUES (?, 0, 0, 'free', 0, 0, NULL, 0, 0, ?, ?)
+      ) VALUES (?, 0, 0, 'free', 0, 0, 0, NULL, 0, 0, ?, ?)
     `).run(userId, now, now);
     schedulePostgresTablesSync(['ai_studio_wallets'], 250);
     row = {
@@ -666,40 +732,141 @@ export function ensureAiStudioWallet(userId: string): {
       plan_code: 'free',
       monthly_quota: 0,
       monthly_used: 0,
+      auto_renew: 0,
       subscription_renews_at: null,
       total_generations: 0,
       total_unlocked: 0,
     };
   }
 
-  // Expire monthly subscription automatically if past renewal window
-  if (row.plan_code !== 'free' && row.subscription_renews_at) {
+  // Handle subscription renewal or graceful expiry + 50% unused quota carryover
+  if (row.plan_code !== 'free' && row.subscription_renews_at && !renewingUsersGuard.has(userId)) {
     const expMs = Date.parse(row.subscription_renews_at);
     if (Number.isFinite(expMs) && expMs < Date.now()) {
-      db.prepare(`
-        UPDATE ai_studio_wallets
-        SET plan_code = 'free', monthly_quota = 0, monthly_used = 0, subscription_renews_at = NULL, updated_at = ?
-        WHERE user_id = ?
-      `).run(now, userId);
-      schedulePostgresTablesSync(['ai_studio_wallets'], 250);
-      row.plan_code = 'free';
-      row.monthly_quota = 0;
-      row.monthly_used = 0;
-      row.subscription_renews_at = null;
+      let autoRenewed = false;
+      if (Number(row.auto_renew || 0) === 1) {
+        renewingUsersGuard.add(userId);
+        try {
+          const cfgCheck = getAiStudioAdminConfig();
+          const planActive = cfgCheck.plans.find((p) => p.id === row!.plan_code && p.active);
+          if (planActive) {
+            const cur = getUserPrimaryCurrency(userId, 'XOF');
+            purchaseAiStudioWithWallet({
+              userId,
+              purchaseType: 'plan',
+              code: planActive.id,
+              currency: cur,
+            });
+            autoRenewed = true;
+            row = db.prepare('SELECT * FROM ai_studio_wallets WHERE user_id = ?').get(userId) as typeof row;
+          }
+        } catch {
+          autoRenewed = false;
+        } finally {
+          renewingUsersGuard.delete(userId);
+        }
+      }
+
+      if (!autoRenewed && row) {
+        const unusedMonthly = Math.max(0, Number(row.monthly_quota || 0) - Number(row.monthly_used || 0));
+        const carryoverCredits = unusedMonthly > 0 ? Math.ceil(unusedMonthly * 0.5) : 0;
+        const userCur = getUserPrimaryCurrency(userId, 'XOF');
+        const oldPlan = row.plan_code;
+        withTransaction((database) => {
+          database
+            .prepare(`
+              UPDATE ai_studio_wallets
+              SET plan_code = 'free',
+                  monthly_quota = 0,
+                  monthly_used = 0,
+                  auto_renew = 0,
+                  credits_balance = credits_balance + ?,
+                  subscription_renews_at = NULL,
+                  updated_at = ?
+              WHERE user_id = ?
+            `)
+            .run(carryoverCredits, now, userId);
+
+          if (carryoverCredits > 0) {
+            database
+              .prepare(`
+                INSERT INTO ai_studio_transactions (
+                  id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at
+                ) VALUES (?, ?, 'subscription_carryover', ?, ?, 0, ?, ?, ?, ?)
+              `)
+              .run(
+                randomUUID(),
+                userId,
+                oldPlan,
+                carryoverCredits,
+                userCur,
+                oldPlan,
+                `Expiration forfait ${oldPlan} : +${carryoverCredits} crédit(s) reportés (50% de vos ${unusedMonthly} crédits inutilisés)`,
+                now
+              );
+          }
+
+          try {
+            database
+              .prepare(`
+                INSERT INTO notifications (id, user_id, title, body, category, read_flag, created_at)
+                VALUES (?, ?, ?, ?, 'ai_studio', 0, ?)
+              `)
+              .run(
+                randomUUID(),
+                userId,
+                'Abonnement AI Studio expiré',
+                carryoverCredits > 0
+                  ? `Votre forfait ${oldPlan.toUpperCase()} a expiré. 50% de vos crédits mensuels restants (+${carryoverCredits} crédit(s)) ont été convertis en crédits permanents.`
+                  : `Votre forfait ${oldPlan.toUpperCase()} a expiré. Vous pouvez le réactiver à tout moment depuis AI Studio.`,
+                now
+              );
+          } catch {
+            // ignore if notifications schema varies
+          }
+        });
+        schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions', 'notifications'], 250);
+        row.plan_code = 'free';
+        row.monthly_quota = 0;
+        row.monthly_used = 0;
+        row.auto_renew = 0;
+        row.credits_balance = Number(row.credits_balance || 0) + carryoverCredits;
+        row.subscription_renews_at = null;
+      }
     }
   }
 
+  const cfg = getAiStudioAdminConfig();
+  const validPlanExists = row!.plan_code && row!.plan_code !== 'free' && cfg.plans.some((p) => p.id === row!.plan_code);
+
   return {
-    userId: row.user_id,
-    freeTrialUsed: Number(row.free_trial_used || 0),
-    creditsBalance: Number(row.credits_balance || 0),
-    planCode: (row.plan_code === 'starter' || row.plan_code === 'pro' ? row.plan_code : 'free') as AiStudioPlanId,
-    monthlyQuota: Number(row.monthly_quota || 0),
-    monthlyUsed: Number(row.monthly_used || 0),
-    subscriptionRenewsAt: row.subscription_renews_at,
-    totalGenerations: Number(row.total_generations || 0),
-    totalUnlocked: Number(row.total_unlocked || 0),
+    userId: row!.user_id,
+    freeTrialUsed: Number(row!.free_trial_used || 0),
+    creditsBalance: Number(row!.credits_balance || 0),
+    planCode: (validPlanExists ? row!.plan_code : 'free') as AiStudioPlanId,
+    monthlyQuota: Number(row!.monthly_quota || 0),
+    monthlyUsed: Number(row!.monthly_used || 0),
+    autoRenew: Number(row!.auto_renew || 0) === 1,
+    subscriptionRenewsAt: row!.subscription_renews_at,
+    totalGenerations: Number(row!.total_generations || 0),
+    totalUnlocked: Number(row!.total_unlocked || 0),
   };
+}
+
+export function setAiStudioAutoRenew(userId: string, autoRenew: boolean): { autoRenew: boolean } {
+  const wallet = ensureAiStudioWallet(userId);
+  if (wallet.planCode === 'free' && autoRenew) {
+    throw new Error('Aucun abonnement AI Studio actif à renouveler automatiquement.');
+  }
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare('UPDATE ai_studio_wallets SET auto_renew = ?, updated_at = ? WHERE user_id = ?').run(
+    autoRenew ? 1 : 0,
+    now,
+    userId
+  );
+  schedulePostgresTablesSync(['ai_studio_wallets'], 250);
+  return { autoRenew: Boolean(autoRenew) };
 }
 
 export function checkFreeTrialEligibility(userId: string): {
@@ -716,26 +883,65 @@ export function checkFreeTrialEligibility(userId: string): {
     return { eligible: false, remaining: 0, reason: 'Essai gratuit déjà utilisé.' };
   }
 
-  if (cfg.requireVerifiedAccountForFreeTrial) {
-    const userRow = db
-      .prepare('SELECT email, email_verified, phone_verified, role FROM users WHERE id = ?')
-      .get(userId) as
-      | { email: string; email_verified: number; phone_verified: number; role: string }
-      | undefined;
+  const userRow = db
+    .prepare('SELECT email, phone, email_verified, phone_verified, role FROM users WHERE id = ?')
+    .get(userId) as
+    | { email: string; phone?: string | null; email_verified: number; phone_verified: number; role: string }
+    | undefined;
 
-    if (!userRow) {
-      return { eligible: false, remaining: 0, reason: 'Compte introuvable.' };
-    }
+  if (!userRow) {
+    return { eligible: false, remaining: 0, reason: 'Compte introuvable.' };
+  }
 
-    const emailDomain = String(userRow.email || '').split('@')[1]?.toLowerCase() || '';
-    if (DISPOSABLE_DOMAINS.has(emailDomain)) {
+  const emailCheck = isQuickDisposableEmail(userRow.email || '');
+  if (emailCheck.disposable) {
+    return {
+      eligible: false,
+      remaining: 0,
+      reason: emailCheck.reason || 'Adresse e-mail temporaire ou alias non éligible à l’essai gratuit.',
+    };
+  }
+
+  // Anti-abus multi-comptes : vérifie si le même e-mail canonique ou téléphone normalisé a déjà consommé un essai gratuit
+  const normalizedPhoneDigits = String(userRow.phone || '').replace(/\D/g, '');
+  if (emailCheck.canonicalEmail) {
+    const otherSameEmail = db
+      .prepare(
+        `SELECT u.id
+         FROM users u
+         JOIN ai_studio_wallets w ON w.user_id = u.id
+         WHERE u.id != ? AND LOWER(TRIM(u.email)) = ? AND w.free_trial_used > 0
+         LIMIT 1`
+      )
+      .get(userId, emailCheck.canonicalEmail) as { id: string } | undefined;
+    if (otherSameEmail) {
       return {
         eligible: false,
         remaining: 0,
-        reason: 'Domaine e-mail temporaire non éligible à l’essai gratuit.',
+        reason: 'L’essai gratuit a déjà été utilisé avec cette adresse e-mail.',
       };
     }
+  }
+  if (normalizedPhoneDigits.length >= 8) {
+    const otherPhoneRows = db
+      .prepare(
+        `SELECT u.id, u.phone
+         FROM users u
+         JOIN ai_studio_wallets w ON w.user_id = u.id
+         WHERE u.id != ? AND u.phone IS NOT NULL AND u.phone != '' AND w.free_trial_used > 0`
+      )
+      .all(userId) as Array<{ id: string; phone: string }>;
+    const suffix = normalizedPhoneDigits.slice(-8);
+    if (otherPhoneRows.some((r) => String(r.phone || '').replace(/\D/g, '').endsWith(suffix))) {
+      return {
+        eligible: false,
+        remaining: 0,
+        reason: 'L’essai gratuit a déjà été utilisé sur ce numéro de téléphone.',
+      };
+    }
+  }
 
+  if (cfg.requireVerifiedAccountForFreeTrial) {
     const isAdmin = userRow.role?.includes('admin') || ['superviseur', 'moderator', 'support'].includes(userRow.role);
     if (!isAdmin && userRow.email_verified !== 1 && userRow.phone_verified !== 1) {
       return {
@@ -858,14 +1064,16 @@ export function recordStudioFeatureUsage(params: {
 }): void {
   const db = getDb();
   const now = new Date().toISOString();
+  const userCurrency = getUserPrimaryCurrency(params.userId, 'XOF');
   db.prepare(`
     INSERT INTO ai_studio_transactions (
       id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at
-    ) VALUES (?, ?, 'feature_usage', ?, 0, 0, 'XOF', ?, ?, ?)
+    ) VALUES (?, ?, 'feature_usage', ?, 0, 0, ?, ?, ?, ?)
   `).run(
     randomUUID(),
     params.userId,
     params.mode,
+    userCurrency,
     params.referenceId,
     params.note || `Utilisation ${params.mode} (0 crédit)`,
     now
@@ -947,7 +1155,12 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
     const rule = cfg.usagePricing[mode];
     const effectiveCreditsCost = computeUnlockCreditCost({
       mode,
-      assetKind: mode === 'audio' ? 'audio' : mode === 'video_compose' || mode === 'video_pure_ai' ? 'video' : 'image',
+      assetKind:
+        mode === 'audio' || mode === 'voiceover_tts'
+          ? 'audio'
+          : mode === 'video_compose' || mode === 'video_storyboard' || mode === 'video_pure_ai'
+          ? 'video'
+          : 'image',
       planCode: wallet.planCode,
     });
     const monthlyUsed = usageCounts.byMode[mode] || 0;
@@ -1001,6 +1214,40 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
       retentionDays: cfg.retentionDays,
       pureAiVideoEnabled: cfg.usagePricing.video_pure_ai.enabled,
       pureAiVideoCredits: cfg.usagePricing.video_pure_ai.isFree ? 0 : cfg.usagePricing.video_pure_ai.creditsCost,
+      pureAiVideoPricingMatrix: {
+        '360p': {
+          3: computePureAiVideoCreditCost({ durationSec: 3, resolution: '360p' }),
+          5: computePureAiVideoCreditCost({ durationSec: 5, resolution: '360p' }),
+          8: computePureAiVideoCreditCost({ durationSec: 8, resolution: '360p' }),
+          10: computePureAiVideoCreditCost({ durationSec: 10, resolution: '360p' }),
+          12: computePureAiVideoCreditCost({ durationSec: 12, resolution: '360p' }),
+          15: computePureAiVideoCreditCost({ durationSec: 15, resolution: '360p' }),
+        },
+        '480p': {
+          3: computePureAiVideoCreditCost({ durationSec: 3, resolution: '480p' }),
+          5: computePureAiVideoCreditCost({ durationSec: 5, resolution: '480p' }),
+          8: computePureAiVideoCreditCost({ durationSec: 8, resolution: '480p' }),
+          10: computePureAiVideoCreditCost({ durationSec: 10, resolution: '480p' }),
+          12: computePureAiVideoCreditCost({ durationSec: 12, resolution: '480p' }),
+          15: computePureAiVideoCreditCost({ durationSec: 15, resolution: '480p' }),
+        },
+        '720p': {
+          3: computePureAiVideoCreditCost({ durationSec: 3, resolution: '720p' }),
+          5: computePureAiVideoCreditCost({ durationSec: 5, resolution: '720p' }),
+          8: computePureAiVideoCreditCost({ durationSec: 8, resolution: '720p' }),
+          10: computePureAiVideoCreditCost({ durationSec: 10, resolution: '720p' }),
+          12: computePureAiVideoCreditCost({ durationSec: 12, resolution: '720p' }),
+          15: computePureAiVideoCreditCost({ durationSec: 15, resolution: '720p' }),
+        },
+        '1080p': {
+          3: computePureAiVideoCreditCost({ durationSec: 3, resolution: '1080p' }),
+          5: computePureAiVideoCreditCost({ durationSec: 5, resolution: '1080p' }),
+          8: computePureAiVideoCreditCost({ durationSec: 8, resolution: '1080p' }),
+          10: computePureAiVideoCreditCost({ durationSec: 10, resolution: '1080p' }),
+          12: computePureAiVideoCreditCost({ durationSec: 12, resolution: '1080p' }),
+          15: computePureAiVideoCreditCost({ durationSec: 15, resolution: '1080p' }),
+        },
+      },
       providerRoutingMode: cfg.providerRoutingMode,
       autoPublishMutatedTemplates: cfg.autoPublishMutatedTemplates,
     },
@@ -1009,6 +1256,32 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
     pricing,
     transactions,
   };
+}
+
+export type StudioVideoResolution = '360p' | '480p' | '720p' | '1080p';
+
+export function computePureAiVideoCreditCost(params: {
+  durationSec: number;
+  resolution?: StudioVideoResolution;
+}): number {
+  const cfg = getAiStudioAdminConfig();
+  const rule = cfg.usagePricing.video_pure_ai;
+  if (!rule || rule.isFree || rule.creditsCost <= 0) return 0;
+
+  // Base cost for 5s in 720p HD (default: 2 credits for Wan 2.1)
+  const base5s720p = Math.max(1, Math.round(rule.creditsCost));
+  const dur = Math.max(3, Math.min(15, Math.round(Number(params.durationSec || 5))));
+  const durationScale =
+    dur <= 3 ? 0.7 : dur <= 5 ? 1.0 : dur <= 8 ? 1.4 : dur <= 10 ? 1.8 : 2.2;
+  const resolutionScale =
+    params.resolution === '360p'
+      ? 0.6
+      : params.resolution === '480p'
+      ? 0.8
+      : params.resolution === '1080p'
+      ? 1.6
+      : 1.0;
+  return Math.max(1, Math.round(base5s720p * durationScale * resolutionScale));
 }
 
 export function computeUnlockCreditCost(params: {
@@ -1033,11 +1306,174 @@ export function computeUnlockCreditCost(params: {
     const activePlan = cfg.plans.find((p) => p.id === params.planCode);
     if (activePlan?.includesUnlimitedAudio) return 0;
   }
-  if (modeKey === 'video_compose' && cfg.freeVideoComposeForSubscribers && (params.planCode === 'starter' || params.planCode === 'pro')) {
-    return 0;
+  if (modeKey === 'video_compose' && cfg.freeVideoComposeForSubscribers) {
+    const activePlan = cfg.plans.find((p) => p.id === params.planCode);
+    if (activePlan?.includesUnlimitedVideoCompose) return 0;
   }
 
   return Math.max(1, Math.round(rule.creditsCost));
+}
+
+/**
+ * Atomically deducts `cost` across monthly subscription quota FIRST, then permanent `credits_balance`,
+ * preventing split-balance deadlock when e.g. 4 monthly + 6 permanent >= 10 required.
+ */
+export function deductCombinedStudioCredits(params: {
+  userId: string;
+  cost: number;
+  txPackOrPlanCode: string;
+  referenceId: string;
+  notePrefix: string;
+  incrementTotalUnlocked?: boolean;
+}): {
+  usedSource: 'subscription' | 'credits';
+  fromMonthly: number;
+  fromCredits: number;
+  remainingMonthly: number;
+  remainingCredits: number;
+} {
+  const cost = Math.max(1, Math.round(params.cost));
+  const wallet = ensureAiStudioWallet(params.userId);
+  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
+  const totalCombined = monthlyRemaining + wallet.creditsBalance;
+
+  if (totalCombined < cost) {
+    throw new Error(
+      `Solde AI Studio insuffisant (${totalCombined} crédit(s) disponible(s) pour ${cost} requis). Rechargez un pack ou passez à une durée/résolution inférieure.`
+    );
+  }
+
+  const fromMonthly = Math.min(cost, monthlyRemaining);
+  const fromCredits = cost - fromMonthly;
+  const userCurrency = getUserPrimaryCurrency(params.userId, 'XOF');
+  const now = new Date().toISOString();
+  const unlockInc = params.incrementTotalUnlocked ? 1 : 0;
+
+  const noteParts: string[] = [];
+  if (fromMonthly > 0) noteParts.push(`${fromMonthly} mensuel(s)`);
+  if (fromCredits > 0) noteParts.push(`${fromCredits} permanent(s)`);
+  const fullNote = `${params.notePrefix} (-${noteParts.join(' + ')})`;
+
+  withTransaction((database) => {
+    const updated = database
+      .prepare(
+        `UPDATE ai_studio_wallets
+         SET monthly_used = monthly_used + ?,
+             credits_balance = credits_balance - ?,
+             total_unlocked = total_unlocked + ?,
+             updated_at = ?
+         WHERE user_id = ? AND credits_balance >= ?`
+      )
+      .run(fromMonthly, fromCredits, unlockInc, now, params.userId, fromCredits);
+
+    if (updated.changes === 0) {
+      throw new Error('Crédits AI Studio insuffisants lors du débit.');
+    }
+
+    database
+      .prepare(`
+        INSERT INTO ai_studio_transactions (
+          id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at
+        ) VALUES (?, ?, 'unlock_consume', ?, ?, 0, ?, ?, ?, ?)
+      `)
+      .run(
+        randomUUID(),
+        params.userId,
+        params.txPackOrPlanCode,
+        fromCredits > 0 ? -fromCredits : -cost,
+        userCurrency,
+        params.referenceId,
+        fullNote,
+        now
+      );
+  });
+
+  schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
+  return {
+    usedSource: fromMonthly > 0 && fromCredits === 0 ? 'subscription' : 'credits',
+    fromMonthly,
+    fromCredits,
+    remainingMonthly: Math.max(0, monthlyRemaining - fromMonthly),
+    remainingCredits: Math.max(0, wallet.creditsBalance - fromCredits),
+  };
+}
+
+export function assertCanAffordCombinedStudioCost(params: {
+  userId: string;
+  userRole?: string;
+  cost: number;
+  allowFreeTrial?: boolean;
+  actionLabel?: string;
+}): { effectiveCost: number; isAdmin: boolean; coveredByTrial: boolean } {
+  const cost = Math.max(0, Math.round(params.cost));
+  const isAdmin = Boolean(
+    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
+  );
+  if (isAdmin || cost === 0) {
+    return { effectiveCost: 0, isAdmin, coveredByTrial: false };
+  }
+
+  if (params.allowFreeTrial) {
+    const trial = checkFreeTrialEligibility(params.userId);
+    if (trial.eligible && trial.remaining > 0) {
+      return { effectiveCost: 0, isAdmin: false, coveredByTrial: true };
+    }
+  }
+
+  const wallet = ensureAiStudioWallet(params.userId);
+  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
+  const totalCombined = monthlyRemaining + wallet.creditsBalance;
+  if (totalCombined >= cost) {
+    return { effectiveCost: cost, isAdmin: false, coveredByTrial: false };
+  }
+
+  const cur = getUserPrimaryCurrency(params.userId, 'XOF');
+  const cfg = getAiStudioAdminConfig();
+  const minPack = cfg.packs.filter((p) => p.active).sort((a, b) => a.basePriceXofMinor - b.basePriceXofMinor)[0];
+  const minPackPrice = convertCurrencyMinor(minPack?.basePriceXofMinor ?? 150, 'XOF', cur, { minOneIfPositive: true });
+  throw new Error(
+    `${params.actionLabel || 'Cette action'} nécessite ${cost} crédit(s) (solde actuel : ${totalCombined}). Rechargez un pack dès ${formatSmartCurrencyAmount(minPackPrice, cur)} ou passez à un forfait.`
+  );
+}
+
+/**
+ * Caps un-unlocked external AI image previews to 5/month for zero-balance accounts
+ * so free-rider accounts cannot churn external FAL/Gemini image credits without unlocking.
+ */
+export function assertExternalAiPreviewAllowance(userId: string, userRole?: string): void {
+  const isAdmin = Boolean(
+    userRole && (userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(userRole))
+  );
+  if (isAdmin) return;
+
+  const cfg = getAiStudioAdminConfig();
+  if (cfg.providerRoutingMode === 'local_zero_cost') return;
+
+  const wallet = ensureAiStudioWallet(userId);
+  const trial = checkFreeTrialEligibility(userId);
+  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
+  const totalUnlocks = trial.remaining + monthlyRemaining + wallet.creditsBalance;
+  if (totalUnlocks > 0) return;
+
+  const db = getDb();
+  const startOfMonth = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) as cnt
+       FROM ai_studio_jobs
+       WHERE user_id = ?
+         AND created_at >= ?
+         AND status = 'completed'
+         AND mode IN ('prompt', 'mannequin', 'bg_replace', 'studio_shot')
+         AND provider_used NOT IN ('whatsads_local_studio', 'whatsads_photo_editor', 'whatsads_cutout_local', 'whatsads_local_polyphonic')`
+    )
+    .get(userId, startOfMonth) as { cnt: number } | undefined;
+
+  if (Number(row?.cnt || 0) >= 5) {
+    throw new Error(
+      'Limite de 5 aperçus IA externes gratuits atteinte ce mois avec solde à 0 crédit. Rechargez 1 crédit ou utilisez les décors studio locaux.'
+    );
+  }
 }
 
 export function consumeStudioUnlockBalance(params: {
@@ -1046,16 +1482,20 @@ export function consumeStudioUnlockBalance(params: {
   assetKind: string;
   assetId: string;
   userRole?: string;
+  customCostOverride?: number;
 }): {
   usedSource: 'free_included' | 'admin_exempt' | 'free_trial' | 'subscription' | 'credits';
   creditsCost: number;
 } {
   const wallet = ensureAiStudioWallet(params.userId);
-  const cost = computeUnlockCreditCost({
-    mode: params.mode,
-    assetKind: params.assetKind,
-    planCode: wallet.planCode,
-  });
+  const cost =
+    typeof params.customCostOverride === 'number'
+      ? Math.max(0, Math.round(params.customCostOverride))
+      : computeUnlockCreditCost({
+          mode: params.mode,
+          assetKind: params.assetKind,
+          planCode: wallet.planCode,
+        });
 
   if (cost === 0) {
     return { usedSource: 'free_included', creditsCost: 0 };
@@ -1069,10 +1509,10 @@ export function consumeStudioUnlockBalance(params: {
   }
 
   const trial = checkFreeTrialEligibility(params.userId);
-  const db = getDb();
+  const userCurrency = getUserPrimaryCurrency(params.userId, 'XOF');
   const now = new Date().toISOString();
 
-  if (trial.eligible && trial.remaining > 0) {
+  if (trial.eligible && trial.remaining > 0 && cost <= 1) {
     withTransaction((database) => {
       database
         .prepare('UPDATE ai_studio_wallets SET free_trial_used = free_trial_used + 1, total_unlocked = total_unlocked + 1, updated_at = ? WHERE user_id = ?')
@@ -1080,53 +1520,38 @@ export function consumeStudioUnlockBalance(params: {
       database
         .prepare(`
           INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-          VALUES (?, ?, 'free_trial', 'trial_1', 0, 0, 'XOF', ?, ?, ?)
+          VALUES (?, ?, 'free_trial', 'trial_1', 0, 0, ?, ?, ?, ?)
         `)
-        .run(randomUUID(), params.userId, params.assetId, '1ère création offerte AI Studio validée', now);
+        .run(randomUUID(), params.userId, userCurrency, params.assetId, '1ère création offerte AI Studio validée', now);
     });
     schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
     return { usedSource: 'free_trial', creditsCost: 0 };
   }
 
-  const monthlyRemaining = Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed);
-  if (wallet.planCode !== 'free' && monthlyRemaining >= cost) {
-    withTransaction((database) => {
-      database
-        .prepare('UPDATE ai_studio_wallets SET monthly_used = monthly_used + ?, total_unlocked = total_unlocked + 1, updated_at = ? WHERE user_id = ?')
-        .run(cost, now, params.userId);
-      database
-        .prepare(`
-          INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-          VALUES (?, ?, 'unlock_consume', ?, 0, 0, 'XOF', ?, ?, ?)
-        `)
-        .run(randomUUID(), params.userId, wallet.planCode, params.assetId, `Déblocage inclus (${wallet.planCode})`, now);
+  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
+  const totalAvailable = monthlyRemaining + wallet.creditsBalance;
+
+  if (totalAvailable >= cost) {
+    const deducted = deductCombinedStudioCredits({
+      userId: params.userId,
+      cost,
+      txPackOrPlanCode: monthlyRemaining >= cost ? wallet.planCode : 'credits',
+      referenceId: params.assetId,
+      notePrefix: `Déblocage création AI Studio (${params.mode})`,
+      incrementTotalUnlocked: true,
     });
-    schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
-    return { usedSource: 'subscription', creditsCost: 0 };
+    return {
+      usedSource: deducted.usedSource,
+      creditsCost: deducted.fromCredits,
+    };
   }
 
-  if (wallet.creditsBalance >= cost) {
-    withTransaction((database) => {
-      const updated = database
-        .prepare('UPDATE ai_studio_wallets SET credits_balance = credits_balance - ?, total_unlocked = total_unlocked + 1, updated_at = ? WHERE user_id = ? AND credits_balance >= ?')
-        .run(cost, now, params.userId, cost);
-      if (updated.changes === 0) {
-        throw new Error('Crédits AI Studio insuffisants.');
-      }
-      database
-        .prepare(`
-          INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-          VALUES (?, ?, 'unlock_consume', 'credits', ?, 0, 'XOF', ?, ?, ?)
-        `)
-        .run(randomUUID(), params.userId, -cost, params.assetId, `Déblocage création AI Studio (-${cost} crédit)`, now);
-    });
-    schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
-    return { usedSource: 'credits', creditsCost: cost };
-  }
-
+  const cfg = getAiStudioAdminConfig();
+  const minPack = cfg.packs.filter((p) => p.active).sort((a, b) => a.basePriceXofMinor - b.basePriceXofMinor)[0];
+  const minPackPrice = convertCurrencyMinor(minPack?.basePriceXofMinor ?? 150, 'XOF', userCurrency, { minOneIfPositive: true });
   throw new Error(
     trial.reason && trial.remaining === 0
-      ? `Quota gratuit épuisé et solde AI Studio insuffisant (${wallet.creditsBalance} crédit). Rechargez un pack à partir de 150 FCFA ou activez un abonnement Studio.`
+      ? `Quota gratuit épuisé et solde AI Studio insuffisant (${totalAvailable} crédit pour ${cost} requis). Rechargez un pack à partir de ${formatSmartCurrencyAmount(minPackPrice, userCurrency)} ou activez un abonnement Studio.`
       : trial.reason || 'Crédits AI Studio insuffisants pour débloquer cette création.'
   );
 }
@@ -1142,6 +1567,7 @@ export function purchaseAiStudioWithWallet(params: {
   amountMinor: number;
   currency: SupportedCurrencyCode;
   creditsAdded: number;
+  carriedOverCredits: number;
   planActivated: AiStudioPlanId | null;
 } {
   const requestedCur = normalizeCurrencyCode(params.currency || getUserPrimaryCurrency(params.userId, 'XOF'));
@@ -1172,10 +1598,9 @@ export function purchaseAiStudioWithWallet(params: {
     description = `Abonnement AI Studio 30j : ${plan.label} (${plan.monthlyCredits} crédits/mois)`;
   }
 
-  // Ensure both wallets exist in the target currency
   const advWalletId = ensureUserWallet('advertiser', params.userId, requestedCur);
   const platWalletId = ensureUserWallet('platform', 'whatsads_platform', requestedCur);
-  ensureAiStudioWallet(params.userId);
+  const existingStudioWallet = ensureAiStudioWallet(params.userId);
 
   const db = getDb();
   const advRow = db.prepare('SELECT available_minor FROM wallets WHERE id = ?').get(advWalletId) as
@@ -1183,9 +1608,26 @@ export function purchaseAiStudioWithWallet(params: {
     | undefined;
   const available = Number(advRow?.available_minor || 0);
   if (available < amountMinor) {
-    throw new Error(
-      `Solde portefeuille insuffisant (${formatSmartCurrencyAmount(available, requestedCur)} disponibles, ${formatSmartCurrencyAmount(amountMinor, requestedCur)} requis). Rechargez votre portefeuille puis réessayez.`
-    );
+    const deficitMinor = Math.max(1, amountMinor - available);
+    const minGatewayXofRow = db
+      .prepare('SELECT MIN(min_amount_minor) as min_amt FROM advertiser_payment_methods WHERE active = 1 AND min_amount_minor > 0')
+      .get() as { min_amt: number | null } | undefined;
+    const minGatewayXof = Number(minGatewayXofRow?.min_amt || 500);
+    const gatewayMinMinor =
+      requestedCur === 'XOF'
+        ? minGatewayXof
+        : convertCurrencyMinor(minGatewayXof, 'XOF', requestedCur, { minOneIfPositive: true });
+    const suggestedDepositMinor = Math.max(gatewayMinMinor, deficitMinor);
+
+    throw new StudioInsufficientWalletError({
+      message: `Solde portefeuille insuffisant (${formatSmartCurrencyAmount(available, requestedCur)} disponibles, ${formatSmartCurrencyAmount(amountMinor, requestedCur)} requis). Rechargez votre portefeuille (dépôt minimum passerelle : ${formatSmartCurrencyAmount(gatewayMinMinor, requestedCur)}) puis finalisez l’achat.`,
+      requiredAmountMinor: amountMinor,
+      availableMinor: available,
+      deficitMinor,
+      gatewayMinMinor,
+      suggestedDepositMinor,
+      currency: requestedCur,
+    });
   }
 
   const purchaseId = randomUUID();
@@ -1214,7 +1656,30 @@ export function purchaseAiStudioWithWallet(params: {
   });
 
   const now = new Date().toISOString();
-  const renewsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+  let carriedOverCredits = 0;
+  let renewsAt = new Date(Date.now() + thirtyDaysMs).toISOString();
+
+  if (planToActivate && existingStudioWallet.planCode !== 'free') {
+    const remainingMonthly = Math.max(0, existingStudioWallet.monthlyQuota - existingStudioWallet.monthlyUsed);
+    if (remainingMonthly > 0) {
+      carriedOverCredits = remainingMonthly;
+    }
+    if (
+      existingStudioWallet.planCode === planToActivate &&
+      existingStudioWallet.subscriptionRenewsAt
+    ) {
+      const existingExpMs = Date.parse(existingStudioWallet.subscriptionRenewsAt);
+      if (Number.isFinite(existingExpMs) && existingExpMs > Date.now()) {
+        renewsAt = new Date(existingExpMs + thirtyDaysMs).toISOString();
+      }
+    }
+  }
+
+  const finalTxNote =
+    carriedOverCredits > 0
+      ? `${description} (+${carriedOverCredits} crédit(s) mensuels restants conservés en solde permanent)`
+      : description;
 
   withTransaction((database) => {
     if (params.purchaseType === 'pack') {
@@ -1225,10 +1690,15 @@ export function purchaseAiStudioWithWallet(params: {
       database
         .prepare(`
           UPDATE ai_studio_wallets
-          SET plan_code = ?, monthly_quota = ?, monthly_used = 0, subscription_renews_at = ?, updated_at = ?
+          SET plan_code = ?,
+              monthly_quota = ?,
+              monthly_used = 0,
+              credits_balance = credits_balance + ?,
+              subscription_renews_at = ?,
+              updated_at = ?
           WHERE user_id = ?
         `)
-        .run(planToActivate, monthlyQuota, renewsAt, now, params.userId);
+        .run(planToActivate, monthlyQuota, carriedOverCredits, renewsAt, now, params.userId);
     }
 
     database
@@ -1246,7 +1716,7 @@ export function purchaseAiStudioWithWallet(params: {
         requestedCur,
         ledgerRes.transactionId,
         purchaseId,
-        description,
+        finalTxNote,
         now
       );
   });
@@ -1262,6 +1732,7 @@ export function purchaseAiStudioWithWallet(params: {
     amountMinor,
     currency: requestedCur,
     creditsAdded: creditsToAdd || monthlyQuota,
+    carriedOverCredits,
     planActivated: planToActivate,
   };
 }
@@ -1310,11 +1781,66 @@ export function grantCampaignStudioCashbackIfEligible(params: {
   return cfg.campaignCashbackCredits;
 }
 
+export function clawbackUnusedCampaignStudioCashback(params: {
+  userId: string;
+  campaignId: string;
+  currency?: string;
+}): number {
+  const db = getDb();
+  const grantTx = db
+    .prepare(
+      "SELECT id, credits_delta, currency FROM ai_studio_transactions WHERE user_id = ? AND tx_kind = 'campaign_refund' AND reference_id = ? LIMIT 1"
+    )
+    .get(params.userId, params.campaignId) as { id: string; credits_delta: number; currency: string } | undefined;
+  if (!grantTx || Number(grantTx.credits_delta || 0) <= 0) return 0;
+
+  const alreadyClawedBack = db
+    .prepare(
+      "SELECT id FROM ai_studio_transactions WHERE user_id = ? AND tx_kind = 'cashback_clawback' AND reference_id = ? LIMIT 1"
+    )
+    .get(params.userId, params.campaignId) as { id: string } | undefined;
+  if (alreadyClawedBack) return 0;
+
+  const wallet = ensureAiStudioWallet(params.userId);
+  const revokeCount = Math.min(wallet.creditsBalance, Math.max(0, Number(grantTx.credits_delta || 0)));
+  if (revokeCount <= 0) return 0;
+
+  const now = new Date().toISOString();
+  const cur = normalizeCurrencyCode(params.currency || grantTx.currency || getUserPrimaryCurrency(params.userId, 'XOF'));
+
+  withTransaction((database) => {
+    database
+      .prepare(
+        'UPDATE ai_studio_wallets SET credits_balance = MAX(0, credits_balance - ?), updated_at = ? WHERE user_id = ?'
+      )
+      .run(revokeCount, now, params.userId);
+    database
+      .prepare(`
+        INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
+        VALUES (?, ?, 'cashback_clawback', 'cashback_clawback', ?, 0, ?, ?, ?, ?)
+      `)
+      .run(
+        randomUUID(),
+        params.userId,
+        -revokeCount,
+        cur,
+        params.campaignId,
+        `Annulation bonus fidélité : campagne annulée sans dépense (-${revokeCount} crédit)`,
+        now
+      );
+  });
+
+  schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
+  return revokeCount;
+}
+
 export function consumePureAiVideoCredits(params: {
   userId: string;
   assetId: string;
   userRole?: string;
-}): { creditsCost: number; usedSource: 'free_included' | 'admin_exempt' | 'credits' } {
+  durationSec?: number;
+  resolution?: StudioVideoResolution;
+}): { creditsCost: number; usedSource: 'free_included' | 'admin_exempt' | 'subscription' | 'credits' } {
   const cfg = getAiStudioAdminConfig();
   const rule = cfg.usagePricing.video_pure_ai;
   if (!rule.enabled || !cfg.pureAiVideoEnabled) {
@@ -1332,43 +1858,24 @@ export function consumePureAiVideoCredits(params: {
     return { creditsCost: 0, usedSource: 'admin_exempt' };
   }
 
-  const wallet = ensureAiStudioWallet(params.userId);
-  const cost = computeUnlockCreditCost({
-    mode: 'video_pure_ai',
-    assetKind: 'video',
-    planCode: wallet.planCode,
+  const cost = computePureAiVideoCreditCost({
+    durationSec: params.durationSec ?? 5,
+    resolution: params.resolution ?? '720p',
   });
 
   if (cost === 0) {
     return { creditsCost: 0, usedSource: 'free_included' };
   }
 
-  if (wallet.creditsBalance < cost) {
-    throw new Error(
-      `La Vidéo IA Pure nécessite ${cost} crédits (solde actuel : ${wallet.creditsBalance}). Utilisez l’animation Studio 2.5D ou rechargez un pack.`
-    );
-  }
-
-  const now = new Date().toISOString();
-  withTransaction((database) => {
-    const updated = database
-      .prepare(
-        'UPDATE ai_studio_wallets SET credits_balance = credits_balance - ?, total_unlocked = total_unlocked + 1, updated_at = ? WHERE user_id = ? AND credits_balance >= ?'
-      )
-      .run(cost, now, params.userId, cost);
-    if (updated.changes === 0) {
-      throw new Error('Crédits insuffisants pour Vidéo IA Pure.');
-    }
-    database
-      .prepare(`
-        INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-        VALUES (?, ?, 'unlock_consume', 'pure_ai_video', ?, 0, 'XOF', ?, ?, ?)
-      `)
-      .run(randomUUID(), params.userId, -cost, params.assetId, `Génération Vidéo IA Pure (-${cost} crédits)`, now);
+  const deducted = deductCombinedStudioCredits({
+    userId: params.userId,
+    cost,
+    txPackOrPlanCode: 'pure_ai_video',
+    referenceId: params.assetId,
+    notePrefix: `Vidéo IA Pure Wan 2.1 (${params.durationSec ?? 5}s · ${params.resolution ?? '720p'})`,
+    incrementTotalUnlocked: true,
   });
-
-  schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
-  return { creditsCost: cost, usedSource: 'credits' };
+  return { creditsCost: cost, usedSource: deducted.usedSource };
 }
 
 export function assertCanAffordPromptRewriteAi(params: {
@@ -1405,17 +1912,14 @@ export function assertCanAffordPromptRewriteAi(params: {
     return { cost: 0, exempt: false };
   }
 
-  const monthlyRemaining = Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed);
-  if (wallet.planCode !== 'free' && monthlyRemaining >= cost) {
-    return { cost, exempt: false };
-  }
-
-  if (wallet.creditsBalance >= cost) {
+  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
+  const totalCombined = monthlyRemaining + wallet.creditsBalance;
+  if (totalCombined >= cost) {
     return { cost, exempt: false };
   }
 
   throw new Error(
-    `La réécriture par IA avancée nécessite ${cost} crédit(s) (solde actuel : ${wallet.creditsBalance}). Utilisez l’Optimiseur Interne Gratuit (0 cr.) ou rechargez un pack.`
+    `La réécriture par IA avancée nécessite ${cost} crédit(s) (solde actuel : ${totalCombined}). Utilisez l’Optimiseur Interne Gratuit (0 cr.) ou rechargez un pack.`
   );
 }
 
@@ -1443,61 +1947,78 @@ export function consumePromptRewriteAiCredits(params: {
     return { creditsSpent: 0, usedSource: 'free_included', remainingCredits: wallet.creditsBalance };
   }
 
-  const now = new Date().toISOString();
-  const cost = check.cost;
-  const monthlyRemaining = Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed);
-
-  if (wallet.planCode !== 'free' && monthlyRemaining >= cost) {
-    withTransaction((database) => {
-      database
-        .prepare('UPDATE ai_studio_wallets SET monthly_used = monthly_used + ?, updated_at = ? WHERE user_id = ?')
-        .run(cost, now, params.userId);
-      database
-        .prepare(`
-          INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-          VALUES (?, ?, 'unlock_consume', 'prompt_rewrite_ai', 0, 0, 'XOF', ?, ?, ?)
-        `)
-        .run(
-          randomUUID(),
-          params.userId,
-          params.referenceId,
-          `Réécriture Prompt IA avancée (inclus abonnement ${wallet.planCode})`,
-          now
-        );
-    });
-    schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
-    return { creditsSpent: 0, usedSource: 'subscription', remainingCredits: wallet.creditsBalance };
-  }
-
-  withTransaction((database) => {
-    const updated = database
-      .prepare(
-        'UPDATE ai_studio_wallets SET credits_balance = credits_balance - ?, updated_at = ? WHERE user_id = ? AND credits_balance >= ?'
-      )
-      .run(cost, now, params.userId, cost);
-    if (updated.changes === 0) {
-      throw new Error('Crédits insuffisants pour la réécriture Prompt IA.');
-    }
-    database
-      .prepare(`
-        INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-        VALUES (?, ?, 'unlock_consume', 'prompt_rewrite_ai', ?, 0, 'XOF', ?, ?, ?)
-      `)
-      .run(
-        randomUUID(),
-        params.userId,
-        -cost,
-        params.referenceId,
-        `Réécriture Prompt IA avancée (-${cost} crédit${cost > 1 ? 's' : ''})`,
-        now
-      );
+  const deducted = deductCombinedStudioCredits({
+    userId: params.userId,
+    cost: check.cost,
+    txPackOrPlanCode: 'prompt_rewrite_ai',
+    referenceId: params.referenceId,
+    notePrefix: 'Réécriture Prompt IA avancée',
+    incrementTotalUnlocked: false,
   });
-
-  schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
   return {
-    creditsSpent: cost,
-    usedSource: 'credits',
-    remainingCredits: Math.max(0, wallet.creditsBalance - cost),
+    creditsSpent: deducted.usedSource === 'subscription' ? 0 : check.cost,
+    usedSource: deducted.usedSource,
+    remainingCredits: deducted.remainingCredits,
+  };
+}
+
+export function assertCanAffordVoiceoverTts(params: {
+  userId: string;
+  userRole?: string;
+}): { cost: number; exempt: boolean } {
+  const cfg = getAiStudioAdminConfig();
+  const rule = cfg.usagePricing.voiceover_tts;
+  if (rule && rule.enabled === false) {
+    throw new Error('La synthèse Voix Off IA est temporairement désactivée par l’administrateur.');
+  }
+  assertStudioFeatureQuotaAvailable({
+    userId: params.userId,
+    mode: 'voiceover_tts',
+    userRole: params.userRole,
+  });
+  const isAdmin = Boolean(
+    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
+  );
+  if (isAdmin) return { cost: 0, exempt: true };
+
+  const wallet = ensureAiStudioWallet(params.userId);
+  const cost = computeUnlockCreditCost({
+    mode: 'voiceover_tts',
+    assetKind: 'audio',
+    planCode: wallet.planCode,
+  });
+  if (cost === 0) return { cost: 0, exempt: false };
+
+  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
+  const totalCombined = monthlyRemaining + wallet.creditsBalance;
+  if (totalCombined >= cost) {
+    return { cost, exempt: false };
+  }
+  throw new Error(
+    `La voix off studio IA nécessite ${cost} crédit(s) (solde actuel : ${totalCombined}). Enregistrez votre propre voix au micro (0 crédit) ou rechargez.`
+  );
+}
+
+export function consumeVoiceoverTtsCredits(params: {
+  userId: string;
+  userRole?: string;
+  referenceId: string;
+}): { creditsSpent: number; usedSource: 'free_included' | 'admin_exempt' | 'subscription' | 'credits' } {
+  const check = assertCanAffordVoiceoverTts({ userId: params.userId, userRole: params.userRole });
+  if (check.exempt) return { creditsSpent: 0, usedSource: 'admin_exempt' };
+  if (check.cost === 0) return { creditsSpent: 0, usedSource: 'free_included' };
+
+  const deducted = deductCombinedStudioCredits({
+    userId: params.userId,
+    cost: check.cost,
+    txPackOrPlanCode: 'voiceover_tts',
+    referenceId: params.referenceId,
+    notePrefix: 'Synthèse Voix Off Studio IA (Gemini TTS)',
+    incrementTotalUnlocked: false,
+  });
+  return {
+    creditsSpent: deducted.usedSource === 'subscription' ? 0 : check.cost,
+    usedSource: deducted.usedSource,
   };
 }
 
@@ -1532,17 +2053,14 @@ export function assertCanAffordCutoutZeroLoss(params: {
   }
 
   const wallet = ensureAiStudioWallet(params.userId);
-  const monthlyRemaining = Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed);
-  if (wallet.planCode !== 'free' && monthlyRemaining >= cost) {
-    return { cost, exempt: false };
-  }
-
-  if (wallet.creditsBalance >= cost) {
+  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
+  const totalCombined = monthlyRemaining + wallet.creditsBalance;
+  if (totalCombined >= cost) {
     return { cost, exempt: false };
   }
 
   throw new Error(
-    `Le détourage avancé requiert ${cost} crédit(s) (solde actuel : ${wallet.creditsBalance}). Rechargez votre solde AI Studio ou souscrivez un forfait.`
+    `Le détourage avancé requiert ${cost} crédit(s) (solde actuel : ${totalCombined}). Rechargez votre solde AI Studio ou souscrivez un forfait.`
   );
 }
 
@@ -1557,7 +2075,6 @@ export function consumeCutoutZeroLossCredits(params: {
   remainingCredits: number;
 } {
   const wallet = ensureAiStudioWallet(params.userId);
-  // Retouche au pinceau sur un détourage déjà généré : ne double-compte ni le quota ni les crédits
   const check = assertCanAffordCutoutZeroLoss({
     userId: params.userId,
     userRole: params.userRole,
@@ -1576,61 +2093,19 @@ export function consumeCutoutZeroLossCredits(params: {
     return { creditsSpent: 0, usedSource: 'free_included', remainingCredits: wallet.creditsBalance };
   }
 
-  const now = new Date().toISOString();
-  const cost = check.cost;
-  const monthlyRemaining = Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed);
-
-  if (wallet.planCode !== 'free' && monthlyRemaining >= cost) {
-    withTransaction((database) => {
-      database
-        .prepare('UPDATE ai_studio_wallets SET monthly_used = monthly_used + ?, updated_at = ? WHERE user_id = ?')
-        .run(cost, now, params.userId);
-      database
-        .prepare(`
-          INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-          VALUES (?, ?, 'unlock_consume', 'cutout_zero_loss', 0, 0, 'XOF', ?, ?, ?)
-        `)
-        .run(
-          randomUUID(),
-          params.userId,
-          params.referenceId,
-          `Détourage Studio Zéro-Perte (inclus abonnement ${wallet.planCode})`,
-          now
-        );
-    });
-    schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
-    return { creditsSpent: 0, usedSource: 'subscription', remainingCredits: wallet.creditsBalance };
-  }
-
-  withTransaction((database) => {
-    const updated = database
-      .prepare(
-        'UPDATE ai_studio_wallets SET credits_balance = credits_balance - ?, updated_at = ? WHERE user_id = ? AND credits_balance >= ?'
-      )
-      .run(cost, now, params.userId, cost);
-    if (updated.changes === 0) {
-      throw new Error('Crédits insuffisants pour le détourage.');
-    }
-    database
-      .prepare(`
-        INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-        VALUES (?, ?, 'unlock_consume', 'cutout_zero_loss', ?, 0, 'XOF', ?, ?, ?)
-      `)
-      .run(
-        randomUUID(),
-        params.userId,
-        -cost,
-        params.referenceId,
-        `Détourage Studio Zéro-Perte (-${cost} crédit${cost > 1 ? 's' : ''})`,
-        now
-      );
+  const deducted = deductCombinedStudioCredits({
+    userId: params.userId,
+    cost: check.cost,
+    txPackOrPlanCode: 'cutout_zero_loss',
+    referenceId: params.referenceId,
+    notePrefix: 'Détourage Studio Zéro-Perte',
+    incrementTotalUnlocked: false,
   });
 
-  schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
   return {
-    creditsSpent: cost,
-    usedSource: 'credits',
-    remainingCredits: Math.max(0, wallet.creditsBalance - cost),
+    creditsSpent: deducted.usedSource === 'subscription' ? 0 : check.cost,
+    usedSource: deducted.usedSource,
+    remainingCredits: deducted.remainingCredits,
   };
 }
 

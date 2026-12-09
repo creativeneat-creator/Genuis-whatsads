@@ -287,16 +287,16 @@ export function LiveStudioStagePreview({
           </div>
         ) : (
           /* Single Visual / Template / Video / Product Preview */
-          <div className="relative z-10 flex-1 flex flex-col justify-between p-3.5 gap-2">
+          <div className="relative z-10 flex-1 flex flex-col justify-between px-4 pt-3.5 pb-6 gap-2">
             {!hideTextOverlay && (
               <div className="flex items-center justify-between gap-2">
                 {badgeText ? (
                   <span
-                    className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shadow-sm truncate"
+                    className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider shadow-sm truncate"
                     style={{
                       backgroundColor: colors.cardColor,
                       color: colors.accentColor,
-                      border: `1px solid ${colors.accentColor}88`,
+                      border: `1.5px solid ${colors.accentColor}`,
                     }}
                   >
                     {badgeText}
@@ -340,16 +340,21 @@ export function LiveStudioStagePreview({
             </div>
 
             {!hideTextOverlay && (
-              <div className="space-y-2 text-center">
+              <div className="space-y-1.5 text-center pb-0.5">
                 {priceTag && (
-                  <div className="inline-block px-2.5 py-0.5 rounded-lg font-mono font-black text-xs shadow-sm"
-                    style={{ backgroundColor: colors.cardColor, color: colors.accentColor, border: `1px solid ${colors.accentColor}77` }}
+                  <div
+                    className="inline-block px-3 py-1 rounded-xl font-mono font-black text-xs shadow-sm"
+                    style={{
+                      backgroundColor: colors.cardColor,
+                      color: colors.accentColor,
+                      border: `1.5px solid ${colors.accentColor}`,
+                    }}
                   >
                     {priceTag}
                   </div>
                 )}
                 <div
-                  className="text-sm font-extrabold leading-tight line-clamp-2"
+                  className="text-sm font-extrabold leading-tight line-clamp-2 drop-shadow-xs"
                   style={{ color: colors.textColor }}
                 >
                   {headline || 'Votre titre publicitaire ici'}

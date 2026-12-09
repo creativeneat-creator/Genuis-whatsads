@@ -198,6 +198,7 @@ const BOOLEAN_COLUMNS: Record<string, Set<string>> = {
   community_certifications: new Set(['active']),
   community_user_certifications: new Set(['passed']),
   legal_forensic_incidents: new Set(['webrtc_leak']),
+  ai_studio_wallets: new Set(['auto_renew']),
   ai_studio_jobs: new Set(['preserve_product_pixels', 'is_free_trial']),
   ai_studio_assets: new Set(['is_free_preview', 'storage_purged']),
   ai_studio_audio_tracks: new Set(['is_official', 'active']),
@@ -616,6 +617,10 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_type ON ai_studio_audio_tracks(active, track_type, mood);
     ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS offer_type TEXT NOT NULL DEFAULT 'product';
     ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand';
+    ALTER TABLE ai_studio_wallets ADD COLUMN IF NOT EXISTS auto_renew BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE ai_studio_jobs ADD COLUMN IF NOT EXISTS progress_pct INTEGER NOT NULL DEFAULT 100;
+    ALTER TABLE ai_studio_jobs ADD COLUMN IF NOT EXISTS stage_label TEXT;
+    ALTER TABLE ai_studio_jobs ADD COLUMN IF NOT EXISTS result_json TEXT;
   `);
   await activeClient.query(`
     DO $$

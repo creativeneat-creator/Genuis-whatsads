@@ -2157,7 +2157,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
           assetId: videoAssetId,
           userRole,
           durationSec: composed.durationSec,
-          resolution: veoRes,
+          resolution: wanRes,
         });
         totalSpent += pureRes.creditsCost;
       } else {
@@ -2356,7 +2356,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
     const videoAssetId = randomUUID();
     const videoJobId = randomUUID();
 
-    // Async background pipeline for Veo Pure AI Video -> immediate HTTP 202 + live job polling
+    // Async background pipeline for Wan 2.1 Pure AI Video -> immediate HTTP 202 + live job polling
     if (resolvedVideoMode === 'pure_ai') {
       const createdAt = new Date().toISOString();
       db.prepare(`
@@ -2364,7 +2364,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
           id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
           prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial,
           progress_pct, stage_label, created_at
-        ) VALUES (?, ?, ?, ?, 'video_pure_ai', ?, ?, ?, 1, 'processing', 'veo_pending', ?, 0, 5, 'Initialisation du moteur Veo...', ?)
+        ) VALUES (?, ?, ?, ?, 'video_pure_ai', ?, ?, ?, 1, 'processing', 'wan_pending', ?, 0, 5, 'Initialisation du moteur Wan 2.1...', ?)
       `).run(
         videoJobId,
         userId,
@@ -2372,7 +2372,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         resolvedBinding.resolvedDraftId,
         typeof vertical === 'string' ? vertical : 'general',
         sourceRatio,
-        String(prompt || sourceTitle || 'Vidéo IA Veo'),
+        String(prompt || sourceTitle || 'Vidéo IA Wan 2.1'),
         totalRequiredCredits,
         createdAt
       );
@@ -2380,11 +2380,11 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
 
       void (async () => {
         try {
-          const veoResult = await generatePureAiVideoWithVeo({
+          const wanResult = await generatePureAiVideoWithWan21({
             prompt: String(prompt || sourceTitle || ''),
             aspectRatio: sourceRatio,
             durationSec: clampedDuration,
-            resolution: veoRes,
+            resolution: wanRes,
             imageBuffer,
             audioBuffer,
             voiceoverBuffer,
@@ -2410,8 +2410,8 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
             videoAssetId,
             videoJobId,
             modeLabel: 'video_pure_ai',
-            providerUsed: `veo_${veoResult.modelUsed}`,
-            composed: veoResult,
+            providerUsed: `wan_${wanResult.modelUsed}`,
+            composed: wanResult,
             insertJobRow: false,
           });
         } catch (bgErr) {

@@ -1161,10 +1161,10 @@ export function AIStudioWorkspace({
     { kind: 'product' } | { kind: 'catalog'; index: number } | null
   >(null);
 
-  // Video Studio Controls (2.5D, Low-Cost Storyboard, Async Veo)
+  // Video Studio Controls (2.5D, Low-Cost Storyboard, Async Wan 2.1)
   const [videoSourceMode, setVideoSourceMode] = useState<'image_or_asset' | 'prompt_two_step'>('image_or_asset');
   const [videoMode, setVideoMode] = useState<'25d' | 'storyboard' | 'pure_ai'>('25d');
-  const [veoResolution, setVeoResolution] = useState<'360p' | '720p'>('360p');
+  const [wanResolution, setWanResolution] = useState<'360p' | '480p' | '720p' | '1080p'>('720p');
   const [videoMotionPreset, setVideoMotionPreset] = useState<StudioMotionPreset>('parallax_float');
   const [videoTransitionStyle, setVideoTransitionStyle] = useState<StudioTransitionStyle>('smooth_fade');
   const [videoDurationSec, setVideoDurationSec] = useState<number>(12);
@@ -2099,7 +2099,7 @@ export function AIStudioWorkspace({
         channelScope: targetChannel,
         videoMode: effectiveVideoMode,
         pureAiVideo: effectiveVideoMode === 'pure_ai',
-        veoResolution: effectiveVideoMode === 'pure_ai' ? veoResolution : undefined,
+        wanResolution: effectiveVideoMode === 'pure_ai' ? wanResolution : undefined,
       };
 
       if (useActive && reusableImageAsset) {
@@ -2641,10 +2641,10 @@ export function AIStudioWorkspace({
   const storyboardVideoRule = walletStatus?.usagePricing?.video_storyboard;
   const pureAiVideoRule = walletStatus?.usagePricing?.video_pure_ai;
   const voiceoverTtsRule = walletStatus?.usagePricing?.voiceover_tts;
-  const clampedVeoDuration = Math.min(15, Math.max(3, videoDurationSec));
-  const closestVeoKey = ([3, 5, 8, 12, 15].find((d) => d === clampedVeoDuration) ?? 5);
+  const clampedWanDuration = Math.min(15, Math.max(3, videoDurationSec));
+  const closestWanKey = ([3, 5, 8, 12, 15].find((d) => d === clampedWanDuration) ?? 5);
   const dynamicPureAiCost =
-    walletStatus?.policies?.pureAiVideoPricingMatrix?.[veoResolution]?.[closestVeoKey] ??
+    (walletStatus?.policies?.pureAiVideoPricingMatrix as Record<string, Record<number, number>>)?.[wanResolution]?.[closestWanKey] ??
     pureAiVideoRule?.effectiveCreditsCost ??
     10;
   const activeVideoCost =
@@ -3234,46 +3234,43 @@ export function AIStudioWorkspace({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold">
-                      <span>Vidéo IA Veo</span>
+                      <span>Vidéo IA Wan 2.1</span>
                       <span className="font-mono text-[10px] text-amber-700">
                         {isAdminUser ? 'Admin' : `${dynamicPureAiCost} cr.`}
                       </span>
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">Séquence 100% générée par IA Veo</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">Séquence 100% générée par Wan 2.1</div>
                   </button>
                 )}
               </div>
 
-              {/* Veo Economic Options */}
+              {/* Wan 2.1 Economic & Resolution Options */}
               {videoMode === 'pure_ai' && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/70 dark:bg-amber-950/20 p-3 space-y-2 text-[11px]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-amber-950 dark:text-amber-200">
-                      Qualité &amp; tarif dynamique Veo
-                    </span>
-                    <div className="flex rounded-lg bg-white/80 dark:bg-slate-900 p-0.5 border border-amber-200 font-bold text-[10px]">
-                      <button
-                        type="button"
-                        onClick={() => setVeoResolution('360p')}
-                        className={`px-2 py-1 rounded-md ${
-                          veoResolution === '360p' ? 'bg-amber-600 text-white' : 'text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        360p Éco (-30%)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setVeoResolution('720p')}
-                        className={`px-2 py-1 rounded-md ${
-                          veoResolution === '720p' ? 'bg-amber-600 text-white' : 'text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        720p HD
-                      </button>
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-amber-950 dark:text-amber-200">
+                        Résolution &amp; Tarif Wan 2.1
+                      </span>
+                      <span className="text-[10px] font-mono text-amber-800 font-bold">{wanResolution.toUpperCase()}</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 bg-white/80 dark:bg-slate-900 p-1 rounded-lg border border-amber-200 font-bold text-[10px]">
+                      {(['360p', '480p', '720p', '1080p'] as const).map((res) => (
+                        <button
+                          key={res}
+                          type="button"
+                          onClick={() => setWanResolution(res)}
+                          className={`py-1.5 px-1 rounded text-center transition-colors ${
+                            wanResolution === res ? 'bg-amber-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {res}
+                        </button>
+                      ))}
                     </div>
                   </div>
                   <p className="text-[10px] text-amber-900/90 dark:text-amber-300">
-                    Astuce budget : un format court <strong>3s ou 5s en 360p</strong> coûte jusqu’à 65% de crédits en moins, et l’exécution tourne en arrière-plan sans perte de crédit si elle échoue.
+                    Conseil : choisissez la résolution et la durée ci-dessous. Le coût en crédits s'ajuste instantanément.
                   </p>
                 </div>
               )}
@@ -3518,7 +3515,7 @@ export function AIStudioWorkspace({
                       ))}
                     </select>
                     <select
-                      value={videoMode === 'pure_ai' ? clampedVeoDuration : videoDurationSec}
+                      value={videoMode === 'pure_ai' ? clampedWanDuration : videoDurationSec}
                       onChange={(e) => {
                         setVideoDurationSec(Number(e.target.value));
                         setHasPendingVisualChanges(true);
@@ -3670,14 +3667,14 @@ export function AIStudioWorkspace({
                   <Film className="w-4 h-4" />
                   {composingVideo
                     ? activeVideoJobId
-                      ? `Veo IA en cours (${videoJobProgress}%)...`
+                      ? `Wan 2.1 IA en cours (${videoJobProgress}%)...`
                       : videoMode === 'storyboard'
                       ? 'Montage Storyboard 3 scènes...'
                       : 'Rendu Vidéo 2.5D HD en cours...'
                     : activeUsageRule?.enabled === false
                     ? 'Mode désactivé par l’administrateur'
                     : videoMode === 'pure_ai'
-                    ? `Générer Vidéo IA Veo (${veoResolution}, ${clampedVeoDuration}s) · ${isAdminUser ? 'Admin' : `${dynamicPureAiCost} cr.`}`
+                    ? `Générer Vidéo IA Wan 2.1 (${wanResolution}, ${clampedWanDuration}s) · ${isAdminUser ? 'Admin' : `${dynamicPureAiCost} cr.`}`
                     : videoMode === 'storyboard'
                     ? `Générer Storyboard 3 angles · ${formatCostPill(activeVideoCost, true, 'video_storyboard')}`
                     : `Générer Vidéo 2.5D HD · ${formatCostPill(activeVideoCost, true, 'video_compose')}`}

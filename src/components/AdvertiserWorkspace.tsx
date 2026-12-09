@@ -38,8 +38,11 @@ import {
   BookOpen,
   Square,
   Lock,
+  Film,
+  Music2,
+  Image as ImageIcon,
 } from 'lucide-react';
-import { ApiError, apiRequest } from '../lib/api.ts';
+import { ApiError, apiRequest, getAuthToken } from '../lib/api.ts';
 import type { PayoutMethodType, PayoutPreference } from '../types/whatsads.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
@@ -282,6 +285,35 @@ export function AdvertiserWorkspace({
   } | null>(null);
   const [testingCapi, setTestingCapi] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [campaignStudioMedia, setCampaignStudioMedia] = useState<{
+    campaignId: string;
+    hasAudioAssetLinked: boolean;
+    audioPolicyNote: string | null;
+    assets: Array<{
+      id: string;
+      assetKind: 'image' | 'video';
+      title: string;
+      aspectRatio: string;
+      width: number | null;
+      height: number | null;
+      durationSec: number | null;
+      sizeBytes: number;
+      audioMixedTitle: string | null;
+      previewUrl: string;
+      thumbnailPreviewDataUrl: string | null;
+      storagePurged: boolean;
+      downloadStatus: {
+        canDownloadOnce: boolean;
+        downloadCount: number;
+        downloadConsumed: boolean;
+        lastDownloadedAt: string | null;
+        publishedPostsCount: number;
+        lockReason: string | null;
+      };
+      createdAt: string;
+    }>;
+  } | null>(null);
+  const [downloadingStudioAssetId, setDownloadingStudioAssetId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState>({
@@ -378,7 +410,66 @@ export function AdvertiserWorkspace({
     apiRequest<NonNullable<typeof tiktokUgcData>>(`/api/v1/campaigns/${selectedId}/tiktok-ugc`).then(setTiktokUgcData).catch(() => setTiktokUgcData(null));
     apiRequest<NonNullable<typeof abData>>(`/api/v1/campaigns/${selectedId}/ab-variants`).then(setAbData).catch(() => setAbData(null));
     apiRequest<NonNullable<typeof capiKit>>(`/api/v1/campaigns/${selectedId}/capi-kit`).then(setCapiKit).catch(() => setCapiKit(null));
+    apiRequest<NonNullable<typeof campaignStudioMedia>>(`/api/v1/campaigns/${selectedId}/studio-media`)
+      .then(setCampaignStudioMedia)
+      .catch(() => setCampaignStudioMedia(null));
   }, [selectedId]);
+
+  const handleDownloadCampaignStudioMedia = (asset: NonNullable<typeof campaignStudioMedia>['assets'][number]) => {
+    if (!asset.downloadStatus?.canDownloadOnce) {
+      setActionErr(
+        asset.downloadStatus?.lockReason ||
+          'Téléchargement verrouillé tant que la campagne n’est pas validée et publiée par nos éditeurs.'
+      );
+      return;
+    }
+    askConfirm({
+      title: 'Téléchargement unique HD (1 seule fois)',
+      message: `Voulez-vous télécharger « ${asset.title} » (${asset.assetKind === 'video' ? 'Vidéo MP4 mixée avec son' : 'Image HD sans filigrane'}) ?\n\nAttention : chaque média de campagne n’est téléchargeable qu’une seule fois après publication.`,
+      confirmLabel: 'Télécharger (1/1)',
+      onConfirm: async () => {
+        setDownloadingStudioAssetId(asset.id);
+        setActionErr(null);
+        try {
+          const token = getAuthToken();
+          const headers: Record<string, string> = {};
+          if (token) headers['Authorization'] = `Bearer ${token}`;
+          const res = await fetch(`/api/v1/ai-studio/assets/${asset.id}/download`, {
+            credentials: 'include',
+            cache: 'no-store',
+            headers,
+          });
+          if (!res.ok) {
+            const errJson = await res.json().catch(() => null);
+            throw new Error(errJson?.error || 'Téléchargement refusé.');
+          }
+          const blob = await res.blob();
+          const ext = asset.assetKind === 'video' ? 'mp4' : 'png';
+          const safeName = `${asset.title.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48) || 'whatsads_media'}.${ext}`;
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = safeName;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+
+          setActionMsg(`Téléchargement unique HD effectué (${Math.round(blob.size / 1024)} Ko).`);
+          if (selectedId) {
+            const refreshed = await apiRequest<NonNullable<typeof campaignStudioMedia>>(
+              `/api/v1/campaigns/${selectedId}/studio-media`
+            ).catch(() => null);
+            if (refreshed) setCampaignStudioMedia(refreshed);
+          }
+        } catch (err: unknown) {
+          setActionErr(err instanceof Error ? err.message : 'Erreur téléchargement média.');
+        } finally {
+          setDownloadingStudioAssetId(null);
+        }
+      },
+    });
+  };
 
   const toggleStatus = (camp: CampaignItem) => {
     const next = camp.status === 'active' ? 'paused' : 'active';
@@ -1300,6 +1391,123 @@ export function AdvertiserWorkspace({
                       </div>
                     </div>
                   </div>
+
+                  {/* Coffre-Fort Médias AI Studio (Image & Vidéo séparées · 1 seul téléchargement après publication) */}
+                  {campaignStudioMedia &&
+                    (campaignStudioMedia.assets.length > 0 || campaignStudioMedia.hasAudioAssetLinked) && (
+                      <div className="bg-white border border-slate-200 rounded-3xl p-5 space-y-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                            <span>Coffre-Fort Médias AI Studio (Image &amp; Vidéo)</span>
+                          </div>
+                          <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
+                            1 téléchargement HD par média après publication
+                          </span>
+                        </div>
+
+                        {campaignStudioMedia.audioPolicyNote && (
+                          <div className="rounded-2xl bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 text-xs text-indigo-950 flex items-center gap-2">
+                            <Music2 className="w-4 h-4 text-indigo-700 shrink-0" />
+                            <span>{campaignStudioMedia.audioPolicyNote}</span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 gap-3">
+                          {campaignStudioMedia.assets.map((item) => {
+                            const ds = item.downloadStatus;
+                            return (
+                              <div
+                                key={item.id}
+                                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 flex flex-wrap items-center justify-between gap-3"
+                              >
+                                <div className="flex items-center gap-3 min-w-0 flex-1">
+                                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-900 border border-slate-200 flex items-center justify-center shrink-0 select-none">
+                                    {item.thumbnailPreviewDataUrl ? (
+                                      <img
+                                        src={item.thumbnailPreviewDataUrl}
+                                        alt={item.title}
+                                        draggable={false}
+                                        onContextMenu={(e) => e.preventDefault()}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : item.assetKind === 'video' ? (
+                                      <Film className="w-5 h-5 text-emerald-400" />
+                                    ) : (
+                                      <ImageIcon className="w-5 h-5 text-emerald-400" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-slate-900 truncate flex flex-wrap items-center gap-1.5">
+                                      <span>{item.title}</span>
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-bold">
+                                        {item.assetKind === 'video' ? 'Vidéo MP4' : 'Image HD'}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
+                                      <span>{item.aspectRatio}</span>
+                                      <span>·</span>
+                                      <span>{Math.max(1, Math.round((item.sizeBytes || 0) / 1024))} Ko</span>
+                                      {item.audioMixedTitle && (
+                                        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                                          <Music2 className="w-3 h-3" />
+                                          Vidéo + son « {item.audioMixedTitle} » mixés
+                                        </span>
+                                      )}
+                                    </div>
+                                    {!ds.canDownloadOnce && (
+                                      <div className="text-[11px] mt-1 font-medium text-amber-800 flex items-center gap-1">
+                                        {ds.downloadConsumed ? (
+                                          <>
+                                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                            <span className="text-slate-600">
+                                              Téléchargement unique déjà consommé (1/1)
+                                            </span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                            <span>
+                                              {ds.lockReason || 'En attente de validation et publication par nos éditeurs'}
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="shrink-0">
+                                  {ds.canDownloadOnce ? (
+                                    <button
+                                      type="button"
+                                      disabled={downloadingStudioAssetId === item.id}
+                                      onClick={() => handleDownloadCampaignStudioMedia(item)}
+                                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+                                    >
+                                      <Download className="w-3.5 h-3.5" />
+                                      {downloadingStudioAssetId === item.id
+                                        ? 'Téléchargement...'
+                                        : 'Télécharger HD (1 seule fois)'}
+                                    </button>
+                                  ) : ds.downloadConsumed ? (
+                                    <span className="px-3 py-1.5 rounded-xl bg-slate-200 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1">
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                                      Téléchargé (1/1)
+                                    </span>
+                                  ) : (
+                                    <span className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 text-[11px] font-bold inline-flex items-center gap-1">
+                                      <Lock className="w-3.5 h-3.5" />
+                                      Filigrané ({ds.publishedPostsCount} pub.)
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                   {/* Confiance Annonceur : Répartition Anti-Monopole, Durée Max & Zéro Vue Fantôme */}
                   {selectedCamp.collectiveGoal && (

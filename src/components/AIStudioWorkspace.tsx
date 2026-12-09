@@ -8,7 +8,6 @@ import {
   Download,
   Film,
   FolderOpen,
-  HardDrive,
   Image as ImageIcon,
   Layers,
   LayoutTemplate,
@@ -33,12 +32,6 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest, getAuthToken } from '../lib/api.ts';
-import {
-  downloadAndCacheStudioMedia,
-  getMediaBlobFromDeviceCache,
-  listCachedDeviceAssets,
-  type CachedStudioMediaMeta,
-} from '../lib/studioLocalCache.ts';
 import type { AiStudioCampaignContext, AiStudioCampaignReturnPayload } from '../types/whatsads.ts';
 import { AnimatedTemplatePreview } from './AnimatedTemplatePreview.tsx';
 import { LiveStudioStagePreview, type CatalogLayoutStyle } from './LiveStudioStagePreview.tsx';
@@ -132,6 +125,35 @@ type StudioMotionPreset =
   | 'before_after_split';
 type StudioTransitionStyle = 'smooth_fade' | 'zoom_burst' | 'wipe_slide' | 'flash_cut';
 
+interface StudioDownloadStatus {
+  canDownloadOnce: boolean;
+  downloadCount: number;
+  downloadConsumed: boolean;
+  lastDownloadedAt?: string | null;
+  linkedCampaignId?: string | null;
+  linkedCampaignStatus?: string | null;
+  linkedCampaignModerationStatus?: string | null;
+  publishedPostsCount: number;
+  isAudioStandaloneBlocked?: boolean;
+  lockReason: string | null;
+}
+
+interface StudioDraftBinding {
+  id: string;
+  title: string;
+  channelType: string;
+  updatedAt: string;
+}
+
+interface StudioCampaignBinding {
+  id: string;
+  title: string;
+  status: string;
+  moderationStatus: string;
+  channelType: string;
+  publishedPostsCount: number;
+}
+
 interface StudioAssetItem {
   id: string;
   jobId?: string | null;
@@ -159,6 +181,7 @@ interface StudioAssetItem {
   purgedAt?: string | null;
   storagePurged?: boolean;
   communityTemplateId?: string | null;
+  downloadStatus?: StudioDownloadStatus | null;
   artDirection?: {
     headline?: string;
     subtitle?: string;
@@ -202,6 +225,7 @@ interface StudioAudioTrack {
   durationSec: number;
   mimeType?: string;
   audioUrl: string;
+  downloadable?: boolean;
   isOfficial?: boolean;
   sourceEngine?: string;
 }
@@ -240,12 +264,28 @@ interface StudioWalletPayload {
     string,
     {
       mode: string;
+      featureGroup?: string;
       label: string;
       description: string;
       isFree: boolean;
       creditsCost: number;
       effectiveCreditsCost: number;
       enabled: boolean;
+      monthlyLimit?: number;
+      monthlyUsed?: number;
+      monthlyRemaining?: number | null;
+    }
+  >;
+  usageGroups?: Record<
+    string,
+    {
+      id: string;
+      label: string;
+      description: string;
+      enabled: boolean;
+      monthlyLimit: number;
+      monthlyUsed: number;
+      monthlyRemaining: number | null;
     }
   >;
   pricing: {
@@ -817,66 +857,53 @@ function fileToNormalizedBase64(file: File): Promise<string> {
 function ProtectedStudioCanvas({
   asset,
   refreshKey,
-  localCachedBlobUrl,
 }: {
   asset: StudioAssetItem;
   refreshKey: number;
-  localCachedBlobUrl?: string | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [loadingCanvas, setLoadingCanvas] = useState(true);
   const [canvasError, setCanvasError] = useState<string | null>(null);
-
-  const effectiveVideoUrl = localCachedBlobUrl || asset.unlockedUrl;
-  const effectiveAudioUrl = localCachedBlobUrl || asset.unlockedUrl || asset.previewUrl;
+  const [mediaBlobUrl, setMediaBlobUrl] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    let objectUrl: string | null = null;
+    let createdObjectUrl: string | null = null;
 
-    async function drawProtectedPreview() {
-      if (asset.assetKind !== 'image') {
-        setLoadingCanvas(false);
-        return;
-      }
+    async function loadProtectedPreview() {
       setLoadingCanvas(true);
       setCanvasError(null);
-      try {
-        const directDataOrBlobUrl =
-          localCachedBlobUrl ||
-          (asset.storagePurged && asset.thumbnailPreviewDataUrl ? asset.thumbnailPreviewDataUrl : null);
+      setMediaBlobUrl(null);
 
-        if (directDataOrBlobUrl) {
-          const img = new Image();
-          img.onload = () => {
+      if (asset.storagePurged) {
+        if (asset.assetKind === 'image' && asset.thumbnailPreviewDataUrl && canvasRef.current) {
+          const fallbackImg = new Image();
+          fallbackImg.onload = () => {
             if (cancelled) return;
-            const canvas = canvasRef.current;
-            if (canvas) {
-              canvas.width = img.naturalWidth || img.width || 720;
-              canvas.height = img.naturalHeight || img.height || 1280;
-              const ctx = canvas.getContext('2d');
-              if (ctx) {
-                ctx.clearRect(0, 0, canvas.width, canvas.height);
-                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-              }
+            const c = canvasRef.current;
+            if (c) {
+              c.width = fallbackImg.width || 320;
+              c.height = fallbackImg.height || 480;
+              c.getContext('2d')?.drawImage(fallbackImg, 0, 0, c.width, c.height);
             }
             setLoadingCanvas(false);
           };
-          img.onerror = () => {
+          fallbackImg.onerror = () => {
             if (!cancelled) {
-              setCanvasError('Impossible d’afficher l’aperçu local.');
+              setCanvasError('Aperçu expiré.');
               setLoadingCanvas(false);
             }
           };
-          img.src = directDataOrBlobUrl;
+          fallbackImg.src = asset.thumbnailPreviewDataUrl;
           return;
         }
+        setLoadingCanvas(false);
+        return;
+      }
 
+      try {
         const token = getAuthToken();
-        const url =
-          asset.status === 'unlocked' && asset.unlockedUrl
-            ? asset.unlockedUrl
-            : `${asset.previewUrl}?v=${refreshKey}`;
+        const url = `${asset.previewUrl}${asset.previewUrl.includes('?') ? '&' : '?'}v=${refreshKey}`;
         const headers: Record<string, string> = {};
         if (token && url.startsWith('/api/')) {
           headers['Authorization'] = `Bearer ${token}`;
@@ -892,42 +919,45 @@ function ProtectedStudioCanvas({
         const blob = await res.blob();
         if (cancelled) return;
 
-        objectUrl = URL.createObjectURL(blob);
-        const img = new Image();
-        img.onload = () => {
-          if (cancelled) {
-            if (objectUrl) URL.revokeObjectURL(objectUrl);
-            return;
-          }
-          const canvas = canvasRef.current;
-          if (canvas) {
-            canvas.width = img.naturalWidth || img.width || 720;
-            canvas.height = img.naturalHeight || img.height || 1280;
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.clearRect(0, 0, canvas.width, canvas.height);
-              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        createdObjectUrl = URL.createObjectURL(blob);
+
+        if (asset.assetKind === 'image') {
+          const img = new Image();
+          img.onload = () => {
+            if (cancelled) return;
+            const canvas = canvasRef.current;
+            if (canvas) {
+              canvas.width = img.naturalWidth || img.width || 720;
+              canvas.height = img.naturalHeight || img.height || 1280;
+              const ctx = canvas.getContext('2d');
+              if (ctx) {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              }
             }
-          }
-          if (objectUrl) {
-            URL.revokeObjectURL(objectUrl);
-            objectUrl = null;
-          }
-          setLoadingCanvas(false);
-        };
-        img.onerror = () => {
-          if (objectUrl) URL.revokeObjectURL(objectUrl);
-          if (!cancelled) {
-            setCanvasError('Impossible d’afficher l’aperçu.');
+            if (createdObjectUrl) {
+              URL.revokeObjectURL(createdObjectUrl);
+              createdObjectUrl = null;
+            }
             setLoadingCanvas(false);
-          }
-        };
-        img.src = objectUrl;
+          };
+          img.onerror = () => {
+            if (!cancelled) {
+              setCanvasError('Impossible d’afficher l’aperçu.');
+              setLoadingCanvas(false);
+            }
+          };
+          img.src = createdObjectUrl;
+        } else {
+          setMediaBlobUrl(createdObjectUrl);
+          setLoadingCanvas(false);
+        }
       } catch (err) {
         if (!cancelled) {
-          if (asset.thumbnailPreviewDataUrl && canvasRef.current) {
+          if (asset.assetKind === 'image' && asset.thumbnailPreviewDataUrl && canvasRef.current) {
             const fallbackImg = new Image();
             fallbackImg.onload = () => {
+              if (cancelled) return;
               const c = canvasRef.current;
               if (c) {
                 c.width = fallbackImg.width || 320;
@@ -945,22 +975,12 @@ function ProtectedStudioCanvas({
       }
     }
 
-    drawProtectedPreview();
+    void loadProtectedPreview();
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (createdObjectUrl) URL.revokeObjectURL(createdObjectUrl);
     };
-  }, [
-    asset.id,
-    asset.status,
-    asset.previewUrl,
-    asset.unlockedUrl,
-    asset.assetKind,
-    asset.storagePurged,
-    asset.thumbnailPreviewDataUrl,
-    localCachedBlobUrl,
-    refreshKey,
-  ]);
+  }, [asset.id, asset.previewUrl, asset.assetKind, asset.storagePurged, asset.thumbnailPreviewDataUrl, refreshKey]);
 
   return (
     <div
@@ -976,17 +996,14 @@ function ProtectedStudioCanvas({
             onContextMenu={(e) => e.preventDefault()}
             className="max-w-full max-h-[500px] w-auto h-auto object-contain pointer-events-none select-none rounded-xl"
           />
-          {/* Transparent shield blocking long-press / drag save */}
-          {asset.status === 'preview_locked' && (
-            <div
-              className="absolute inset-0 z-10 cursor-not-allowed"
-              onContextMenu={(e) => e.preventDefault()}
-              onDragStart={(e) => e.preventDefault()}
-            />
-          )}
+          <div
+            className="pointer-events-none absolute inset-0 z-10 cursor-not-allowed"
+            onContextMenu={(e) => e.preventDefault()}
+            onDragStart={(e) => e.preventDefault()}
+          />
           {loadingCanvas && (
             <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/70 text-xs font-semibold text-white">
-              Rendu sécurisé...
+              Rendu protégé...
             </div>
           )}
           {canvasError && (
@@ -996,44 +1013,68 @@ function ProtectedStudioCanvas({
           )}
         </>
       ) : asset.assetKind === 'video' ? (
-        effectiveVideoUrl ? (
-          <video
-            src={effectiveVideoUrl}
-            poster={asset.thumbnailPreviewDataUrl || undefined}
-            controls
-            playsInline
-            controlsList={asset.status === 'unlocked' ? undefined : 'nodownload'}
-            className="max-h-[480px] w-full rounded-xl bg-black"
-          />
+        mediaBlobUrl ? (
+          <div className="relative w-full flex items-center justify-center">
+            <video
+              src={mediaBlobUrl}
+              poster={asset.thumbnailPreviewDataUrl || undefined}
+              controls
+              playsInline
+              controlsList="nodownload noplaybackrate"
+              disablePictureInPicture
+              onContextMenu={(e) => e.preventDefault()}
+              className="max-h-[480px] w-full rounded-xl bg-black"
+            />
+            <span className="pointer-events-none absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-slate-950/80 border border-white/20 text-[10px] font-bold text-white">
+              Aperçu filigrané · Téléch. 1x après publication
+            </span>
+          </div>
+        ) : loadingCanvas ? (
+          <div className="p-6 text-xs font-semibold text-white">Chargement de l’aperçu vidéo protégé...</div>
         ) : (
           <div className="relative flex flex-col items-center justify-center p-4 text-center space-y-2.5 max-w-sm">
             {asset.thumbnailPreviewDataUrl ? (
               <img
                 src={asset.thumbnailPreviewDataUrl}
                 alt={asset.title}
-                className="max-h-[340px] rounded-xl border border-slate-700 object-contain opacity-90"
+                draggable={false}
+                onContextMenu={(e) => e.preventDefault()}
+                className="max-h-[340px] rounded-xl border border-slate-700 object-contain opacity-90 select-none"
               />
             ) : (
               <Film className="w-12 h-12 text-slate-400" />
             )}
             <div className="text-xs font-bold text-white">{asset.title}</div>
             <p className="text-[11px] text-amber-200 bg-amber-950/70 border border-amber-700/50 px-3 py-2 rounded-xl">
-              Le fichier MP4 serveur a été purgé après 30 jours. L’aperçu reste disponible ici ; la vidéo complète demeure sur votre appareil si vous l’avez téléchargée.
+              {canvasError || 'Le fichier serveur a expiré après 30 jours. La vignette d’aperçu reste disponible.'}
             </p>
           </div>
         )
       ) : (
-        <div className="p-6 text-center space-y-3 text-white">
+        <div
+          className="p-6 text-center space-y-3 text-white select-none"
+          onContextMenu={(e) => e.preventDefault()}
+        >
           <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center">
             <Music2 className="w-7 h-7 text-emerald-400" />
           </div>
           <div className="text-sm font-bold">{asset.title}</div>
-          <audio
-            src={effectiveAudioUrl}
-            controls
-            controlsList={asset.status === 'unlocked' ? undefined : 'nodownload'}
-            className="w-full max-w-xs mx-auto"
-          />
+          {mediaBlobUrl ? (
+            <audio
+              src={mediaBlobUrl}
+              controls
+              controlsList="nodownload"
+              onContextMenu={(e) => e.preventDefault()}
+              className="w-full max-w-xs mx-auto"
+            />
+          ) : (
+            <div className="text-xs text-slate-400">
+              {loadingCanvas ? 'Chargement du lecteur sécurisé...' : canvasError || 'Lecteur audio indisponible'}
+            </div>
+          )}
+          <p className="text-[11px] text-amber-200/90 max-w-xs mx-auto">
+            Écoute seule · Le son n’est jamais téléchargeable seul (mixé dans la vidéo de campagne).
+          </p>
         </div>
       )}
     </div>
@@ -1150,10 +1191,27 @@ export function AIStudioWorkspace({
   const [customAudioTrackType, setCustomAudioTrackType] = useState<StudioAudioTrackType>('musique');
   const [rightAudioTypeFilter, setRightAudioTypeFilter] = useState<'all' | 'musique' | 'instru'>('all');
 
-  // IndexedDB Local Phone/Browser Cache (survives 30-day server purge)
-  const [cachedDeviceMap, setCachedDeviceMap] = useState<Record<string, CachedStudioMediaMeta>>({});
-  const [activeLocalBlobUrl, setActiveLocalBlobUrl] = useState<string | null>(null);
+  // Campaign / Draft Binding & Strict One-Time Post-Publication Download State
+  const [bindings, setBindings] = useState<{
+    drafts: StudioDraftBinding[];
+    campaigns: StudioCampaignBinding[];
+  }>({ drafts: [], campaigns: [] });
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string>('');
+  const [selectedDraftId, setSelectedDraftId] = useState<string>(() => campaignContext?.draftId || '');
+  const [creatingQuickDraft, setCreatingQuickDraft] = useState(false);
   const [downloadingAssetId, setDownloadingAssetId] = useState<string | null>(null);
+  const [pendingOneTimeDownloadAsset, setPendingOneTimeDownloadAsset] = useState<StudioAssetItem | null>(null);
+
+  const activeCampaignId = selectedCampaignId || null;
+  const activeDraftId = campaignContext?.draftId || selectedDraftId || null;
+  const hasCampaignBinding = Boolean(activeCampaignId || activeDraftId);
+
+  useEffect(() => {
+    if (campaignContext?.draftId) {
+      setSelectedDraftId(campaignContext.draftId);
+      setSelectedCampaignId('');
+    }
+  }, [campaignContext?.draftId]);
 
   // Synchronisation dynamique si le contexte campagne est mis à jour
   useEffect(() => {
@@ -1289,7 +1347,37 @@ export function AIStudioWorkspace({
   const aiRewriteEnabled = aiRewriteRule?.enabled !== false;
   const aiRewriteCost = aiRewriteRule?.effectiveCreditsCost ?? 1;
 
+  const handleCreateQuickDraft = async () => {
+    setCreatingQuickDraft(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiRequest<{ draft: StudioDraftBinding }>('/api/v1/ai-studio/quick-draft', {
+        method: 'POST',
+        body: {
+          title: headline.trim() || brandName.trim() || 'Brouillon campagne AI Studio',
+          channelType: targetChannel,
+        },
+      });
+      setSelectedDraftId(res.draft.id);
+      setSelectedCampaignId('');
+      setBindings((prev) => ({
+        ...prev,
+        drafts: [res.draft, ...prev.drafts.filter((d) => d.id !== res.draft.id)],
+      }));
+      setSuccessMsg(`Brouillon « ${res.draft.title} » créé et lié à AI Studio !`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Impossible de créer le brouillon de campagne.');
+    } finally {
+      setCreatingQuickDraft(false);
+    }
+  };
+
   const executePromptRewrite = async (engine: 'internal' | 'ai') => {
+    if (!hasCampaignBinding && !isAdminUser) {
+      setErrorMsg('Liez d’abord un brouillon de campagne ou une campagne WhatsAds pour utiliser l’optimiseur AI Studio.');
+      return;
+    }
     setRewritingPrompt(engine);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -1312,6 +1400,8 @@ export function AIStudioWorkspace({
       }>('/api/v1/ai-studio/rewrite-prompt', {
         method: 'POST',
         body: {
+          campaignId: activeCampaignId || undefined,
+          draftId: activeDraftId || undefined,
           prompt: rawText,
           brandName: brandName.trim() || undefined,
           vertical,
@@ -1337,38 +1427,26 @@ export function AIStudioWorkspace({
         );
         await loadStudioState();
       } else {
-        setSuccessMsg(`Prompt optimisé gratuitement par le moteur interne WhatsAds (${currentChannelMeta.label}) !`);
+        setSuccessMsg(`Prompt optimisé par le moteur interne WhatsAds (${currentChannelMeta.label}) !`);
       }
     } catch (err) {
-      if (engine === 'ai') {
-        setErrorMsg(err instanceof Error ? err.message : 'Erreur réécriture IA.');
-      } else {
-        const optimized = generateOptimizedStudioPrompt({
-          context: campaignContext,
-          channelId: targetChannel,
-          vertical,
-          backdropStyle,
-          headline,
-          brandName,
-          priceTag,
-          productSubMode,
-        });
-        setPrompt(optimized);
-        setHasPendingVisualChanges(true);
-        setSuccessMsg(`Prompt optimisé localement pour ${currentChannelMeta.label} (0 crédit) !`);
-      }
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur réécriture prompt.');
     } finally {
       setRewritingPrompt(null);
     }
   };
 
   const handleRequestRewrite = (engine: 'internal' | 'ai') => {
+    if (!hasCampaignBinding && !isAdminUser) {
+      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne ci-dessus avant de modifier votre création.');
+      return;
+    }
     if (engine === 'internal') {
       void executePromptRewrite('internal');
       return;
     }
     if (!aiRewriteEnabled) {
-      setErrorMsg('La réécriture par IA avancée est désactivée par l’administrateur. Utilisez l’Optimiseur Interne Gratuit.');
+      setErrorMsg('La réécriture par IA avancée est désactivée par l’administrateur. Utilisez l’Optimiseur Interne.');
       return;
     }
     if (aiRewriteCost > 0 && !isAdminUser) {
@@ -1411,11 +1489,6 @@ export function AIStudioWorkspace({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const productFileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const refreshDeviceCacheMap = useCallback(async () => {
-    const map = await listCachedDeviceAssets();
-    setCachedDeviceMap(map);
-  }, []);
 
   const loadAudioLibraryPage = useCallback(
     async (opts?: { mood?: string; trackType?: 'all' | 'musique' | 'instru'; q?: string; page?: number }) => {
@@ -1504,14 +1577,28 @@ export function AIStudioWorkspace({
 
   const loadStudioState = useCallback(async () => {
     try {
-      const [wRes, libRes] = await Promise.all([
+      const [wRes, libRes, bindRes] = await Promise.all([
         apiRequest<StudioWalletPayload>(`/api/v1/ai-studio/wallet?currency=${encodeURIComponent(preferredCurrency)}`),
         apiRequest<{ assets: StudioAssetItem[] }>('/api/v1/ai-studio/assets'),
+        apiRequest<{ drafts: StudioDraftBinding[]; campaigns: StudioCampaignBinding[] }>('/api/v1/ai-studio/campaign-bindings').catch(() => ({
+          drafts: [],
+          campaigns: [],
+        })),
       ]);
       setWalletStatus(wRes);
       const loadedAssets = libRes.assets || [];
       setAssets(loadedAssets);
-      await Promise.all([loadAudioLibraryPage(), loadTemplatesPage(), refreshDeviceCacheMap()]);
+      setBindings({ drafts: bindRes.drafts || [], campaigns: bindRes.campaigns || [] });
+      if (!campaignContext?.draftId) {
+        setSelectedDraftId((prevDraft) => {
+          if (prevDraft || selectedCampaignId) return prevDraft;
+          return bindRes.drafts?.[0]?.id || '';
+        });
+        if (!selectedDraftId && !selectedCampaignId && (!bindRes.drafts || bindRes.drafts.length === 0) && bindRes.campaigns?.length) {
+          setSelectedCampaignId(bindRes.campaigns[0].id);
+        }
+      }
+      await Promise.all([loadAudioLibraryPage(), loadTemplatesPage()]);
       setActiveAsset((prev) => {
         if (prev) {
           const refreshed = loadedAssets.find((a) => a.id === prev.id);
@@ -1526,38 +1613,13 @@ export function AIStudioWorkspace({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erreur chargement AI Studio.');
     }
-  }, [preferredCurrency, loadAudioLibraryPage, loadTemplatesPage, refreshDeviceCacheMap]);
+  }, [preferredCurrency, loadAudioLibraryPage, loadTemplatesPage, campaignContext?.draftId, selectedCampaignId, selectedDraftId]);
 
   useEffect(() => {
     loadStudioState();
   }, [loadStudioState]);
 
-  // Synchronize local IndexedDB cached blob URL whenever activeAsset changes
-  useEffect(() => {
-    let cancelled = false;
-    let createdUrl: string | null = null;
-
-    async function resolveCachedBlob() {
-      if (!activeAsset) {
-        setActiveLocalBlobUrl(null);
-        return;
-      }
-      const cached = await getMediaBlobFromDeviceCache(activeAsset.id);
-      if (cancelled) return;
-      if (cached?.blob && cached.blob.size > 0) {
-        createdUrl = URL.createObjectURL(cached.blob);
-        setActiveLocalBlobUrl(createdUrl);
-      } else {
-        setActiveLocalBlobUrl(null);
-      }
-    }
-
-    resolveCachedBlob();
-    return () => {
-      cancelled = true;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
-    };
-  }, [activeAsset?.id, activeAsset?.storagePurged]);
+  const audioObjectUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -1565,10 +1627,14 @@ export function AIStudioWorkspace({
         audioPlayerRef.current.pause();
         audioPlayerRef.current = null;
       }
+      if (audioObjectUrlRef.current) {
+        URL.revokeObjectURL(audioObjectUrlRef.current);
+        audioObjectUrlRef.current = null;
+      }
     };
   }, []);
 
-  const togglePlayTrack = (track: StudioAudioTrack) => {
+  const togglePlayTrack = async (track: StudioAudioTrack) => {
     if (playingTrackId === track.id && audioPlayerRef.current) {
       audioPlayerRef.current.pause();
       setPlayingTrackId(null);
@@ -1577,12 +1643,31 @@ export function AIStudioWorkspace({
     if (audioPlayerRef.current) {
       audioPlayerRef.current.pause();
     }
-    const el = new Audio(track.audioUrl);
-    el.onended = () => setPlayingTrackId(null);
-    el.onerror = () => setPlayingTrackId(null);
-    el.play().catch(() => setPlayingTrackId(null));
-    audioPlayerRef.current = el;
-    setPlayingTrackId(track.id);
+    if (audioObjectUrlRef.current) {
+      URL.revokeObjectURL(audioObjectUrlRef.current);
+      audioObjectUrlRef.current = null;
+    }
+    try {
+      let playUrl = track.audioUrl;
+      if (playUrl.startsWith('/api/')) {
+        const token = getAuthToken();
+        const headers: Record<string, string> = {};
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        const res = await fetch(playUrl, { credentials: 'include', cache: 'no-store', headers });
+        if (!res.ok) throw new Error('Lecture audio indisponible');
+        const blob = await res.blob();
+        playUrl = URL.createObjectURL(blob);
+        audioObjectUrlRef.current = playUrl;
+      }
+      const el = new Audio(playUrl);
+      el.onended = () => setPlayingTrackId(null);
+      el.onerror = () => setPlayingTrackId(null);
+      await el.play();
+      audioPlayerRef.current = el;
+      setPlayingTrackId(track.id);
+    } catch {
+      setPlayingTrackId(null);
+    }
   };
 
   const handleProductFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -1612,9 +1697,22 @@ export function AIStudioWorkspace({
     }
   };
 
+  const handleOpenPhotoEditor = (target: { kind: 'product' } | { kind: 'catalog'; index: number }) => {
+    if (!hasCampaignBinding && !isAdminUser) {
+      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne ci-dessus avant de retoucher ou détourer une photo.');
+      return;
+    }
+    setPhotoEditorTarget(target);
+  };
+
   const handleGenerate = async () => {
     setErrorMsg(null);
     setSuccessMsg(null);
+
+    if (!hasCampaignBinding && !isAdminUser) {
+      setErrorMsg('Démarrez un brouillon de campagne (1 clic) ou liez une campagne existante avant de générer dans AI Studio.');
+      return;
+    }
 
     if (activeTab === 'audio') {
       setGenerating(true);
@@ -1627,13 +1725,14 @@ export function AIStudioWorkspace({
             mood: audioMood,
             durationSec: audioDuration,
             title: audioTitleInput.trim() || undefined,
-            draftId: campaignContext?.draftId,
+            campaignId: activeCampaignId || undefined,
+            draftId: activeDraftId || undefined,
             vertical,
           },
         });
         setSelectedAudioTrackId(res.asset.id);
         setSuccessMsg(
-          `${customAudioTrackType === 'musique' ? 'Musique' : 'Instru'} « ${res.asset.title} » générée et ajoutée à votre bibliothèque !`
+          `${customAudioTrackType === 'musique' ? 'Musique' : 'Instru'} « ${res.asset.title} » ajoutée à votre campagne (écoutable et mixable dans vos vidéos).`
         );
         await loadStudioState();
       } catch (err) {
@@ -1710,7 +1809,8 @@ export function AIStudioWorkspace({
                     tagLabel: c.tagLabel.trim() || undefined,
                   }))
               : undefined,
-          draftId: campaignContext?.draftId,
+          campaignId: activeCampaignId || undefined,
+          draftId: activeDraftId || undefined,
           language: campaignContext?.language || 'fr',
         },
       });
@@ -1723,9 +1823,7 @@ export function AIStudioWorkspace({
       setStageViewMode('server');
       setPreviewRefreshKey((k) => k + 1);
       setSuccessMsg(
-        res.asset.communityTemplateId
-          ? 'Aperçu HD prêt ! Un template anonymisé muté a aussi été publié comme source d’idée.'
-          : 'Aperçu généré ! Validez pour débloquer la version HD sans filigrane.'
+        'Aperçu filigrané généré dans votre brouillon ! Validez pour la campagne ; le téléchargement 1x se débloquera après publication par nos éditeurs.'
       );
       await loadStudioState();
     } catch (err) {
@@ -1789,6 +1887,11 @@ export function AIStudioWorkspace({
     setErrorMsg(null);
     setSuccessMsg(null);
 
+    if (!hasCampaignBinding && !isAdminUser) {
+      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de composer une vidéo 2.5D.');
+      return;
+    }
+
     const useActive = Boolean(opts?.fromActiveImage && reusableImageAsset);
     const isPromptFlow = !useActive && videoSourceMode === 'prompt_two_step';
 
@@ -1807,7 +1910,8 @@ export function AIStudioWorkspace({
         audioTrackId: selectedAudioTrackId || undefined,
         aspectRatio: useActive && reusableImageAsset?.aspectRatio ? reusableImageAsset.aspectRatio : aspectRatio,
         durationSec: videoDurationSec,
-        draftId: campaignContext?.draftId,
+        campaignId: activeCampaignId || undefined,
+        draftId: activeDraftId || undefined,
         motionPreset: videoMotionPreset,
         transitionStyle: videoTransitionStyle,
         templateId: selectedTemplateId || undefined,
@@ -1842,6 +1946,7 @@ export function AIStudioWorkspace({
           id: string;
           mediaAssetId: string;
           secureUrl: string;
+          previewUrl?: string;
           title: string;
           aspectRatio: StudioAspectRatio;
           width: number;
@@ -1865,6 +1970,8 @@ export function AIStudioWorkspace({
 
       const createdVideoAsset: StudioAssetItem = {
         id: res.video.id,
+        campaignId: activeCampaignId,
+        draftId: activeDraftId,
         assetKind: 'video',
         title: res.video.title,
         mode: videoPureAiMode ? 'video_pure_ai' : 'video_compose',
@@ -1876,7 +1983,7 @@ export function AIStudioWorkspace({
         sizeBytes: res.video.sizeBytes,
         status: 'unlocked',
         unlockCostCredits: composeEffectiveCost,
-        previewUrl: res.video.secureUrl,
+        previewUrl: res.video.previewUrl || `/api/v1/ai-studio/preview/${res.video.id}`,
         thumbnailPreviewDataUrl: res.video.thumbnailPreviewDataUrl || null,
         expiresAt: res.video.expiresAt || null,
         storagePurged: false,
@@ -1891,23 +1998,10 @@ export function AIStudioWorkspace({
       setHasPendingVisualChanges(false);
       setPreviewingTemplate(null);
       setStageViewMode('server');
+      setPreviewRefreshKey((k) => k + 1);
       setSuccessMsg(
-        `Vidéo 2.5D HD générée (${Math.round(res.video.sizeBytes / 1024)} Ko) avec « ${res.video.audioTitle} » !${
-          res.video.communityTemplateId ? ' Remix anonyme partagé dans Templates.' : ''
-        }`
+        `Vidéo 2.5D (vidéo + « ${res.video.audioTitle} » mixés) générée avec aperçu filigrané ! Le téléchargement unique se débloquera après publication de votre campagne.`
       );
-      // Save video silently to device IndexedDB cache so it remains playable even after 30-day server purge
-      downloadAndCacheStudioMedia({
-        assetId: createdVideoAsset.id,
-        url: res.video.secureUrl,
-        title: createdVideoAsset.title,
-        assetKind: 'video',
-        mimeType: 'video/mp4',
-        token: getAuthToken(),
-        triggerFileSave: false,
-      })
-        .then(() => refreshDeviceCacheMap())
-        .catch(() => {});
 
       await loadStudioState();
     } catch (err) {
@@ -1921,30 +2015,58 @@ export function AIStudioWorkspace({
     }
   };
 
-  const handleDownloadAndCacheAsset = async (asset: StudioAssetItem) => {
-    const sourceUrl = asset.unlockedUrl || asset.previewUrl;
-    if (!sourceUrl && !cachedDeviceMap[asset.id]) {
-      setErrorMsg('Fichier expiré sur le serveur et absent de cet appareil.');
+  const handleRequestOneTimeDownload = (asset: StudioAssetItem) => {
+    if (asset.assetKind === 'audio') {
+      setErrorMsg('L’audio seul n’est jamais téléchargeable. Mixez-le dans une vidéo de campagne.');
       return;
     }
+    if (!asset.downloadStatus?.canDownloadOnce) {
+      setErrorMsg(
+        asset.downloadStatus?.lockReason ||
+          'Téléchargement bloqué tant que la campagne liée n’est pas validée et publiée par nos éditeurs.'
+      );
+      return;
+    }
+    setPendingOneTimeDownloadAsset(asset);
+  };
+
+  const executeOneTimeDownload = async (asset: StudioAssetItem) => {
     setDownloadingAssetId(asset.id);
     setErrorMsg(null);
+    setSuccessMsg(null);
     try {
-      const res = await downloadAndCacheStudioMedia({
-        assetId: asset.id,
-        url: sourceUrl,
-        title: asset.title,
-        assetKind: asset.assetKind,
-        mimeType: asset.mimeType,
-        token: getAuthToken(),
-        triggerFileSave: true,
+      const token = getAuthToken();
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const res = await fetch(`/api/v1/ai-studio/assets/${asset.id}/download`, {
+        credentials: 'include',
+        cache: 'no-store',
+        headers,
       });
-      await refreshDeviceCacheMap();
-      setActiveLocalBlobUrl(res.blobUrl);
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => null);
+        throw new Error(errPayload?.error || 'Téléchargement refusé.');
+      }
+      const blob = await res.blob();
+      const ext = asset.assetKind === 'video' ? 'mp4' : 'png';
+      const safeName = `${asset.title.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48) || 'whatsads_media'}.${ext}`;
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = safeName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+
+      setPendingOneTimeDownloadAsset(null);
       setSuccessMsg(
-        `Téléchargé sur votre appareil (${Math.round(res.sizeBytes / 1024)} Ko) et conservé dans votre cache local hors-ligne même après la purge serveur de 30 jours.`
+        `Téléchargement unique HD effectué (${Math.round(blob.size / 1024)} Ko). Ce fichier ne peut plus être re-téléchargé.`
       );
+      await loadStudioState();
     } catch (err) {
+      setPendingOneTimeDownloadAsset(null);
       setErrorMsg(err instanceof Error ? err.message : 'Téléchargement impossible.');
     } finally {
       setDownloadingAssetId(null);
@@ -1953,6 +2075,10 @@ export function AIStudioWorkspace({
 
   const handleValidateAndUseInCampaign = async () => {
     if (!activeAsset) return;
+    if (!hasCampaignBinding && !isAdminUser) {
+      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de valider votre création.');
+      return;
+    }
     setErrorMsg(null);
     setSuccessMsg(null);
     setValidating(true);
@@ -1967,7 +2093,7 @@ export function AIStudioWorkspace({
       let compiledVideoUrl: string | undefined;
       const usedAssetIds = [activeAsset.id];
 
-      // 1. Unlock if still preview_locked
+      // 1. Unlock for campaign delivery if still preview_locked
       if (activeAsset.status !== 'unlocked') {
         const unlockRes = await apiRequest<{
           unlocked: boolean;
@@ -1980,7 +2106,8 @@ export function AIStudioWorkspace({
         }>(`/api/v1/ai-studio/assets/${activeAsset.id}/unlock`, {
           method: 'POST',
           body: {
-            draftId: campaignContext?.draftId,
+            campaignId: activeCampaignId || undefined,
+            draftId: activeDraftId || undefined,
             linkedAudioAssetId: selectedAudioTrackId || undefined,
           },
         });
@@ -1992,7 +2119,7 @@ export function AIStudioWorkspace({
         finalDuration = unlockRes.durationSec ?? finalDuration;
       }
 
-      // 2. Optionally compose 9:16 MP4 video with selected audio track
+      // 2. Optionally compose MP4 video with selected audio track
       if (composeVideoOnValidate && activeAsset.assetKind === 'image' && selectedAudioTrackId) {
         const vidRes = await apiRequest<{
           video: {
@@ -2011,7 +2138,8 @@ export function AIStudioWorkspace({
             audioTrackId: selectedAudioTrackId,
             aspectRatio: activeAsset.aspectRatio || aspectRatio,
             durationSec: selectedTrack?.durationSec ? Math.min(18, selectedTrack.durationSec) : 12,
-            draftId: campaignContext?.draftId,
+            campaignId: activeCampaignId || undefined,
+            draftId: activeDraftId || undefined,
           },
         });
         compiledVideoUrl = vidRes.video.secureUrl;
@@ -2026,20 +2154,6 @@ export function AIStudioWorkspace({
 
       if (selectedTrack) {
         usedAssetIds.push(selectedTrack.id);
-      }
-
-      if (finalUrl) {
-        downloadAndCacheStudioMedia({
-          assetId: usedAssetIds[usedAssetIds.length - 1] || activeAsset.id,
-          url: finalUrl,
-          title: activeAsset.title,
-          assetKind: finalKind,
-          mimeType: finalKind === 'video' ? 'video/mp4' : finalKind === 'audio' ? 'audio/mpeg' : 'image/png',
-          token: getAuthToken(),
-          triggerFileSave: false,
-        })
-          .then(() => refreshDeviceCacheMap())
-          .catch(() => {});
       }
 
       await loadStudioState();
@@ -2062,7 +2176,7 @@ export function AIStudioWorkspace({
         suggestedCtaText: activeAsset.artDirection?.ctaLabel || ctaLabel.trim() || undefined,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Déblocage impossible.';
+      const msg = err instanceof Error ? err.message : 'Validation impossible.';
       setErrorMsg(msg);
       if (
         msg.toLowerCase().includes('crédit') ||
@@ -2132,11 +2246,19 @@ export function AIStudioWorkspace({
   const videoComposeRule = walletStatus?.usagePricing?.video_compose;
   const pureAiVideoRule = walletStatus?.usagePricing?.video_pure_ai;
 
-  const formatCostPill = (cost?: number, enabled = true) => {
-    if (!enabled) return 'Désactivé';
-    if (isAdminUser) return 'Admin (0 cr.)';
-    if (!cost || cost === 0) return 'Gratuit (0 crédit)';
-    return `${cost} crédit${cost > 1 ? 's' : ''}`;
+  const formatCostPill = (cost?: number, enabled = true, modeKey?: string) => {
+    const rule = modeKey ? walletStatus?.usagePricing?.[modeKey] : undefined;
+    const grp = rule?.featureGroup ? walletStatus?.usageGroups?.[rule.featureGroup] : undefined;
+    if (!enabled || (grp && grp.enabled === false)) return 'Désactivé';
+    if (isAdminUser) return 'Admin';
+    const baseCost = !cost || cost === 0 ? 'Inclus' : `${cost} crédit${cost > 1 ? 's' : ''}`;
+    if (rule?.monthlyLimit && rule.monthlyLimit > 0) {
+      return `${baseCost} · ${rule.monthlyUsed ?? 0}/${rule.monthlyLimit}/mois`;
+    }
+    if (grp?.monthlyLimit && grp.monthlyLimit > 0) {
+      return `${baseCost} · Grp ${grp.monthlyUsed}/${grp.monthlyLimit}`;
+    }
+    return baseCost;
   };
 
   return (
@@ -2196,6 +2318,103 @@ export function AIStudioWorkspace({
             Packs &amp; Crédits
           </button>
         </div>
+      </div>
+
+      {/* Mandatory Campaign / Draft Binding Bar */}
+      <div
+        className={`rounded-2xl border p-3.5 sm:p-4 space-y-2.5 ${
+          hasCampaignBinding
+            ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800'
+            : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div
+              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                hasCampaignBinding ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-slate-950'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                {hasCampaignBinding
+                  ? 'Création rattachée à votre campagne (filigrane actif jusqu’à publication)'
+                  : 'Rattachement obligatoire à une campagne ou un brouillon'}
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                Toute action AI Studio (gratuite ou payante) doit être liée à un brouillon ou une campagne. Téléchargement unique (1x) débloqué uniquement après validation &amp; publication par nos éditeurs (l’audio reste mixé dans la vidéo).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={creatingQuickDraft}
+            onClick={() => void handleCreateQuickDraft()}
+            className="px-3.5 py-2 min-h-[40px] rounded-xl bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {creatingQuickDraft ? 'Création...' : 'Nouveau brouillon (1 clic)'}
+          </button>
+        </div>
+
+        {(bindings.drafts.length > 0 || bindings.campaigns.length > 0 || campaignContext?.draftId) && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 shrink-0">
+              Lier à :
+            </label>
+            <select
+              value={
+                activeCampaignId
+                  ? `camp:${activeCampaignId}`
+                  : activeDraftId
+                  ? `draft:${activeDraftId}`
+                  : ''
+              }
+              disabled={Boolean(campaignContext?.draftId)}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v.startsWith('camp:')) {
+                  setSelectedCampaignId(v.slice(5));
+                  setSelectedDraftId('');
+                } else if (v.startsWith('draft:')) {
+                  setSelectedDraftId(v.slice(6));
+                  setSelectedCampaignId('');
+                } else {
+                  setSelectedCampaignId('');
+                  setSelectedDraftId('');
+                }
+              }}
+              className="flex-1 min-w-[220px] h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold"
+            >
+              {!hasCampaignBinding && <option value="">-- Sélectionnez un brouillon ou une campagne --</option>}
+              {campaignContext?.draftId && !bindings.drafts.some((d) => d.id === campaignContext.draftId) && (
+                <option value={`draft:${campaignContext.draftId}`}>
+                  Brouillon actif ({campaignContext.headline || campaignContext.brandName || 'Campagne en cours'})
+                </option>
+              )}
+              {bindings.drafts.length > 0 && (
+                <optgroup label="Mes brouillons de campagne">
+                  {bindings.drafts.map((d) => (
+                    <option key={d.id} value={`draft:${d.id}`}>
+                      Brouillon · {d.title} ({d.channelType})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {bindings.campaigns.length > 0 && (
+                <optgroup label="Mes campagnes existantes">
+                  {bindings.campaigns.map((c) => (
+                    <option key={c.id} value={`camp:${c.id}`}>
+                      Campagne · {c.title} ({c.publishedPostsCount > 0 ? `${c.publishedPostsCount} pub.` : c.status})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </div>
+        )}
       </div>
 
       {/* Multi-Channel Target Selector */}
@@ -2306,7 +2525,7 @@ export function AIStudioWorkspace({
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-2.5 text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-2">
                 <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
                 <span>
-                  Stockage serveur optimisé <strong>30 jours</strong> : après 1 mois, la vignette d’aperçu reste visible ici mais les gros fichiers sont supprimés du serveur (vos fichiers déjà téléchargés restent dans votre cache appareil).
+                  Tous vos aperçus restent filigranés jusqu’à publication de votre campagne par nos éditeurs. Une fois publiée, chaque image ou vidéo est téléchargeable <strong>1 seule fois</strong> (l’audio reste mixé dans la vidéo).
                 </span>
               </div>
               {assets.length === 0 ? (
@@ -2317,7 +2536,7 @@ export function AIStudioWorkspace({
                 <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
                   {assets.map((item) => {
                     const selected = activeAsset?.id === item.id;
-                    const cachedOnDevice = Boolean(cachedDeviceMap[item.id]);
+                    const ds = item.downloadStatus;
                     return (
                       <div
                         key={item.id}
@@ -2344,7 +2563,9 @@ export function AIStudioWorkspace({
                             <img
                               src={item.thumbnailPreviewDataUrl}
                               alt={item.title}
-                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                              draggable={false}
+                              onContextMenu={(e) => e.preventDefault()}
+                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0 select-none"
                             />
                           )}
                           <div className="min-w-0">
@@ -2360,22 +2581,25 @@ export function AIStudioWorkspace({
                                 className={
                                   item.storagePurged
                                     ? 'text-slate-500 font-semibold'
-                                    : item.status === 'unlocked'
+                                    : item.assetKind === 'audio'
+                                    ? 'text-indigo-700 font-semibold'
+                                    : ds?.canDownloadOnce
                                     ? 'text-emerald-700 font-semibold'
+                                    : ds?.downloadConsumed
+                                    ? 'text-slate-600 font-semibold'
                                     : 'text-amber-600 font-semibold'
                                 }
                               >
                                 {item.storagePurged
                                   ? 'Purgé >30j (Aperçu seul)'
-                                  : item.status === 'unlocked'
-                                  ? 'Débloqué HD'
-                                  : 'Aperçu protégé'}
+                                  : item.assetKind === 'audio'
+                                  ? 'Audio non téléch. seul'
+                                  : ds?.canDownloadOnce
+                                  ? 'Téléch. 1x prêt'
+                                  : ds?.downloadConsumed
+                                  ? 'Téléchargé (1/1)'
+                                  : 'Filigrane · En attente pub.'}
                               </span>
-                              {cachedOnDevice && (
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
-                                  Sur appareil
-                                </span>
-                              )}
                             </div>
                           </div>
                         </button>
@@ -3098,7 +3322,7 @@ export function AIStudioWorkspace({
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                    Composer un titre sur mesure (0 crédit)
+                    Composer un titre sur mesure
                   </span>
                   <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[10px] font-bold">
                     <button
@@ -3289,7 +3513,7 @@ export function AIStudioWorkspace({
                       <div className="flex items-center gap-1.5 w-full sm:w-auto">
                         <button
                           type="button"
-                          onClick={() => setPhotoEditorTarget({ kind: 'product' })}
+                          onClick={() => handleOpenPhotoEditor({ kind: 'product' })}
                           className="flex-1 sm:flex-initial px-3 py-2 min-h-[42px] rounded-xl bg-slate-900 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5"
                         >
                           <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -3497,7 +3721,7 @@ export function AIStudioWorkspace({
                             {item.imageBase64 && (
                               <button
                                 type="button"
-                                onClick={() => setPhotoEditorTarget({ kind: 'catalog', index: idx })}
+                                onClick={() => handleOpenPhotoEditor({ kind: 'catalog', index: idx })}
                                 className="w-14 py-1 rounded-md bg-slate-900 text-white text-[9px] font-bold flex items-center justify-center gap-0.5"
                                 title="Recadrer, détourer ou retoucher cette photo"
                               >
@@ -3584,10 +3808,10 @@ export function AIStudioWorkspace({
                       disabled={rewritingPrompt !== null}
                       onClick={() => handleRequestRewrite('internal')}
                       className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1.5 transition-colors"
-                      title="Optimisation intelligente via notre moteur interne WhatsAds (0 crédit)"
+                      title="Optimisation intelligente via le moteur interne WhatsAds"
                     >
                       <Wand2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      <span>{rewritingPrompt === 'internal' ? 'Optimisation...' : 'Optimiser (Gratuit)'}</span>
+                      <span>{rewritingPrompt === 'internal' ? 'Optimisation...' : 'Optimiser (Interne)'}</span>
                     </button>
                     {aiRewriteEnabled && (
                       <button
@@ -3911,18 +4135,12 @@ export function AIStudioWorkspace({
                         {formatRetentionCountdown(activeAsset.expiresAt, activeAsset.storagePurged)}
                       </span>
                     )}
-                    {activeAsset && cachedDeviceMap[activeAsset.id] && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 flex items-center gap-1">
-                        <HardDrive className="w-3 h-3" />
-                        Sur appareil
-                      </span>
-                    )}
                     {activeAsset && (
                       <span className="text-[11px] text-slate-500 font-mono">
                         {activeAsset.status === 'unlocked'
-                          ? 'HD Débloqué'
+                          ? 'Prêt campagne (filigrané)'
                           : activeAsset.unlockCostCredits === 0
-                          ? 'Aperçu 0 cr.'
+                          ? 'Aperçu inclus'
                           : `${activeAsset.unlockCostCredits} cr. ou essai`}
                       </span>
                     )}
@@ -3982,7 +4200,6 @@ export function AIStudioWorkspace({
                 <ProtectedStudioCanvas
                   asset={activeAsset}
                   refreshKey={previewRefreshKey}
-                  localCachedBlobUrl={activeLocalBlobUrl}
                 />
               ) : (
                 <div className="text-center max-w-xs space-y-2 text-slate-400 p-6">
@@ -3995,31 +4212,53 @@ export function AIStudioWorkspace({
               )}
             </div>
 
-            {activeAsset?.status === 'preview_locked' && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-[11px] text-amber-900 flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
+            {activeAsset && activeAsset.assetKind === 'audio' && (
+              <div className="rounded-xl bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 text-[11px] text-indigo-950 flex items-center gap-2">
+                <Music2 className="w-4 h-4 text-indigo-700 shrink-0" />
                 <span>
-                  Protection active : l’aperçu filigrané reste non téléchargeable tant qu’il n’est pas validé pour votre campagne.
+                  <strong>Son non téléchargeable seul :</strong> cette piste peut être écoutée ici et mixée dans une vidéo publicitaire (vidéo + son), jamais téléchargée séparément.
                 </span>
               </div>
             )}
 
-            {activeAsset?.status === 'unlocked' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5">
+            {activeAsset && activeAsset.assetKind !== 'audio' && activeAsset.downloadStatus?.canDownloadOnce && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5">
                 <span className="text-[11px] text-emerald-900 dark:text-emerald-200">
-                  Création débloquée : enregistrez-la sur votre téléphone pour la garder même après la purge serveur de 30 jours.
+                  Campagne validée &amp; publiée ({activeAsset.downloadStatus.publishedPostsCount} diffusion(s)) : téléchargement HD sans filigrane autorisé <strong>1 seule fois</strong>.
                 </span>
                 <button
                   type="button"
                   disabled={downloadingAssetId === activeAsset.id}
-                  onClick={() => handleDownloadAndCacheAsset(activeAsset)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 shrink-0"
+                  onClick={() => handleRequestOneTimeDownload(activeAsset)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  {downloadingAssetId === activeAsset.id ? 'Enregistrement...' : 'Télécharger & Garder hors-ligne'}
+                  {downloadingAssetId === activeAsset.id ? 'Téléchargement...' : 'Télécharger HD (1 seule fois)'}
                 </button>
               </div>
             )}
+
+            {activeAsset && activeAsset.assetKind !== 'audio' && activeAsset.downloadStatus?.downloadConsumed && (
+              <div className="rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-[11px] text-slate-700 dark:text-slate-300 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  Téléchargement unique déjà effectué (1/1). Ce média reste associé à votre campagne publiée.
+                </span>
+              </div>
+            )}
+
+            {activeAsset &&
+              activeAsset.assetKind !== 'audio' &&
+              !activeAsset.downloadStatus?.canDownloadOnce &&
+              !activeAsset.downloadStatus?.downloadConsumed && (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-[11px] text-amber-900 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    {activeAsset.downloadStatus?.lockReason ||
+                      'Filigrane actif : payez et lancez votre campagne, puis attendez la validation et publication par au moins un éditeur pour débloquer le téléchargement unique (1x).'}
+                  </span>
+                </div>
+              )}
 
             {/* Audio Pairing & 9:16 MP4 Status Video Composer */}
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 bg-slate-50/70 dark:bg-slate-800/30">
@@ -4072,6 +4311,20 @@ export function AIStudioWorkspace({
                     </button>
                   )}
                 </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  Piste audio pour la vidéo
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('audio')}
+                  className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
+                >
+                  <Music2 className="w-3 h-3" />
+                  Catalogue complet ({audioCatalogTotal || '646'}+ pistes)
+                </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
@@ -4128,10 +4381,8 @@ export function AIStudioWorkspace({
             <div className="hidden lg:flex items-center justify-between gap-3 pt-1">
               <div className="text-xs text-slate-500">
                 {activeAsset
-                  ? activeAsset.status === 'unlocked'
-                    ? 'Création déjà débloquée : injection directe sans frais.'
-                    : 'Validez pour retirer le filigrane et pré-remplir votre campagne.'
-                  : 'Générez ou sélectionnez une création pour l’injecter dans votre campagne.'}
+                  ? 'Aperçu filigrané prêt · Injectez dans votre brouillon pour payer et lancer votre campagne.'
+                  : 'Générez ou sélectionnez une création pour l’injecter dans votre brouillon de campagne.'}
               </div>
               <button
                 type="button"
@@ -4142,9 +4393,7 @@ export function AIStudioWorkspace({
                 <CheckCircle2 className="w-4 h-4" />
                 {validating
                   ? 'Validation...'
-                  : campaignContext
-                  ? 'Valider & Utiliser dans ma campagne'
-                  : 'Valider & Créer une campagne'}
+                  : 'Valider dans mon brouillon & Payer / Lancer'}
               </button>
             </div>
           </div>
@@ -4167,7 +4416,7 @@ export function AIStudioWorkspace({
           className="flex-1 min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
         >
           <CheckCircle2 className="w-4 h-4" />
-          {validating ? 'Validation...' : 'Valider & Utiliser en campagne'}
+          {validating ? 'Validation...' : 'Valider brouillon & Lancer'}
         </button>
       </div>
 
@@ -4287,7 +4536,7 @@ export function AIStudioWorkspace({
                   <strong className="text-slate-900 dark:text-white">1 visuel HD offert :</strong> Tout compte annonceur vérifié bénéficie automatiquement d'un déblocage HD gratuit pour tester la qualité studio.
                 </li>
                 <li>
-                  <strong className="text-slate-900 dark:text-white">Catalogues &amp; Jingles audio à 0 crédit :</strong> La composition de planches catalogues (2 à 6 articles avec QR codes) et la bibliothèque/synthèse musicale sont 100% incluses à 0 crédit.
+                  <strong className="text-slate-900 dark:text-white">Catalogues &amp; Bibliothèque musicale :</strong> La composition de planches catalogues (2 à 6 articles avec QR codes) et l’accès à la bibliothèque musicale sont directement inclus.
                 </li>
                 <li>
                   <strong className="text-slate-900 dark:text-white">Cashback Campagne automatique :</strong> +2 crédits offerts automatiquement pour tout lancement de campagne sponsorisée d'un montant supérieur ou égal à 25 000 FCFA.
@@ -4296,7 +4545,7 @@ export function AIStudioWorkspace({
                   <strong className="text-slate-900 dark:text-white">Sans engagement :</strong> Les crédits des packs n'expirent pas et restent utilisables sur toutes vos campagnes futures.
                 </li>
                 <li>
-                  <strong className="text-slate-900 dark:text-white">Rétention serveur 30 jours &amp; Cache local :</strong> Pour alléger le stockage, les médias originaux expirent sur serveur après 30 jours (hors campagnes actives). Leur vignette aperçu reste toujours visible et vos vidéos/images téléchargées restent conservées sur votre appareil.
+                  <strong className="text-slate-900 dark:text-white">Usage exclusif campagnes &amp; Téléchargement unique :</strong> Toute création (gratuite ou payante) est liée à un brouillon ou une campagne WhatsAds. Les aperçus restent filigranés ; chaque image ou vidéo devient téléchargeable 1 seule fois après publication par nos éditeurs (l’audio seul reste non téléchargeable, mixé dans la vidéo).
                 </li>
               </ul>
             </div>
@@ -4338,7 +4587,7 @@ export function AIStudioWorkspace({
                 <strong className="font-mono">{w?.creditsBalance ?? 0} cr.</strong>) uniquement si l’IA réussit.
               </p>
               <p className="text-[11px] text-slate-500">
-                Vous pouvez aussi utiliser gratuitement notre <strong>Optimiseur Interne WhatsAds (0 crédit)</strong>.
+                Vous pouvez aussi utiliser notre <strong>Optimiseur Interne WhatsAds</strong>.
               </p>
             </div>
 
@@ -4352,7 +4601,7 @@ export function AIStudioWorkspace({
                 className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 flex items-center gap-1.5"
               >
                 <Wand2 className="w-3.5 h-3.5 text-emerald-600" />
-                Utiliser Gratuit (0 cr.)
+                Utiliser l’optimiseur interne
               </button>
               <button
                 type="button"
@@ -4369,6 +4618,70 @@ export function AIStudioWorkspace({
           </div>
         </div>
       )}
+      {/* One-Time Post-Publication Download Confirmation Modal */}
+      {pendingOneTimeDownloadAsset && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <Download className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    Téléchargement unique (1 seule fois)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {pendingOneTimeDownloadAsset.assetKind === 'video'
+                      ? 'Vidéo HD mixée avec son'
+                      : 'Image HD sans filigrane'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingOneTimeDownloadAsset(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-950 space-y-1.5">
+              <p>
+                Vous êtes sur le point de télécharger le fichier original haute définition de «{' '}
+                <strong>{pendingOneTimeDownloadAsset.title}</strong> ».
+              </p>
+              <p className="font-bold">
+                Attention : ce média ne peut être téléchargé qu’une seule fois par campagne publiée. Assurez-vous d’avoir assez d’espace sur votre appareil avant de confirmer.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={downloadingAssetId === pendingOneTimeDownloadAsset.id}
+                onClick={() => setPendingOneTimeDownloadAsset(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={downloadingAssetId === pendingOneTimeDownloadAsset.id}
+                onClick={() => void executeOneTimeDownload(pendingOneTimeDownloadAsset)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {downloadingAssetId === pendingOneTimeDownloadAsset.id
+                  ? 'Téléchargement...'
+                  : 'Confirmer le téléchargement (1/1)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Integrated Mobile-First Photo Editor (Crop, Cutout, Sharpen, Blur, Color & Styles) */}
       <StudioPhotoEditorModal
         isOpen={Boolean(photoEditorTarget)}
@@ -4384,6 +4697,8 @@ export function AIStudioWorkspace({
         }
         stagePreviewBgUrl={BACKDROP_OPTIONS.find((b) => b.id === backdropStyle)?.previewImg}
         stagePreviewColor={currentColorPalette.primaryColor}
+        campaignId={activeCampaignId}
+        draftId={activeDraftId}
         onClose={() => setPhotoEditorTarget(null)}
         onApply={(editedBase64) => {
           if (photoEditorTarget?.kind === 'catalog') {

@@ -1021,6 +1021,19 @@ export const DEFAULT_PRIVACY_ARTICLES: PrivacyArticle[] = [
       'En cas de mise à jour importante de la présente Politique de Confidentialité, une notification est affichée dans votre tableau de bord avant l’entrée en vigueur des changements.',
     ],
   },
+  {
+    id: 'ai-studio-confidentialite',
+    num: '10',
+    title: 'Confidentialité des photos produits, liaison campagne & protection des médias AI Studio',
+    summary: 'Protection stricte de vos photos produits, usage exclusivement rattaché à une campagne, filigrane universel en brouillon et purge serveur après 30 jours.',
+    bullets: [
+      'Traitement local 100 % interne du détourage & retouche : la suppression d’arrière-plan zéro-perte, le recadrage et les pinceaux Protéger/Effacer s’exécutent en interne sur les serveurs {siteName} sans envoi vers des services payants externes (remove.bg, Photoroom, etc.).',
+      'Liaison campagne obligatoire & filigrane de protection : toute action dans AI Studio (gratuite ou payante) doit être rattachée à une campagne ou un brouillon de campagne {siteName}. Tous les aperçus (images, vidéos, lecteurs interactifs) restent protégés par filigrane et sans mise en cache hors-ligne tant que la campagne n’est pas validée et publiée.',
+      'Téléchargement unique (1x) post-publication & protection audio : une fois la campagne validée par la modération et effectivement publiée par au moins un éditeur, l’image et la vidéo HD deviennent téléchargeables séparément une seule fois (1x) chacune. Aucune piste audio seule n’est jamais téléchargeable : la musique reste exclusivement mixée dans la vidéo finale (Vidéo + Son).',
+      'Propriété intellectuelle & non-entraînement : vous conservez l’entière propriété des photos importées et des créations générées pour vos campagnes. Vos visuels produits, logos, prix et marques ne sont jamais exposés ni utilisés pour entraîner des modèles IA tiers ou publics.',
+      'Rétention serveur limitée à 30 jours (1 mois) : afin de maîtriser le stockage, les fichiers sources lourds non rattachés à une campagne active sont purgés des serveurs après 30 jours. Une vignette d’aperçu reste visible dans l’historique Studio.',
+    ],
+  },
 ];
 
 export const DEFAULT_PUBLISHER_RULES: LegalRuleItem[] = [
@@ -1034,7 +1047,7 @@ export const DEFAULT_PUBLISHER_RULES: LegalRuleItem[] = [
   },
   {
     title: '3. Règles de publication assistée & fidélité créative',
-    body: 'Lorsque vous acceptez une proposition de campagne, vous vous engagez à publier exactement les visuels, textes et liens de suivi fournis par l’Annonceur sans les altérer ni masquer le lien {siteName}, pendant la durée d’expiration indiquée (ex : 24h, 2j, 3j, 7j) et selon les créneaux convenus.',
+    body: 'Lorsque vous acceptez une proposition de campagne, vous vous engagez à publier exactement les visuels, textes et liens de suivi fournis par l’Annonceur sans les altérer ni masquer le lien {siteName}, pendant la durée d’expiration indiquée (ex : 24h, 2j, 3j, 7j) et selon les créneaux convenus. Les médias maîtres issus d’AI Studio (images, vidéos et bandes sonores mixées) mis à votre disposition pour une mission assignée sont strictement destinés à la diffusion de cette campagne sur votre canal déclaré et ne doivent jamais être extraits, redistribués ou réutilisés à d’autres fins.',
   },
   {
     title: '4. Intégrité du trafic & lutte active contre VPN, proxys et fraude',
@@ -1103,6 +1116,18 @@ export const DEFAULT_ADVERTISER_RULES: LegalRuleItem[] = [
     title: '9. Arrêt de campagne en cours, déblocage immédiat & sécurisation stricte du séquestre engagé',
     body: 'L’Annonceur peut à tout moment stopper une campagne active d’un simple clic depuis son tableau de bord. Le protocole applique une double protection équitable : la portion du budget sous séquestre non encore engagée (propositions non acceptées par des éditeurs) est instantanément débloquée et replacée sur son solde disponible (0 frais d’annulation). Les fonds couvrant les réservations déjà acceptées par des éditeurs, les diffusions en cours de créneau ou les litiges ouverts restent temporairement réservés sous séquestre (statut « Arrêt en cours ») afin de garantir la rémunération stricte des créateurs ayant loyalement exécuté leur mission. Dès validation définitive des preuves ou à l’expiration du créneau de soumission, tout reliquat non consommé est automatiquement restitué à 100 % à l’Annonceur et la campagne passe en statut « Arrêtée ».',
   },
+  {
+    title: '10. WhatsAds AI Product Studio : Licence Audio Commerciale Perpétuelle, Vidéo 2.5D & Rétention 30 jours',
+    body: 'L’accès à AI Product Studio permet la génération de visuels HD, la personnalisation des 7 couleurs de templates, 6 décors immersifs photoréalistes, 6 mises en page de catalogues QR, le catalogue musical double volet (Instru & Mélodies Complètes) et l’animation Vidéo 2.5D sur l’ensemble des {channelsCount} canaux. Règles applicables :\n• Propriété & non-entraînement : vous conservez l’entière propriété commerciale des visuels, catalogues et vidéos créés ; vos photos de produits ne servent jamais à entraîner des modèles tiers.\n• Licence commerciale mondiale & perpétuelle des bandes sonores : chaque piste musicale ou instrumentale du catalogue Studio (et jingle synthétisé) est concédée sous licence commerciale libre de droits pour vos campagnes sur WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram et Web, sans risque de réclamation de droits d’auteur (exclusivement en streaming dans l’outil ou mixée dans la vidéo finale).\n• Rétention serveur de 30 jours : les fichiers lourds non liés à une campagne active sont automatiquement purgés des serveurs après 30 jours ; finalisez et lancez votre campagne pour débloquer votre téléchargement unique après publication.',
+  },
+  {
+    title: '11. Retouche Studio Zéro-Perte (Interne), Contenus Prohibés & Barèmes Administrateur Individuels/Groupés',
+    body: 'L’éditeur photo intégré (recadrage multi-formats, détourage neuronal local zéro-perte, pinceaux Vert Protéger / Rouge Effacer, Cible Sujet, décontamination anti-halo, ombre de contact et flou bokeh) fonctionne 100 % en interne sur le serveur {siteName} sans coût d’API externe. Le déblocage HD des rendus IA génératifs s’effectue via crédits, packs, abonnements, 1er essai gratuit ou cashback campagne. Contenus strictement prohibés : il est formellement interdit d’utiliser AI Studio pour détourer, retoucher ou générer des produits contrefaits, illicites, trompeurs, haineux ou violents. L’administration se réserve la possibilité d’ajuster à tout moment la gratuité, les crédits requis et les limites mensuelles (de manière individuelle par fonctionnalité ou groupée par famille), y compris sur les outils du système interne.',
+  },
+  {
+    title: '12. Protection Anti-Abus AI Studio : Liaison Campagne Obligatoire, Filigrane & Téléchargement Unique (1x)',
+    body: 'Afin d’éviter toute utilisation hors plateforme, chaque action AI Studio (gratuite ou payante : détourage, réécriture, visuel IA, catalogue, audio ou vidéo) doit obligatoirement être rattachée à une campagne existante ou à un brouillon de campagne {siteName}. Pendant toute la préparation en brouillon, le paiement et la modération, les créations restent protégées par filigrane universel (sans téléchargement ni mise en cache hors-ligne). Le téléchargement HD devient disponible exclusivement après approbation de la campagne et publication effective par au moins un éditeur, à raison d’un (1) seul téléchargement pour l’image et d’un (1) seul téléchargement pour la vidéo séparément. Le son seul n’est jamais téléchargeable : il est uniquement écoutable en streaming protégé et inclus/mixé dans la vidéo finale téléchargeable.',
+  },
 ];
 
 export const DEFAULT_AGENCY_RULES: LegalRuleItem[] = [
@@ -1137,6 +1162,14 @@ export const DEFAULT_AGENCY_RULES: LegalRuleItem[] = [
   {
     title: '8. Arrêt de campagne client, déblocage immédiat & sécurisation stricte du séquestre engagé',
     body: 'L’Agence peut interrompre ou clôturer de façon anticipée une campagne client en 1 clic depuis l’Agency Center. Le budget non engagé sur des propositions non acceptées est immédiatement restitué sur le portefeuille client (ou portefeuille agence selon le mode de facturation choisi). Les missions déjà acceptées par les éditeurs demeurent garanties sous séquestre jusqu’à l’audit des preuves P3/P4. Dès achèvement des contrôles ou expiration, le reliquat exact non consommé est reversé sans frais et la campagne passe au statut « Arrêtée ».',
+  },
+  {
+    title: '9. Utilisation d’AI Product Studio pour le compte des clients & respect des quotas',
+    body: 'L’Agence peut exploiter WhatsAds AI Product Studio (détourage zéro-perte interne, personnalisation 7 couleurs à la charte de chaque client, 6 décors immersifs, catalogues QR, musiques libres de droits et animation vidéo 2.5D) dans le respect des barèmes de crédits et des limites mensuelles individuelles ou groupées configurés par l’administration, et garantit détenir les droits sur les photos produits transmises par ses mandants.',
+  },
+  {
+    title: '10. Liaison campagne client obligatoire, filigrane & téléchargement unique (1x) post-publication',
+    body: 'Toute création AI Studio réalisée pour un client doit impérativement être associée à un brouillon ou à une campagne client active sur {siteName}. Les aperçus demeurent filigranés jusqu’à la publication effective par au moins un éditeur, moment auquel l’Agence ou le mandant accède à un (1) unique téléchargement HD séparé de l’image et de la vidéo. Les pistes audio seules ne sont jamais téléchargeables (elles restent exclusivement mixées dans la vidéo finale).',
   },
 ];
 
@@ -1242,6 +1275,7 @@ export const DEFAULT_ABOUT_PLATFORMS: AboutPlatformItem[] = [
     capabilities: [
       '{channelsCount} canaux de diffusion (dont YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
       'Séquestre #ESC bloqué avant publication et Grand Livre comptable à double entrée',
+      'AI Product Studio intégré : détourage zéro-perte 100 % interne, 7 couleurs, 6 décors, catalogues QR, musiques libres de droits et vidéo 2.5D',
       'Validation des preuves P1–P4 anti-fraude, verrou YouTube 30 jours et zéro export des contacts WhatsApp',
     ],
   },
@@ -1351,6 +1385,11 @@ export const DEFAULT_UNIVERSAL_RULES: UniversalRuleItem[] = [
     title: '4. Propriété intellectuelle & médiation',
     text: 'Les marques, logos, algorithmes et interfaces {siteName} demeurent la propriété exclusive de {companyLegalName}. En cas de différend entre utilisateurs, une procédure de médiation interne documentée ({legalEmail}) précède toute action devant les juridictions compétentes.',
   },
+  {
+    id: 'ai-studio-protection',
+    title: '5. Usage exclusif en campagne AI Studio, filigrane & téléchargement post-publication',
+    text: 'Les outils AI Studio (gratuits ou payants) sont strictement réservés à la préparation de campagnes {siteName} via un brouillon ou une campagne active : tout usage récréatif ou hors plateforme est interdit. Tous les rendus en brouillon ou en attente restent filigranés. Le téléchargement HD (1 seul téléchargement pour l’image et 1 seul pour la vidéo, séparément) se débloque uniquement après validation et publication effective de la campagne par nos éditeurs ; l’audio seul n’est jamais téléchargeable (uniquement mixé dans la vidéo).',
+  },
 ];
 
 export const DEFAULT_ANTI_MONOPOLY: AntiMonopolyContent = {
@@ -1424,17 +1463,44 @@ export function getDynamicLegalContent(): DynamicLegalContent {
   const map = loadSystemSettingsMap();
   const rawAntiMonopoly = safeParseJson<Partial<AntiMonopolyContent>>(map.legal_anti_monopoly, {});
   const rawPageCopies = safeParseJson<Partial<DynamicPageCopies>>(map.legal_page_copies, {});
+
+  let privacyArticles = safeParseJson<PrivacyArticle[]>(map.legal_privacy_articles, DEFAULT_PRIVACY_ARTICLES);
+  if (Array.isArray(privacyArticles) && !privacyArticles.some((a) => a.id === 'ai-studio-confidentialite')) {
+    const studioArticle = DEFAULT_PRIVACY_ARTICLES.find((a) => a.id === 'ai-studio-confidentialite');
+    if (studioArticle) privacyArticles = [...privacyArticles, studioArticle];
+  }
+
+  let advertiserRules = safeParseJson<LegalRuleItem[]>(map.legal_advertiser_rules, DEFAULT_ADVERTISER_RULES);
+  if (Array.isArray(advertiserRules) && advertiserRules.length < DEFAULT_ADVERTISER_RULES.length) {
+    const existingTitles = new Set(advertiserRules.map((r) => r.title.slice(0, 4)));
+    const missing = DEFAULT_ADVERTISER_RULES.filter((r) => !existingTitles.has(r.title.slice(0, 4)));
+    if (missing.length > 0) advertiserRules = [...advertiserRules, ...missing];
+  }
+
+  let agencyRules = safeParseJson<LegalRuleItem[]>(map.legal_agency_rules, DEFAULT_AGENCY_RULES);
+  if (Array.isArray(agencyRules) && agencyRules.length < DEFAULT_AGENCY_RULES.length) {
+    const existingTitles = new Set(agencyRules.map((r) => r.title.slice(0, 3)));
+    const missing = DEFAULT_AGENCY_RULES.filter((r) => !existingTitles.has(r.title.slice(0, 3)));
+    if (missing.length > 0) agencyRules = [...agencyRules, ...missing];
+  }
+
+  let universalRules = safeParseJson<UniversalRuleItem[]>(map.legal_universal_rules, DEFAULT_UNIVERSAL_RULES);
+  if (Array.isArray(universalRules) && !universalRules.some((r) => r.id === 'ai-studio-protection')) {
+    const studioRule = DEFAULT_UNIVERSAL_RULES.find((r) => r.id === 'ai-studio-protection');
+    if (studioRule) universalRules = [...universalRules, studioRule];
+  }
+
   return {
-    privacyArticles: safeParseJson<PrivacyArticle[]>(map.legal_privacy_articles, DEFAULT_PRIVACY_ARTICLES),
+    privacyArticles,
     publisherRules: safeParseJson<LegalRuleItem[]>(map.legal_publisher_rules, DEFAULT_PUBLISHER_RULES),
-    advertiserRules: safeParseJson<LegalRuleItem[]>(map.legal_advertiser_rules, DEFAULT_ADVERTISER_RULES),
-    agencyRules: safeParseJson<LegalRuleItem[]>(map.legal_agency_rules, DEFAULT_AGENCY_RULES),
+    advertiserRules,
+    agencyRules,
     tenClauses: safeParseJson<TenClauseItem[]>(map.legal_ten_clauses, DEFAULT_TEN_CLAUSES),
     aboutPlatforms: safeParseJson<AboutPlatformItem[]>(map.about_platforms, DEFAULT_ABOUT_PLATFORMS),
     architecturePillars: safeParseJson<ArchitecturePillarItem[]>(map.about_architecture_pillars, DEFAULT_ARCHITECTURE_PILLARS),
     supportedChannels: safeParseJson<SupportedChannelItem[]>(map.about_supported_channels, DEFAULT_SUPPORTED_CHANNELS),
     privacySteps: safeParseJson<PrivacyStepItem[]>(map.legal_privacy_steps, DEFAULT_PRIVACY_STEPS),
-    universalRules: safeParseJson<UniversalRuleItem[]>(map.legal_universal_rules, DEFAULT_UNIVERSAL_RULES),
+    universalRules,
     antiMonopoly: {
       ...DEFAULT_ANTI_MONOPOLY,
       ...rawAntiMonopoly,

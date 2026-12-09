@@ -102,6 +102,7 @@ function getUniversalRuleIcon(id: string) {
   if (id === 'scope') return BadgeCheck;
   if (id === 'ledger') return Wallet;
   if (id === 'security') return ShieldAlert;
+  if (id === 'ai-studio-protection') return Lock;
   return Sparkles;
 }
 
@@ -219,13 +220,14 @@ const PRIVACY_ARTICLES: PrivacyArticle[] = [
   {
     id: 'ai-studio-confidentialite',
     num: '10',
-    title: 'Confidentialité des photos produits, rétention 30 jours & remix anonymisés AI Product Studio',
-    summary: 'Protection stricte de vos photos produits, purge serveur automatique après 30 jours, vignette aperçu persistante et zéro exposition de marque.',
+    title: 'Confidentialité des photos produits, liaison campagne & protection des médias AI Studio',
+    summary: 'Protection stricte de vos photos produits, usage exclusivement rattaché à une campagne, filigrane universel en brouillon et purge serveur après 30 jours.',
     bullets: [
-      'Confidentialité des photos de produits réels : toute photo de produit, planche catalogue ou ressource graphique importée dans l’AI Product Studio est hébergée sur des volumes privés sécurisés.',
-      'Rétention serveur limitée à 30 jours (1 mois) : afin de maîtriser les coûts de stockage, les fichiers sources lourds (images HD et vidéos MP4 non liés à une campagne en cours d’exécution) sont automatiquement supprimés des serveurs après 30 jours. Une vignette d’aperçu légère demeure visible dans votre historique Studio, tandis que les fichiers que vous avez téléchargés restent conservés localement sur votre téléphone et dans le cache sécurisé de votre navigateur.',
-      'Zéro réutilisation pour modèles publics & remix communautaires anonymisés : vos photos de produits réels, logos, numéros, prix et marques ne sont jamais exposés ni utilisés pour entraîner des modèles tiers. Seule la structure générique de mise en scène (couleurs automatiquement décalées et style de transition muté) peut générer une source d’inspiration anonymisée pour la communauté.',
-      'Protection contre le piratage d’aperçus : les prévisualisations d’essai sont protégées par un bouclier anti-téléchargement et un filigrane numérique empêchant l’appropriation non autorisée avant validation officielle.',
+      'Traitement local 100 % interne du détourage & retouche : la suppression d’arrière-plan zéro-perte, le recadrage et les pinceaux Protéger/Effacer s’exécutent en interne sur les serveurs {siteName} sans envoi vers des services payants externes (remove.bg, Photoroom, etc.).',
+      'Liaison campagne obligatoire & filigrane de protection : toute action dans AI Studio (gratuite ou payante) doit être rattachée à une campagne ou un brouillon de campagne {siteName}. Tous les aperçus (images, vidéos, lecteurs interactifs) restent protégés par filigrane et sans mise en cache hors-ligne tant que la campagne n’est pas validée et publiée.',
+      'Téléchargement unique (1x) post-publication & protection audio : une fois la campagne validée par la modération et effectivement publiée par au moins un éditeur, l’image et la vidéo HD deviennent téléchargeables séparément une seule fois (1x) chacune. Aucune piste audio seule n’est jamais téléchargeable : la musique reste exclusivement mixée dans la vidéo finale (Vidéo + Son).',
+      'Propriété intellectuelle & non-entraînement : vous conservez l’entière propriété des photos importées et des créations générées pour vos campagnes. Vos visuels produits, logos, prix et marques ne sont jamais exposés ni utilisés pour entraîner des modèles IA tiers ou publics.',
+      'Rétention serveur limitée à 30 jours (1 mois) : afin de maîtriser le stockage, les fichiers sources lourds non rattachés à une campagne active sont purgés des serveurs après 30 jours. Une vignette d’aperçu reste visible dans l’historique Studio.',
     ],
   },
 ];
@@ -241,7 +243,7 @@ const PUBLISHER_RULES: LegalRuleItem[] = [
   },
   {
     title: '3. Règles de publication assistée & fidélité créative',
-    body: 'Lorsque vous acceptez une proposition de campagne, vous vous engagez à publier exactement les visuels, textes et liens de suivi fournis par l’Annonceur sans les altérer ni masquer le lien {siteName}, pendant la durée d’expiration indiquée (ex : 24h, 2j, 3j, 7j) et selon les créneaux convenus.',
+    body: 'Lorsque vous acceptez une proposition de campagne, vous vous engagez à publier exactement les visuels, textes et liens de suivi fournis par l’Annonceur sans les altérer ni masquer le lien {siteName}, pendant la durée d’expiration indiquée (ex : 24h, 2j, 3j, 7j) et selon les créneaux convenus. Les médias maîtres issus d’AI Studio (images, vidéos et bandes sonores mixées) mis à votre disposition pour une mission assignée sont strictement destinés à la diffusion de cette campagne sur votre canal déclaré et ne doivent jamais être extraits, redistribués ou réutilisés à d’autres fins.',
   },
   {
     title: '4. Intégrité du trafic & lutte active contre VPN, proxys et fraude',
@@ -311,12 +313,16 @@ const ADVERTISER_RULES: LegalRuleItem[] = [
     body: 'L’Annonceur peut à tout moment stopper une campagne active d’un simple clic depuis son tableau de bord. Le protocole applique une double protection équitable : la portion du budget sous séquestre non encore engagée (propositions non acceptées par des éditeurs) est instantanément débloquée et replacée sur son solde disponible (0 frais d’annulation). Les fonds couvrant les réservations déjà acceptées par des éditeurs, les diffusions en cours de créneau ou les litiges ouverts restent temporairement réservés sous séquestre (statut « Arrêt en cours ») afin de garantir la rémunération stricte des créateurs ayant loyalement exécuté leur mission. Dès validation définitive des preuves ou à l’expiration du créneau de soumission, tout reliquat non consommé est automatiquement restitué à 100 % à l’Annonceur et la campagne passe en statut « Arrêtée ».',
   },
   {
-    title: '10. WhatsAds AI Product Studio : Vidéo 2.5D, 530+ Audio Libres de Droits, Templates & Rétention 30 jours',
-    body: 'L’accès à l’AI Product Studio permet la génération d’images HD, l’animation commerciale Vidéo 2.5D (depuis photo produit ou prompt en 2 étapes), l’accès à 600+ templates personnalisables et à 530+ pistes musicales libres de droits d’auteur sur l’ensemble des {channelsCount} canaux. Règles applicables :\n• Fidélité absolue au produit réel & licence audio libre de droits : la forme, le logo et le packaging des produits importés sont préservés ; toutes les pistes musicales intégrées au catalogue Studio sont libres de droits commerciaux à 0 {currency}.\n• Propriété, téléchargement & purge serveur à 30 jours : tout média validé vous confère une licence commerciale mondiale illimitée. Les fichiers binaires stockés sur les serveurs {siteName} expirent automatiquement après 30 jours (hors campagnes actives) ; il appartient à l’Annonceur de télécharger ses vidéos/visuels pour les conserver sur son appareil et en cache local, la vignette d’aperçu restant consultable dans l’interface.\n• Inspiration communautaire mutée : chaque création vidéo peut enrichir automatiquement le catalogue de templates communautaires via une variante structurelle mutée et anonymisée (palette et animation différentes), sans jamais divulguer vos visuels, marques, prix ou contacts privés.',
+    title: '10. WhatsAds AI Product Studio : Licence Audio Commerciale Perpétuelle, Vidéo 2.5D & Rétention 30 jours',
+    body: 'L’accès à AI Product Studio permet la génération de visuels HD, la personnalisation des 7 couleurs de templates, 6 décors immersifs photoréalistes, 6 mises en page de catalogues QR, le catalogue musical double volet (Instru & Mélodies Complètes) et l’animation Vidéo 2.5D sur l’ensemble des {channelsCount} canaux. Règles applicables :\n• Propriété & non-entraînement : vous conservez l’entière propriété commerciale des visuels, catalogues et vidéos créés ; vos photos de produits ne servent jamais à entraîner des modèles tiers.\n• Licence commerciale mondiale & perpétuelle des bandes sonores : chaque piste musicale ou instrumentale du catalogue Studio (et jingle synthétisé) est concédée sous licence commerciale libre de droits pour vos campagnes sur WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram et Web, sans risque de réclamation de droits d’auteur (exclusivement en streaming dans l’outil ou mixée dans la vidéo finale).\n• Rétention serveur de 30 jours : les fichiers lourds non liés à une campagne active sont automatiquement purgés des serveurs après 30 jours ; finalisez et lancez votre campagne pour débloquer votre téléchargement unique après publication.',
   },
   {
-    title: '11. Retouche Pro, Détourage Zéro-Perte, Décors Immersifs & Barèmes Administrateur',
-    body: 'L’outil de retouche et détourage intégré au Studio fonctionne sur un moteur neuronal local propriétaire sans aucun appel à des API tierces payantes (0 € / 0 $ / 0 F CFA de surcoût API externe). Les fonctionnalités de détourage automatique, boîte de focus, pinceau vert de protection stricte, pinceau rouge de gommage intelligent et lissage subpixel garantissent un découpage sans perte du sujet produit. Les annonceurs disposent de la personnalisation intégrale des 7 couleurs de templates et de 6 décors immersifs photoréalistes pour catalogues. L’administration de la plateforme se réserve le droit de configurer des barèmes de crédits, des quotas mensuels par utilisateur ou des forfaits groupés sur chaque fonctionnalité du Studio, même opérée en interne.',
+    title: '11. Retouche Studio Zéro-Perte (Interne), Contenus Prohibés & Barèmes Administrateur Individuels/Groupés',
+    body: 'L’éditeur photo intégré (recadrage multi-formats, détourage neuronal local zéro-perte, pinceaux Vert Protéger / Rouge Effacer, Cible Sujet, décontamination anti-halo, ombre de contact et flou bokeh) fonctionne 100 % en interne sur le serveur {siteName} sans coût d’API externe. Le déblocage HD des rendus IA génératifs s’effectue via crédits, packs, abonnements, 1er essai gratuit ou cashback campagne. Contenus strictement prohibés : il est formellement interdit d’utiliser AI Studio pour détourer, retoucher ou générer des produits contrefaits, illicites, trompeurs, haineux ou violents. L’administration se réserve la possibilité d’ajuster à tout moment la gratuité, les crédits requis et les limites mensuelles (de manière individuelle par fonctionnalité ou groupée par famille), y compris sur les outils du système interne.',
+  },
+  {
+    title: '12. Protection Anti-Abus AI Studio : Liaison Campagne Obligatoire, Filigrane & Téléchargement Unique (1x)',
+    body: 'Afin d’éviter toute utilisation hors plateforme, chaque action AI Studio (gratuite ou payante : détourage, réécriture, visuel IA, catalogue, audio ou vidéo) doit obligatoirement être rattachée à une campagne existante ou à un brouillon de campagne {siteName}. Pendant toute la préparation en brouillon, le paiement et la modération, les créations restent protégées par filigrane universel (sans téléchargement ni mise en cache hors-ligne). Le téléchargement HD devient disponible exclusivement après approbation de la campagne et publication effective par au moins un éditeur, à raison d’un (1) seul téléchargement pour l’image et d’un (1) seul téléchargement pour la vidéo séparément. Le son seul n’est jamais téléchargeable : il est uniquement écoutable en streaming protégé et inclus/mixé dans la vidéo finale téléchargeable.',
   },
 ];
 
@@ -406,6 +412,14 @@ const AGENCY_RULES: LegalRuleItem[] = [
     title: '8. Arrêt de campagne client, déblocage immédiat & sécurisation stricte du séquestre engagé',
     body: 'L’Agence peut interrompre ou clôturer de façon anticipée une campagne client en 1 clic depuis l’Agency Center. Le budget non engagé sur des propositions non acceptées est immédiatement restitué sur le portefeuille client (ou portefeuille agence selon le mode de facturation choisi). Les missions déjà acceptées par les éditeurs demeurent garanties sous séquestre jusqu’à l’audit des preuves P3/P4. Dès achèvement des contrôles ou expiration, le reliquat exact non consommé est reversé sans frais et la campagne passe au statut « Arrêtée ».',
   },
+  {
+    title: '9. Utilisation d’AI Product Studio pour le compte des clients & respect des quotas',
+    body: 'L’Agence peut exploiter WhatsAds AI Product Studio (détourage zéro-perte interne, personnalisation 7 couleurs à la charte de chaque client, 6 décors immersifs, catalogues QR, musiques libres de droits et animation vidéo 2.5D) dans le respect des barèmes de crédits et des limites mensuelles individuelles ou groupées configurés par l’administration, et garantit détenir les droits sur les photos produits transmises par ses mandants.',
+  },
+  {
+    title: '10. Liaison campagne client obligatoire, filigrane & téléchargement unique (1x) post-publication',
+    body: 'Toute création AI Studio réalisée pour un client doit impérativement être associée à un brouillon ou à une campagne client active sur {siteName}. Les aperçus demeurent filigranés jusqu’à la publication effective par au moins un éditeur, moment auquel l’Agence ou le mandant accède à un (1) unique téléchargement HD séparé de l’image et de la vidéo. Les pistes audio seules ne sont jamais téléchargeables (elles restent exclusivement mixées dans la vidéo finale).',
+  },
 ];
 
 const FALLBACK_PRIVACY_STEPS: PrivacyStepItem[] = [
@@ -449,6 +463,11 @@ const FALLBACK_UNIVERSAL_RULES: UniversalRuleItem[] = [
     id: 'ip',
     title: '4. Propriété intellectuelle & médiation',
     text: 'Les marques, logos, algorithmes et interfaces {siteName} demeurent la propriété exclusive de {companyLegalName}. En cas de différend entre utilisateurs, une procédure de médiation interne documentée ({legalEmail}) précède toute action devant les juridictions compétentes.',
+  },
+  {
+    id: 'ai-studio-protection',
+    title: '5. Usage exclusif en campagne AI Studio, filigrane & téléchargement post-publication',
+    text: 'Les outils AI Studio (gratuits ou payants) sont strictement réservés à la préparation de campagnes {siteName} via un brouillon ou une campagne active : tout usage récréatif ou hors plateforme est interdit. Tous les rendus en brouillon ou en attente restent filigranés. Le téléchargement HD (1 seul téléchargement pour l’image et 1 seul pour la vidéo, séparément) se débloque uniquement après validation et publication effective de la campagne par nos éditeurs ; l’audio seul n’est jamais téléchargeable (uniquement mixé dans la vidéo).',
   },
 ];
 
@@ -974,10 +993,19 @@ export function LegalPages({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs sm:text-[13px] text-slate-700 leading-relaxed">
-                {universalRules.map((item) => {
+                {universalRules.map((item, idx) => {
                   const Icon = getUniversalRuleIcon(item.id);
+                  const isFullWidth = universalRules.length % 2 === 1 && idx === universalRules.length - 1;
+                  const isStudioHighlight = item.id === 'ai-studio-protection';
                   return (
-                    <div key={item.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
+                    <div
+                      key={item.id}
+                      className={`p-4 rounded-2xl border space-y-2 ${
+                        isStudioHighlight
+                          ? 'bg-emerald-50/60 border-emerald-200/90'
+                          : 'bg-slate-50 border-slate-200/80'
+                      } ${isFullWidth ? 'md:col-span-2' : ''}`}
+                    >
                       <div className="flex items-center gap-2 font-bold text-slate-900">
                         <Icon className="w-4 h-4 text-emerald-600 shrink-0" />
                         <span>{t(item.title)}</span>

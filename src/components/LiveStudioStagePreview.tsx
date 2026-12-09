@@ -63,13 +63,18 @@ export function LiveStudioStagePreview({
   const itemsToShow = catalogItems.slice(0, 6);
 
   return (
-    <div className="w-full flex flex-col items-center justify-center gap-3 p-1">
+    <div
+      className="w-full flex flex-col items-center justify-center gap-3 p-1 select-none"
+      onContextMenu={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
+    >
       <div
-        className={`relative mx-auto rounded-2xl overflow-hidden shadow-2xl border flex flex-col justify-between transition-all ${aspectFrameClass}`}
+        className={`relative mx-auto rounded-2xl overflow-hidden shadow-2xl border flex flex-col justify-between transition-all select-none ${aspectFrameClass}`}
         style={{
           background: `linear-gradient(155deg, ${colors.primaryColor} 0%, ${colors.secondaryColor} 100%)`,
           borderColor: `${colors.accentColor}55`,
           color: colors.textColor,
+          WebkitTouchCallout: 'none',
         }}
       >
         {/* Photorealistic Backdrop Plate + Color Tinting Overlay */}
@@ -78,6 +83,7 @@ export function LiveStudioStagePreview({
             <img
               src={backdropImage}
               alt=""
+              draggable={false}
               className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none select-none"
             />
             <div
@@ -96,6 +102,24 @@ export function LiveStudioStagePreview({
             background: `radial-gradient(circle at 50% 30%, ${colors.accentColor}2e 0%, transparent 60%)`,
           }}
         />
+
+        {/* Universal Diagonal Watermark Protection Layer */}
+        <div className="pointer-events-none select-none absolute inset-0 z-30 overflow-hidden flex flex-col justify-around items-center opacity-35">
+          {[-28, -28, -28].map((deg, idx) => (
+            <div
+              key={idx}
+              className="whitespace-nowrap font-mono font-black text-[10px] tracking-[0.22em] text-white/85 drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]"
+              style={{ transform: `rotate(${deg}deg)` }}
+            >
+              WHATSADS STUDIO · BROUILLON PROTÉGÉ
+            </div>
+          ))}
+        </div>
+        <div className="pointer-events-none select-none absolute bottom-1.5 inset-x-2 z-30 flex justify-center">
+          <span className="px-2 py-0.5 rounded bg-slate-950/75 border border-white/15 text-[8px] font-bold text-white/90 tracking-wide">
+            Filigrane actif · Téléchargement 1x après publication
+          </span>
+        </div>
 
         {mode === 'catalog' ? (
           <div className="relative z-10 flex-1 flex flex-col justify-between p-3 sm:p-3.5 gap-2 overflow-hidden">

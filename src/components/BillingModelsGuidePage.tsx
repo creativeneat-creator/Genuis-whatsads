@@ -1256,70 +1256,130 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
                 : 'Les tableaux de bord protègent la vie privée des spectateurs par K-anonymat, tandis que le Service Juridique interne archive cryptographiquement (SHA-256) chaque événement et chaque tentative bloquée (VPN, proxy, bot, doublon) pour garantir une facturation à 0 F sur tout trafic invalide.'}
             </p>
           </div>
-      {/* Section 6: WhatsAds AI Studio & Retouche Pro Zéro-Perte : Guide Intégral & Modèle Économique */}
-      <div className={`${cardClass} p-5 sm:p-6 space-y-4`}>
+        </div>
+      </div>
+
+      {/* Section 6: Guide Officiel Complet — WhatsAds AI Studio (5 Modules Internes & IA + Contrôles Admin) */}
+      <div className={`${cardClass} p-5 sm:p-6 space-y-5`}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 border-slate-100 dark:border-slate-800">
           <div className="space-y-0.5">
             <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>WhatsAds AI Studio &amp; Retouche Pro Zéro-Perte — Guide Intégral &amp; Modèle Économique</span>
+              <span>Guide Officiel Complet — WhatsAds AI Studio (Système Interne &amp; IA)</span>
             </h3>
             <p className={`text-xs ${mutedText}`}>
-              Comprenez l’architecture 100 % interne, les outils de découpe zéro-perte, la personnalisation chromatique et les contrôles administrateur.
+              Documentation détaillée des 5 modules opérationnels : outils 100 % internes (0 coût d’API externe), moteurs IA génératifs et matrice de coûts &amp; limites Admin.
             </p>
           </div>
           <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-            0 Coût d’API externe · 0 Crédit par défaut · Contrôle Admin Granulaire
+            5 Modules · 0 Coût d’API externe · Limites &amp; Coûts Admin
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
-            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>1. Détourage Zéro-Perte &amp; Retouche Pro</span>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+          {/* Module 1 */}
+          <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/30 dark:bg-emerald-950/20 p-4 space-y-2">
+            <div className="font-extrabold text-slate-900 dark:text-white flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Module 1 · Éditeur Photo &amp; Détourage Zéro-Perte</span>
+              </span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-600 text-white">Moteur Interne</span>
             </div>
             <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              <strong>Moteur neuronal local :</strong> propulsé par une IA de segmentation embarquée en interne (zéro appel vers des API tierces payantes comme remove.bg ou Photoroom).
+              Propulsé par notre moteur neuronal de segmentation ONNX local + Sharp/Canvas (zéro appel à des API externes payantes).
             </p>
-            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc ${mutedText}`}>
-              <li><strong>Pinceau Vert (Protéger) :</strong> verrouille les zones délicates (pattes fines, plumes, logos, étiquettes) pour garantir zéro perte.</li>
-              <li><strong>Pinceau Rouge (Effacer) :</strong> supprime les résidus avec propagation intelligente selon les couleurs voisines.</li>
-              <li><strong>Cible Sujet (Focus Box) :</strong> encadre l’article principal sur les scènes chargées.</li>
-              <li><strong>Anti-halo &amp; Serrage :</strong> neutralise les reflets de l’ancien décor (-3 à +3 px).</li>
-              <li><strong>Ombre de contact :</strong> ancre le produit au sol pour éviter l’effet « sticker ».</li>
+            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc leading-relaxed ${mutedText}`}>
+              <li><strong>Recadrage Multi-Formats :</strong> ratios exacts <code>9:16</code> (Statut/TikTok), <code>1:1</code>, <code>4:3</code>, <code>4:5</code> (Insta/FB), <code>16:9</code> (YouTube) avec cadre glisser-déposer.</li>
+              <li><strong>Cible Sujet (Focus Box) :</strong> encadrez l’article exact pour isoler le produit dans les décors chargés.</li>
+              <li><strong>Pinceau Vert (Protéger) :</strong> verrouille au pixel près les zones fragiles (pattes, anses, étiquettes, bijoux).</li>
+              <li><strong>Pinceau Rouge (Effacer) :</strong> supprime les zones parasites avec propagation intelligente selon la couleur locale.</li>
+              <li><strong>Serrage &amp; Anti-Halo :</strong> affine la bordure (<code>-3</code> à <code>+3 px</code>) et neutralise la dominante couleur de l’ancien fond.</li>
+              <li><strong>Ombre de contact &amp; Portrait Bokeh :</strong> ancre l’objet au sol ou floute élégamment le décor sans détourer.</li>
+              <li><strong>Sélecteur d’ambiance en direct :</strong> testez instantanément sur damier transparent, blanc pur, noir ou sur le décor final réel.</li>
             </ul>
           </div>
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
-            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>2. Templates 7 Couleurs &amp; Décors Immersifs</span>
+          {/* Module 2 */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+            <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Layers className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Module 2 · Templates &amp; 7 Couleurs de Marque</span>
             </div>
             <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              <strong>Personnalisation chromatique totale :</strong> modifiez chacune des 7 couleurs du template (fond haut/bas, cartes, boutons d’action, titres et textes) pour coller à votre marque.
+              Adaptez chaque modèle ou annonce exactement à la charte graphique de votre entreprise ou de vos clients d’agence.
             </p>
-            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc ${mutedText}`}>
-              <li><strong>6 Décors Photoréalistes :</strong> Travertin &amp; Marbre doux, Obsidienne Luxe, Comptoir Culinaire, Verre Tech, Lin Botanique, Bureau Exécutif.</li>
-              <li><strong>6 Mises en page Catalogues :</strong> Grille Verre, Magazine Éditorial, Showcase Prestige, Bento Moderne, Menu Gourmet, Mosaïque Promo.</li>
-              <li><strong>Musique Libre de Droits :</strong> choix entre instrumentales rythmées et mélodies complètes, garanties sans droits d’auteur pour WhatsApp, TikTok et YouTube.</li>
-              <li><strong>Animation Vidéo 2.5D :</strong> export MP4 optimisé pour mobile avec streaming partiel HTTP Range.</li>
+            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc leading-relaxed ${mutedText}`}>
+              <li><strong>Contrôle intégral des 7 couleurs :</strong> Fond supérieur, Fond inférieur / dégradé, Cartes produits, Bouton d’action (CTA), Texte CTA, Titres principaux et Bordures/Badges.</li>
+              <li><strong>Textes &amp; Accroches :</strong> nom de marque, slogan promotionnel, étiquette tarifaire formatée dans votre devise, appel à l’action et QR Code de redirection automatique.</li>
+              <li><strong>Fidélité produit verrouillée :</strong> en modes Retouche HD, Shoot Studio, Nouveau Décor et Mannequin, l’image source de votre article est préservée sans hallucination de logo.</li>
+              <li><strong>Optimiseur de Prompt Interne vs Coach Gemini :</strong> obtenez des briefs visuels structurés via le moteur interne ou via le coach IA avancé.</li>
             </ul>
           </div>
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
-            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <Scale className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>3. Contrôles Admin Granulaires &amp; Quotas</span>
+          {/* Module 3 */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+            <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Module 3 · 6 Décors Immersifs &amp; 6 Catalogues QR</span>
             </div>
             <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              <strong>L’administrateur conserve la pleine maîtrise :</strong> même si le système est interne, la console Admin permet d’ajuster les règles individuellement et en groupe :
+              Composez des planches multi-produits (2 à 6 articles) dignes d’un studio haute couture en quelques secondes.
             </p>
-            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc ${mutedText}`}>
-              <li><strong>Tarification par fonctionnalité :</strong> fixer le coût unitaire en crédits (ex: détourage = 0 cr. par défaut, ou 1 cr. si monétisé) ou activer/désactiver le service.</li>
-              <li><strong>Plafonds de sécurité mensuels :</strong> quota maximal de générations par utilisateur pour éviter les abus de serveurs.</li>
-              <li><strong>Packs &amp; Abonnements groupés :</strong> Packs 1, 10, 50 crédits ou forfaits Starter/Pro avec audio et composition vidéo illimitée.</li>
-              <li><strong>Propriété garantie :</strong> les photos produits de l’annonceur lui appartiennent exclusivement et ne sont jamais utilisées pour entraîner des modèles publics.</li>
+            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc leading-relaxed ${mutedText}`}>
+              <li><strong>6 Décors Photoréalistes :</strong> Travertin &amp; Marbre doux, Obsidienne Luxe, Comptoir Culinaire, Verre Tech Néon, Lin Botanique Naturel et Bureau Exécutif.</li>
+              <li><strong>6 Mises en page Catalogues :</strong> Grille Verre Moderne, Magazine Éditorial, Showcase Prestige, Bento Modulaire, Menu Gourmet et Mosaïque Promo.</li>
+              <li><strong>QR Code intégré :</strong> liez votre catalogue directement à votre boutique, numéro WhatsApp ou lien de tracking <code>/t/...</code>.</li>
+            </ul>
+          </div>
+
+          {/* Module 4 */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+            <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Radio className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Module 4 · Catalogue Musical Double Volet</span>
+            </div>
+            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+              Sonorisez vos statuts WhatsApp, Reels et TikTok sans jamais subir de suppression audio ou de réclamation copyright.
+            </p>
+            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc leading-relaxed ${mutedText}`}>
+              <li><strong>Volet Instrumentales (Instru) :</strong> boucles rythmées afrobeat, trap, acoustique ou électro idéales en fond de voix off ou d’offre flash.</li>
+              <li><strong>Volet Mélodies Complètes :</strong> compositions musicales riches et dynamiques calibrées pour capter l’attention sur mobile.</li>
+              <li><strong>Filtres &amp; Synthèse :</strong> recherche par ambiance, tempo (BPM) et durée (8s à 30s) + ajout de pistes MP3 sur mesure par l’administrateur.</li>
+              <li><strong>Licence Commerciale Perpétuelle :</strong> 100 % libre de droits sur WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram et Web.</li>
+            </ul>
+          </div>
+
+          {/* Module 5 */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+            <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Eye className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Module 5 · Vidéo 2.5D &amp; Passerelle Campagnes</span>
+            </div>
+            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+              Transformez n’importe quel visuel validé ou photo produit en spot vidéo MP4 prêt pour la diffusion mobile.
+            </p>
+            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc leading-relaxed ${mutedText}`}>
+              <li><strong>Mouvements Caméra 2.5D :</strong> zoom cinématique Ken Burns, travelling panoramique, flottement doux et transitions rythmées avec bande-son synchronisée.</li>
+              <li><strong>Export MP4 &amp; Streaming HTTP Range :</strong> lecture instantanée sans attente sur connexion mobile 3G/4G.</li>
+              <li><strong>Passerelle Directe 1 Clic :</strong> injecte immédiatement votre image ou vidéo dans le créateur de campagne avec aperçu en direct Statut WhatsApp, TikTok et YouTube.</li>
+              <li><strong>Rétention 30 jours &amp; Cache Local :</strong> fichiers lourds stockés 30j sur Cloudflare R2/serveur avec vignette persistante dans votre bibliothèque Studio.</li>
+            </ul>
+          </div>
+
+          {/* Contrôles Admin & Règles */}
+          <div className="rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-2">
+            <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Scale className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>Contrôles Admin : Limites &amp; Coûts Individuels et Groupés</span>
+            </div>
+            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+              Même pour les moteurs 100 % internes (comme le détourage zéro-perte), l’administrateur dispose d’un pilotage complet :
+            </p>
+            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc leading-relaxed ${mutedText}`}>
+              <li><strong>Par fonctionnalité (individuel) :</strong> activation/désactivation, tarif unitaire (Gratuit 0 cr. ou N crédits) et <strong>limite mensuelle individuelle</strong> (<code>0 = illimité</code>, ex: max 30 détourages/mois).</li>
+              <li><strong>Par groupe / famille :</strong> quota mensuel partagé sur toute une famille (Système Interne, Visuels IA, Catalogues &amp; Audio, Vidéo) + application de coût/limite en lot sur tout un groupe.</li>
+              <li><strong>Packs &amp; Abonnements groupés :</strong> Packs 1, 10, 50 crédits et plans Starter/Pro (crédits mensuels + audio/vidéo 2.5D illimités) + cashback crédits dès lancement de campagne.</li>
             </ul>
           </div>
         </div>

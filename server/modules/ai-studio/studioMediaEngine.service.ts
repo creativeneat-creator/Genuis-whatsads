@@ -88,6 +88,7 @@ export interface StudioGenerateInput {
   catalogItems?: CatalogItemInput[];
   language?: string;
   channelScope?: string;
+  subtitle?: string;
 }
 
 export interface GeneratedStudioMediaOutput {
@@ -232,10 +233,12 @@ async function resolveArtDirection(input: StudioGenerateInput): Promise<{
   const cfg = getAiStudioAdminConfig();
   const apiKey = process.env.GEMINI_API_KEY?.trim();
 
+  const explicitSubtitle = typeof input.subtitle === 'string' ? input.subtitle.trim() : '';
+
   if (!cfg.allowGeminiCopyEnrichment || !apiKey || apiKey === 'MY_GEMINI_API_KEY' || !input.prompt?.trim()) {
     return {
       headline: explicitHeadline,
-      subtitle: '',
+      subtitle: explicitSubtitle,
       ctaLabel: explicitCta,
       providerUsed: 'whatsads_local_studio',
     };
@@ -255,7 +258,7 @@ async function resolveArtDirection(input: StudioGenerateInput): Promise<{
       const parsed = JSON.parse(cached.response_json) as { headline?: string; subtitle?: string; ctaLabel?: string };
       return {
         headline: explicitHeadline || parsed.headline || '',
-        subtitle: '',
+        subtitle: explicitSubtitle || parsed.subtitle || '',
         ctaLabel: explicitCta || parsed.ctaLabel || '',
         providerUsed: 'whatsads_hybrid_gemini_cached',
       };
@@ -283,7 +286,7 @@ Retourne un titre publicitaire court ultra vendeur (max 36 car., sans mot techni
     const parsed = JSON.parse(response.text || '{}') as { headline?: string; subtitle?: string; ctaLabel?: string };
     const normalized = {
       headline: String(parsed.headline || explicitHeadline || '').slice(0, 44),
-      subtitle: '',
+      subtitle: String(parsed.subtitle || explicitSubtitle || '').slice(0, 60),
       ctaLabel: String(parsed.ctaLabel || explicitCta || '').slice(0, 26),
     };
 
@@ -294,14 +297,14 @@ Retourne un titre publicitaire court ultra vendeur (max 36 car., sans mot techni
 
     return {
       headline: explicitHeadline || normalized.headline,
-      subtitle: '',
+      subtitle: explicitSubtitle || normalized.subtitle,
       ctaLabel: explicitCta || normalized.ctaLabel,
       providerUsed: 'whatsads_hybrid_gemini',
     };
   } catch {
     return {
       headline: explicitHeadline,
-      subtitle: '',
+      subtitle: explicitSubtitle,
       ctaLabel: explicitCta,
       providerUsed: 'whatsads_local_studio',
     };
@@ -486,6 +489,100 @@ export async function generateWatermarkedPreviewPng(cleanPngBuffer: Buffer): Pro
     );
 
     await execFileAsync('convert', args, { timeout: 20_000 });
+    return fs.readFileSync(previewPath);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+export async function generateWatermarkedPreviewVideo(
+  cleanMp4Buffer: Buffer,
+  width = 480,
+  height = 854
+): Promise<Buffer> {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-vidwm-'));
+  try {
+    const cleanPath = path.join(workDir, 'clean.mp4');
+    const wmOverlayPath = path.join(workDir, 'wm_overlay.png');
+    const previewPath = path.join(workDir, 'preview.mp4');
+    fs.writeFileSync(cleanPath, cleanMp4Buffer);
+
+    // Keep preview fast & crisp while maintaining aspect parity (even dimensions)
+    const targetW = Math.max(320, Math.min(480, width || 480)) & ~1;
+    const rawAspect = height && width ? height / width : 16 / 9;
+    const targetH = Math.max(240, Math.round(targetW * rawAspect)) & ~1;
+
+    const wmArgs: string[] = [
+      '-size',
+      `${targetW}x${targetH}`,
+      'xc:none',
+      '-font',
+      'DejaVu-Sans-Bold',
+      '-pointsize',
+      '16',
+      '-fill',
+      'rgba(255,255,255,0.48)',
+      '-stroke',
+      'rgba(15,23,42,0.65)',
+      '-strokewidth',
+      '1',
+      '-gravity',
+      'Center',
+    ];
+    for (const offsetY of [-170, -60, 50, 160]) {
+      wmArgs.push('-annotate', `-24x-24+0+${offsetY}`, 'WHATSADS STUDIO · APERCU PROTEGE');
+    }
+    wmArgs.push(
+      '-gravity',
+      'NorthWest',
+      '-stroke',
+      'none',
+      '-fill',
+      'rgba(15,23,42,0.82)',
+      '-draw',
+      `rectangle 0,${targetH - 36} ${targetW},${targetH}`,
+      '-gravity',
+      'South',
+      '-pointsize',
+      '11',
+      '-fill',
+      '#34d399',
+      '-annotate',
+      '+0+11',
+      'BROUILLON PROTEGE · TELECHARGEABLE 1 FOIS APRES PUBLICATION',
+      wmOverlayPath
+    );
+    await execFileAsync('convert', wmArgs, { timeout: 15_000 });
+
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-i',
+        cleanPath,
+        '-i',
+        wmOverlayPath,
+        '-filter_complex',
+        `[0:v]scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease,pad=${targetW}:${targetH}:(ow-iw)/2:(oh-ih)/2[v0];[1:v]format=rgba[wm];[v0][wm]overlay=0:0,format=yuv420p[outv]`,
+        '-map',
+        '[outv]',
+        '-map',
+        '0:a?',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-crf',
+        '29',
+        '-c:a',
+        'copy',
+        '-movflags',
+        '+faststart',
+        previewPath,
+      ],
+      { timeout: 45_000 }
+    );
+
     return fs.readFileSync(previewPath);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
@@ -938,6 +1035,18 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       }
     }
 
+    if (input.mode === 'mannequin' && !aiStagedFullImageBuffer) {
+      throw new Error(
+        'Le mode « Mannequin & Lookbook » nécessite un moteur IA d’images actif (GEMINI_API_KEY ou FLUX). Aucun crédit n’a été prélevé. Utilisez le mode « Shoot Studio Décor » avec nos décors haute définition embarqués ou configurez votre clé API.'
+      );
+    }
+
+    if (input.mode === 'prompt' && !hasRealProductPhoto && !aiBackdropBuffer && !aiStagedFullImageBuffer) {
+      throw new Error(
+        'La génération 100% IA par prompt sans photo produit nécessite un moteur IA d’images actif (GEMINI_API_KEY ou FLUX). Aucun crédit n’a été prélevé. Importez une photo de votre produit pour profiter immédiatement de nos décors studio HD embarqués.'
+      );
+    }
+
     const safeTop = ratio === '9:16' ? Math.round(height * 0.08) : Math.round(height * 0.07);
     const safeBottom = ratio === '9:16' ? Math.round(height * 0.74) : Math.round(height * 0.92);
     const safeHeight = safeBottom - safeTop;
@@ -946,7 +1055,9 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
     const headlineLines = input.hideTextOverlay
       ? []
       : wrapTextLines(direction.headline, ratio === '16:9' ? 28 : 20, 2);
-    const subtitleLines: string[] = [];
+    const subtitleLines = input.hideTextOverlay || !direction.subtitle
+      ? []
+      : wrapTextLines(direction.subtitle, ratio === '16:9' ? 36 : 26, 2);
     const brandClean = input.brandName?.trim() ? input.brandName.trim() : '';
 
     if (input.mode === 'catalog') {
@@ -2082,12 +2193,22 @@ export async function compose25DCommercialVideo(params: {
       zoompanExpr = `zoompan=z='1.02+0.05*abs(sin(2*PI*on/42))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
     } else if (motion === 'parallax_float') {
       zoompanExpr = `zoompan=z='1.07':x='iw/2-(iw/zoom/2)+18*sin(2*PI*on/96)':y='ih/2-(ih/zoom/2)+12*cos(2*PI*on/96)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
-    } else if (motion === 'slide_reveal' || motion === 'before_after_split') {
+    } else if (motion === 'slide_reveal') {
       zoompanExpr = `zoompan=z='1.10-0.08*on/${totalFrames}':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/${totalFrames})':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
+    } else if (motion === 'before_after_split') {
+      zoompanExpr = `zoompan=z='1.06':x='(iw-iw/zoom)*(0.08+0.84*on/${totalFrames})':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
     }
 
+    const transition = params.transitionStyle || 'smooth_fade';
     const fadeOutStart = Math.max(1, duration - 0.6);
-    const fadeFilter = `,fade=t=in:st=0:d=0.45,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.6`;
+    let fadeFilter = `,fade=t=in:st=0:d=0.45,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.6`;
+    if (transition === 'flash_cut') {
+      fadeFilter = `,fade=t=in:st=0:d=0.15,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
+    } else if (transition === 'zoom_burst') {
+      fadeFilter = `,fade=t=in:st=0:d=0.20,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
+    } else if (transition === 'wipe_slide') {
+      fadeFilter = `,fade=t=in:st=0:d=0.35,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.5`;
+    }
 
     const ffmpegArgs: string[] = [
       '-y',

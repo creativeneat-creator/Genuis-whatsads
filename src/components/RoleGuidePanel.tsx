@@ -40,7 +40,7 @@ interface RoleGuidePanelProps {
   onNavigateTab?: (tab: string) => void;
 }
 
-type ChapterFilter = 'all' | 'overview' | 'tiktok' | 'youtube_others' | 'tracking_finance';
+type ChapterFilter = 'all' | 'overview' | 'tiktok' | 'youtube_others' | 'tracking_finance' | 'ai_studio';
 
 export function RoleGuidePanel({
   role,
@@ -158,6 +158,7 @@ export function RoleGuidePanel({
               { id: 'tiktok', label: '2. TikTok (Relais vs UGC & Commentaires)' },
               { id: 'youtube_others', label: '3. YouTube, WhatsApp & Autres Canaux' },
               { id: 'tracking_finance', label: '4. Tracking, Paiements & Conseiller Intégré' },
+              { id: 'ai_studio', label: '5. AI Studio (Détourage & Création Studio)' },
             ] as Array<{ id: ChapterFilter; label: string }>
           ).map((item) => (
             <button
@@ -715,6 +716,89 @@ export function RoleGuidePanel({
                 </p>
               </div>
             )}
+          </div>
+        </section>
+      )}
+
+      {/* SECTION 5: WHATSADS AI STUDIO (INTERNE + IA + CONTRÔLES ADMIN) */}
+      {showSection('ai_studio') && (
+        <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                Chapitre 5 · Service Créatif Intégré
+              </div>
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-600" />
+                <span>WhatsAds AI Product Studio — Guide Complet des 5 Modules (Interne &amp; IA)</span>
+              </h3>
+            </div>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-mono text-[10px] font-bold">
+              0 Coût API Externe · Moteur Interne Autonome
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/30 dark:bg-emerald-950/20 p-4 space-y-1.5">
+              <div className="font-extrabold text-slate-900 dark:text-white">
+                1. Détourage Zéro-Perte &amp; Retouche Pro (Interne)
+              </div>
+              <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>100 % Interne (0 API tierce payante) :</strong> segmentation neuronale ONNX locale sur serveur WhatsAds.</li>
+                <li>• <strong>Pinceau Vert (Protéger) &amp; Rouge (Effacer) :</strong> verrouillez pattes, anses ou étiquettes et gommez avec propagation intelligente.</li>
+                <li>• <strong>Cible Sujet + Anti-Halo + Serrage :</strong> isole l’article principal et supprime les franges de couleur résiduelles.</li>
+                <li>• <strong>Recadrage Multi-Formats &amp; Bokeh :</strong> 9:16, 1:1, 4:3, 4:5, 16:9, ombre de contact et flou portrait.</li>
+                <li>• <strong>Sélecteur d’ambiance en direct :</strong> testez sur damier transparent, blanc pur, noir ou directement sur le décor final.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-1.5">
+              <div className="font-extrabold text-slate-900 dark:text-white">
+                2. Templates 7 Couleurs, 6 Décors &amp; 6 Catalogues
+              </div>
+              <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>7 Couleurs Maîtresses :</strong> fond haut/bas, cartes, CTA, texte CTA, titres et bordures à la charte de votre marque.</li>
+                <li>• <strong>6 Décors Photoréalistes :</strong> travertin, obsidienne luxe, comptoir culinaire, verre tech, lin botanique, bureau exécutif.</li>
+                <li>• <strong>6 Mises en page Catalogues QR :</strong> de 2 à 6 produits avec tarifs locaux et QR Code de suivi intégré.</li>
+                <li>• <strong>Fidélité produit verrouillée :</strong> pixels, packaging et logo du produit réel préservés.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-1.5">
+              <div className="font-extrabold text-slate-900 dark:text-white">
+                3. Musique Double Volet, Vidéo 2.5D &amp; Passerelle
+              </div>
+              <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>Double Volet Audio :</strong> instrumentales rythmées (Instru) &amp; mélodies complètes 100 % libres de droits commerciaux.</li>
+                <li>• <strong>Animation Vidéo 2.5D MP4 :</strong> zoom Ken Burns, travelling, flottement et lecture streaming instantanée.</li>
+                <li>• <strong>Passerelle Directe Campagnes :</strong> 1 clic pour injecter le média dans une campagne Statut WhatsApp, TikTok ou YouTube.</li>
+                <li>• <strong>Rétention 30 jours :</strong> purge serveur automatique à 30j (hors campagnes actives) avec vignette conservée.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/30 p-4 text-xs space-y-1.5">
+            <div className="font-extrabold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
+              <Scale className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>
+                {role === 'admin'
+                  ? 'Règles de Gouvernance Admin — Tarifs & Limites Individuels + Groupés'
+                  : role === 'agency'
+                  ? 'Atouts Agence — Charte Multi-Clients & Gestion des Quotas'
+                  : role === 'publisher'
+                  ? 'Pourquoi AI Studio valorise vos missions Éditeur'
+                  : 'Crédits, Packs, Cashback & Quotas Admin'}
+              </span>
+            </div>
+            <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+              {role === 'admin'
+                ? 'Dans « Admin → AI Studio », vous pilotez chaque fonctionnalité (y compris les outils 100 % internes comme cutout_zero_loss) de façon individuelle (actif/inactif, coût 0 cr. ou N crédits, limite mensuelle par utilisateur 0=illimité) ET de façon groupée par famille (plafond mensuel partagé pour Système Interne, Visuels IA, Catalogues & Audio, Vidéo + application de tarifs en lot), en plus des Packs 1/10/50 et Abonnements Starter/Pro.'
+                : role === 'agency'
+                ? 'Adaptez en 1 clic les 7 couleurs et décors de chaque template à la charte visuelle de chacun de vos clients, détourez gratuitement leurs produits bruts grâce au moteur interne zéro-perte et injectez les rendus HD dans vos campagnes mandataires tout en respectant les limites mensuelles individuelles et groupées définies par l’administration.'
+                : role === 'publisher'
+                ? 'Grâce à AI Studio, les annonceurs vous fournissent des visuels nets aux dimensions exactes (9:16 WhatsApp/TikTok, 16:9 YouTube), déjà accompagnés de bandes sonores libres de droits — zéro risque de blocage audio ou de rejet de capture P3 pour format coupé.'
+                : 'Le détourage zéro-perte, le recadrage, les catalogues QR, les musiques libres de droits et la vidéo 2.5D démarrent à 0 crédit. Pour les générations IA avancées, vous bénéficiez du 1er essai gratuit, des packs 1/10/50 crédits, des abonnements mensuels Starter/Pro et du cashback crédits automatique dès lancement d’une campagne éligible.'}
+            </p>
           </div>
         </section>
       )}

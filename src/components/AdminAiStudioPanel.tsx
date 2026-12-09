@@ -51,13 +51,29 @@ type AdminUsageMode =
   | 'video_pure_ai'
   | 'prompt_rewrite_ai';
 
+type AdminFeatureGroupId =
+  | 'internal_retouch'
+  | 'visual_ai'
+  | 'catalog_audio'
+  | 'video_motion';
+
+interface AdminStudioUsageGroup {
+  id: AdminFeatureGroupId;
+  label: string;
+  description: string;
+  enabled: boolean;
+  monthlyLimit: number;
+}
+
 interface AdminStudioUsageRule {
   mode: AdminUsageMode;
+  featureGroup?: AdminFeatureGroupId;
   label: string;
   description: string;
   isFree: boolean;
   creditsCost: number;
   enabled: boolean;
+  monthlyLimit?: number;
 }
 
 interface AdminStudioConfig {
@@ -76,6 +92,7 @@ interface AdminStudioConfig {
   campaignCashbackThresholdXofMinor: number;
   campaignCashbackCredits: number;
   usagePricing?: Record<AdminUsageMode, AdminStudioUsageRule>;
+  usageGroups?: Record<AdminFeatureGroupId, AdminStudioUsageGroup>;
   packs: AdminStudioPack[];
   plans: AdminStudioPlan[];
   updatedAt: string;
@@ -683,17 +700,18 @@ export function AdminAiStudioPanel({
         </div>
       </div>
 
-      {/* Granular Per-Usage Pricing, Free vs Paid & Credit Cost Configurator */}
+      {/* Granular Per-Usage & Grouped Pricing, Free vs Paid, Credit Costs & Monthly Limits Configurator */}
       {config.usagePricing && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-extrabold text-slate-900">
-                Tarification, Gratuité &amp; Crédits par Type d’Usage AI Studio
+                Tarification, Coûts &amp; Limites (Individuels + Groupés) — Systèmes Internes &amp; IA
               </h3>
               <p className="text-xs text-slate-500">
-                Décidez exactement quelles fonctionnalités sont <strong>Gratuites (0 crédit)</strong> ou{' '}
-                <strong>Payantes</strong> et fixez le nombre de crédits requis pour chaque usage.
+                Attribuez indépendamment un coût (<strong>Gratuit 0 cr.</strong> ou <strong>Payant en crédits</strong>), une activation et une{' '}
+                <strong>limite mensuelle par fonctionnalité</strong> (<code>0 = illimité</code>), ET/OU appliquez des{' '}
+                <strong>plafonds &amp; tarifs groupés</strong> par famille (y compris sur notre système interne).
               </p>
             </div>
             <button
@@ -703,7 +721,7 @@ export function AdminAiStudioPanel({
               className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
             >
               <Save className="w-3.5 h-3.5" />
-              {saving ? 'Enregistrement...' : 'Appliquer ces tarifs'}
+              {saving ? 'Enregistrement...' : 'Appliquer ces tarifs & limites'}
             </button>
           </div>
 
@@ -714,6 +732,13 @@ export function AdminAiStudioPanel({
               : 150;
             const usageList = Object.values(config.usagePricing);
 
+            const groupLabels: Record<AdminFeatureGroupId, string> = {
+              internal_retouch: 'Système Interne',
+              visual_ai: 'Visuels IA',
+              catalog_audio: 'Catalogues & Audio',
+              video_motion: 'Vidéo 2.5D & IA',
+            };
+
             const updateUsageRule = (mode: AdminUsageMode, patch: Partial<AdminStudioUsageRule>) => {
               const prev = config.usagePricing![mode];
               const merged: AdminStudioUsageRule = { ...prev, ...patch };
@@ -722,6 +747,9 @@ export function AdminAiStudioPanel({
               if (patch.creditsCost !== undefined) {
                 merged.creditsCost = Math.max(0, Math.min(100, Math.round(Number(patch.creditsCost))));
                 merged.isFree = merged.creditsCost === 0;
+              }
+              if (patch.monthlyLimit !== undefined) {
+                merged.monthlyLimit = Math.max(0, Math.min(10000, Math.round(Number(patch.monthlyLimit))));
               }
               setConfig({
                 ...config,
@@ -738,82 +766,236 @@ export function AdminAiStudioPanel({
               });
             };
 
+            const updateGroupRule = (groupId: AdminFeatureGroupId, patch: Partial<AdminStudioUsageGroup>) => {
+              if (!config.usageGroups) return;
+              const prev = config.usageGroups[groupId];
+              const merged: AdminStudioUsageGroup = {
+                ...prev,
+                ...patch,
+                monthlyLimit:
+                  patch.monthlyLimit !== undefined
+                    ? Math.max(0, Math.min(50000, Math.round(Number(patch.monthlyLimit))))
+                    : prev.monthlyLimit,
+              };
+              setConfig({
+                ...config,
+                usageGroups: {
+                  ...config.usageGroups,
+                  [groupId]: merged,
+                },
+              });
+            };
+
+            const applyGroupBatchAction = (
+              groupId: AdminFeatureGroupId,
+              action: { isFree?: boolean; creditsCost?: number; monthlyLimit?: number; enabled?: boolean }
+            ) => {
+              const nextUsage = { ...config.usagePricing! };
+              for (const rule of Object.values(nextUsage)) {
+                const ruleGroup = rule.featureGroup || 'visual_ai';
+                if (ruleGroup !== groupId) continue;
+                const updated: AdminStudioUsageRule = { ...rule };
+                if (action.enabled !== undefined) updated.enabled = action.enabled;
+                if (action.isFree !== undefined) {
+                  updated.isFree = action.isFree;
+                  updated.creditsCost = action.isFree ? 0 : Math.max(1, action.creditsCost ?? updated.creditsCost ?? 1);
+                } else if (action.creditsCost !== undefined) {
+                  updated.creditsCost = Math.max(0, Math.min(100, action.creditsCost));
+                  updated.isFree = updated.creditsCost === 0;
+                }
+                if (action.monthlyLimit !== undefined) {
+                  updated.monthlyLimit = Math.max(0, Math.min(10000, action.monthlyLimit));
+                }
+                nextUsage[rule.mode] = updated;
+              }
+              setConfig({
+                ...config,
+                usagePricing: nextUsage,
+                pureAiVideoEnabled: nextUsage.video_pure_ai.enabled,
+                pureAiVideoCredits: nextUsage.video_pure_ai.isFree ? 0 : nextUsage.video_pure_ai.creditsCost,
+              });
+            };
+
             return (
-              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                {usageList.map((rule) => (
-                  <div
-                    key={rule.mode}
-                    className="p-3 grid grid-cols-1 md:grid-cols-12 gap-3 items-center text-xs bg-white hover:bg-slate-50/70"
-                  >
-                    <div className="md:col-span-5 min-w-0">
-                      <div className="font-bold text-slate-900 flex items-center gap-2">
-                        <span>{rule.label}</span>
-                        <span className="text-[10px] font-mono text-slate-400">({rule.mode})</span>
-                      </div>
-                      <div className="text-[11px] text-slate-500">{rule.description}</div>
+              <div className="space-y-4">
+                {/* Grouped Limits & Batch Cost Presets */}
+                {config.usageGroups && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
+                    <div className="text-xs font-extrabold text-indigo-950">
+                      Contrôles Groupés par Famille (Quota Partagé + Actions Rapides Coût / Limite sur tout le groupe)
                     </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {Object.values(config.usageGroups).map((group) => (
+                        <div
+                          key={group.id}
+                          className="rounded-xl bg-white border border-indigo-200/80 p-3 space-y-2 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="font-extrabold text-slate-900">{group.label}</div>
+                              <div className="text-[11px] text-slate-500">{group.description}</div>
+                            </div>
+                            <label className="flex items-center gap-1.5 font-semibold text-slate-700 shrink-0 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={group.enabled}
+                                onChange={(e) => updateGroupRule(group.id, { enabled: e.target.checked })}
+                                className="rounded border-slate-300 text-emerald-600"
+                              />
+                              <span>Actif</span>
+                            </label>
+                          </div>
 
-                    <div className="md:col-span-2 flex items-center gap-2">
-                      <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={rule.enabled}
-                          onChange={(e) => updateUsageRule(rule.mode, { enabled: e.target.checked })}
-                          className="rounded border-slate-300 text-emerald-600"
-                        />
-                        <span>Actif</span>
-                      </label>
-                    </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] font-semibold text-slate-600">Plafond groupe / mois :</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={50000}
+                                value={group.monthlyLimit}
+                                onChange={(e) =>
+                                  updateGroupRule(group.id, { monthlyLimit: Number(e.target.value) })
+                                }
+                                className="w-20 h-8 rounded-lg border border-slate-300 px-2 font-mono font-bold text-center"
+                                title="0 = illimité au niveau du groupe"
+                              />
+                              <span className="text-[10px] text-slate-400">
+                                {group.monthlyLimit === 0 ? '(illimité)' : 'util./mois'}
+                              </span>
+                            </div>
 
-                    <div className="md:col-span-3 flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => updateUsageRule(rule.mode, { isFree: true, creditsCost: 0 })}
-                        className={`flex-1 py-1.5 px-2.5 rounded-lg font-bold border text-[11px] transition-colors ${
-                          rule.isFree
-                            ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        Gratuit (0 cr.)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateUsageRule(rule.mode, {
-                            isFree: false,
-                            creditsCost: Math.max(1, rule.creditsCost || 1),
-                          })
-                        }
-                        className={`flex-1 py-1.5 px-2.5 rounded-lg font-bold border text-[11px] transition-colors ${
-                          !rule.isFree
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        Payant
-                      </button>
-                    </div>
-
-                    <div className="md:col-span-2 flex items-center justify-end gap-2">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        disabled={rule.isFree}
-                        value={rule.isFree ? 0 : rule.creditsCost}
-                        onChange={(e) =>
-                          updateUsageRule(rule.mode, { creditsCost: Number(e.target.value) })
-                        }
-                        className="w-16 h-9 rounded-lg border border-slate-300 px-2 font-mono font-bold text-center disabled:bg-slate-100 disabled:text-slate-400"
-                        title="Crédits requis"
-                      />
-                      <span className="text-[11px] font-mono text-slate-500 w-20 text-right shrink-0">
-                        {rule.isFree ? '0 FCFA' : `≈ ${rule.creditsCost * xofPerCredit} F`}
-                      </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => applyGroupBatchAction(group.id, { isFree: true, creditsCost: 0 })}
+                                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold"
+                              >
+                                Lot: Gratuit (0 cr.)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyGroupBatchAction(group.id, { isFree: false, creditsCost: 1 })}
+                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[10px] font-bold"
+                              >
+                                Lot: 1 cr.
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                ))}
+                )}
+
+                {/* Individual Per-Feature Rules */}
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="hidden md:grid md:grid-cols-12 gap-3 px-3 py-2 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <div className="col-span-4">Fonctionnalité &amp; Famille</div>
+                    <div className="col-span-1">Statut</div>
+                    <div className="col-span-3">Tarification</div>
+                    <div className="col-span-2 text-center">Coût crédits</div>
+                    <div className="col-span-2 text-right">Limite / mois (0=∞)</div>
+                  </div>
+                  {usageList.map((rule) => (
+                    <div
+                      key={rule.mode}
+                      className="p-3 grid grid-cols-1 md:grid-cols-12 gap-3 items-center text-xs bg-white hover:bg-slate-50/70"
+                    >
+                      <div className="md:col-span-4 min-w-0">
+                        <div className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
+                          <span>{rule.label}</span>
+                          {rule.featureGroup && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                              {groupLabels[rule.featureGroup]}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          <span className="font-mono text-[10px] text-slate-400 mr-1.5">({rule.mode})</span>
+                          {rule.description}
+                        </div>
+                      </div>
+
+                      <div className="md:col-span-1 flex items-center gap-2">
+                        <label className="flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={rule.enabled}
+                            onChange={(e) => updateUsageRule(rule.mode, { enabled: e.target.checked })}
+                            className="rounded border-slate-300 text-emerald-600"
+                          />
+                          <span>Actif</span>
+                        </label>
+                      </div>
+
+                      <div className="md:col-span-3 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => updateUsageRule(rule.mode, { isFree: true, creditsCost: 0 })}
+                          className={`flex-1 py-1.5 px-2 rounded-lg font-bold border text-[11px] transition-colors ${
+                            rule.isFree
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          Gratuit (0 cr.)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateUsageRule(rule.mode, {
+                              isFree: false,
+                              creditsCost: Math.max(1, rule.creditsCost || 1),
+                            })
+                          }
+                          className={`flex-1 py-1.5 px-2 rounded-lg font-bold border text-[11px] transition-colors ${
+                            !rule.isFree
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          Payant
+                        </button>
+                      </div>
+
+                      <div className="md:col-span-2 flex items-center justify-center gap-1.5">
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          disabled={rule.isFree}
+                          value={rule.isFree ? 0 : rule.creditsCost}
+                          onChange={(e) =>
+                            updateUsageRule(rule.mode, { creditsCost: Number(e.target.value) })
+                          }
+                          className="w-14 h-9 rounded-lg border border-slate-300 px-2 font-mono font-bold text-center disabled:bg-slate-100 disabled:text-slate-400"
+                          title="Crédits requis"
+                        />
+                        <span className="text-[10px] font-mono text-slate-500 w-16 text-right shrink-0">
+                          {rule.isFree ? '0 F' : `≈ ${rule.creditsCost * xofPerCredit} F`}
+                        </span>
+                      </div>
+
+                      <div className="md:col-span-2 flex items-center justify-end gap-1.5">
+                        <input
+                          type="number"
+                          min={0}
+                          max={10000}
+                          value={rule.monthlyLimit ?? 0}
+                          onChange={(e) =>
+                            updateUsageRule(rule.mode, { monthlyLimit: Number(e.target.value) })
+                          }
+                          className="w-16 h-9 rounded-lg border border-slate-300 px-2 font-mono font-bold text-center"
+                          title="Limite mensuelle individuelle par utilisateur (0 = illimité)"
+                        />
+                        <span className="text-[10px] font-semibold text-slate-500 w-12 text-right shrink-0">
+                          {(rule.monthlyLimit ?? 0) === 0 ? 'Illimité' : '/mois'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             );
           })()}

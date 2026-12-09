@@ -309,6 +309,7 @@ export function CampaignBuilder({
       height?: number | null;
       durationSec?: number | null;
       sizeBytes?: number;
+      previewUrl?: string;
       unlockedUrl: string | null;
       createdAt: string;
     }>
@@ -697,7 +698,7 @@ export function CampaignBuilder({
         apiRequest<{ assets: typeof studioLibraryAssets }>('/api/v1/ai-studio/assets?unlocked=1'),
         apiRequest<{ officialTracks: typeof studioOfficialTracks }>('/api/v1/ai-studio/audio-library'),
       ]);
-      setStudioLibraryAssets((assetsRes.assets || []).filter((a) => Boolean(a.unlockedUrl)));
+      setStudioLibraryAssets((assetsRes.assets || []).filter((a) => Boolean(a.unlockedUrl || a.previewUrl)));
       setStudioOfficialTracks(audioRes.officialTracks || []);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Impossible de charger la bibliothèque AI Studio.');
@@ -867,6 +868,7 @@ export function CampaignBuilder({
         {
           method: 'POST',
           body: {
+            draftId,
             title: title || creative.headline || 'Campagne WhatsAds',
             clientName: clientName || undefined,
             clientId: clientId || undefined,
@@ -2144,6 +2146,9 @@ export function CampaignBuilder({
                             preload="metadata"
                             playsInline
                             muted
+                            controlsList="nodownload"
+                            disablePictureInPicture
+                            onContextMenu={(e) => e.preventDefault()}
                             onLoadedData={(e) => {
                               try {
                                 if (e.currentTarget.currentTime === 0) e.currentTarget.currentTime = 0.25;
@@ -2152,15 +2157,27 @@ export function CampaignBuilder({
                             className="w-10 h-10 rounded object-cover border border-slate-200 shrink-0"
                           />
                         ) : creative.mediaType === 'audio' ? (
-                          <audio src={creative.mediaUrl} controls className="h-8 max-w-[210px]" />
+                          <audio
+                            src={creative.mediaUrl}
+                            controls
+                            controlsList="nodownload"
+                            onContextMenu={(e) => e.preventDefault()}
+                            className="h-8 max-w-[210px]"
+                          />
                         ) : (
-                          <img src={creative.mediaUrl} alt="Aperçu média" className="w-10 h-10 rounded object-cover border border-slate-200 shrink-0" />
+                          <img
+                            src={creative.mediaUrl}
+                            alt="Aperçu média"
+                            draggable={false}
+                            onContextMenu={(e) => e.preventDefault()}
+                            className="w-10 h-10 rounded object-cover border border-slate-200 shrink-0 select-none"
+                          />
                         )}
                         <span className="text-[11px] font-medium text-emerald-700 truncate">
                           {creative.mediaType === 'video'
                             ? 'Vidéo prête pour diffusion'
                             : creative.mediaType === 'audio'
-                            ? 'Audio / Musique prêt'
+                            ? 'Audio / Musique (mixage vidéo)'
                             : 'Visuel prêt pour diffusion'}
                         </span>
                       </div>
@@ -2182,7 +2199,13 @@ export function CampaignBuilder({
                           {creative.audioTitle || 'Musique AI Studio associée'}
                         </span>
                       </div>
-                      <audio src={creative.audioUrl} controls className="h-7 max-w-[155px] shrink-0" />
+                      <audio
+                        src={creative.audioUrl}
+                        controls
+                        controlsList="nodownload"
+                        onContextMenu={(e) => e.preventDefault()}
+                        className="h-7 max-w-[155px] shrink-0"
+                      />
                       <button
                         type="button"
                         onClick={() =>
@@ -2201,7 +2224,7 @@ export function CampaignBuilder({
                     </div>
                   )}
                   <p className="text-[11px] text-slate-500">
-                    Créez un visuel produit + fond musical via <strong>AI Studio</strong> ou importez votre fichier (compressé auto avant stockage).
+                    Créez votre visuel ou vidéo dans <strong>AI Studio</strong> (filigrané en brouillon ; téléchargement unique 1x débloqué après publication, son mixé dans la vidéo uniquement).
                   </p>
                 </div>
               </div>
@@ -3365,13 +3388,16 @@ export function CampaignBuilder({
                               }}
                               className="group rounded-xl border border-slate-200 hover:border-emerald-500 overflow-hidden bg-slate-50 text-left transition-all"
                             >
-                              <div className="aspect-[4/3] bg-slate-900 relative overflow-hidden">
+                              <div className="aspect-[4/3] bg-slate-900 relative overflow-hidden select-none">
                                 {item.assetKind === 'video' && item.unlockedUrl ? (
                                   <video
                                     src={item.unlockedUrl}
                                     preload="metadata"
                                     playsInline
                                     muted
+                                    controlsList="nodownload"
+                                    disablePictureInPicture
+                                    onContextMenu={(e) => e.preventDefault()}
                                     onLoadedData={(e) => {
                                       try {
                                         if (e.currentTarget.currentTime === 0) e.currentTarget.currentTime = 0.25;
@@ -3380,7 +3406,13 @@ export function CampaignBuilder({
                                     className="w-full h-full object-cover"
                                   />
                                 ) : item.unlockedUrl ? (
-                                  <img src={item.unlockedUrl} alt={item.title} className="w-full h-full object-cover" />
+                                  <img
+                                    src={item.unlockedUrl}
+                                    alt={item.title}
+                                    draggable={false}
+                                    onContextMenu={(e) => e.preventDefault()}
+                                    className="w-full h-full object-cover select-none"
+                                  />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center text-slate-400">
                                     <ImageIcon className="w-6 h-6" />
@@ -3392,7 +3424,9 @@ export function CampaignBuilder({
                               </div>
                               <div className="p-2">
                                 <div className="text-[11px] font-semibold text-slate-900 truncate">{item.title}</div>
-                                <div className="text-[10px] text-slate-500">{item.assetKind === 'video' ? 'Vidéo MP4' : 'Image HD'}</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {item.assetKind === 'video' ? 'Vidéo MP4 (filigranée)' : 'Image HD (filigranée)'}
+                                </div>
                               </div>
                             </button>
                           ))}
@@ -3403,17 +3437,17 @@ export function CampaignBuilder({
                   {studioLibraryTargetVariantIdx === null && (
                     <div className="space-y-2.5 border-t border-slate-100 pt-4">
                       <div className="text-xs font-bold text-slate-800">
-                        Musiques &amp; Jingles AI Studio (à associer au visuel)
+                        Musiques &amp; Jingles AI Studio (écoute / mixage vidéo uniquement — jamais téléchargeable seul)
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {[
                           ...studioLibraryAssets
-                            .filter((a) => a.assetKind === 'audio' && a.unlockedUrl)
+                            .filter((a) => a.assetKind === 'audio' && (a.previewUrl || a.unlockedUrl))
                             .map((a) => ({
                               id: a.id,
                               title: a.title,
                               durationSec: a.durationSec || 15,
-                              audioUrl: a.unlockedUrl!,
+                              audioUrl: (a.previewUrl || a.unlockedUrl)!,
                             })),
                           ...studioOfficialTracks,
                         ].map((track) => (
@@ -3423,7 +3457,7 @@ export function CampaignBuilder({
                           >
                             <div className="min-w-0 flex-1">
                               <div className="text-xs font-semibold text-slate-900 truncate">{track.title}</div>
-                              <div className="text-[10px] font-mono text-slate-500">{track.durationSec}s · Libre de droits</div>
+                              <div className="text-[10px] font-mono text-slate-500">{track.durationSec}s · Mixage vidéo seul</div>
                             </div>
                             <button
                               type="button"

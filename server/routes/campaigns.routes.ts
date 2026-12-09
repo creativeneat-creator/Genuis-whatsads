@@ -1,7 +1,14 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { getDb, withTransaction } from '../db/client.ts';
-import { authenticateSession, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
+import {
+  authenticateSession,
+  extractSessionTokenFromRequest,
+  requireRoles,
+  ADMIN_ROLES,
+  type AuthRequest,
+} from '../modules/identity/auth.middleware.ts';
+import { hashToken } from '../modules/identity/auth.service.ts';
 import { validateTargeting } from '../modules/targeting/targeting.service.ts';
 import {
   fetchFromCloudflareR2,
@@ -54,7 +61,10 @@ import {
 } from '../db/supabaseCache.service.ts';
 import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
 import { autoApproveExpiredTikTokDrafts } from '../modules/tiktok/tiktokUgc.service.ts';
-import { grantCampaignStudioCashbackIfEligible } from '../modules/ai-studio/studioConfigAndBilling.service.ts';
+import {
+  getAiStudioAssetDownloadEligibility,
+  grantCampaignStudioCashbackIfEligible,
+} from '../modules/ai-studio/studioConfigAndBilling.service.ts';
 import type { CreativeData, TargetingGroup } from '../../src/types/whatsads.ts';
 
 export const campaignsRouter = Router();
@@ -247,6 +257,106 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
     if (!asset) {
       res.status(404).json({ error: 'Média introuvable.' });
       return;
+    }
+
+    // Check if this media asset was produced by AI Studio:
+    // - Standalone audio is NEVER downloadable or streamable cleanly as an attachment
+    // - Clean image/video master is ONLY served to Admins or Publishers assigned to the approved campaign
+    // - Advertiser / others only receive the watermarked preview until post-publication 1-time download
+    const studioRow = db
+      .prepare(
+        `SELECT id, user_id, campaign_id, asset_kind, mime_type, storage_purged, preview_data_base64, r2_preview_key, thumbnail_preview_base64
+         FROM ai_studio_assets
+         WHERE unlocked_media_asset_id = ?
+         LIMIT 1`
+      )
+      .get(req.params.id) as
+      | {
+          id: string;
+          user_id: string;
+          campaign_id: string | null;
+          asset_kind: string;
+          mime_type: string;
+          storage_purged: number;
+          preview_data_base64: string | null;
+          r2_preview_key: string | null;
+          thumbnail_preview_base64: string | null;
+        }
+      | undefined;
+
+    if (studioRow) {
+      const { token } = extractSessionTokenFromRequest(req);
+      let viewer: { id: string; role: string } | undefined;
+      if (token) {
+        viewer = db
+          .prepare(
+            `SELECT u.id, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.revoked_at IS NULL`
+          )
+          .get(hashToken(token)) as { id: string; role: string } | undefined;
+      }
+
+      const isAdminViewer = Boolean(viewer && ADMIN_ROLES.includes(viewer.role as never));
+
+      if (studioRow.asset_kind === 'audio') {
+        if (req.query.download || req.query.attachment || !viewer || (viewer.id !== studioRow.user_id && !isAdminViewer)) {
+          res.status(403).json({
+            error:
+              'Les pistes audio seules ne sont pas téléchargeables. Seule la vidéo finale mixée (vidéo + son) peut être téléchargée après publication.',
+          });
+          return;
+        }
+      } else {
+        let isAuthorizedPublisher = false;
+        if (viewer && viewer.role === 'publisher') {
+          const mediaPattern = `%${req.params.id}%`;
+          const pubRes = db
+            .prepare(
+              `SELECT r.id
+               FROM reservations r
+               JOIN publisher_profiles pp ON pp.id = r.publisher_id
+               JOIN campaigns c ON c.id = r.campaign_id
+               WHERE pp.user_id = ?
+                 AND r.status IN ('accepted', 'published_declared', 'completed')
+                 AND c.moderation_status = 'approved'
+                 AND (c.id = ? OR c.creative_json LIKE ? OR c.variants_json LIKE ?)
+               LIMIT 1`
+            )
+            .get(viewer.id, studioRow.campaign_id || '', mediaPattern, mediaPattern);
+          isAuthorizedPublisher = Boolean(pubRes);
+        }
+
+        if (!isAdminViewer && !isAuthorizedPublisher) {
+          // Serve ONLY the watermarked preview! Never serve clean master to advertiser or public via this URL.
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Disposition', 'inline');
+
+          if (!studioRow.storage_purged && studioRow.preview_data_base64) {
+            res.setHeader('Content-Type', studioRow.mime_type || asset.mime_type);
+            res.send(Buffer.from(studioRow.preview_data_base64, 'base64'));
+            return;
+          }
+          if (!studioRow.storage_purged && studioRow.r2_preview_key) {
+            const remPrev = await fetchFromCloudflareR2(studioRow.r2_preview_key);
+            if (remPrev) {
+              res.setHeader('Content-Type', studioRow.mime_type || remPrev.contentType || asset.mime_type);
+              res.send(remPrev.buffer);
+              return;
+            }
+          }
+          if (studioRow.thumbnail_preview_base64) {
+            res.setHeader('Content-Type', 'image/jpeg');
+            res.send(Buffer.from(studioRow.thumbnail_preview_base64, 'base64'));
+            return;
+          }
+          res.status(403).json({
+            error:
+              'Média AI Studio protégé par filigrane. Téléchargement unique disponible après validation et publication par un éditeur.',
+          });
+          return;
+        }
+      }
     }
 
     const safeDownloadName =
@@ -1230,16 +1340,49 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
       appBaseUrl,
     });
 
-    if (Array.isArray(creative?.studioAssetIds) && creative.studioAssetIds.length > 0) {
-      const updateAssetStmt = db.prepare(
+    const rawDraftId = typeof body.draftId === 'string' && body.draftId.trim() ? body.draftId.trim().slice(0, 64) : null;
+    const studioIdsToLink = new Set<string>(
+      Array.isArray(creative?.studioAssetIds)
+        ? creative.studioAssetIds.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0).map((s: string) => s.trim())
+        : []
+    );
+
+    const referencedMediaIds = new Set<string>();
+    const extractMediaIdFromUrl = (u?: unknown) => {
+      if (typeof u !== 'string') return;
+      const m = /\/api\/v1\/campaigns\/media\/asset\/([a-zA-Z0-9-]+)/.exec(u);
+      if (m?.[1]) referencedMediaIds.add(m[1]);
+    };
+    extractMediaIdFromUrl(creative?.mediaUrl);
+    extractMediaIdFromUrl((creative as unknown as Record<string, unknown> | undefined)?.compiledVideoUrl);
+    for (const v of cleanedAbVariants) {
+      extractMediaIdFromUrl(v.mediaUrl);
+    }
+
+    if (studioIdsToLink.size > 0 || rawDraftId || referencedMediaIds.size > 0) {
+      const updateAssetByIdStmt = db.prepare(
         'UPDATE ai_studio_assets SET campaign_id = ? WHERE id = ? AND user_id = ?'
       );
-      for (const sid of creative.studioAssetIds.slice(0, 10)) {
-        if (typeof sid === 'string' && sid.trim()) {
-          updateAssetStmt.run(campaignId, sid.trim(), req.user!.id);
+      for (const sid of Array.from(studioIdsToLink).slice(0, 15)) {
+        updateAssetByIdStmt.run(campaignId, sid, req.user!.id);
+      }
+      if (rawDraftId) {
+        db.prepare(
+          'UPDATE ai_studio_assets SET campaign_id = COALESCE(campaign_id, ?) WHERE draft_id = ? AND user_id = ?'
+        ).run(campaignId, rawDraftId, req.user!.id);
+        db.prepare(
+          'UPDATE ai_studio_jobs SET campaign_id = COALESCE(campaign_id, ?) WHERE draft_id = ? AND user_id = ?'
+        ).run(campaignId, rawDraftId, req.user!.id);
+      }
+      if (referencedMediaIds.size > 0) {
+        const updateByMediaStmt = db.prepare(
+          'UPDATE ai_studio_assets SET campaign_id = ? WHERE unlocked_media_asset_id = ? AND user_id = ?'
+        );
+        for (const mid of referencedMediaIds) {
+          updateByMediaStmt.run(campaignId, mid, req.user!.id);
         }
       }
-      schedulePostgresTablesSync(['ai_studio_assets'], 250);
+      schedulePostgresTablesSync(['ai_studio_assets', 'ai_studio_jobs'], 250);
     }
 
     if (launchNow && !skipPayment) {
@@ -2034,4 +2177,146 @@ campaignsRouter.post('/:campaignId/tiktok-ugc/confirm-comment-code', authenticat
     tiktokCommentLeads: updated.tiktok_comment_leads,
   });
 });
+
+// List AI Studio visual/video creations linked to a campaign (never standalone audio; enforces 1-time post-publication download)
+campaignsRouter.get('/:campaignId/studio-media', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `camp_studio_${req.params.campaignId}`,
+      ['campaigns', 'ai_studio_assets', 'reservations', 'worth_proofs'],
+      5_000
+    );
+    const db = getDb();
+    const camp = db
+      .prepare('SELECT id, advertiser_user_id, title, status, moderation_status, creative_json, variants_json FROM campaigns WHERE id = ?')
+      .get(req.params.campaignId) as
+      | {
+          id: string;
+          advertiser_user_id: string;
+          title: string;
+          status: string;
+          moderation_status: string;
+          creative_json: string;
+          variants_json: string;
+        }
+      | undefined;
+
+    if (!camp) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    if (camp.advertiser_user_id !== req.user!.id && !isAdmin) {
+      res.status(403).json({ error: 'Accès interdit aux médias de cette campagne.' });
+      return;
+    }
+
+    const mediaIds = new Set<string>();
+    const studioIds = new Set<string>();
+    const scanText = `${camp.creative_json || ''} ${camp.variants_json || ''}`;
+    const urlRegex = /\/api\/v1\/campaigns\/media\/asset\/([a-zA-Z0-9-]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = urlRegex.exec(scanText)) !== null) {
+      if (m[1]) mediaIds.add(m[1]);
+    }
+    try {
+      const parsedCreative = JSON.parse(camp.creative_json || '{}');
+      if (Array.isArray(parsedCreative.studioAssetIds)) {
+        for (const sid of parsedCreative.studioAssetIds) {
+          if (typeof sid === 'string' && sid.trim()) studioIds.add(sid.trim());
+        }
+      }
+    } catch {}
+
+    const allOwnerAssets = db
+      .prepare(
+        `SELECT id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio, mime_type, width, height, duration_sec, size_bytes, status, unlocked_media_asset_id, linked_audio_asset_id, thumbnail_preview_base64, expires_at, storage_purged, download_count, download_consumed, last_downloaded_at, metadata_json, created_at
+         FROM ai_studio_assets
+         WHERE user_id = ? AND status != 'archived'
+         ORDER BY created_at DESC LIMIT 100`
+      )
+      .all(camp.advertiser_user_id) as Array<{
+      id: string;
+      user_id: string;
+      campaign_id: string | null;
+      draft_id: string | null;
+      asset_kind: string;
+      title: string;
+      mode: string;
+      aspect_ratio: string;
+      mime_type: string;
+      width: number | null;
+      height: number | null;
+      duration_sec: number | null;
+      size_bytes: number;
+      status: string;
+      unlocked_media_asset_id: string | null;
+      linked_audio_asset_id: string | null;
+      thumbnail_preview_base64: string | null;
+      expires_at: string | null;
+      storage_purged: number;
+      download_count: number;
+      download_consumed: number;
+      last_downloaded_at: string | null;
+      metadata_json: string;
+      created_at: string;
+    }>;
+
+    const matched = allOwnerAssets.filter(
+      (a) =>
+        a.campaign_id === camp.id ||
+        studioIds.has(a.id) ||
+        (a.unlocked_media_asset_id && mediaIds.has(a.unlocked_media_asset_id))
+    );
+
+    const downloadableAssets = matched
+      .filter((a) => a.asset_kind === 'image' || a.asset_kind === 'video')
+      .map((a) => {
+        let meta: Record<string, unknown> = {};
+        try {
+          meta = JSON.parse(a.metadata_json || '{}');
+        } catch {}
+        const downloadStatus = getAiStudioAssetDownloadEligibility({
+          ...a,
+          campaign_id: camp.id,
+        });
+        return {
+          id: a.id,
+          assetKind: a.asset_kind as 'image' | 'video',
+          title: a.title,
+          mode: a.mode,
+          aspectRatio: a.aspect_ratio,
+          width: a.width,
+          height: a.height,
+          durationSec: a.duration_sec,
+          sizeBytes: Number(a.size_bytes || 0),
+          previewUrl: `/api/v1/ai-studio/preview/${a.id}`,
+          thumbnailPreviewDataUrl: a.thumbnail_preview_base64 ? `data:image/jpeg;base64,${a.thumbnail_preview_base64}` : null,
+          audioMixedTitle: typeof meta.audioTitle === 'string' ? meta.audioTitle : null,
+          storagePurged: Boolean(a.storage_purged),
+          downloadStatus,
+          createdAt: a.created_at,
+        };
+      });
+
+    const hasAudioAssetLinked =
+      matched.some((a) => a.asset_kind === 'audio' || Boolean(a.linked_audio_asset_id)) ||
+      downloadableAssets.some((a) => Boolean(a.audioMixedTitle));
+
+    res.json({
+      campaignId: camp.id,
+      campaignTitle: camp.title,
+      campaignStatus: camp.status,
+      moderationStatus: camp.moderation_status,
+      hasAudioAssetLinked,
+      audioPolicyNote:
+        'Le son seul n’est jamais téléchargeable. Votre piste audio est déjà mixée dans la vidéo (Vidéo + Son) téléchargeable 1 fois après publication.',
+      assets: downloadableAssets,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement coffre médias.' });
+  }
+});
+
 

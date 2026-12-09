@@ -38,6 +38,21 @@ export type AiStudioMode =
   | 'video_pure_ai'
   | 'prompt_rewrite_ai';
 
+export type AiStudioFeatureGroupId =
+  | 'internal_retouch'
+  | 'visual_ai'
+  | 'catalog_audio'
+  | 'video_motion';
+
+export interface AiStudioUsageGroupConfig {
+  id: AiStudioFeatureGroupId;
+  label: string;
+  description: string;
+  enabled: boolean;
+  /** 0 = illimité au niveau du groupe, >0 = plafond mensuel partagé pour l'ensemble des fonctionnalités du groupe */
+  monthlyLimit: number;
+}
+
 export interface AiStudioPackConfig {
   id: AiStudioPackId;
   label: string;
@@ -60,14 +75,18 @@ export interface AiStudioPlanConfig {
 
 export interface AiStudioUsageRule {
   mode: AiStudioMode;
+  featureGroup: AiStudioFeatureGroupId;
   label: string;
   description: string;
   isFree: boolean;
   creditsCost: number;
   enabled: boolean;
+  /** 0 = illimité pour cette fonctionnalité, >0 = plafond mensuel individuel par utilisateur */
+  monthlyLimit: number;
 }
 
 export type AiStudioUsagePricingMap = Record<AiStudioMode, AiStudioUsageRule>;
+export type AiStudioUsageGroupMap = Record<AiStudioFeatureGroupId, AiStudioUsageGroupConfig>;
 
 export interface AiStudioAdminConfig {
   enabled: boolean;
@@ -85,99 +104,160 @@ export interface AiStudioAdminConfig {
   campaignCashbackThresholdXofMinor: number;
   campaignCashbackCredits: number;
   usagePricing: AiStudioUsagePricingMap;
+  usageGroups: AiStudioUsageGroupMap;
   packs: AiStudioPackConfig[];
   plans: AiStudioPlanConfig[];
   updatedAt: string;
 }
 
+export const DEFAULT_USAGE_GROUPS: AiStudioUsageGroupMap = {
+  internal_retouch: {
+    id: 'internal_retouch',
+    label: 'Système Interne & Détourage Zéro-Perte',
+    description: 'Détourage ONNX local, recadrage, pinceaux Protéger/Effacer, flou bokeh et optimiseur interne',
+    enabled: true,
+    monthlyLimit: 0,
+  },
+  visual_ai: {
+    id: 'visual_ai',
+    label: 'Créations Visuelles & Scènes IA',
+    description: 'Prompt texte, retouche HD produit, nouveau décor, shoot studio, mannequin et coach prompt IA',
+    enabled: true,
+    monthlyLimit: 0,
+  },
+  catalog_audio: {
+    id: 'catalog_audio',
+    label: 'Catalogues QR & Musiques Libres de Droits',
+    description: 'Planches catalogues (2 à 6 articles) et catalogue musical double volet (Instru & Mélodies)',
+    enabled: true,
+    monthlyLimit: 0,
+  },
+  video_motion: {
+    id: 'video_motion',
+    label: 'Animation Vidéo 2.5D & Vidéo IA',
+    description: 'Montage vidéo MP4 2.5D fluide et génération Vidéo IA Pure avancée',
+    enabled: true,
+    monthlyLimit: 0,
+  },
+};
+
+export const ALL_USAGE_GROUP_IDS: readonly AiStudioFeatureGroupId[] = [
+  'internal_retouch',
+  'visual_ai',
+  'catalog_audio',
+  'video_motion',
+];
+
 export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
   prompt: {
     mode: 'prompt',
+    featureGroup: 'visual_ai',
     label: 'Création depuis prompt texte',
     description: 'Visuel publicitaire HD généré depuis une description commerciale',
     isFree: false,
     creditsCost: 1,
     enabled: true,
+    monthlyLimit: 0,
   },
   enhance: {
     mode: 'enhance',
+    featureGroup: 'visual_ai',
     label: 'Retouche HD produit réel',
     description: 'Amélioration luminosité, contraste et netteté sans modifier le produit',
     isFree: false,
     creditsCost: 1,
     enabled: true,
+    monthlyLimit: 0,
   },
   bg_replace: {
     mode: 'bg_replace',
+    featureGroup: 'visual_ai',
     label: 'Détourage & Nouveau décor',
     description: 'Suppression propre de l’arrière-plan et incrustation sur décor pro',
     isFree: false,
     creditsCost: 1,
     enabled: true,
+    monthlyLimit: 0,
   },
   cutout_zero_loss: {
     mode: 'cutout_zero_loss',
+    featureGroup: 'internal_retouch',
     label: 'Détourage Studio Zéro-Perte & Retouche Pro',
     description: 'Suppression d’arrière-plan locale neuronale + pinceaux Protéger/Effacer (0 crédit par défaut, configurable par l’admin)',
     isFree: true,
     creditsCost: 0,
     enabled: true,
+    monthlyLimit: 0,
   },
   studio_shot: {
     mode: 'studio_shot',
+    featureGroup: 'visual_ai',
     label: 'Shoot publicitaire studio',
     description: 'Mise en scène commerciale studio + cadrage, badge et prix',
     isFree: false,
     creditsCost: 1,
     enabled: true,
+    monthlyLimit: 0,
   },
   mannequin: {
     mode: 'mannequin',
+    featureGroup: 'visual_ai',
     label: 'Mise en scène mannequin / modèle',
     description: 'Présentation avec mannequin réaliste portant ou utilisant le produit',
     isFree: false,
     creditsCost: 1,
     enabled: true,
+    monthlyLimit: 0,
   },
   catalog: {
     mode: 'catalog',
+    featureGroup: 'catalog_audio',
     label: 'Planche catalogue (2 à 6 articles)',
     description: 'Grille catalogue organisée avec QR code et tarifs',
     isFree: true,
     creditsCost: 0,
     enabled: true,
+    monthlyLimit: 0,
   },
   audio: {
     mode: 'audio',
+    featureGroup: 'catalog_audio',
     label: 'Musique & Jingle publicitaire IA',
     description: '530+ pistes libres de droits et création jingle MP3/AAC',
     isFree: true,
     creditsCost: 0,
     enabled: true,
+    monthlyLimit: 0,
   },
   video_compose: {
     mode: 'video_compose',
+    featureGroup: 'video_motion',
     label: 'Animation Vidéo 2.5D HD (MP4)',
     description: 'Animation fluide Ken Burns, parallaxe et musique sur image ou prompt',
     isFree: true,
     creditsCost: 0,
     enabled: true,
+    monthlyLimit: 0,
   },
   video_pure_ai: {
     mode: 'video_pure_ai',
+    featureGroup: 'video_motion',
     label: 'Vidéo IA Pure Avancée',
     description: 'Option vidéo IA avancée de bout en bout (coût crédits premium)',
     isFree: false,
     creditsCost: 10,
     enabled: true,
+    monthlyLimit: 0,
   },
   prompt_rewrite_ai: {
     mode: 'prompt_rewrite_ai',
+    featureGroup: 'visual_ai',
     label: 'Réécriture Prompt par IA (Coach Gemini)',
     description: 'Reformulation publicitaire intelligente par IA (vs Optimiseur interne gratuit)',
     isFree: false,
     creditsCost: 1,
     enabled: true,
+    monthlyLimit: 0,
   },
 };
 
@@ -203,6 +283,14 @@ function cloneDefaultUsagePricing(): AiStudioUsagePricingMap {
   return out;
 }
 
+function cloneDefaultUsageGroups(): AiStudioUsageGroupMap {
+  const out = {} as AiStudioUsageGroupMap;
+  for (const groupId of ALL_USAGE_GROUP_IDS) {
+    out[groupId] = { ...DEFAULT_USAGE_GROUPS[groupId] };
+  }
+  return out;
+}
+
 export const DEFAULT_AI_STUDIO_CONFIG: AiStudioAdminConfig = {
   enabled: true,
   freeTrialUnlocks: 1,
@@ -219,6 +307,7 @@ export const DEFAULT_AI_STUDIO_CONFIG: AiStudioAdminConfig = {
   campaignCashbackThresholdXofMinor: 25000,
   campaignCashbackCredits: 2,
   usagePricing: cloneDefaultUsagePricing(),
+  usageGroups: cloneDefaultUsageGroups(),
   packs: [
     {
       id: 'pack_1',
@@ -295,13 +384,20 @@ function normalizeUsagePricingMap(
     if (incoming) {
       const isFree = Boolean(incoming.isFree);
       const rawCost = Math.max(0, Math.min(100, Math.round(Number(incoming.creditsCost ?? def.creditsCost))));
+      const rawLimit = Math.max(0, Math.min(10000, Math.round(Number(incoming.monthlyLimit ?? def.monthlyLimit))));
+      const featureGroup: AiStudioFeatureGroupId =
+        incoming.featureGroup && ALL_USAGE_GROUP_IDS.includes(incoming.featureGroup)
+          ? incoming.featureGroup
+          : def.featureGroup;
       out[mode] = {
         mode,
+        featureGroup,
         label: String(incoming.label || def.label),
         description: String(incoming.description || def.description),
         isFree: isFree || rawCost === 0,
         creditsCost: isFree ? 0 : Math.max(1, rawCost),
         enabled: incoming.enabled !== false,
+        monthlyLimit: rawLimit,
       };
     } else if (legacyFlags) {
       if ((mode === 'catalog' || mode === 'audio' || mode === 'video_compose') && legacyFlags.freeCatalogAndAudioEnabled === false) {
@@ -318,6 +414,26 @@ function normalizeUsagePricingMap(
           out[mode].isFree = false;
         }
       }
+    }
+  }
+  return out;
+}
+
+function normalizeUsageGroupsMap(
+  rawGroups: Partial<Record<AiStudioFeatureGroupId, Partial<AiStudioUsageGroupConfig>>> | undefined
+): AiStudioUsageGroupMap {
+  const out = cloneDefaultUsageGroups();
+  for (const groupId of ALL_USAGE_GROUP_IDS) {
+    const def = DEFAULT_USAGE_GROUPS[groupId];
+    const incoming = rawGroups?.[groupId];
+    if (incoming) {
+      out[groupId] = {
+        id: groupId,
+        label: String(incoming.label || def.label),
+        description: String(incoming.description || def.description),
+        enabled: incoming.enabled !== false,
+        monthlyLimit: Math.max(0, Math.min(50000, Math.round(Number(incoming.monthlyLimit ?? def.monthlyLimit)))),
+      };
     }
   }
   return out;
@@ -347,6 +463,7 @@ export function getAiStudioAdminConfig(): AiStudioAdminConfig {
       pureAiVideoEnabled: parsed.pureAiVideoEnabled,
       pureAiVideoCredits: parsed.pureAiVideoCredits,
     });
+    const usageGroups = normalizeUsageGroupsMap(parsed.usageGroups);
 
     return {
       enabled: parsed.enabled !== false,
@@ -364,6 +481,7 @@ export function getAiStudioAdminConfig(): AiStudioAdminConfig {
       campaignCashbackThresholdXofMinor: Math.max(0, Math.round(Number(parsed.campaignCashbackThresholdXofMinor ?? DEFAULT_AI_STUDIO_CONFIG.campaignCashbackThresholdXofMinor))),
       campaignCashbackCredits: Math.max(0, Math.min(50, Math.round(Number(parsed.campaignCashbackCredits ?? DEFAULT_AI_STUDIO_CONFIG.campaignCashbackCredits)))),
       usagePricing,
+      usageGroups,
       packs:
         Array.isArray(parsed.packs) && parsed.packs.length > 0
           ? parsed.packs.map((p, idx) => ({
@@ -410,6 +528,9 @@ export function updateAiStudioAdminConfig(updates: Partial<AiStudioAdminConfig>)
 
   let mergedUsage = normalizeUsagePricingMap(
     updates.usagePricing ? { ...current.usagePricing, ...updates.usagePricing } : current.usagePricing
+  );
+  const mergedGroups = normalizeUsageGroupsMap(
+    updates.usageGroups ? { ...current.usageGroups, ...updates.usageGroups } : current.usageGroups
   );
 
   // Sync legacy shortcut fields bidirectionally with the granular matrix
@@ -484,6 +605,7 @@ export function updateAiStudioAdminConfig(updates: Partial<AiStudioAdminConfig>)
         ? Math.max(0, Math.min(50, Math.round(Number(updates.campaignCashbackCredits))))
         : current.campaignCashbackCredits,
     usagePricing: mergedUsage,
+    usageGroups: mergedGroups,
     packs: Array.isArray(updates.packs) && updates.packs.length > 0 ? updates.packs : current.packs,
     plans: Array.isArray(updates.plans) && updates.plans.length > 0 ? updates.plans : current.plans,
     updatedAt: now,
@@ -669,6 +791,128 @@ export function getStudioPricingCatalogForCurrency(currencyInput?: string | null
   };
 }
 
+export function getUserMonthlyFeatureUsageCounts(userId: string): {
+  byMode: Record<AiStudioMode, number>;
+  byGroup: Record<AiStudioFeatureGroupId, number>;
+  totalJobs: number;
+} {
+  const db = getDb();
+  const cfg = getAiStudioAdminConfig();
+  const startOfMonth = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
+
+  const byMode = {} as Record<AiStudioMode, number>;
+  for (const mode of ALL_USAGE_MODES) {
+    byMode[mode] = 0;
+  }
+
+  const jobRows = db
+    .prepare('SELECT mode, COUNT(*) as cnt FROM ai_studio_jobs WHERE user_id = ? AND created_at >= ? GROUP BY mode')
+    .all(userId, startOfMonth) as Array<{ mode: string; cnt: number }>;
+
+  let totalJobs = 0;
+  for (const row of jobRows) {
+    const cnt = Number(row.cnt || 0);
+    totalJobs += cnt;
+    if (ALL_USAGE_MODES.includes(row.mode as AiStudioMode)) {
+      byMode[row.mode as AiStudioMode] += cnt;
+    }
+  }
+
+  // Also count non-job tool actions (free or paid cutout_zero_loss & prompt_rewrite_ai)
+  const txRows = db
+    .prepare(
+      `SELECT pack_or_plan_code as mode, COUNT(*) as cnt
+       FROM ai_studio_transactions
+       WHERE user_id = ? AND created_at >= ?
+         AND tx_kind IN ('feature_usage', 'unlock_consume')
+         AND pack_or_plan_code IN ('cutout_zero_loss', 'prompt_rewrite_ai')
+       GROUP BY pack_or_plan_code`
+    )
+    .all(userId, startOfMonth) as Array<{ mode: string; cnt: number }>;
+
+  for (const row of txRows) {
+    if (row.mode === 'cutout_zero_loss' || row.mode === 'prompt_rewrite_ai') {
+      byMode[row.mode] = Number(row.cnt || 0);
+    }
+  }
+
+  const byGroup: Record<AiStudioFeatureGroupId, number> = {
+    internal_retouch: 0,
+    visual_ai: 0,
+    catalog_audio: 0,
+    video_motion: 0,
+  };
+  for (const mode of ALL_USAGE_MODES) {
+    const groupId = cfg.usagePricing[mode]?.featureGroup || DEFAULT_USAGE_PRICING[mode].featureGroup;
+    byGroup[groupId] += byMode[mode] || 0;
+  }
+
+  return { byMode, byGroup, totalJobs };
+}
+
+export function recordStudioFeatureUsage(params: {
+  userId: string;
+  mode: 'cutout_zero_loss' | 'prompt_rewrite_ai';
+  referenceId: string;
+  note?: string;
+}): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO ai_studio_transactions (
+      id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at
+    ) VALUES (?, ?, 'feature_usage', ?, 0, 0, 'XOF', ?, ?, ?)
+  `).run(
+    randomUUID(),
+    params.userId,
+    params.mode,
+    params.referenceId,
+    params.note || `Utilisation ${params.mode} (0 crédit)`,
+    now
+  );
+  schedulePostgresTablesSync(['ai_studio_transactions'], 400);
+}
+
+export function assertStudioFeatureQuotaAvailable(params: {
+  userId: string;
+  mode: AiStudioMode;
+  userRole?: string;
+}): void {
+  const isAdmin = Boolean(
+    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
+  );
+  if (isAdmin) return;
+
+  const cfg = getAiStudioAdminConfig();
+  const rule = cfg.usagePricing[params.mode];
+  if (!rule) return;
+  if (!rule.enabled) {
+    throw new Error(`La fonctionnalité « ${rule.label} » est désactivée par l’administrateur.`);
+  }
+
+  const group = cfg.usageGroups?.[rule.featureGroup];
+  if (group && !group.enabled) {
+    throw new Error(`Le groupe « ${group.label} » est temporairement suspendu par l’administrateur.`);
+  }
+
+  const usage = getUserMonthlyFeatureUsageCounts(params.userId);
+  const usedIndividually = usage.byMode[params.mode] || 0;
+  if (rule.monthlyLimit > 0 && usedIndividually >= rule.monthlyLimit) {
+    throw new Error(
+      `Limite mensuelle atteinte pour « ${rule.label} » (${usedIndividually}/${rule.monthlyLimit} utilisations ce mois).`
+    );
+  }
+
+  if (group && group.monthlyLimit > 0) {
+    const usedGroup = usage.byGroup[group.id] || 0;
+    if (usedGroup >= group.monthlyLimit) {
+      throw new Error(
+        `Limite mensuelle groupée atteinte pour « ${group.label} » (${usedGroup}/${group.monthlyLimit} utilisations ce mois).`
+      );
+    }
+  }
+}
+
 export function getFullStudioWalletStatus(userId: string, requestedCurrency?: string | null) {
   const db = getDb();
   const cfg = getAiStudioAdminConfig();
@@ -685,10 +929,7 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
   const monthlyRemaining = Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed);
   const totalAvailableUnlocks = trial.remaining + monthlyRemaining + wallet.creditsBalance;
 
-  const startOfMonth = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
-  const monthJobs = db
-    .prepare('SELECT COUNT(*) as cnt FROM ai_studio_jobs WHERE user_id = ? AND created_at >= ?')
-    .get(userId, startOfMonth) as { cnt: number };
+  const usageCounts = getUserMonthlyFeatureUsageCounts(userId);
 
   const transactions = db
     .prepare('SELECT id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, note, created_at FROM ai_studio_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 20')
@@ -696,7 +937,11 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
 
   const effectiveUsagePricing = {} as Record<
     AiStudioMode,
-    AiStudioUsageRule & { effectiveCreditsCost: number }
+    AiStudioUsageRule & {
+      effectiveCreditsCost: number;
+      monthlyUsed: number;
+      monthlyRemaining: number | null;
+    }
   >;
   for (const mode of ALL_USAGE_MODES) {
     const rule = cfg.usagePricing[mode];
@@ -705,9 +950,29 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
       assetKind: mode === 'audio' ? 'audio' : mode === 'video_compose' || mode === 'video_pure_ai' ? 'video' : 'image',
       planCode: wallet.planCode,
     });
+    const monthlyUsed = usageCounts.byMode[mode] || 0;
     effectiveUsagePricing[mode] = {
       ...rule,
       effectiveCreditsCost,
+      monthlyUsed,
+      monthlyRemaining: rule.monthlyLimit > 0 ? Math.max(0, rule.monthlyLimit - monthlyUsed) : null,
+    };
+  }
+
+  const effectiveUsageGroups = {} as Record<
+    AiStudioFeatureGroupId,
+    AiStudioUsageGroupConfig & {
+      monthlyUsed: number;
+      monthlyRemaining: number | null;
+    }
+  >;
+  for (const groupId of ALL_USAGE_GROUP_IDS) {
+    const group = cfg.usageGroups[groupId];
+    const monthlyUsed = usageCounts.byGroup[groupId] || 0;
+    effectiveUsageGroups[groupId] = {
+      ...group,
+      monthlyUsed,
+      monthlyRemaining: group.monthlyLimit > 0 ? Math.max(0, group.monthlyLimit - monthlyUsed) : null,
     };
   }
 
@@ -720,7 +985,7 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
       freeTrialReason: trial.reason || null,
       monthlyRemaining,
       totalAvailableUnlocks,
-      monthlyGenerationsUsed: Number(monthJobs.cnt || 0),
+      monthlyGenerationsUsed: usageCounts.totalJobs,
       monthlyGenerationsCap: cfg.maxMonthlyGenerationsPerUser,
     },
     advertiserCashWallet: {
@@ -740,6 +1005,7 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
       autoPublishMutatedTemplates: cfg.autoPublishMutatedTemplates,
     },
     usagePricing: effectiveUsagePricing,
+    usageGroups: effectiveUsageGroups,
     pricing,
     transactions,
   };
@@ -1054,6 +1320,11 @@ export function consumePureAiVideoCredits(params: {
   if (!rule.enabled || !cfg.pureAiVideoEnabled) {
     throw new Error('La génération Vidéo IA pure est temporairement désactivée par l’administrateur.');
   }
+  assertStudioFeatureQuotaAvailable({
+    userId: params.userId,
+    mode: 'video_pure_ai',
+    userRole: params.userRole,
+  });
   const isAdmin = Boolean(
     params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
   );
@@ -1111,6 +1382,11 @@ export function assertCanAffordPromptRewriteAi(params: {
       'La réécriture de prompt par IA avancée est désactivée par l’administrateur. Utilisez l’Optimiseur Interne Gratuit.'
     );
   }
+  assertStudioFeatureQuotaAvailable({
+    userId: params.userId,
+    mode: 'prompt_rewrite_ai',
+    userRole: params.userRole,
+  });
   const isAdmin = Boolean(
     params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
   );
@@ -1158,6 +1434,12 @@ export function consumePromptRewriteAiCredits(params: {
     return { creditsSpent: 0, usedSource: 'admin_exempt', remainingCredits: wallet.creditsBalance };
   }
   if (check.cost === 0) {
+    recordStudioFeatureUsage({
+      userId: params.userId,
+      mode: 'prompt_rewrite_ai',
+      referenceId: params.referenceId,
+      note: 'Réécriture Prompt par IA (0 crédit)',
+    });
     return { creditsSpent: 0, usedSource: 'free_included', remainingCredits: wallet.creditsBalance };
   }
 
@@ -1222,14 +1504,25 @@ export function consumePromptRewriteAiCredits(params: {
 export function assertCanAffordCutoutZeroLoss(params: {
   userId: string;
   userRole?: string;
+  skipQuotaCheck?: boolean;
 }): { cost: number; exempt: boolean } {
   const cfg = getAiStudioAdminConfig();
   const rule = cfg.usagePricing?.cutout_zero_loss;
   if (rule && rule.enabled === false) {
     throw new Error('La fonctionnalité de détourage est temporairement suspendue par l’administrateur.');
   }
+  if (!params.skipQuotaCheck) {
+    assertStudioFeatureQuotaAvailable({
+      userId: params.userId,
+      mode: 'cutout_zero_loss',
+      userRole: params.userRole,
+    });
+  }
 
-  if (params.userRole === 'super_admin') {
+  const isAdmin = Boolean(
+    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
+  );
+  if (isAdmin) {
     return { cost: 0, exempt: true };
   }
 
@@ -1257,17 +1550,29 @@ export function consumeCutoutZeroLossCredits(params: {
   userId: string;
   userRole?: string;
   referenceId: string;
+  isRefinementStroke?: boolean;
 }): {
   creditsSpent: number;
   usedSource: 'free_included' | 'admin_exempt' | 'subscription' | 'credits';
   remainingCredits: number;
 } {
   const wallet = ensureAiStudioWallet(params.userId);
-  const check = assertCanAffordCutoutZeroLoss({ userId: params.userId, userRole: params.userRole });
-  if (check.exempt) {
-    return { creditsSpent: 0, usedSource: 'admin_exempt', remainingCredits: wallet.creditsBalance };
+  // Retouche au pinceau sur un détourage déjà généré : ne double-compte ni le quota ni les crédits
+  const check = assertCanAffordCutoutZeroLoss({
+    userId: params.userId,
+    userRole: params.userRole,
+    skipQuotaCheck: Boolean(params.isRefinementStroke),
+  });
+  if (check.exempt || params.isRefinementStroke) {
+    return { creditsSpent: 0, usedSource: check.exempt ? 'admin_exempt' : 'free_included', remainingCredits: wallet.creditsBalance };
   }
   if (check.cost === 0) {
+    recordStudioFeatureUsage({
+      userId: params.userId,
+      mode: 'cutout_zero_loss',
+      referenceId: params.referenceId,
+      note: 'Détourage Studio Zéro-Perte (0 crédit)',
+    });
     return { creditsSpent: 0, usedSource: 'free_included', remainingCredits: wallet.creditsBalance };
   }
 
@@ -1366,6 +1671,262 @@ export async function getProviderHealthStatus(): Promise<{
     ffmpegReady: cachedBinaryHealth.ffmpegReady,
     imageMagickReady: cachedBinaryHealth.imageMagickReady,
     routingMode: cfg.providerRoutingMode,
+  };
+}
+
+const STUDIO_ADMIN_ROLES = new Set([
+  'super_admin',
+  'ops_admin',
+  'finance_admin',
+  'financier',
+  'superviseur',
+  'moderator',
+  'support',
+  'analyst',
+  'compliance_officer',
+]);
+
+export function assertValidStudioCampaignBinding(params: {
+  userId: string;
+  userRole: string;
+  campaignId?: string | null;
+  draftId?: string | null;
+}): { resolvedCampaignId: string | null; resolvedDraftId: string | null } {
+  const db = getDb();
+  const rawCampaignId = typeof params.campaignId === 'string' ? params.campaignId.trim().slice(0, 64) : '';
+  const rawDraftId = typeof params.draftId === 'string' ? params.draftId.trim().slice(0, 64) : '';
+  const isAdmin = STUDIO_ADMIN_ROLES.has(params.userRole);
+
+  let resolvedCampaignId: string | null = null;
+  let resolvedDraftId: string | null = null;
+
+  if (rawCampaignId) {
+    const camp = db
+      .prepare('SELECT id, advertiser_user_id FROM campaigns WHERE id = ?')
+      .get(rawCampaignId) as { id: string; advertiser_user_id: string } | undefined;
+    if (!camp) {
+      throw new Error('Campagne liée introuvable. Sélectionnez un brouillon ou une campagne valide.');
+    }
+    if (!isAdmin && camp.advertiser_user_id !== params.userId) {
+      throw new Error('Accès refusé : cette campagne ne vous appartient pas.');
+    }
+    resolvedCampaignId = camp.id;
+  }
+
+  if (rawDraftId) {
+    const draft = db
+      .prepare('SELECT id, user_id FROM campaign_drafts WHERE id = ?')
+      .get(rawDraftId) as { id: string; user_id: string } | undefined;
+    if (!draft) {
+      throw new Error('Brouillon de campagne introuvable. Démarrez un brouillon pour utiliser AI Studio.');
+    }
+    if (!isAdmin && draft.user_id !== params.userId) {
+      throw new Error('Accès refusé : ce brouillon de campagne ne vous appartient pas.');
+    }
+    resolvedDraftId = draft.id;
+  }
+
+  if (!isAdmin && !resolvedCampaignId && !resolvedDraftId) {
+    throw new Error(
+      'Action refusée : chaque création AI Studio (gratuite ou payante) doit être liée à une campagne ou un brouillon de campagne WhatsAds.'
+    );
+  }
+
+  return { resolvedCampaignId, resolvedDraftId };
+}
+
+export interface AiStudioDownloadEligibility {
+  canDownloadOnce: boolean;
+  downloadConsumed: boolean;
+  downloadCount: number;
+  lastDownloadedAt: string | null;
+  isAudio: boolean;
+  lockReason: string | null;
+  campaignId: string | null;
+  campaignTitle: string | null;
+  campaignStatus: string | null;
+  moderationStatus: string | null;
+  publishedPostsCount: number;
+}
+
+export function getAiStudioAssetDownloadEligibility(asset: {
+  id: string;
+  user_id: string;
+  campaign_id: string | null;
+  draft_id: string | null;
+  asset_kind: string;
+  status: string;
+  storage_purged: number;
+  unlocked_media_asset_id: string | null;
+  download_count?: number | null;
+  download_consumed?: number | null;
+  last_downloaded_at?: string | null;
+}): AiStudioDownloadEligibility {
+  const downloadCount = Number(asset.download_count || 0);
+  const downloadConsumed = Number(asset.download_consumed || 0) >= 1 || downloadCount >= 1;
+  const lastDownloadedAt = asset.last_downloaded_at || null;
+
+  if (asset.asset_kind === 'audio') {
+    return {
+      canDownloadOnce: false,
+      downloadConsumed: false,
+      downloadCount: 0,
+      lastDownloadedAt: null,
+      isAudio: true,
+      lockReason:
+        'Les pistes audio seules ne sont jamais téléchargeables. Associez votre piste à une vidéo publicitaire : le son mixé (vidéo + audio) sera téléchargeable 1 fois après publication.',
+      campaignId: asset.campaign_id,
+      campaignTitle: null,
+      campaignStatus: null,
+      moderationStatus: null,
+      publishedPostsCount: 0,
+    };
+  }
+
+  if (asset.storage_purged) {
+    return {
+      canDownloadOnce: false,
+      downloadConsumed,
+      downloadCount,
+      lastDownloadedAt,
+      isAudio: false,
+      lockReason: 'Ce fichier maître a expiré sur le serveur après la durée de conservation.',
+      campaignId: asset.campaign_id,
+      campaignTitle: null,
+      campaignStatus: null,
+      moderationStatus: null,
+      publishedPostsCount: 0,
+    };
+  }
+
+  const db = getDb();
+  let camp:
+    | { id: string; title: string; status: string; moderation_status: string }
+    | undefined;
+
+  if (asset.campaign_id) {
+    camp = db
+      .prepare('SELECT id, title, status, moderation_status FROM campaigns WHERE id = ?')
+      .get(asset.campaign_id) as
+      | { id: string; title: string; status: string; moderation_status: string }
+      | undefined;
+  }
+
+  if (!camp && asset.unlocked_media_asset_id) {
+    const pattern = `%${asset.unlocked_media_asset_id}%`;
+    camp = db
+      .prepare(
+        `SELECT id, title, status, moderation_status
+         FROM campaigns
+         WHERE advertiser_user_id = ? AND (creative_json LIKE ? OR variants_json LIKE ?)
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(asset.user_id, pattern, pattern) as
+      | { id: string; title: string; status: string; moderation_status: string }
+      | undefined;
+  }
+
+  if (!camp) {
+    return {
+      canDownloadOnce: false,
+      downloadConsumed,
+      downloadCount,
+      lastDownloadedAt,
+      isAudio: false,
+      lockReason:
+        'Création en brouillon protégé. Payez et lancez la campagne liée, puis attendez qu’un éditeur la publie pour débloquer le téléchargement unique.',
+      campaignId: null,
+      campaignTitle: null,
+      campaignStatus: null,
+      moderationStatus: null,
+      publishedPostsCount: 0,
+    };
+  }
+
+  const resCountRow = db
+    .prepare(
+      `SELECT COUNT(*) as cnt
+       FROM reservations
+       WHERE campaign_id = ? AND status IN ('published_declared', 'completed')`
+    )
+    .get(camp.id) as { cnt: number } | undefined;
+
+  const proofCountRow = db
+    .prepare(
+      `SELECT COUNT(*) as cnt
+       FROM worth_proofs
+       WHERE campaign_id = ? AND decision_code IN ('A', 'B', 'C')`
+    )
+    .get(camp.id) as { cnt: number } | undefined;
+
+  const publishedPostsCount = Number(resCountRow?.cnt || 0) + Number(proofCountRow?.cnt || 0);
+  const isApproved = camp.moderation_status === 'approved';
+  const isLaunchedStatus = ['active', 'completed', 'paused', 'stopping'].includes(camp.status);
+
+  if (!isApproved || !isLaunchedStatus) {
+    return {
+      canDownloadOnce: false,
+      downloadConsumed,
+      downloadCount,
+      lastDownloadedAt,
+      isAudio: false,
+      lockReason:
+        camp.moderation_status === 'rejected'
+          ? 'Campagne refusée par la modération : téléchargement verrouillé.'
+          : 'Campagne non encore validée et lancée. Payez/validez votre campagne puis attendez la publication par un éditeur.',
+      campaignId: camp.id,
+      campaignTitle: camp.title,
+      campaignStatus: camp.status,
+      moderationStatus: camp.moderation_status,
+      publishedPostsCount,
+    };
+  }
+
+  if (publishedPostsCount <= 0) {
+    return {
+      canDownloadOnce: false,
+      downloadConsumed,
+      downloadCount,
+      lastDownloadedAt,
+      isAudio: false,
+      lockReason:
+        'Campagne validée, en attente de publication : le téléchargement unique (1 fois) se débloquera dès qu’un éditeur aura posté votre média.',
+      campaignId: camp.id,
+      campaignTitle: camp.title,
+      campaignStatus: camp.status,
+      moderationStatus: camp.moderation_status,
+      publishedPostsCount: 0,
+    };
+  }
+
+  if (downloadConsumed) {
+    return {
+      canDownloadOnce: false,
+      downloadConsumed: true,
+      downloadCount: Math.max(1, downloadCount),
+      lastDownloadedAt,
+      isAudio: false,
+      lockReason: 'Téléchargement unique déjà effectué pour ce média.',
+      campaignId: camp.id,
+      campaignTitle: camp.title,
+      campaignStatus: camp.status,
+      moderationStatus: camp.moderation_status,
+      publishedPostsCount,
+    };
+  }
+
+  return {
+    canDownloadOnce: true,
+    downloadConsumed: false,
+    downloadCount,
+    lastDownloadedAt,
+    isAudio: false,
+    lockReason: null,
+    campaignId: camp.id,
+    campaignTitle: camp.title,
+    campaignStatus: camp.status,
+    moderationStatus: camp.moderation_status,
+    publishedPostsCount,
   };
 }
 

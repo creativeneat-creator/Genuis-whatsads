@@ -1758,6 +1758,9 @@ CREATE TABLE IF NOT EXISTS ai_studio_assets (
   motion_preset TEXT,
   r2_preview_key TEXT,
   r2_clean_key TEXT,
+  download_count INTEGER NOT NULL DEFAULT 0,
+  download_consumed INTEGER NOT NULL DEFAULT 0,
+  last_downloaded_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   unlocked_at TIMESTAMPTZ
 );
@@ -1770,6 +1773,9 @@ ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS template_id TEXT;
 ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS motion_preset TEXT;
 ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS r2_preview_key TEXT;
 ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS r2_clean_key TEXT;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS download_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS download_consumed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS last_downloaded_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS ai_studio_audio_tracks (
   id TEXT PRIMARY KEY,

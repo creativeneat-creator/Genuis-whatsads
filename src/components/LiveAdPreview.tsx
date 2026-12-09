@@ -132,13 +132,24 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
             <div className="relative aspect-[9/15] bg-slate-900">
               {hasValidMedia ? (
                 isVideoMedia ? (
-                  <video src={creative.mediaUrl} controls playsInline preload="metadata" className="w-full h-full object-cover" />
+                  <video
+                    src={creative.mediaUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    controlsList="nodownload"
+                    disablePictureInPicture
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
                   <img
                     src={creative.mediaUrl}
                     alt={creative.headline || 'Aperçu TikTok'}
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
+                    draggable={false}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="w-full h-full object-cover select-none"
                   />
                 )
               ) : creative.tiktokBriefMode === 'creator_ugc' &&
@@ -239,13 +250,24 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
             <div className="relative aspect-video bg-slate-900">
               {hasValidMedia ? (
                 isVideoMedia ? (
-                  <video src={creative.mediaUrl} controls playsInline preload="metadata" className="w-full h-full object-cover" />
+                  <video
+                    src={creative.mediaUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    controlsList="nodownload"
+                    disablePictureInPicture
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
                   <img
                     src={creative.mediaUrl}
                     alt={creative.headline || 'Aperçu YouTube'}
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
+                    draggable={false}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="w-full h-full object-cover select-none"
                   />
                 )
               ) : (
@@ -373,16 +395,28 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                   <span className="text-xs font-semibold text-emerald-200">
                     {creative.audioTitle || 'Piste audio publicitaire'}
                   </span>
-                  <audio src={creative.mediaUrl} controls className="w-full max-w-[240px] h-9" />
+                  <audio
+                    src={creative.mediaUrl}
+                    controls
+                    controlsList="nodownload"
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="w-full max-w-[240px] h-9"
+                  />
                 </div>
               ) : (
-                <div className={`relative bg-slate-900 ${creative.format === 'story_status' ? 'aspect-[9/12]' : 'aspect-[16/10]'}`}>
+                <div
+                  className={`relative bg-slate-900 select-none ${creative.format === 'story_status' ? 'aspect-[9/12]' : 'aspect-[16/10]'}`}
+                  onContextMenu={(e) => e.preventDefault()}
+                >
                   {isVideoMedia ? (
                     <video
                       src={creative.mediaUrl}
                       controls
                       playsInline
                       preload="metadata"
+                      controlsList="nodownload"
+                      disablePictureInPicture
+                      onContextMenu={(e) => e.preventDefault()}
                       className="w-full h-full object-cover"
                     />
                   ) : (
@@ -390,7 +424,9 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                       src={creative.mediaUrl}
                       alt={creative.headline || 'Aperçu créatif'}
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
+                      draggable={false}
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="w-full h-full object-cover select-none"
                     />
                   )}
                   {/* Safe zone guide overlay */}
@@ -414,7 +450,13 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     {creative.audioTitle || 'Musique AI Studio associée'}
                   </span>
                 </div>
-                <audio src={creative.audioUrl} controls className="h-7 max-w-[165px] shrink-0" />
+                <audio
+                  src={creative.audioUrl}
+                  controls
+                  controlsList="nodownload"
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="h-7 max-w-[165px] shrink-0"
+                />
               </div>
             )}
 

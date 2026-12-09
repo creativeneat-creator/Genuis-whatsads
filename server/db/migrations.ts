@@ -1853,6 +1853,9 @@ export function runMigrations(): void {
       unlocked_url TEXT,
       linked_audio_asset_id TEXT,
       metadata_json TEXT NOT NULL DEFAULT '{}',
+      download_count INTEGER NOT NULL DEFAULT 0,
+      download_consumed INTEGER NOT NULL DEFAULT 0,
+      last_downloaded_at TEXT,
       created_at TEXT NOT NULL,
       unlocked_at TEXT
     );
@@ -1934,6 +1937,9 @@ export function runMigrations(): void {
     if (!colSet.has('motion_preset')) db.exec('ALTER TABLE ai_studio_assets ADD COLUMN motion_preset TEXT');
     if (!colSet.has('r2_preview_key')) db.exec('ALTER TABLE ai_studio_assets ADD COLUMN r2_preview_key TEXT');
     if (!colSet.has('r2_clean_key')) db.exec('ALTER TABLE ai_studio_assets ADD COLUMN r2_clean_key TEXT');
+    if (!colSet.has('download_count')) db.exec('ALTER TABLE ai_studio_assets ADD COLUMN download_count INTEGER NOT NULL DEFAULT 0');
+    if (!colSet.has('download_consumed')) db.exec('ALTER TABLE ai_studio_assets ADD COLUMN download_consumed INTEGER NOT NULL DEFAULT 0');
+    if (!colSet.has('last_downloaded_at')) db.exec('ALTER TABLE ai_studio_assets ADD COLUMN last_downloaded_at TEXT');
     db.exec("UPDATE ai_studio_assets SET expires_at = datetime(created_at, '+30 days') WHERE expires_at IS NULL AND created_at IS NOT NULL");
     db.exec('CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_expires ON ai_studio_assets(storage_purged, expires_at)');
 

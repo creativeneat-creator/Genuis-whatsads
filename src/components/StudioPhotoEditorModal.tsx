@@ -39,12 +39,14 @@ interface StudioPhotoEditorModalProps {
   title?: string;
   stagePreviewBgUrl?: string;
   stagePreviewColor?: string;
+  campaignId?: string | null;
+  draftId?: string | null;
   onClose: () => void;
   onApply: (editedImageBase64: string) => void;
 }
 
 const CROP_RATIOS: Array<{ id: CropPreset; label: string; ratio: number }> = [
-  { id: 'free', label: '4:3', ratio: 4 / 3 },
+  { id: 'free', label: 'Original', ratio: 1 },
   { id: '1:1', label: '1:1', ratio: 1 },
   { id: '4:5', label: '4:5', ratio: 4 / 5 },
   { id: '9:16', label: '9:16', ratio: 9 / 16 },
@@ -172,6 +174,8 @@ export function StudioPhotoEditorModal({
   title = 'Éditeur & Retouche Photo',
   stagePreviewBgUrl,
   stagePreviewColor,
+  campaignId,
+  draftId,
   onClose,
   onApply,
 }: StudioPhotoEditorModalProps) {
@@ -255,8 +259,13 @@ export function StudioPhotoEditorModal({
 
   const getCropDimensions = useCallback(
     (maxLongSide: number) => {
-      const ratioMeta = CROP_RATIOS.find((r) => r.id === cropPreset) || CROP_RATIOS[1];
-      const r = ratioMeta.ratio;
+      let r = 1;
+      if (cropPreset === 'free' && baseImgRef.current && baseImgRef.current.width > 0 && baseImgRef.current.height > 0) {
+        r = baseImgRef.current.width / baseImgRef.current.height;
+      } else {
+        const ratioMeta = CROP_RATIOS.find((item) => item.id === cropPreset) || CROP_RATIOS[1];
+        r = ratioMeta.ratio;
+      }
       if (r >= 1) {
         return { w: maxLongSide, h: Math.round(maxLongSide / r) };
       }
@@ -424,7 +433,11 @@ export function StudioPhotoEditorModal({
 
       ctx.clearRect(0, 0, w, h);
 
-      const drawFramed = (img: HTMLImageElement, targetCtx: CanvasRenderingContext2D, filterCss: string) => {
+      const drawFramed = (
+        img: HTMLImageElement | HTMLCanvasElement,
+        targetCtx: CanvasRenderingContext2D,
+        filterCss: string
+      ) => {
         targetCtx.save();
         targetCtx.filter = filterCss;
         const rotatedQuarter = rotationDeg % 180 !== 0;
@@ -471,17 +484,14 @@ export function StudioPhotoEditorModal({
           tempResized.height = h;
           const trCtx = tempResized.getContext('2d');
           if (trCtx) {
-            trCtx.drawImage(cutoutCanvas, 0, 0, w, h);
+            drawFramed(cutoutCanvas, trCtx, 'none');
             const bounds = detectOpaqueBounds(tempResized);
             drawContactShadowBeneathSubject(ctx, bounds, contactShadow);
           }
         }
 
-        // Draw 1:1 aligned cutout pixels
-        ctx.save();
-        ctx.filter = filterString;
-        ctx.drawImage(cutoutCanvas, 0, 0, w, h);
-        ctx.restore();
+        // Draw cutout pixels in exact 1:1 synchronized framing with the base image
+        drawFramed(cutoutCanvas, ctx, filterString);
       } else {
         drawFramed(baseImg, ctx, filterString);
       }
@@ -528,6 +538,25 @@ export function StudioPhotoEditorModal({
           ctx.strokeRect(fx, fy, fw, fh);
           ctx.restore();
         }
+      }
+
+      // Universal interactive preview watermark (never drawn on internal export!)
+      if (isInteractivePreview) {
+        ctx.save();
+        ctx.font = `700 ${Math.max(11, Math.round(w * 0.028))}px ui-monospace, SFMono-Regular, monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const fracY of [0.24, 0.5, 0.76]) {
+          ctx.save();
+          ctx.translate(w / 2, h * fracY);
+          ctx.rotate(-0.42);
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.42)';
+          ctx.fillText('WHATSADS STUDIO · APERÇU PROTÉGÉ', 1, 1);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.46)';
+          ctx.fillText('WHATSADS STUDIO · APERÇU PROTÉGÉ', 0, 0);
+          ctx.restore();
+        }
+        ctx.restore();
       }
     },
     [
@@ -619,6 +648,8 @@ export function StudioPhotoEditorModal({
       }>('/api/v1/ai-studio/remove-background', {
         method: 'POST',
         body: {
+          campaignId: campaignId || undefined,
+          draftId: draftId || undefined,
           imageBase64: sourceDataUrl,
           focusBox: !useGuides ? focusBox : null,
           baseCutoutBase64,
@@ -1002,7 +1033,9 @@ export function StudioPhotoEditorModal({
         <div className="relative bg-slate-950 flex flex-col items-center justify-center p-3 sm:p-4 min-h-[240px] sm:min-h-[280px] shrink-0 gap-2.5">
           <div
             className={`relative max-w-full max-h-[34vh] rounded-xl overflow-hidden border border-slate-700/80 touch-none select-none ${cursorClass}`}
-            style={stageBgStyle}
+            style={{ ...stageBgStyle, WebkitTouchCallout: 'none' }}
+            onContextMenu={(e) => e.preventDefault()}
+            onDragStart={(e) => e.preventDefault()}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -1010,7 +1043,8 @@ export function StudioPhotoEditorModal({
           >
             <canvas
               ref={canvasRef}
-              className="max-h-[33vh] w-auto h-auto block mx-auto origin-center transition-transform duration-100"
+              onContextMenu={(e) => e.preventDefault()}
+              className="max-h-[33vh] w-auto h-auto block mx-auto origin-center transition-transform duration-100 pointer-events-none select-none"
               style={
                 activeTab === 'cutout' && viewZoom > 1
                   ? { transform: `translate(${viewPan.x}px, ${viewPan.y}px) scale(${viewZoom})` }
@@ -1198,8 +1232,8 @@ export function StudioPhotoEditorModal({
                   {removingBg
                     ? 'Détourage IA en cours...'
                     : activeCutoutDataUrl
-                    ? 'Re-détourer par IA (0 cr.)'
-                    : 'Supprimer l’arrière-plan (0 cr.)'}
+                    ? 'Re-détourer par IA'
+                    : 'Supprimer l’arrière-plan'}
                 </button>
 
                 {cutoutHistory.length > 1 && (

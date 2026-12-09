@@ -265,53 +265,6 @@ const WORTH_FAQ_V2_SEEDS: Array<{
     tags: 'tiktok cpv cpm oauth vues abonnes likes commentaires partages attribution whatsads',
     sortOrder: 6,
   },
-const AI_STUDIO_FAQ_SEEDS: Array<{
-  category: FaqCategory;
-  question: string;
-  answer: string;
-  tags: string;
-  sortOrder: number;
-}> = [
-  {
-    category: 'advertiser',
-    question: 'La suppression d’arrière-plan et le recadrage photo coûtent-ils des frais d’API ou des crédits ?',
-    answer:
-      'Non, absolument zéro coût d’API et 0 crédit facturé par défaut. Le détourage studio et les retouches photo (netteté, recadrage multi-ratios, anti-halo, ombre de contact) sont propulsés par notre moteur d’IA neuronale 100 % local et interne hébergé sur notre propre infrastructure. Vous pouvez tester et retoucher autant d’images que souhaité gratuitement.',
-    tags: 'ai studio detourage arriere-plan gratuit 0 credit api interne local recadrage retouche photo',
-    sortOrder: 7,
-  },
-  {
-    category: 'advertiser',
-    question: 'Que faire si le détourage automatique supprime une partie fragile de mon produit ?',
-    answer:
-      'Grâce à notre technologie Zéro-Perte, vous gardez le contrôle direct dans la modale : activez le Pinceau Vert (Protéger) pour verrouiller la zone à préserver (pattes fines, plumes, étiquettes, anses), ou le Pinceau Rouge (Effacer) avec propagation intelligente pour gommer les résidus tenaces. L’outil Cible Sujet permet aussi d’encadrer l’article principal avant détourage.',
-    tags: 'detourage zero-perte pinceau vert proteger effacer rouge cible sujet contours anti-halo',
-    sortOrder: 8,
-  },
-  {
-    category: 'advertiser',
-    question: 'Puis-je personnaliser chaque couleur et style d’un template ou catalogue publicitaire ?',
-    answer:
-      'Oui, à 100 %. Lors de la personnalisation d’un template ou catalogue, vous contrôlez l’ensemble des 7 couleurs maîtresses (fond supérieur/inférieur, cartes produits, boutons CTA, titres et textes) et choisissez parmi 6 décors immersifs photoréalistes (travertin, obsidienne, comptoir culinaire, verre tech, lin botanique, bureau exécutif) adaptés à chaque secteur d’activité.',
-    tags: 'personnalisation template couleurs charte graphique catalogue 7 couleurs decors immersifs',
-    sortOrder: 9,
-  },
-  {
-    category: 'general',
-    question: 'Les musiques et instrumentales proposées dans AI Studio sont-elles libres de droits d’auteur ?',
-    answer:
-      'Oui, absolument. Toutes les bandes sonores du catalogue (qu’il s’agisse d’instrumentales rythmées ou de mélodies complètes) sont certifiées libres de droits commerciaux pour une diffusion publicitaire sereine sur WhatsApp, TikTok, Facebook, Instagram et YouTube, sans risque de revendication de droits ni de coupure audio.',
-    tags: 'musique instru audio libre de droits sans droits d auteur diffusion publicite jingle',
-    sortOrder: 9,
-  },
-  {
-    category: 'agency',
-    question: 'L’administrateur peut-il attribuer des limites et des coûts pour chaque fonctionnalité individuellement et en groupe ?',
-    answer:
-      'Oui. La console d’administration WhatsAds AI Studio offre un contrôle granulaire complet : l’administrateur peut activer ou désactiver chaque fonctionnalité individuellement, fixer son coût unitaire en crédits (gratuit ou payant), définir un plafond mensuel de générations par utilisateur et composer des packs ou abonnements groupés multi-devises adaptés aux besoins des marques et des agences.',
-    tags: 'admin limites couts tarification individuelle groupee quotas packs abonnements gestion',
-    sortOrder: 5,
-  },
 ];
 
 function ensureDefaultFaqsSeeded(): void {
@@ -1682,6 +1635,74 @@ function ensureDefaultFaqsSeeded(): void {
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
       VALUES ('faq_v20_ai_studio_zero_loss_and_admin_limits', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV21Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v21_ai_studio_live_preview_and_limits'")
+    .get() as { value: string } | undefined;
+
+  if (faqV21Flag?.value !== 'true') {
+    const v21Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'advertiser',
+        question: 'Mon image détourée peut-elle être testée sur le décor final avant validation ?',
+        answer:
+          'Oui, directement dans la fenêtre d’édition AI Studio. Le sélecteur d’ambiance en direct vous permet de prévisualiser votre produit détouré sur damier transparent (contrôle des contours et anti-halo), sur fond blanc pur, sur fond sombre ou immédiatement posé sur le décor réel et les couleurs finales de votre publicité avant de valider.',
+        tags: 'detourage apercu direct damier fond blanc sombre decor reel validation ai studio',
+        sortOrder: 9,
+      },
+      {
+        category: 'agency',
+        question: 'L’administrateur peut-il attribuer des limites, des quotas et des coûts pour chaque fonctionnalité individuellement et en groupe ?',
+        answer:
+          'Oui, à 100 % — même pour notre système interne (comme le détourage zéro-perte). Depuis la console Admin AI Studio, l’administrateur règle individuellement pour chacune des 11 fonctionnalités : l’activation, le coût unitaire (0 cr. gratuit ou N crédits) et la limite mensuelle par utilisateur (0 = illimité). Il dispose en plus de contrôles groupés par famille (Système Interne, Visuels IA, Catalogues & Audio, Vidéo) permettant de fixer un plafond mensuel partagé, d’appliquer un tarif en lot et de proposer des packs ou abonnements groupés multi-devises.',
+        tags: 'admin limites couts tarification individuelle groupee quotas famille interne packs abonnements',
+        sortOrder: 5,
+      },
+    ];
+
+    const existingRowsV21 = db
+      .prepare('SELECT id, question FROM faq_items')
+      .all() as Array<{ id: string; question: string }>;
+    const existingByKeyV21 = new Map<string, string>();
+    for (const er of existingRowsV21) {
+      const k = normalizeFaqQuestionKey(er.question);
+      if (k && !existingByKeyV21.has(k)) {
+        existingByKeyV21.set(k, er.id);
+      }
+    }
+
+    const updateV21 = db.prepare(
+      'UPDATE faq_items SET category = ?, question = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?'
+    );
+    const insertV21 = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v21Seeds) {
+      const targetKey = normalizeFaqQuestionKey(item.question);
+      const existingId = existingByKeyV21.get(targetKey);
+      if (existingId) {
+        updateV21.run(item.category, item.question, item.answer, item.tags, item.sortOrder, now, existingId);
+      } else {
+        const newId = randomUUID();
+        insertV21.run(newId, item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+        existingByKeyV21.set(targetKey, newId);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v21_ai_studio_live_preview_and_limits', 'true', ?)
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }

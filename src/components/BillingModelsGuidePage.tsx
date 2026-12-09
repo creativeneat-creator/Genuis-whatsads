@@ -1256,6 +1256,72 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
                 : 'Les tableaux de bord protègent la vie privée des spectateurs par K-anonymat, tandis que le Service Juridique interne archive cryptographiquement (SHA-256) chaque événement et chaque tentative bloquée (VPN, proxy, bot, doublon) pour garantir une facturation à 0 F sur tout trafic invalide.'}
             </p>
           </div>
+      {/* Section 6: WhatsAds AI Studio & Retouche Pro Zéro-Perte : Guide Intégral & Modèle Économique */}
+      <div className={`${cardClass} p-5 sm:p-6 space-y-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 border-slate-100 dark:border-slate-800">
+          <div className="space-y-0.5">
+            <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>WhatsAds AI Studio &amp; Retouche Pro Zéro-Perte — Guide Intégral &amp; Modèle Économique</span>
+            </h3>
+            <p className={`text-xs ${mutedText}`}>
+              Comprenez l’architecture 100 % interne, les outils de découpe zéro-perte, la personnalisation chromatique et les contrôles administrateur.
+            </p>
+          </div>
+          <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+            0 Coût d’API externe · 0 Crédit par défaut · Contrôle Admin Granulaire
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>1. Détourage Zéro-Perte &amp; Retouche Pro</span>
+            </div>
+            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+              <strong>Moteur neuronal local :</strong> propulsé par une IA de segmentation embarquée en interne (zéro appel vers des API tierces payantes comme remove.bg ou Photoroom).
+            </p>
+            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc ${mutedText}`}>
+              <li><strong>Pinceau Vert (Protéger) :</strong> verrouille les zones délicates (pattes fines, plumes, logos, étiquettes) pour garantir zéro perte.</li>
+              <li><strong>Pinceau Rouge (Effacer) :</strong> supprime les résidus avec propagation intelligente selon les couleurs voisines.</li>
+              <li><strong>Cible Sujet (Focus Box) :</strong> encadre l’article principal sur les scènes chargées.</li>
+              <li><strong>Anti-halo &amp; Serrage :</strong> neutralise les reflets de l’ancien décor (-3 à +3 px).</li>
+              <li><strong>Ombre de contact :</strong> ancre le produit au sol pour éviter l’effet « sticker ».</li>
+            </ul>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>2. Templates 7 Couleurs &amp; Décors Immersifs</span>
+            </div>
+            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+              <strong>Personnalisation chromatique totale :</strong> modifiez chacune des 7 couleurs du template (fond haut/bas, cartes, boutons d’action, titres et textes) pour coller à votre marque.
+            </p>
+            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc ${mutedText}`}>
+              <li><strong>6 Décors Photoréalistes :</strong> Travertin &amp; Marbre doux, Obsidienne Luxe, Comptoir Culinaire, Verre Tech, Lin Botanique, Bureau Exécutif.</li>
+              <li><strong>6 Mises en page Catalogues :</strong> Grille Verre, Magazine Éditorial, Showcase Prestige, Bento Moderne, Menu Gourmet, Mosaïque Promo.</li>
+              <li><strong>Musique Libre de Droits :</strong> choix entre instrumentales rythmées et mélodies complètes, garanties sans droits d’auteur pour WhatsApp, TikTok et YouTube.</li>
+              <li><strong>Animation Vidéo 2.5D :</strong> export MP4 optimisé pour mobile avec streaming partiel HTTP Range.</li>
+            </ul>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Scale className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>3. Contrôles Admin Granulaires &amp; Quotas</span>
+            </div>
+            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+              <strong>L’administrateur conserve la pleine maîtrise :</strong> même si le système est interne, la console Admin permet d’ajuster les règles individuellement et en groupe :
+            </p>
+            <ul className={`text-[11px] space-y-1 pl-3.5 list-disc ${mutedText}`}>
+              <li><strong>Tarification par fonctionnalité :</strong> fixer le coût unitaire en crédits (ex: détourage = 0 cr. par défaut, ou 1 cr. si monétisé) ou activer/désactiver le service.</li>
+              <li><strong>Plafonds de sécurité mensuels :</strong> quota maximal de générations par utilisateur pour éviter les abus de serveurs.</li>
+              <li><strong>Packs &amp; Abonnements groupés :</strong> Packs 1, 10, 50 crédits ou forfaits Starter/Pro avec audio et composition vidéo illimitée.</li>
+              <li><strong>Propriété garantie :</strong> les photos produits de l’annonceur lui appartiennent exclusivement et ne sont jamais utilisées pour entraîner des modèles publics.</li>
+            </ul>
+          </div>
         </div>
       </div>
     </div>

@@ -42,12 +42,14 @@ type AdminUsageMode =
   | 'prompt'
   | 'enhance'
   | 'bg_replace'
+  | 'cutout_zero_loss'
   | 'studio_shot'
   | 'mannequin'
   | 'catalog'
   | 'audio'
   | 'video_compose'
-  | 'video_pure_ai';
+  | 'video_pure_ai'
+  | 'prompt_rewrite_ai';
 
 interface AdminStudioUsageRule {
   mode: AdminUsageMode;

@@ -265,13 +265,52 @@ const WORTH_FAQ_V2_SEEDS: Array<{
     tags: 'tiktok cpv cpm oauth vues abonnes likes commentaires partages attribution whatsads',
     sortOrder: 6,
   },
+const AI_STUDIO_FAQ_SEEDS: Array<{
+  category: FaqCategory;
+  question: string;
+  answer: string;
+  tags: string;
+  sortOrder: number;
+}> = [
   {
-    category: 'publisher',
-    question: 'Comment connecter mon compte TikTok sur WhatsAds et qui peut voir mes statistiques ?',
+    category: 'advertiser',
+    question: 'La suppression d’arrière-plan et le recadrage photo coûtent-ils des frais d’API ou des crédits ?',
     answer:
-      'La connexion utilise exclusivement OAuth officiel TikTok (Login Kit) : vous choisissez explicitement les permissions accordées et vos jetons restent chiffrés côté serveur. Aucune agence ni aucun annonceur ne peut consulter librement les statistiques privées d’un créateur : seules les métriques de la vidéo associée à la campagne et vos liens WhatsAds Attribution sont partagés.',
-    tags: 'tiktok oauth connexion confidentialite permissions agence createur whatsads',
-    sortOrder: 6,
+      'Non, absolument zéro coût d’API et 0 crédit facturé par défaut. Le détourage studio et les retouches photo (netteté, recadrage multi-ratios, anti-halo, ombre de contact) sont propulsés par notre moteur d’IA neuronale 100 % local et interne hébergé sur notre propre infrastructure. Vous pouvez tester et retoucher autant d’images que souhaité gratuitement.',
+    tags: 'ai studio detourage arriere-plan gratuit 0 credit api interne local recadrage retouche photo',
+    sortOrder: 7,
+  },
+  {
+    category: 'advertiser',
+    question: 'Que faire si le détourage automatique supprime une partie fragile de mon produit ?',
+    answer:
+      'Grâce à notre technologie Zéro-Perte, vous gardez le contrôle direct dans la modale : activez le Pinceau Vert (Protéger) pour verrouiller la zone à préserver (pattes fines, plumes, étiquettes, anses), ou le Pinceau Rouge (Effacer) avec propagation intelligente pour gommer les résidus tenaces. L’outil Cible Sujet permet aussi d’encadrer l’article principal avant détourage.',
+    tags: 'detourage zero-perte pinceau vert proteger effacer rouge cible sujet contours anti-halo',
+    sortOrder: 8,
+  },
+  {
+    category: 'advertiser',
+    question: 'Puis-je personnaliser chaque couleur et style d’un template ou catalogue publicitaire ?',
+    answer:
+      'Oui, à 100 %. Lors de la personnalisation d’un template ou catalogue, vous contrôlez l’ensemble des 7 couleurs maîtresses (fond supérieur/inférieur, cartes produits, boutons CTA, titres et textes) et choisissez parmi 6 décors immersifs photoréalistes (travertin, obsidienne, comptoir culinaire, verre tech, lin botanique, bureau exécutif) adaptés à chaque secteur d’activité.',
+    tags: 'personnalisation template couleurs charte graphique catalogue 7 couleurs decors immersifs',
+    sortOrder: 9,
+  },
+  {
+    category: 'general',
+    question: 'Les musiques et instrumentales proposées dans AI Studio sont-elles libres de droits d’auteur ?',
+    answer:
+      'Oui, absolument. Toutes les bandes sonores du catalogue (qu’il s’agisse d’instrumentales rythmées ou de mélodies complètes) sont certifiées libres de droits commerciaux pour une diffusion publicitaire sereine sur WhatsApp, TikTok, Facebook, Instagram et YouTube, sans risque de revendication de droits ni de coupure audio.',
+    tags: 'musique instru audio libre de droits sans droits d auteur diffusion publicite jingle',
+    sortOrder: 9,
+  },
+  {
+    category: 'agency',
+    question: 'L’administrateur peut-il attribuer des limites et des coûts pour chaque fonctionnalité individuellement et en groupe ?',
+    answer:
+      'Oui. La console d’administration WhatsAds AI Studio offre un contrôle granulaire complet : l’administrateur peut activer ou désactiver chaque fonctionnalité individuellement, fixer son coût unitaire en crédits (gratuit ou payant), définir un plafond mensuel de générations par utilisateur et composer des packs ou abonnements groupés multi-devises adaptés aux besoins des marques et des agences.',
+    tags: 'admin limites couts tarification individuelle groupee quotas packs abonnements gestion',
+    sortOrder: 5,
   },
 ];
 
@@ -1551,6 +1590,98 @@ function ensureDefaultFaqsSeeded(): void {
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
       VALUES ('faq_v19_ai_studio_30d_templates_audio', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV20Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v20_ai_studio_zero_loss_and_admin_limits'")
+    .get() as { value: string } | undefined;
+
+  if (faqV20Flag?.value !== 'true') {
+    const v20Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'advertiser',
+        question: 'La suppression d’arrière-plan, le détourage et le recadrage photo coûtent-ils des crédits ou des frais d’API ?',
+        answer:
+          'Non, absolument zéro coût d’API et 0 crédit facturé par défaut. Le détourage studio et les retouches photo (netteté, recadrage multi-ratios, anti-halo, ombre de contact, flou portrait Bokeh) sont propulsés par notre moteur d’IA neuronale 100 % local et interne hébergé sur notre propre infrastructure WhatsAds. Vous pouvez tester et retoucher autant d’images que souhaité gratuitement, sans aucune facture d’API externe. L’administrateur conserve la possibilité d’ajuster les quotas ou barèmes au besoin.',
+        tags: 'ai studio detourage arriere-plan gratuit 0 credit api interne local recadrage retouche photo',
+        sortOrder: 6,
+      },
+      {
+        category: 'advertiser',
+        question: 'Que faire si le détourage automatique supprime une partie fragile de mon produit (pattes, plumes, étiquette) ?',
+        answer:
+          'Grâce à notre technologie interne Zéro-Perte, vous gardez un contrôle tactile total dans l’éditeur : activez le Pinceau Vert (Protéger) pour repeindre la zone à préserver (pattes fines, plumes, étiquettes, anses) afin qu’elle ne soit jamais effacée, ou le Pinceau Rouge (Effacer) avec propagation intelligente pour éliminer les résidus tenaces. L’outil Cible Sujet vous permet également d’encadrer votre produit avant de lancer le détourage.',
+        tags: 'detourage zero-perte pinceau vert proteger effacer rouge cible sujet contours anti-halo',
+        sortOrder: 7,
+      },
+      {
+        category: 'advertiser',
+        question: 'Comment personnaliser l’ensemble des 7 couleurs et les décors d’un template ou d’un catalogue ?',
+        answer:
+          'Dans l’onglet Personnalisation, vous contrôlez directement les 7 couleurs maîtresses (fond supérieur/inférieur, cartes produits, boutons CTA, textes et bordures) avec aperçu réactif en temps réel. Pour les catalogues, vous disposez de 6 décors immersifs photoréalistes de pointe (travertin, obsidienne luxe, comptoir culinaire, verre tech, lin botanique, bureau exécutif) combinés à 6 mises en page éditoriales (grille verre, magazine, showcase luxe, bento moderne, menu gourmet, mosaïque promotionnelle).',
+        tags: 'personnalisation template couleurs 7 couleurs catalogue decors immersifs travertin obsidienne',
+        sortOrder: 8,
+      },
+      {
+        category: 'general',
+        question: 'Les musiques d’AI Studio (instrumentales et mélodies) sont-elles 100 % libres de droits commerciaux ?',
+        answer:
+          'Oui, à 100 %. Chaque piste sonore disponible dans la bibliothèque AI Studio (qu’il s’agisse d’instrumentales rythmées ou de compositions mélodiques complètes) est certifiée libre de droits commerciaux pour une diffusion publicitaire sereine sur WhatsApp, TikTok, Facebook, Instagram et YouTube, sans risque de blocage audio ni de litige de droits d’auteur.',
+        tags: 'musique instru audio libre de droits commercial sans droits d auteur jingle diffusion publicite',
+        sortOrder: 7,
+      },
+      {
+        category: 'agency',
+        question: 'L’administrateur peut-il attribuer des limites, des quotas et des coûts pour chaque fonctionnalité individuellement et en groupe ?',
+        answer:
+          'Oui, absolument. La console d’administration WhatsAds AI Studio offre un contrôle granulaire complet : l’administrateur peut activer ou désactiver chaque fonctionnalité individuellement (détourage zéro-perte, retouche pro, templates, catalogues, composition vidéo, musique/audio, réécriture prompt), fixer son coût unitaire en crédits (gratuit ou payant), définir un plafond mensuel de sécurité de générations par utilisateur et composer des packs ou forfaits mensuels groupés multi-devises adaptés aux besoins des marques et des agences.',
+        tags: 'admin limites couts tarification individuelle groupee quotas packs abonnements gestion securite',
+        sortOrder: 5,
+      },
+    ];
+
+    const existingRowsV20 = db
+      .prepare('SELECT id, question FROM faq_items')
+      .all() as Array<{ id: string; question: string }>;
+    const existingByKeyV20 = new Map<string, string>();
+    for (const er of existingRowsV20) {
+      const k = normalizeFaqQuestionKey(er.question);
+      if (k && !existingByKeyV20.has(k)) {
+        existingByKeyV20.set(k, er.id);
+      }
+    }
+
+    const updateV20 = db.prepare(
+      'UPDATE faq_items SET category = ?, question = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?'
+    );
+    const insertV20 = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+    `);
+
+    for (const item of v20Seeds) {
+      const targetKey = normalizeFaqQuestionKey(item.question);
+      const existingId = existingByKeyV20.get(targetKey);
+      if (existingId) {
+        updateV20.run(item.category, item.question, item.answer, item.tags, item.sortOrder, now, existingId);
+      } else {
+        const newId = randomUUID();
+        insertV20.run(newId, item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+        existingByKeyV20.set(targetKey, newId);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v20_ai_studio_zero_loss_and_admin_limits', 'true', ?)
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }

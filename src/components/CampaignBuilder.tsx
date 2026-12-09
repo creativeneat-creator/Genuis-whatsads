@@ -2139,7 +2139,18 @@ export function CampaignBuilder({
                     <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         {creative.mediaType === 'video' ? (
-                          <video src={creative.mediaUrl} className="w-10 h-10 rounded object-cover border border-slate-200 shrink-0" muted />
+                          <video
+                            src={creative.mediaUrl}
+                            preload="metadata"
+                            playsInline
+                            muted
+                            onLoadedData={(e) => {
+                              try {
+                                if (e.currentTarget.currentTime === 0) e.currentTarget.currentTime = 0.25;
+                              } catch {}
+                            }}
+                            className="w-10 h-10 rounded object-cover border border-slate-200 shrink-0"
+                          />
                         ) : creative.mediaType === 'audio' ? (
                           <audio src={creative.mediaUrl} controls className="h-8 max-w-[210px]" />
                         ) : (
@@ -3356,7 +3367,18 @@ export function CampaignBuilder({
                             >
                               <div className="aspect-[4/3] bg-slate-900 relative overflow-hidden">
                                 {item.assetKind === 'video' && item.unlockedUrl ? (
-                                  <video src={item.unlockedUrl} className="w-full h-full object-cover" muted />
+                                  <video
+                                    src={item.unlockedUrl}
+                                    preload="metadata"
+                                    playsInline
+                                    muted
+                                    onLoadedData={(e) => {
+                                      try {
+                                        if (e.currentTarget.currentTime === 0) e.currentTarget.currentTime = 0.25;
+                                      } catch {}
+                                    }}
+                                    className="w-full h-full object-cover"
+                                  />
                                 ) : item.unlockedUrl ? (
                                   <img src={item.unlockedUrl} alt={item.title} className="w-full h-full object-cover" />
                                 ) : (

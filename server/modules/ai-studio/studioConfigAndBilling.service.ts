@@ -29,6 +29,7 @@ export type AiStudioMode =
   | 'prompt'
   | 'enhance'
   | 'bg_replace'
+  | 'cutout_zero_loss'
   | 'studio_shot'
   | 'mannequin'
   | 'catalog'
@@ -114,6 +115,14 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
     creditsCost: 1,
     enabled: true,
   },
+  cutout_zero_loss: {
+    mode: 'cutout_zero_loss',
+    label: 'Détourage Studio Zéro-Perte & Retouche Pro',
+    description: 'Suppression d’arrière-plan locale neuronale + pinceaux Protéger/Effacer (0 crédit par défaut, configurable par l’admin)',
+    isFree: true,
+    creditsCost: 0,
+    enabled: true,
+  },
   studio_shot: {
     mode: 'studio_shot',
     label: 'Shoot publicitaire studio',
@@ -176,6 +185,7 @@ const ALL_USAGE_MODES: readonly AiStudioMode[] = [
   'prompt',
   'enhance',
   'bg_replace',
+  'cutout_zero_loss',
   'studio_shot',
   'mannequin',
   'catalog',
@@ -1197,6 +1207,116 @@ export function consumePromptRewriteAiCredits(params: {
         -cost,
         params.referenceId,
         `Réécriture Prompt IA avancée (-${cost} crédit${cost > 1 ? 's' : ''})`,
+        now
+      );
+  });
+
+  schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
+  return {
+    creditsSpent: cost,
+    usedSource: 'credits',
+    remainingCredits: Math.max(0, wallet.creditsBalance - cost),
+  };
+}
+
+export function assertCanAffordCutoutZeroLoss(params: {
+  userId: string;
+  userRole?: string;
+}): { cost: number; exempt: boolean } {
+  const cfg = getAiStudioAdminConfig();
+  const rule = cfg.usagePricing?.cutout_zero_loss;
+  if (rule && rule.enabled === false) {
+    throw new Error('La fonctionnalité de détourage est temporairement suspendue par l’administrateur.');
+  }
+
+  if (params.userRole === 'super_admin') {
+    return { cost: 0, exempt: true };
+  }
+
+  const cost = rule ? Math.max(0, rule.creditsCost) : 0;
+  if (!rule || rule.isFree || cost === 0) {
+    return { cost: 0, exempt: false };
+  }
+
+  const wallet = ensureAiStudioWallet(params.userId);
+  const monthlyRemaining = Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed);
+  if (wallet.planCode !== 'free' && monthlyRemaining >= cost) {
+    return { cost, exempt: false };
+  }
+
+  if (wallet.creditsBalance >= cost) {
+    return { cost, exempt: false };
+  }
+
+  throw new Error(
+    `Le détourage avancé requiert ${cost} crédit(s) (solde actuel : ${wallet.creditsBalance}). Rechargez votre solde AI Studio ou souscrivez un forfait.`
+  );
+}
+
+export function consumeCutoutZeroLossCredits(params: {
+  userId: string;
+  userRole?: string;
+  referenceId: string;
+}): {
+  creditsSpent: number;
+  usedSource: 'free_included' | 'admin_exempt' | 'subscription' | 'credits';
+  remainingCredits: number;
+} {
+  const wallet = ensureAiStudioWallet(params.userId);
+  const check = assertCanAffordCutoutZeroLoss({ userId: params.userId, userRole: params.userRole });
+  if (check.exempt) {
+    return { creditsSpent: 0, usedSource: 'admin_exempt', remainingCredits: wallet.creditsBalance };
+  }
+  if (check.cost === 0) {
+    return { creditsSpent: 0, usedSource: 'free_included', remainingCredits: wallet.creditsBalance };
+  }
+
+  const now = new Date().toISOString();
+  const cost = check.cost;
+  const monthlyRemaining = Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed);
+
+  if (wallet.planCode !== 'free' && monthlyRemaining >= cost) {
+    withTransaction((database) => {
+      database
+        .prepare('UPDATE ai_studio_wallets SET monthly_used = monthly_used + ?, updated_at = ? WHERE user_id = ?')
+        .run(cost, now, params.userId);
+      database
+        .prepare(`
+          INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
+          VALUES (?, ?, 'unlock_consume', 'cutout_zero_loss', 0, 0, 'XOF', ?, ?, ?)
+        `)
+        .run(
+          randomUUID(),
+          params.userId,
+          params.referenceId,
+          `Détourage Studio Zéro-Perte (inclus abonnement ${wallet.planCode})`,
+          now
+        );
+    });
+    schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
+    return { creditsSpent: 0, usedSource: 'subscription', remainingCredits: wallet.creditsBalance };
+  }
+
+  withTransaction((database) => {
+    const updated = database
+      .prepare(
+        'UPDATE ai_studio_wallets SET credits_balance = credits_balance - ?, updated_at = ? WHERE user_id = ? AND credits_balance >= ?'
+      )
+      .run(cost, now, params.userId, cost);
+    if (updated.changes === 0) {
+      throw new Error('Crédits insuffisants pour le détourage.');
+    }
+    database
+      .prepare(`
+        INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
+        VALUES (?, ?, 'unlock_consume', 'cutout_zero_loss', ?, 0, 'XOF', ?, ?, ?)
+      `)
+      .run(
+        randomUUID(),
+        params.userId,
+        -cost,
+        params.referenceId,
+        `Détourage Studio Zéro-Perte (-${cost} crédit${cost > 1 ? 's' : ''})`,
         now
       );
   });

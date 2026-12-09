@@ -252,28 +252,48 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
     const safeDownloadName =
       asset.public_id?.split('/').pop()?.replace(/[^a-zA-Z0-9._-]/g, '_') || `asset-${req.params.id}`;
 
+    let mediaBuf: Buffer | null = null;
+    let resolvedMime = asset.mime_type || 'application/octet-stream';
+
     if (asset.data_base64) {
-      const buf = Buffer.from(asset.data_base64, 'base64');
-      res.setHeader('Content-Type', asset.mime_type || 'application/octet-stream');
+      mediaBuf = Buffer.from(asset.data_base64, 'base64');
+    } else if (asset.provider === 'cloudflare_r2' && asset.public_id) {
+      const remote = await fetchFromCloudflareR2(asset.public_id);
+      if (remote) {
+        mediaBuf = remote.buffer;
+        resolvedMime = asset.mime_type || remote.contentType || 'application/octet-stream';
+      }
+    }
+
+    if (mediaBuf) {
+      res.setHeader('Content-Type', resolvedMime);
+      res.setHeader('Accept-Ranges', 'bytes');
       if (asset.resource_type === 'document') {
         res.setHeader('Content-Disposition', `inline; filename="${safeDownloadName}"`);
       }
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      res.send(buf);
-      return;
-    }
 
-    if (asset.provider === 'cloudflare_r2' && asset.public_id) {
-      const remote = await fetchFromCloudflareR2(asset.public_id);
-      if (remote) {
-        res.setHeader('Content-Type', asset.mime_type || remote.contentType || 'application/octet-stream');
-        if (asset.resource_type === 'document') {
-          res.setHeader('Content-Disposition', `inline; filename="${safeDownloadName}"`);
+      const total = mediaBuf.length;
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && total > 0) {
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+        if (match) {
+          const start = match[1] ? Math.min(total - 1, Number(match[1])) : 0;
+          const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+          if (start <= end) {
+            const chunk = mediaBuf.subarray(start, end + 1);
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+            res.setHeader('Content-Length', String(chunk.length));
+            res.send(chunk);
+            return;
+          }
         }
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-        res.send(remote.buffer);
-        return;
       }
+
+      res.setHeader('Content-Length', String(total));
+      res.send(mediaBuf);
+      return;
     }
 
     res.status(404).json({ error: 'Média introuvable.' });

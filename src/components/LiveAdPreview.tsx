@@ -14,7 +14,7 @@ import {
   ThumbsUp,
 } from 'lucide-react';
 import type { ChannelType, CreativeData } from '../types/whatsads.ts';
-import { isSafeHttpUrl } from '../lib/formatters.ts';
+import { isSafeHttpUrl, isSafeMediaSrc } from '../lib/formatters.ts';
 
 interface LiveAdPreviewProps {
   creative: CreativeData;
@@ -23,6 +23,16 @@ interface LiveAdPreviewProps {
 
 export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
   const [deviceView, setDeviceView] = useState<'mobile' | 'desktop'>('mobile');
+
+  const hasValidMedia = Boolean(creative.mediaUrl && isSafeMediaSrc(creative.mediaUrl));
+  const isVideoMedia =
+    creative.mediaType === 'video' ||
+    /\.(mp4|webm|mov)(\?|$)/i.test(creative.mediaUrl || '') ||
+    /^data:video\//i.test(creative.mediaUrl || '');
+  const isAudioMedia =
+    creative.mediaType === 'audio' ||
+    /\.(mp3|wav|ogg|m4a)(\?|$)/i.test(creative.mediaUrl || '') ||
+    /^data:audio\//i.test(creative.mediaUrl || '');
 
   // Real-time quality & compliance checks
   const blockingErrors: string[] = [];
@@ -120,9 +130,9 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
           <div className="w-[300px] bg-slate-950 rounded-[26px] border-4 border-slate-800 overflow-hidden shadow-xl text-white relative">
             {/* Top TikTok Nav */}
             <div className="relative aspect-[9/15] bg-slate-900">
-              {creative.mediaUrl && isSafeHttpUrl(creative.mediaUrl) ? (
-                creative.mediaType === 'video' ? (
-                  <video src={creative.mediaUrl} controls className="w-full h-full object-cover" />
+              {hasValidMedia ? (
+                isVideoMedia ? (
+                  <video src={creative.mediaUrl} controls playsInline preload="metadata" className="w-full h-full object-cover" />
                 ) : (
                   <img
                     src={creative.mediaUrl}
@@ -134,7 +144,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
               ) : creative.tiktokBriefMode === 'creator_ugc' &&
                 creative.tiktokUgcSourceAssets &&
                 creative.tiktokUgcSourceAssets[0]?.url &&
-                isSafeHttpUrl(creative.tiktokUgcSourceAssets[0].url) ? (
+                isSafeMediaSrc(creative.tiktokUgcSourceAssets[0].url) ? (
                 <div className="relative w-full h-full">
                   <img
                     src={creative.tiktokUgcSourceAssets[0].url}
@@ -227,9 +237,9 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
             }`}
           >
             <div className="relative aspect-video bg-slate-900">
-              {creative.mediaUrl && isSafeHttpUrl(creative.mediaUrl) ? (
-                creative.mediaType === 'video' ? (
-                  <video src={creative.mediaUrl} controls className="w-full h-full object-cover" />
+              {hasValidMedia ? (
+                isVideoMedia ? (
+                  <video src={creative.mediaUrl} controls playsInline preload="metadata" className="w-full h-full object-cover" />
                 ) : (
                   <img
                     src={creative.mediaUrl}
@@ -333,7 +343,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
             {/* Simulated Publisher Header */}
             <div className="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between">
               <div className="flex items-center gap-2 min-w-0">
-                {creative.logoUrl && isSafeHttpUrl(creative.logoUrl) ? (
+                {creative.logoUrl && isSafeMediaSrc(creative.logoUrl) ? (
                   <img
                     src={creative.logoUrl}
                     alt={creative.brandName || 'Logo'}
@@ -354,21 +364,39 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
             </div>
 
             {/* Media Area */}
-            {creative.mediaUrl && isSafeHttpUrl(creative.mediaUrl) ? (
-              <div className={`relative bg-slate-900 ${creative.format === 'story_status' ? 'aspect-[9/12]' : 'aspect-[16/10]'}`}>
-                {creative.mediaType === 'video' ? (
-                  <video src={creative.mediaUrl} controls className="w-full h-full object-cover" />
-                ) : (
-                  <img
-                    src={creative.mediaUrl}
-                    alt={creative.headline || 'Aperçu créatif'}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                )}
-                {/* Safe zone guide overlay */}
-                <div className="pointer-events-none absolute inset-3 border border-dashed border-white/35 rounded" />
-              </div>
+            {hasValidMedia ? (
+              isAudioMedia ? (
+                <div className="aspect-[16/9] bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-950 flex flex-col items-center justify-center p-5 gap-3 text-white">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center">
+                    <Music2 className="w-5 h-5 text-emerald-300" />
+                  </div>
+                  <span className="text-xs font-semibold text-emerald-200">
+                    {creative.audioTitle || 'Piste audio publicitaire'}
+                  </span>
+                  <audio src={creative.mediaUrl} controls className="w-full max-w-[240px] h-9" />
+                </div>
+              ) : (
+                <div className={`relative bg-slate-900 ${creative.format === 'story_status' ? 'aspect-[9/12]' : 'aspect-[16/10]'}`}>
+                  {isVideoMedia ? (
+                    <video
+                      src={creative.mediaUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <img
+                      src={creative.mediaUrl}
+                      alt={creative.headline || 'Aperçu créatif'}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  )}
+                  {/* Safe zone guide overlay */}
+                  <div className="pointer-events-none absolute inset-3 border border-dashed border-white/35 rounded" />
+                </div>
+              )
             ) : (
               <div className="aspect-[16/9] bg-gradient-to-br from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-900 flex flex-col items-center justify-center p-4 text-center">
                 <span className="text-xs font-medium text-slate-600 dark:text-slate-200">Votre image ou vidéo apparaîtra ici</span>
@@ -378,7 +406,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
               </div>
             )}
 
-            {creative.audioUrl && isSafeHttpUrl(creative.audioUrl) && creative.mediaType !== 'audio' && (
+            {creative.audioUrl && isSafeMediaSrc(creative.audioUrl) && !isAudioMedia && (
               <div className="px-3.5 py-2 bg-emerald-50/90 border-b border-emerald-100 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Music2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />

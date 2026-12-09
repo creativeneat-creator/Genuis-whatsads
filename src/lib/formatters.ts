@@ -200,6 +200,23 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
   }
 }
 
+export function isSafeMediaSrc(rawUrl: string): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return true;
+  }
+  if (
+    trimmed.startsWith('blob:') ||
+    /^data:(image\/(png|jpeg|jpg|webp|gif|svg\+xml)|video\/(mp4|webm|quicktime)|audio\/(mpeg|mp3|wav|ogg|aac|mp4|webm));base64,/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  return isSafeHttpUrl(trimmed);
+}
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   const d = new Date(iso);

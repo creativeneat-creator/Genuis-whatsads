@@ -22,6 +22,7 @@ import { optimizeMediaBufferBeforeCloudflare } from '../modules/media/mediaOptim
 import {
   assertCanAffordPromptRewriteAi,
   computeUnlockCreditCost,
+  consumeCutoutZeroLossCredits,
   consumePromptRewriteAiCredits,
   consumePureAiVideoCredits,
   consumeStudioUnlockBalance,
@@ -436,9 +437,11 @@ aiStudioRouter.post('/rewrite-prompt', authenticateSession, async (req: AuthRequ
   }
 });
 
-// 3d. Instant Background Removal & Guided Cutout Refinement for Photo Editor (0 credit)
+// 3d. Instant Background Removal & Guided Cutout Refinement for Photo Editor (0 credit by default, admin configurable)
 aiStudioRouter.post('/remove-background', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    const userId = req.user!.id;
+    const userRole = req.user!.role;
     const body = req.body ?? {};
     const raw = body.imageBase64;
     if (!raw || typeof raw !== 'string') {
@@ -471,7 +474,30 @@ aiStudioRouter.post('/remove-background', authenticateSession, async (req: AuthR
       edgeTightness: Number.isFinite(Number(body.edgeTightness)) ? Number(body.edgeTightness) : 0,
       decontaminateColors: body.decontaminateColors !== false,
     });
-    res.json(result);
+
+    // Deduct credits only if administrator configured cutout_zero_loss as paid (> 0 credits)
+    let creditsSpent = 0;
+    let remainingCredits: number | undefined;
+    try {
+      const charge = consumeCutoutZeroLossCredits({
+        userId,
+        userRole,
+        referenceId: randomUUID(),
+      });
+      creditsSpent = charge.creditsSpent;
+      remainingCredits = charge.remainingCredits;
+    } catch (chargeErr) {
+      res.status(402).json({
+        error: chargeErr instanceof Error ? chargeErr.message : 'Crédits insuffisants pour le détourage.',
+      });
+      return;
+    }
+
+    res.json({
+      ...result,
+      creditsSpent,
+      remainingCredits,
+    });
   } catch (err: unknown) {
     res.status(400).json({
       error: err instanceof Error ? err.message : 'Impossible de détourer cette image.',

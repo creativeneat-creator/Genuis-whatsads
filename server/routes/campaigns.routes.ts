@@ -366,7 +366,7 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
           }
           res.status(403).json({
             error:
-              'Média AI Studio protégé par filigrane. Téléchargement unique disponible après validation et publication par un éditeur.',
+              'Média Studio Créa protégé par filigrane. Téléchargement unique disponible après validation et publication par un éditeur.',
           });
           return;
         }

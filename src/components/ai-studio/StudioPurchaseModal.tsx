@@ -120,14 +120,14 @@ export function StudioPurchaseModal({
       className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Crédits et abonnements AI Studio"
+      aria-label="Crédits et abonnements Studio Créa"
     >
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-600" />
-              Crédits &amp; Abonnements AI Studio
+              Crédits &amp; Abonnements Studio Créa
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Débit direct sur votre Portefeuille WhatsAds ({walletStatus.advertiserCashWallet.formattedAvailable}{' '}
@@ -167,7 +167,7 @@ export function StudioPurchaseModal({
                 </>
               ) : (
                 <>
-                  Déposez dès {formattedGatewayMin} via Mobile Money ou Carte pour activer votre abonnement AI Studio.
+                  Déposez dès {formattedGatewayMin} via Mobile Money ou Carte pour activer votre abonnement Studio Créa.
                 </>
               )}
             </p>

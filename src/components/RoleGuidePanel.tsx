@@ -158,7 +158,7 @@ export function RoleGuidePanel({
               { id: 'tiktok', label: '2. TikTok (Relais vs UGC & Commentaires)' },
               { id: 'youtube_others', label: '3. YouTube, WhatsApp & Autres Canaux' },
               { id: 'tracking_finance', label: '4. Tracking, Paiements & Conseiller Intégré' },
-              { id: 'ai_studio', label: '5. AI Studio (Détourage & Création Studio)' },
+              { id: 'ai_studio', label: '5. Studio Créa (Moteur Interne & IA)' },
             ] as Array<{ id: ChapterFilter; label: string }>
           ).map((item) => (
             <button
@@ -202,7 +202,7 @@ export function RoleGuidePanel({
                   <span>1. Création guidée</span>
                 </div>
                 <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Choisissez votre canal (WhatsApp Statut/Chaîne, TikTok, YouTube Power-Boost, Facebook, Instagram, Telegram ou Web), votre modèle de facturation et importez vos médias ou rédigez un Brief Créateur UGC.
+                  Choisissez votre canal (WhatsApp Statut/Chaîne, TikTok, YouTube Power-Boost, Facebook, Instagram, Telegram ou Web), créez ou retouchez vos médias dans <strong>Studio Créa</strong> (Moteur Interne Zéro-Perte ou IA FLUX + Vidéo 2.5D/Wan 2.1), ou rédigez un Brief Créateur UGC.
                 </p>
               </div>
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-1.5">
@@ -720,59 +720,68 @@ export function RoleGuidePanel({
         </section>
       )}
 
-      {/* SECTION 5: WHATSADS AI STUDIO (INTERNE + IA + CONTRÔLES ADMIN) */}
+      {/* SECTION 5: WHATSADS STUDIO CRÉA (MOTEUR INTERNE + IA + CONTRÔLES ADMIN) */}
       {showSection('ai_studio') && (
         <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
             <div>
               <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                Chapitre 5 · Service Créatif Intégré
+                Chapitre 5 · Service Créatif Hybride Intégré
               </div>
               <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-emerald-600" />
-                <span>WhatsAds AI Product Studio — Guide Complet des 5 Modules (Interne &amp; IA)</span>
+                <span>WhatsAds Studio Créa — Guide Complet des 8 Onglets (Moteur Interne &amp; IA)</span>
               </h3>
             </div>
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-mono text-[10px] font-bold">
-              0 Coût API Externe · Moteur Interne Autonome
+              Double Moteur : Interne Zéro-Perte &amp; IA FLUX · Liaison Campagne Obligatoire
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/30 dark:bg-emerald-950/20 p-4 space-y-1.5">
               <div className="font-extrabold text-slate-900 dark:text-white">
-                1. Détourage Zéro-Perte &amp; Retouche Pro (Interne)
+                1. Retouche &amp; Décor (Local ou IA FLUX)
               </div>
               <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                <li>• <strong>100 % Interne (0 API tierce payante) :</strong> segmentation neuronale ONNX locale sur serveur WhatsAds.</li>
-                <li>• <strong>Pinceau Vert (Protéger) &amp; Rouge (Effacer) :</strong> verrouillez pattes, anses ou étiquettes et gommez avec propagation intelligente.</li>
-                <li>• <strong>Cible Sujet + Anti-Halo + Serrage :</strong> isole l’article principal et supprime les franges de couleur résiduelles.</li>
-                <li>• <strong>Recadrage Multi-Formats &amp; Bokeh :</strong> 9:16, 1:1, 4:3, 4:5, 16:9, ombre de contact et flou portrait.</li>
-                <li>• <strong>Sélecteur d’ambiance en direct :</strong> testez sur damier transparent, blanc pur, noir ou directement sur le décor final.</li>
+                <li>• <strong>3 sous-modes flexibles :</strong> Shoot Studio, Détourage &amp; Nouveau Décor, et Retouche HD — chacun avec le sélecteur <strong>Système Interne (Local)</strong> vs <strong>Moteur IA FLUX</strong>.</li>
+                <li>• <strong>Éditeur Zéro-Perte (0 cr. Pinceaux) :</strong> segmentation ONNX locale, <strong>Pinceau Vert</strong> (protéger bijoux/anses/logos), <strong>Pinceau Rouge</strong> (effacer), Cible Sujet &amp; Anti-Halo.</li>
+                <li>• <strong>Multi-Formats &amp; Aperçu direct :</strong> 9:16, 1:1, 4:3, 4:5, 16:9, Flou Bokeh, ombre de contact et test immédiat sur damier, blanc, noir ou décor final.</li>
+                <li>• <strong>Fidélité produit verrouillée :</strong> même en mode IA FLUX, l’article réel reste intact.</li>
               </ul>
             </div>
 
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-1.5">
               <div className="font-extrabold text-slate-900 dark:text-white">
-                2. Templates 7 Couleurs, 6 Décors &amp; 6 Catalogues
+                2. Prompt, Mannequinat &amp; Templates
               </div>
               <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                <li>• <strong>7 Couleurs Maîtresses :</strong> fond haut/bas, cartes, CTA, texte CTA, titres et bordures à la charte de votre marque.</li>
-                <li>• <strong>6 Décors Photoréalistes :</strong> travertin, obsidienne luxe, comptoir culinaire, verre tech, lin botanique, bureau exécutif.</li>
-                <li>• <strong>6 Mises en page Catalogues QR :</strong> de 2 à 6 produits avec tarifs locaux et QR Code de suivi intégré.</li>
-                <li>• <strong>Fidélité produit verrouillée :</strong> pixels, packaging et logo du produit réel préservés.</li>
+                <li>• <strong>Créer (Prompt) :</strong> brief texte transformé en affiche 9:16/16:9 avec Optimiseur interne gratuit ou Coach Gemini Flash Lite.</li>
+                <li>• <strong>Mannequinat :</strong> présentez vêtements et accessoires portés/utilisés en mode <strong>Local</strong> (ONNX + décor) ou <strong>IA FLUX</strong>.</li>
+                <li>• <strong>Templates &amp; Remix (7 Couleurs + 6 Décors) :</strong> personnalisez toute la charte (fond haut/bas, cartes, CTA, textes, bordures) et créez 2 variantes pour l’A/B Testing 80/20.</li>
               </ul>
             </div>
 
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-1.5">
               <div className="font-extrabold text-slate-900 dark:text-white">
-                3. Musique Double Volet, Vidéo 2.5D &amp; Passerelle
+                3. Catalogues QR &amp; Musiques / Voix Off
               </div>
               <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                <li>• <strong>Double Volet Audio :</strong> instrumentales rythmées (Instru) &amp; mélodies complètes 100 % libres de droits commerciaux.</li>
-                <li>• <strong>Animation Vidéo 2.5D MP4 :</strong> zoom Ken Burns, travelling, flottement et lecture streaming instantanée.</li>
-                <li>• <strong>Passerelle Directe Campagnes :</strong> 1 clic pour injecter le média dans une campagne Statut WhatsApp, TikTok ou YouTube.</li>
-                <li>• <strong>Rétention 30 jours :</strong> purge serveur automatique à 30j (hors campagnes actives) avec vignette conservée.</li>
+                <li>• <strong>Catalogues QR (2 à 6 produits) :</strong> 6 mises en page éditoriales (Grille Verre, Bento, Menu Gourmet…) en Local ou IA FLUX avec QR Code vers votre WhatsApp ou lien <code>/t/...</code>.</li>
+                <li>• <strong>646+ Musiques Libres de Droits :</strong> double volet <em>Instrumentales</em> &amp; <em>Mélodies</em>, streaming protégé HTTP 206.</li>
+                <li>• <strong>Voix Off Micro (0 cr.) vs TTS IA :</strong> enregistrez votre voix gratuitement au micro ou générez une voix synthétique multilingue.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-1.5">
+              <div className="font-extrabold text-slate-900 dark:text-white">
+                4. Vidéo (3 Vitesses), Coffre-Fort &amp; 1×
+              </div>
+              <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>Vidéo 2.5D HD :</strong> animation fluide Ken Burns + bande son (illimitée en abonnement Pro).</li>
+                <li>• <strong>Storyboard 3 plans :</strong> montage dynamique 3 séquences avec transitions FFmpeg.</li>
+                <li>• <strong>Wan 2.1 (3s–15s) :</strong> vidéo IA pure (360p à 1080p) avec pré-débit atomique et remboursement auto si échec.</li>
+                <li>• <strong>Règle Audio &amp; Coffre-Fort :</strong> l’audio seul ne se télécharge jamais ; téléchargement HD 1× image &amp; 1× vidéo après approbation et 1re publication (purge 30j hors campagnes actives).</li>
               </ul>
             </div>
           </div>
@@ -782,22 +791,22 @@ export function RoleGuidePanel({
               <Scale className="w-4 h-4 text-indigo-600 shrink-0" />
               <span>
                 {role === 'admin'
-                  ? 'Règles de Gouvernance Admin — Tarifs & Limites Individuels + Groupés'
+                  ? 'Règles de Gouvernance Admin — Tarifs & Limites Individuels + Groupés (Local vs IA)'
                   : role === 'agency'
-                  ? 'Atouts Agence — Charte Multi-Clients & Gestion des Quotas'
+                  ? 'Atouts Agence — Charte Multi-Clients & Gestion des Quotas Studio Créa'
                   : role === 'publisher'
-                  ? 'Pourquoi AI Studio valorise vos missions Éditeur'
-                  : 'Crédits, Packs, Cashback & Quotas Admin'}
+                  ? 'Pourquoi Studio Créa valorise vos missions Éditeur'
+                  : 'Crédits, Packs, Pro (Report 50 %), Cashback & Téléchargement 1×'}
               </span>
             </div>
             <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
               {role === 'admin'
-                ? 'Dans « Admin → AI Studio », vous pilotez chaque fonctionnalité (y compris les outils 100 % internes comme cutout_zero_loss) de façon individuelle (actif/inactif, coût 0 cr. ou N crédits, limite mensuelle par utilisateur 0=illimité) ET de façon groupée par famille (plafond mensuel partagé pour Système Interne, Visuels IA, Catalogues & Audio, Vidéo + application de tarifs en lot), en plus des Packs 1/10/50 et Abonnements Starter/Pro.'
+                ? 'Dans « Admin → Studio Créa », vous pilotez chacune des 18 options (y compris le détourage local cutout_zero_loss, Retouche Locale vs Retouche IA FLUX enhance_ai, Décor Local vs FLUX, Vidéo 2.5D/Storyboard/Wan 2.1) de façon individuelle (kill-switch actif/inactif, coût 0 cr. ou N crédits, limite mensuelle 0=illimité) ET de façon groupée par 4 familles (Système Interne, Visuels IA, Catalogues & Audio, Vidéo), en plus du routage global, des Packs 1/10/50, Abonnements Starter/Pro et cashback campagnes.'
                 : role === 'agency'
-                ? 'Adaptez en 1 clic les 7 couleurs et décors de chaque template à la charte visuelle de chacun de vos clients, détourez gratuitement leurs produits bruts grâce au moteur interne zéro-perte et injectez les rendus HD dans vos campagnes mandataires tout en respectant les limites mensuelles individuelles et groupées définies par l’administration.'
+                ? 'Adaptez en 1 clic les 7 couleurs et décors de chaque template à la charte visuelle de chacun de vos clients, détourez gratuitement leurs produits bruts grâce au moteur interne zéro-perte ou sublimez-les via IA FLUX, et injectez les rendus HD dans vos campagnes mandataires (liaison campagne obligatoire, filigrane jusqu’à publication, téléchargement 1× image/vidéo).'
                 : role === 'publisher'
-                ? 'Grâce à AI Studio, les annonceurs vous fournissent des visuels nets aux dimensions exactes (9:16 WhatsApp/TikTok, 16:9 YouTube), déjà accompagnés de bandes sonores libres de droits — zéro risque de blocage audio ou de rejet de capture P3 pour format coupé.'
-                : 'Le détourage zéro-perte, le recadrage, les catalogues QR, les musiques libres de droits et la vidéo 2.5D démarrent à 0 crédit. Pour les générations IA avancées, vous bénéficiez du 1er essai gratuit, des packs 1/10/50 crédits, des abonnements mensuels Starter/Pro et du cashback crédits automatique dès lancement d’une campagne éligible.'}
+                ? 'Grâce à Studio Créa, les annonceurs vous fournissent des visuels nets aux dimensions exactes (9:16 WhatsApp/TikTok, 16:9 YouTube), déjà accompagnés de bandes sonores libres de droits — zéro risque de blocage audio ou de rejet de capture P3 pour format coupé.'
+                : 'Chaque session Studio Créa est rattachée à une campagne ou un brouillon pour garantir l’injection directe en 1 clic. Les outils internes démarrent à 0 crédit ; pour les moteurs IA, vous profitez du 1er essai gratuit (compte vérifié OTP), des Packs 1/10/50 sans expiration, des abonnements Starter/Pro (avec Vidéo 2.5D + Audio illimités et report de 50 % des crédits non utilisés) et du cashback automatique dès lancement de campagne.'}
             </p>
           </div>
         </section>

@@ -2321,7 +2321,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               {tab === 'roles' && 'Gestion des Rôles & Capacités Définissables (Financier, Superviseur...)'}
               {tab === 'advisor_supervision' && 'Conseiller Intégré, Supervision & Relais Humain'}
               {tab === 'guide_admin' && 'Guide Complet Admin — Architecture pour Équipes & Partenaires'}
-              {tab === 'ai_studio' && 'AI Product Studio · Quotas Freemium, Packs Crédits & Pistes Audio'}
+              {tab === 'ai_studio' && 'Studio Créa · Moteur Interne & IA, Quotas, Packs & Pistes Audio'}
             </h2>
           </div>
         </div>

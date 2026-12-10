@@ -2,6 +2,12 @@ import { getDb } from '../../db/client.ts';
 import { getPublicSiteConfig } from '../site/siteConfig.service.ts';
 import { getUserPayoutPinRecord } from '../identity/auth.service.ts';
 import {
+  getAiStudioAdminConfig,
+  normalizeProviderRoutingMode,
+  type AiStudioAdminConfig,
+  type AiStudioUsageRule,
+} from '../ai-studio/studioConfigAndBilling.service.ts';
+import {
   detectTextLanguage,
   normalizeLangCode,
   translateBatchFree,
@@ -145,6 +151,11 @@ const MULTILINGUAL_CONCEPT_MAP: Array<[RegExp, string]> = [
   [/(反垄断|限额|公平|上限|独占禁止|독점|احتكار|монопол|monopol)/i, 'politique anti monopole'],
   // Proof / Capture / Verification
   [/(截图|证明|验证|审核|スクリーンショット|認証|인증|스크린샷|لقطة|توثيق|скриншот|проверка|प्रमाण|captura|comprobante|prova|nachweis)/i, 'regles preuve capture'],
+  // AI Studio / Retouch / Cutout / Watermark / Voiceover
+  [/(抠图|去背|背景除去|切り抜き|배경 제거|إزالة الخلفية|удалить фон|quitar fondo|remover fundo|remove background|background removal|cutout)/i, 'ai studio retouche detourage'],
+  [/(水印|透かし|워터마크|علامة مائية|водяной знак|marca de agua|watermark)/i, 'ai studio filigrane telechargement'],
+  [/(配音|ナレーション|더빙|تعليق صوتي|озвучка|locucion|locução|voiceover|voice over|text to speech)/i, 'ai studio voix off'],
+  [/(模特|マネキン|마네킹|mannequin|try-on)/i, 'ai studio mannequin'],
 ];
 
 function extractMultilingualConceptHints(text: string): string {
@@ -171,7 +182,17 @@ function normalizeText(text: string): string {
     .replace(/\bwithdra?w(al|s)?\b|\bcashout\b/g, 'retrait')
     .replace(/\bprincing\b|\bpricing\b|\bprices?\b|\bcost\b/g, 'tarif')
     .replace(/\brewards?\b|\bchallenges?\b/g, 'community recompense defi')
-    .replace(/\bhybride?s?\b|\bhybrid\b/g, 'hybride');
+    .replace(/\bhybride?s?\b|\bhybrid\b/g, 'hybride')
+    .replace(/\b(?:studio\s*crea|ai\s*studio|studio\s*ia|aistudio|product\s*studio)\b/g, 'studio crea ai studio')
+    .replace(/\b(?:retouches?|retouch(?:ing)?|sublimer?|sublimation)\b/g, 'retouche')
+    .replace(/\b(?:detourer|detourage|remove\s*bg|background\s*removal|cutout)\b/g, 'detourage')
+    .replace(/\b(?:watermarks?|filigranes?)\b/g, 'filigrane')
+    .replace(/\b(?:voice\s*overs?|voix\s*offs?|synthese\s*vocale)\b/g, 'voix off')
+    .replace(/\b(?:storyboards?|multi[-\s]*scenes?)\b/g, 'storyboard')
+    .replace(/\b(?:wan\s*2(?:\.1)?|wan21)\b/g, 'wan 2 1')
+    .replace(/\b(?:flux(?:\s*kontext|\s*inpaint(?:ing)?)?)\b/g, 'flux')
+    .replace(/\b(?:ken\s*burns|2\.?5\s*d)\b/g, 'video 25d')
+    .replace(/\b(?:telechargements?|downloads?)\b/g, 'telechargement');
 }
 
 function tokenizeText(text: string, dropStopWords = false): string[] {
@@ -653,8 +674,16 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
   liveDetailsSummary: string;
   tierSummary: string;
   communitySummary: string;
+  aiStudioConfig: AiStudioAdminConfig | null;
+  aiStudioUserSummary: string;
 } {
   const db = getDb();
+
+  let aiStudioConfig: AiStudioAdminConfig | null = null;
+  try {
+    aiStudioConfig = getAiStudioAdminConfig();
+  } catch {}
+  let aiStudioUserSummary = '';
 
   const siteCfg = getPublicSiteConfig();
   const siteName = siteCfg.siteName;
@@ -907,6 +936,51 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
           }
           ownSummary = `Solde retirable : ${formatFr(avail)} ${cur} • Canaux connectés : ${chanCount}`;
         }
+
+        // AI Studio personal wallet & assets summary (strictly scoped to user_id)
+        if (u.role === 'advertiser' || u.role === 'agency' || u.role.includes('admin')) {
+          try {
+            const stWallet = db
+              .prepare(
+                'SELECT credits_balance, monthly_credits_allowance, monthly_credits_used, active_plan_id, free_trial_used FROM ai_studio_wallets WHERE user_id = ?'
+              )
+              .get(userId) as
+              | {
+                  credits_balance: number;
+                  monthly_credits_allowance: number;
+                  monthly_credits_used: number;
+                  active_plan_id: string;
+                  free_trial_used: number;
+                }
+              | undefined;
+            const stAssets = db
+              .prepare(
+                `SELECT
+                   COUNT(*) as total,
+                   SUM(CASE WHEN status = 'unlocked' THEN 1 ELSE 0 END) as unlocked,
+                   SUM(CASE WHEN download_consumed = 1 THEN 1 ELSE 0 END) as downloaded
+                 FROM ai_studio_assets
+                 WHERE user_id = ? AND deleted_at IS NULL`
+              )
+              .get(userId) as { total: number; unlocked: number | null; downloaded: number | null } | undefined;
+
+            const permCredits = Number(stWallet?.credits_balance || 0);
+            const monthlyRem = Math.max(
+              0,
+              Number(stWallet?.monthly_credits_allowance || 0) - Number(stWallet?.monthly_credits_used || 0)
+            );
+            const planLabel = stWallet?.active_plan_id && stWallet.active_plan_id !== 'free' ? stWallet.active_plan_id.toUpperCase() : 'Gratuit';
+            const totalAssets = Number(stAssets?.total || 0);
+            const unlockedAssets = Number(stAssets?.unlocked || 0);
+            const trialStatus = stWallet?.free_trial_used
+              ? 'utilisé'
+              : `${aiStudioConfig?.freeTrialUnlocks ?? 1} déblocage(s) disponible(s)`;
+            aiStudioUserSummary = `**${permCredits} crédit(s) permanent(s)**${
+              monthlyRem > 0 ? ` + **${monthlyRem} cr. mensuels**` : ''
+            } · Plan **${planLabel}** · Essai gratuit : **${trialStatus}** · **${totalAssets} création(s)** (${unlockedAssets} débloquée(s))`;
+            liveLines.push(`• **Studio Créa** : ${aiStudioUserSummary}`);
+          } catch {}
+        }
       }
     } catch {}
   }
@@ -929,6 +1003,8 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
     liveDetailsSummary: liveLines.join('\n'),
     tierSummary,
     communitySummary,
+    aiStudioConfig,
+    aiStudioUserSummary,
   };
 }
 
@@ -968,21 +1044,27 @@ function inferConversationContext(
   channel: InferredChannel;
   priorTopic: string | null;
   isShortFollowUp: boolean;
+  isAiStudioFollowUp: boolean;
 } {
   const explicitTopicNamed =
-    /(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain|community|xp|certif|pioneer|hybride|cpd|forfait|appel|litige|pwa|crypto|admin)/i.test(
+    /(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain|community|xp|certif|pioneer|hybride|cpd|forfait|appel|litige|pwa|crypto|admin|ai studio|retouche|detourage|mannequin|catalogue|filigrane|wan 2 1|flux|voix off|video 25d)/i.test(
       normalizedCurrentMsg
     );
 
   const isShortFollowUp =
-    normalizedCurrentMsg.length <= 65 &&
-    (/\b(et |ca |cela|pour ca|la dessus|le prix|quel prix|combien|et les editeurs|et pour moi|et comment|plus de details|explique|pareil|meme chose|pourquoi|et l agence|et l admin|et maintenant|suite|on continue|reprendre|what about|how much)\b/i.test(
+    normalizedCurrentMsg.length <= 72 &&
+    (/\b(et |ca |cela|pour ca|la dessus|le prix|quel prix|combien|et les editeurs|et pour moi|et comment|plus de details|explique|pareil|meme chose|pourquoi|et l agence|et l admin|et maintenant|suite|on continue|reprendre|en local|avec l ia|et la video|et l audio|telecharger|what about|how much)\b/i.test(
       normalizedCurrentMsg
     ) ||
       !explicitTopicNamed);
 
   if (!isShortFollowUp) {
-    return { channel: null, priorTopic: userMemory?.lastDiscussedTopic || null, isShortFollowUp: false };
+    return {
+      channel: null,
+      priorTopic: userMemory?.lastDiscussedTopic || null,
+      isShortFollowUp: false,
+      isAiStudioFollowUp: false,
+    };
   }
 
   const recentText = normalizeText(
@@ -992,36 +1074,44 @@ function inferConversationContext(
       .join(' ')
   );
 
+  const isAiStudioInRecent =
+    /(ai studio|detourage|retouche|filigrane|mannequin|catalogue qr|wan 2 1|flux|voix off|video 25d|pinceau proteger|zero-perte|telechargement unique)/i.test(
+      recentText
+    ) || Boolean(userMemory?.lastDiscussedTopic?.startsWith('ai_studio'));
+
   let channel: InferredChannel = null;
-  if (
-    recentText.includes('tiktok') ||
-    recentText.includes('brief createur') ||
-    recentText.includes('1er commentaire') ||
-    recentText.includes('sticker png')
-  ) {
-    channel = 'tiktok';
-  } else if (recentText.includes('youtube') || recentText.includes('power-boost')) {
-    channel = 'youtube';
-  } else if (recentText.includes('chaine whatsapp')) {
-    channel = 'whatsapp_channel';
-  } else if (recentText.includes('statut whatsapp') || recentText.includes('whatsapp')) {
-    channel = 'whatsapp_status';
-  } else if (recentText.includes('telegram')) {
-    channel = 'telegram';
-  } else if (recentText.includes('instagram')) {
-    channel = 'instagram';
-  } else if (recentText.includes('facebook')) {
-    channel = 'facebook';
-  } else if (recentText.includes('web partenaire') || recentText.includes('sites')) {
-    channel = 'web_partner';
-  } else if (userMemory?.preferredChannels?.[0]) {
-    channel = mapMemoryChannelToInferred(userMemory.preferredChannels[0]);
+  if (!isAiStudioInRecent) {
+    if (
+      recentText.includes('tiktok') ||
+      recentText.includes('brief createur') ||
+      recentText.includes('1er commentaire') ||
+      recentText.includes('sticker png')
+    ) {
+      channel = 'tiktok';
+    } else if (recentText.includes('youtube') || recentText.includes('power-boost')) {
+      channel = 'youtube';
+    } else if (recentText.includes('chaine whatsapp')) {
+      channel = 'whatsapp_channel';
+    } else if (recentText.includes('statut whatsapp') || recentText.includes('whatsapp')) {
+      channel = 'whatsapp_status';
+    } else if (recentText.includes('telegram')) {
+      channel = 'telegram';
+    } else if (recentText.includes('instagram')) {
+      channel = 'instagram';
+    } else if (recentText.includes('facebook')) {
+      channel = 'facebook';
+    } else if (recentText.includes('web partenaire') || recentText.includes('sites')) {
+      channel = 'web_partner';
+    } else if (userMemory?.preferredChannels?.[0]) {
+      channel = mapMemoryChannelToInferred(userMemory.preferredChannels[0]);
+    }
   }
 
   return {
     channel,
     priorTopic: userMemory?.lastDiscussedTopic || null,
     isShortFollowUp: true,
+    isAiStudioFollowUp: isAiStudioInRecent,
   };
 }
 
@@ -1214,7 +1304,31 @@ export function evaluateAdvisorMessage(input: {
 
   if (
     BLOCKER_REGEX.test(rawMsg) &&
-    !hasAny(normalizedMsg, ['1000', '1 000', 'retrait', 'retirer', 'tiktok', 'youtube', 'vpn', 'proxy', 'devise', 'pays x', 'pays y', 'appel', 'contester'])
+    !hasAny(normalizedMsg, [
+      '1000',
+      '1 000',
+      'retrait',
+      'retirer',
+      'tiktok',
+      'youtube',
+      'vpn',
+      'proxy',
+      'devise',
+      'pays x',
+      'pays y',
+      'appel',
+      'contester',
+      'ai studio',
+      'filigrane',
+      'detourage',
+      'retouche',
+      'wan 2 1',
+      'telechargement',
+      'telecharger',
+      'audio',
+      'musique',
+      'jingle',
+    ])
   ) {
     if (ctx.userBlockers.length > 0) {
       return {
@@ -1253,6 +1367,39 @@ export function evaluateAdvisorMessage(input: {
   }
 
   // 8. Scored Intent Matrix (picks the exact, highest-scoring topic instead of first broad match)
+  const hasAiStudioKeywords =
+    hasAny(normalizedMsg, [
+      'ai studio',
+      'studio ia',
+      'detourage',
+      'retouche',
+      'shoot studio',
+      'mannequin',
+      'catalogue qr',
+      'multi-articles',
+      'filigrane',
+      'wan 2 1',
+      'flux',
+      'voix off',
+      'video 25d',
+      'pinceau',
+      'anti-halo',
+      'bokeh',
+      'jingle',
+      '646',
+      'cashback credit',
+      'credit studio',
+      'credits studio',
+      'pack studio',
+      'abonnement studio',
+      'remix',
+      'preserve',
+      'fidelite produit',
+    ]) ||
+    (/\b(credits?|packs?|telecharger|telechargement|essai gratuit|starter|pro|local|interne)\b/i.test(normalizedMsg) &&
+      hasAny(normalizedMsg, ['studio', 'visuel', 'decor', 'produit', 'video', 'audio', 'musique', 'prompt', 'image'])) ||
+    followUp.isAiStudioFollowUp;
+
   const isAskingPricing =
     hasAny(normalizedMsg, [
       '1000',
@@ -1274,6 +1421,8 @@ export function evaluateAdvisorMessage(input: {
       'dollar',
     ]) || /\bcombien\s+(co[uû]te|pour|paye|payer|gagne|faut|budget|vaut)\b/i.test(normalizedMsg);
 
+  const hasCampaignViewPricingKeywords = hasAny(normalizedMsg, ['1000', '1 000', 'cpm', 'cpv', 'cpc', 'cpl', 'cpa', 'cpd', 'vues']);
+
   const isAskingHowItWorks = hasAny(normalizedMsg, [
     'fonctionne',
     'fonctionnement',
@@ -1291,7 +1440,6 @@ export function evaluateAdvisorMessage(input: {
     hasAny(normalizedMsg, [
       'brief createur',
       'ugc',
-      'storyboard',
       '1er commentaire',
       'premier commentaire',
       'epingle',
@@ -1304,7 +1452,8 @@ export function evaluateAdvisorMessage(input: {
       'capcut',
       'code commentaire',
       '+1 client',
-    ]);
+    ]) ||
+    (normalizedMsg.includes('storyboard') && !hasAiStudioKeywords && !hasAny(normalizedMsg, ['3 plans', 'xfade', 'video ia', 'multi-scenes']));
 
   const hasYouTubeKeywords =
     normalizedMsg.includes('youtube') || /\byt\b/.test(normalizedMsg) || normalizedMsg.includes('power boost');
@@ -1334,6 +1483,7 @@ export function evaluateAdvisorMessage(input: {
 
   const isAskingStrategyComparison =
     !effectiveChannel &&
+    !hasAiStudioKeywords &&
     hasAny(normalizedMsg, [
       'quel reseau',
       'quel canal',
@@ -1848,7 +1998,7 @@ export function evaluateAdvisorMessage(input: {
   }
 
   // Intent F: Pricing, CPV vs CPM, 1000 Views Floor, ROI/Budget Calculation
-  if (isAskingPricing) {
+  if (isAskingPricing && !(hasAiStudioKeywords && !hasCampaignViewPricingKeywords)) {
     const score =
       countMatches(normalizedMsg, [
         '1000',
@@ -1983,6 +2133,7 @@ export function evaluateAdvisorMessage(input: {
 
   // Intent G3: About the 100% Built-in Chat Engine (No external API)
   if (
+    !hasAiStudioKeywords &&
     hasAny(normalizedMsg, [
       'api externe',
       'chatgpt',
@@ -2001,7 +2152,7 @@ export function evaluateAdvisorMessage(input: {
         reply:
           "**Fonctionnement du Conseiller WhatsAds (100 % Interne, Zéro API Externe) :**\n\n" +
           "• **Zéro appel externe** : Ce chat ne dépend d'aucun service d'IA tiers payant ni API externe. Toutes vos questions restent traitées localement sur l'infrastructure WhatsAds.\n" +
-          "• **Cerveau métier connecté** : Le conseiller s'appuie sur la base de connaissances officielle (enrichie en continu par l'admin via textes, PDF, Word, Excel et notes audio), la matrice tarifaire en direct (min. **1 000 vues** CPV/CPM), le contexte exact de votre rôle et le diagnostic de votre propre compte.\n" +
+          "• **Cerveau métier connecté** : Le conseiller s'appuie sur la base de connaissances officielle (enrichie en continu par l'admin via textes, PDF, Word, Excel et notes audio), la matrice tarifaire en direct (min. **1 000 vues** CPV/CPM), la configuration live de Studio Créa, le contexte exact de votre rôle et le diagnostic de votre propre compte.\n" +
           "• **Relais humain instantané** : Sur les demandes complexes ou sur simple demande (« Parler à un humain »), il transfère la conversation en temps réel à un responsable WhatsAds.",
         escalatedToHuman: false,
         confidenceScore: 0.98,
@@ -2017,14 +2168,15 @@ export function evaluateAdvisorMessage(input: {
       score: 9,
       build: () => ({
         reply:
-          "**Comment fonctionne WhatsAds en 3 étapes simples :**\n\n" +
-          "1. **Côté Annonceur / Agence** : Vous configurez votre campagne (WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram ou Web), vous ciblez votre pays/ville et votre budget est bloqué sous **séquestre (escrow)**.\n" +
+          "**Comment fonctionne WhatsAds en 3 étapes simples (+ Studio Créa intégré) :**\n\n" +
+          "1. **Côté Annonceur / Agence** : Vous configurez votre campagne (WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram ou Web), vous ciblez votre pays/ville et votre budget est bloqué sous **séquestre (escrow)**. Besoin de visuels ou vidéos ? **WhatsAds Studio Créa** vous permet de créer, détourer, retoucher (Local ou IA FLUX), monter un catalogue QR ou une vidéo 2.5D/Wan 2.1 directement depuis l'atelier intégré.\n" +
           "2. **Côté Éditeur / Créateur** : Les créateurs et médias qualifiés de la zone publient votre annonce officielle avec lien traçable WhatsAds sur leurs statuts, vidéos, chaînes ou sites.\n" +
           "3. **Vérification & Paiement automatique** : WhatsAds vérifie la conformité des diffusions et clics, protège votre budget contre la fraude, puis crédite les éditeurs (retrait Mobile Money dès **500 FCFA** Pioneer 100 / **2 500 FCFA** standard).",
         escalatedToHuman: false,
         confidenceScore: 0.95,
         matchedTopic: 'how_whatsads_works',
         suggestedQuickActions: [
+          { label: 'Découvrir Studio Créa', action: 'ask_ai_studio', prompt: 'Comment fonctionne Studio Créa et ses différents onglets ?' },
           { label: 'Comment fonctionnent les annonces TikTok ?', action: 'ask_tiktok' },
           { label: 'Tarifs & Minimum 1 000 vues', action: 'view_pricing' },
         ],
@@ -2369,7 +2521,12 @@ export function evaluateAdvisorMessage(input: {
     dbTipHits.length > 0 &&
     (asksTipsOrGuideContent ||
       asksForCopyKit ||
-      (dbTipHits[0].score >= 10 && !isAskingPricing && !isAskingAntiMonopoly && !isAskingCrossBorderOrVpn && !isAskingCampaignStop))
+      (dbTipHits[0].score >= 10 &&
+        !isAskingPricing &&
+        !isAskingAntiMonopoly &&
+        !isAskingCrossBorderOrVpn &&
+        !isAskingCampaignStop &&
+        !hasAiStudioKeywords))
   ) {
     const topTipScore = dbTipHits[0].score;
     const intentScore =
@@ -2476,7 +2633,7 @@ export function evaluateAdvisorMessage(input: {
               ]
             : [
                 { label: 'Ouvrir Mon Portefeuille', action: 'open_wallet', variant: 'primary' },
-                { label: 'Tableau de bord', action: 'open_dashboard', variant: 'secondary' },
+                { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'secondary' },
                 { label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' },
               ],
         };
@@ -2745,6 +2902,7 @@ export function evaluateAdvisorMessage(input: {
   // Intent R7: Admin Back-Office Supervision Guide
   if (
     isAdmin &&
+    !hasAiStudioKeywords &&
     hasAny(normalizedMsg, [
       'back-office',
       'backoffice',
@@ -2769,6 +2927,7 @@ export function evaluateAdvisorMessage(input: {
       build: () => ({
         reply:
           "**Cartographie du Back-Office Administrateur WhatsAds :**\n\n" +
+          "• **Studio Créa (`Admin → Studio Créa`)** : Pilotage des 18 modes (tarifs individuels & groupés par famille, bascule Local vs IA FLUX, kill-switches, packs, abonnements Starter/Pro, essai gratuit, cashback, rétention R2 & santé Wan/FLUX/FFmpeg).\n" +
           "• **Conseiller Intégré & Support Direct** : Supervision des chats utilisateurs/visiteurs, prise de relais humain temps réel, ajout de connaissances (PDF, DOCX, XLSX, notes audio).\n" +
           "• **Gestion Financière & Demandes de Paiement** : Contrôle d'équilibre du Grand Livre (`DEBIT === CREDIT`), double validation sur les retraits élevés, gestion des modes de paiement.\n" +
           "• **Plan de Suivi & Funnel + Statistiques BI (30J)** : Pilotage des 8 modèles de facturation, coûts par canal et suivi de conversion.\n" +
@@ -2778,7 +2937,8 @@ export function evaluateAdvisorMessage(input: {
         confidenceScore: 0.97,
         matchedTopic: 'admin_backoffice_guide',
         suggestedQuickActions: [
-          { label: 'Ouvrir Configuration Globale', action: 'open_admin_settings', variant: 'primary' },
+          { label: 'Configurer Studio Créa Admin', action: 'open_admin_ai_studio', variant: 'primary' },
+          { label: 'Ouvrir Configuration Globale', action: 'open_admin_settings', variant: 'secondary' },
           { label: 'Ouvrir Studio Astuces Admin', action: 'open_admin_tips', variant: 'secondary' },
         ],
       }),
@@ -2827,6 +2987,335 @@ export function evaluateAdvisorMessage(input: {
         };
       },
     });
+  }
+
+  // ============================================================================
+  // Intent Suite AS1–AS6: AI Product Studio Complete Mastery (Live Admin Config)
+  // ============================================================================
+  if (hasAiStudioKeywords) {
+    const stCfg = ctx.aiStudioConfig;
+    const fmtRule = (mode: keyof NonNullable<typeof stCfg>['usagePricing']): string => {
+      const r: AiStudioUsageRule | undefined = stCfg?.usagePricing?.[mode];
+      if (!r) return 'selon barème studio';
+      const costStr = r.isFree || r.creditsCost === 0 ? '**0 crédit (Gratuit)**' : `**${r.creditsCost} crédit${r.creditsCost > 1 ? 's' : ''}**`;
+      return r.enabled ? costStr : `${costStr} *(actuellement désactivé par l'admin)*`;
+    };
+    const routingMode = normalizeProviderRoutingMode(stCfg?.providerRoutingMode);
+    const routingModeLabel =
+      routingMode === 'local_zero_cost'
+        ? '100 % Local Zéro Coût Externe (Kill-Switch actif)'
+        : routingMode === 'flux_first'
+        ? 'FLUX IA Prioritaire'
+        : 'Hybride Intelligent (FLUX IA + Système Interne Local)';
+    const studioEnabledNote =
+      stCfg && !stCfg.enabled
+        ? "⚠️ *Note : Le module Studio Créa est actuellement mis en pause par l'administration.*\n\n"
+        : '';
+    const studioActionsPrimary: AdvisorQuickAction[] = isPublisher
+      ? [
+          { label: 'Règles de capture & formats', action: 'proof_rules', variant: 'primary' },
+          { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'secondary' },
+        ]
+      : isAdmin
+      ? [
+          { label: 'Configurer Studio Créa Admin', action: 'open_admin_ai_studio', variant: 'primary' },
+          { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'secondary' },
+          { label: 'Tarifs & Crédits Studio Créa', action: 'ai_studio_pricing', variant: 'secondary' },
+        ]
+      : [
+          { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'primary' },
+          { label: 'Mode Local vs IA FLUX', action: 'ai_studio_engines', variant: 'secondary' },
+          { label: 'Crédits & Téléchargement 1×', action: 'ai_studio_pricing', variant: 'secondary' },
+        ];
+
+    // AS1: Vue d'ensemble Studio Créa (tabs, workflow, liaison campagne/brouillon)
+    const overviewHits = countMatches(normalizedMsg, [
+      'studio crea',
+      'ai studio',
+      'studio ia',
+      'onglet',
+      'comment marche',
+      'fonctionne',
+      'templates',
+      'remix',
+      'mannequin',
+      'catalogue',
+      'brouillon',
+      'atelier',
+      'utiliser',
+    ]);
+    candidates.push({
+      topic: 'ai_studio_overview',
+      score: 16 + overviewHits * 2 + (isAskingHowItWorks ? 4 : 0),
+      build: () => {
+        const roleAddOn = isPublisher
+          ? "\n\n📣 **Pour vous (Éditeur) :** Vous ne générez pas de médias dans Studio Créa, mais vous bénéficiez directement des créas produites par les annonceurs : visuels parfaitement dimensionnés (**9:16** WhatsApp/TikTok, **16:9** YouTube) et bandes audio libres de droits — zéro rejet pour format coupé."
+          : isAgency
+          ? "\n\n🏢 **Pour votre Agence :** Adaptez en 1 clic les **7 couleurs maîtresses** et templates de chaque marque cliente, détourez leurs produits en Local à coût zéro ou via FLUX IA, et injectez les médias directement dans vos campagnes clients sans exposer vos coûts."
+          : isAdmin
+          ? `\n\n🛡️ **Vue Admin en direct :** Statut **${stCfg?.enabled !== false ? 'Actif' : 'Désactivé'}** · Routage **${routingModeLabel}** · Rétention **${stCfg?.retentionDays ?? 30} jours**.`
+          : ctx.aiStudioUserSummary
+          ? `\n\n🎨 **Votre espace Studio Créa actuel :** ${ctx.aiStudioUserSummary}`
+          : '';
+
+        return {
+          reply:
+            studioEnabledNote +
+            "**WhatsAds Studio Créa — Maîtrise Complète des 8 Onglets (Moteur Interne & IA) :**\n\n" +
+            "1. **Créer (Prompt)** : Génération d'affiche/visuel publicitaire depuis un texte, assistée par l'Optimiseur de prompt interne (gratuit) ou Gemini Flash Lite (`prompt_rewrite_ai` : " + fmtRule('prompt_rewrite_ai') + ").\n" +
+            "2. **Retouche & Décor** : 3 sous-modes (*Shoot Studio*, *Détourage*, *Retouche HD*), chacun avec le sélecteur **Système Interne (Local)** vs **Moteur IA FLUX**, plus l'Éditeur Photo (pinceaux Vert/Rouge 0 cr., anti-halo, recadrage, flou bokeh) et verrouillage strict du produit réel.\n" +
+            "3. **Mannequinat** : Mise en situation portée/utilisée avec choix **Local (ONNX + décor)** (" + fmtRule('mannequin_local') + ") ou **FLUX IA** (" + fmtRule('mannequin') + ").\n" +
+            "4. **Catalogue QR** : Planche multi-articles (**2 à 6 produits**) avec prix locaux et QR Code traçable — **Local** (" + fmtRule('catalog') + ") ou **FLUX IA** (" + fmtRule('catalog_ai') + ").\n" +
+            "5. **Audio & Voix Off** : **646+ musiques & jingles** libres de droits (" + fmtRule('audio') + "), Voix Off **Micro (0 cr.)** ou **TTS IA** (" + fmtRule('voiceover_tts') + ").\n" +
+            "6. **Vidéo** : **Animation 2.5D HD** (" + fmtRule('video_compose') + "), **Storyboard 3 scènes** (" + fmtRule('video_storyboard') + ") et **Vidéo IA Pure Wan 2.1** (3s–15s).\n" +
+            "7. **Templates & Remix** : Modèles sectoriels personnalisables sur **7 couleurs maîtresses** et **6 décors studio**.\n" +
+            "8. **Mes créations** : Aperçus filigranés, déblocage par crédit/essai gratuit, injection directe en campagne et téléchargement HD 1× post-approbation.\n\n" +
+            "🔒 **Règle de liaison obligatoire :** Par sécurité anti-abus, chaque création est obligatoirement rattachée à une **campagne existante** ou à un **brouillon de campagne**." +
+            roleAddOn,
+          escalatedToHuman: false,
+          confidenceScore: 0.98,
+          matchedTopic: 'ai_studio_overview',
+          suggestedQuickActions: studioActionsPrimary,
+        };
+      },
+    });
+
+    // AS2: Moteur Local (Système Interne) vs Moteur IA Externe (FLUX / Gemini / Wan 2.1)
+    const engineHits = countMatches(normalizedMsg, [
+      'local',
+      'interne',
+      'flux',
+      'kontext',
+      'inpaint',
+      'moteur',
+      'difference',
+      'onnx',
+      'sans api',
+      'zero cout',
+      'gemini',
+      'externe',
+      'routage',
+    ]);
+    if (engineHits >= 1) {
+      candidates.push({
+        topic: 'ai_studio_engines_local_vs_ai',
+        score: 20 + engineHits * 4,
+        build: () => ({
+          reply:
+            studioEnabledNote +
+            `**Système Interne (Local) vs Moteur IA Externe (FLUX / Gemini / Wan 2.1) :**\n` +
+            `*(Mode de routage global actuel : **${routingModeLabel}**)*\n\n` +
+            "🟢 **1. Système Interne (Local WhatsAds — Zéro API tierce)** :\n" +
+            "• **Ce qu'il couvre :** Détourage neuronal ONNX Zéro-Perte (`cutout_zero_loss` : " + fmtRule('cutout_zero_loss') + "), Retouche HD locale (" + fmtRule('enhance') + "), Détourage & Décor local (" + fmtRule('bg_replace_local') + "), Shoot Studio local (" + fmtRule('studio_shot_local') + "), Mannequin/Décor local (" + fmtRule('mannequin_local') + "), Catalogue grille locale (" + fmtRule('catalog') + "), Optimiseur de prompt interne (0 cr.), Voix Off Micro (0 cr.), Vidéo 2.5D & Storyboard FFmpeg.\n" +
+            "• **Points forts :** Ultra-rapide, fonctionne même hors ligne API externe (kill-switch), coût nul ou minimal, et **100 % des pixels du produit** conservés.\n\n" +
+            "🟣 **2. Moteur IA Externe (FLUX Kontext / Inpainting · Gemini · Wan 2.1)** :\n" +
+            "• **Ce qu'il couvre :** Prompt texte IA (" + fmtRule('prompt') + "), Retouche & Sublimation créative IA (" + fmtRule('enhance_ai') + "), Décor créatif IA FLUX (" + fmtRule('bg_replace') + "), Shoot Studio IA FLUX (" + fmtRule('studio_shot') + "), Mannequin IA FLUX (" + fmtRule('mannequin') + "), Catalogue décor IA FLUX (" + fmtRule('catalog_ai') + "), Réécriture Prompt Gemini Flash Lite (" + fmtRule('prompt_rewrite_ai') + "), Voix Off TTS IA (" + fmtRule('voiceover_tts') + ") et Vidéo IA Pure Wan 2.1 (" + fmtRule('video_pure_ai') + ").\n" +
+            "• **Points forts :** Rééclairage photoréaliste, ombres portées et reflets naturels autour de votre produit réel détouré, scènes sur-mesure à forte créativité.\n\n" +
+            "💡 **Astuce :** Les onglets *Prompt*, *Retouche & Décor*, *Mannequinat* et *Catalogue* vous permettent chacun de basculer d'un clic entre **Local** et **IA FLUX** avec le coût exact affiché en temps réel !",
+          escalatedToHuman: false,
+          confidenceScore: 0.98,
+          matchedTopic: 'ai_studio_engines_local_vs_ai',
+          suggestedQuickActions: [
+            ...(isAdmin
+              ? [{ label: 'Configurer Studio Créa Admin', action: 'open_admin_ai_studio', variant: 'primary' as const }]
+              : isPublisher
+              ? []
+              : [{ label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'primary' as const }]),
+            { label: 'Focus Retouche & Détourage', action: 'ai_studio_retouch', variant: 'secondary' },
+            { label: 'Voir crédits & tarifs', action: 'ai_studio_pricing', variant: 'secondary' },
+          ],
+        }),
+      });
+    }
+
+    // AS3: Onglet Retouche & Décor, Détourage Zéro-Perte & Fidélité Produit
+    const retouchHits = countMatches(normalizedMsg, [
+      'retouche',
+      'decor',
+      'detourage',
+      'shoot studio',
+      'pinceau',
+      'proteger',
+      'effacer',
+      'anti-halo',
+      'bokeh',
+      'recadrage',
+      'preserve',
+      'fidelite produit',
+      'logo',
+      'etiquette',
+    ]);
+    if (retouchHits >= 1) {
+      candidates.push({
+        topic: 'ai_studio_retouch_and_cutout',
+        score: 21 + retouchHits * 4,
+        build: () => ({
+          reply:
+            studioEnabledNote +
+            "**Onglet « Retouche & Décor » & Détourage Zéro-Perte :**\n\n" +
+            "1. **3 sous-modes créatifs (chacun avec choix Local vs IA FLUX)** :\n" +
+            "   • **Shoot Studio** : Mise en scène publicitaire studio — Local (" + fmtRule('studio_shot_local') + ") ou IA FLUX (" + fmtRule('studio_shot') + ").\n" +
+            "   • **Détourage & Nouveau Décor** : Isolation produit + nouveau décor studio ou sur-mesure — Local (" + fmtRule('bg_replace_local') + ") ou IA FLUX (" + fmtRule('bg_replace') + ").\n" +
+            "   • **Retouche HD** : Éclat/contraste/netteté en Local (" + fmtRule('enhance') + ") ou Sublimation & rééclairage créatif IA FLUX (" + fmtRule('enhance_ai') + ").\n\n" +
+            "2. **Éditeur Photo & Pinceaux Zéro-Perte (`cutout_zero_loss` : " + fmtRule('cutout_zero_loss') + ")** :\n" +
+            "   • Segmentation ONNX locale instantanée sur serveur WhatsAds.\n" +
+            "   • **Pinceau Vert (Protéger)** & **Pinceau Rouge (Effacer)** gratuits (0 cr.) pour verrouiller anses/étiquettes ou nettoyer un détail.\n" +
+            "   • **Cible Sujet + Anti-Halo + Flou Bokeh + Recadrage multi-formats** (`9:16`, `1:1`, `4:3`, `4:5`, `16:9`) et prévisualisation directe sur damier, blanc, noir ou décor final.\n\n" +
+            "3. **Garantie Fidélité Produit (`preserveProductPixels`)** : Même en mode IA FLUX, WhatsAds protège les pixels, la marque, le packaging et le logo de votre produit réel.",
+          escalatedToHuman: false,
+          confidenceScore: 0.98,
+          matchedTopic: 'ai_studio_retouch_and_cutout',
+          suggestedQuickActions: studioActionsPrimary,
+        }),
+      });
+    }
+
+    // AS4: Vidéo 2.5D, Storyboard 3 plans, Wan 2.1, Musiques 646+ & Voix Off
+    const videoAudioHits = countMatches(normalizedMsg, [
+      'video 25d',
+      'storyboard',
+      'wan 2 1',
+      'video',
+      'musique',
+      'audio',
+      'jingle',
+      'voix off',
+      '646',
+      'micro',
+      'mp3',
+      'parallaxe',
+    ]);
+    if (videoAudioHits >= 1) {
+      candidates.push({
+        topic: 'ai_studio_video_and_audio',
+        score:
+          20 +
+          videoAudioHits * 4 +
+          (hasAny(normalizedMsg, ['musique', 'audio', 'jingle', 'voix off', 'wan 2 1', 'storyboard']) ? 5 : 0),
+        build: () => ({
+          reply:
+            studioEnabledNote +
+            "**Vidéo (2.5D, Storyboard, Wan 2.1) & Audio / Voix Off dans Studio Créa :**\n\n" +
+            "🎬 **Les 3 moteurs Vidéo :**\n" +
+            "• **Animation Vidéo 2.5D HD (`video_compose` : " + fmtRule('video_compose') + ")** : Transforme votre image ou prompt en MP4 fluide (zoom Ken Burns, parallaxe, mixage audio/voix off). **Incluse en illimité** pour les abonnés Pro (" + (stCfg?.freeVideoComposeForSubscribers !== false ? 'active' : 'selon forfait') + ").\n" +
+            "• **Storyboard Multi-Scènes (`video_storyboard` : " + fmtRule('video_storyboard') + ")** : Montage dynamique de **3 plans variés** avec transitions FFmpeg `xfade` et bande son.\n" +
+            "• **Vidéo IA Pure Wan 2.1 (`video_pure_ai` : dès " + fmtRule('video_pure_ai') + ")** : Génération vidéo 100 % IA (**3s à 15s**, résolutions **360p / 480p / 720p / 1080p**). Tarif dynamique affiché avant lancement, pré-débit atomique et **remboursement automatique intégral** en cas d'échec technique.\n\n" +
+            "🎵 **Musiques, Jingles & Voix Off :**\n" +
+            "• **646+ Pistes Libres de Droits (`audio` : " + fmtRule('audio') + ")** : Double volet *Instrumentales* & *Mélodies*, lecture streaming sécurisée (HTTP 206).\n" +
+            "• **Voix Off Micro vs IA** : L'enregistrement **Micro natif est gratuit (0 crédit)** ; la synthèse vocale réaliste **TTS IA** (`voiceover_tts`) coûte " + fmtRule('voiceover_tts') + ".\n" +
+            "• **Règle Audio Stricte :** Aucune piste audio seule n'est téléchargeable en autonome et aucune campagne audio seul n'est autorisée — l'audio se mixe uniquement dans une **Vidéo 2.5D / Storyboard** pour vos campagnes.",
+          escalatedToHuman: false,
+          confidenceScore: 0.98,
+          matchedTopic: 'ai_studio_video_and_audio',
+          suggestedQuickActions: studioActionsPrimary,
+        }),
+      });
+    }
+
+    // AS5: Crédits, Packs, Abonnements, Essai gratuit, Cashback, Filigrane, Téléchargement 1× & Purge 30j
+    const billingDownloadHits = countMatches(normalizedMsg, [
+      'credit',
+      'pack',
+      'abonnement',
+      'starter',
+      'pro',
+      'essai gratuit',
+      'cashback',
+      'filigrane',
+      'telechargement',
+      'telecharger',
+      '1 fois',
+      '1x',
+      'debloquer',
+      'purge',
+      '30 jours',
+      'tarif',
+      'prix',
+      'cout',
+      'combien',
+    ]);
+    if (billingDownloadHits >= 1) {
+      const packsText =
+        stCfg?.packs
+          ?.filter((p) => p.active)
+          .map((p) => `**${p.label}** (${p.credits} cr. · ${formatFr(p.basePriceXofMinor)} FCFA)`)
+          .join(' · ') || 'Packs 1 / 10 / 50 crédits';
+      const plansText =
+        stCfg?.plans
+          ?.filter((p) => p.active)
+          .map(
+            (p) =>
+              `**${p.label}** (${p.monthlyCredits} cr./mois · ${formatFr(p.baseMonthlyPriceXofMinor)} FCFA${
+                p.includesUnlimitedVideoCompose ? ' · Audio + Vidéo 2.5D illimités' : p.includesUnlimitedAudio ? ' · Audio illimité' : ''
+              })`
+          )
+          .join(' · ') || 'Starter & Pro Mensuel';
+
+      candidates.push({
+        topic: 'ai_studio_billing_and_download',
+        score: 21 + billingDownloadHits * 4 + (followUp.isAiStudioFollowUp ? 6 : 0),
+        build: () => ({
+          reply:
+            studioEnabledNote +
+            "**Crédits, Packs, Filigrane & Téléchargement Unique (1×) Studio Créa :**\n\n" +
+            (ctx.aiStudioUserSummary ? `💳 **Votre situation Studio Créa :** ${ctx.aiStudioUserSummary}\n\n` : '') +
+            "1. **Essai gratuit, Packs & Abonnements (tarifs en direct)** :\n" +
+            `   • **Essai gratuit :** **${stCfg?.freeTrialUnlocks ?? 1} déblocage(s) offert(s)**${stCfg?.requireVerifiedAccountForFreeTrial !== false ? ' (compte vérifié OTP requis)' : ''}.\n` +
+            `   • **Packs permanents (n'expirent jamais) :** ${packsText}.\n` +
+            `   • **Abonnements mensuels :** ${plansText} — avec **report de 50 %** des crédits mensuels non utilisés à l'expiration du cycle !\n` +
+            `   • **Cashback Campagnes :** Dès qu'une campagne lancée atteint **${formatFr(stCfg?.campaignCashbackThresholdXofMinor ?? 10000)} FCFA**, vous recevez automatiquement **+${stCfg?.campaignCashbackCredits ?? 2} crédits Studio Créa**.\n\n` +
+            "2. **Filigrane & Conditions strictes du Téléchargement HD (1×)** :\n" +
+            "   • Tant qu'un visuel est en aperçu, il porte le filigrane *WhatsAds Preview*.\n" +
+            "   • **Déblocage par crédit** : retire le filigrane pour utiliser librement le média en 1 clic dans vos campagnes WhatsAds.\n" +
+            "   • **Téléchargement externe (1 seule fois atomique)** : autorisé **uniquement** si la création est liée à une **campagne lancée, approuvée par la modération** et comptant **au moins 1 publication/preuve active** (et jamais pour une piste audio seule).\n\n" +
+            `3. **Rétention ${stCfg?.retentionDays ?? 30} jours** : Les médias lourds inutilisés sont purgés après **${stCfg?.retentionDays ?? 30} jours** (vignettes conservées ; médias liés à une campagne active ou un brouillon récent protégés).`,
+          escalatedToHuman: false,
+          confidenceScore: 0.98,
+          matchedTopic: 'ai_studio_billing_and_download',
+          suggestedQuickActions: studioActionsPrimary,
+        }),
+      });
+    }
+
+    // AS6: Admin Configuration AI Studio
+    const adminStudioHits = isAdmin
+      ? countMatches(normalizedMsg, [
+          'admin',
+          'configur',
+          'parametr',
+          'matrice',
+          'plafond',
+          'limite',
+          'groupe',
+          'kill',
+          'r2',
+          'routage',
+          'tarif',
+          'piece',
+          'credit',
+        ])
+      : 0;
+    if (adminStudioHits >= 1) {
+      candidates.push({
+        topic: 'ai_studio_admin_config',
+        score: 24 + adminStudioHits * 5,
+        build: () => ({
+          reply:
+            "**Console Admin Studio Créa (`Admin → Studio Créa`) — Contrôle Total en Direct :**\n\n" +
+            `• **État & Routage :** Module **${stCfg?.enabled !== false ? 'Activé' : 'Désactivé'}** · Routage **${routingModeLabel}** · Essai gratuit **${stCfg?.freeTrialUnlocks ?? 1}** · Rétention **${stCfg?.retentionDays ?? 30}j** · Plafond global **${stCfg?.maxMonthlyGenerationsPerUser ?? 250} générations/mois/utilisateur**.\n` +
+            "• **Tarification Individuelle des 18 Options (Local vs IA)** : Réglez indépendamment l'activation (kill-switch instantané), le coût exact en crédits (0 = gratuit ou N crédits) et le plafond mensuel par utilisateur pour chaque option — y compris séparément pour **Retouche HD Locale** (`enhance`: " + fmtRule('enhance') + ") vs **Retouche Créative IA FLUX** (`enhance_ai`: " + fmtRule('enhance_ai') + "), **Décor Local** (`bg_replace_local`: " + fmtRule('bg_replace_local') + ") vs **Décor IA FLUX** (`bg_replace`: " + fmtRule('bg_replace') + "), **Shoot Local** (`studio_shot_local`: " + fmtRule('studio_shot_local') + ") vs **Shoot IA** (`studio_shot`: " + fmtRule('studio_shot') + "), Mannequin Local/IA, Catalogue Local/IA et Vidéos.\n" +
+            "• **Contrôles Groupés par 4 Familles** : Fixez un plafond mensuel partagé ou appliquez un tarif en lot pour *Système Interne*, *Créations Visuelles IA*, *Catalogues & Audio* et *Vidéo 2.5D & IA*.\n" +
+            "• **Packs, Abonnements & Santé Moteurs** : Créez/modifiez les packs & abonnements, ajustez le cashback campagnes et vérifiez en direct FLUX, Gemini, Wan 2.1, FFmpeg, ONNX et Cloudflare R2.",
+          escalatedToHuman: false,
+          confidenceScore: 0.99,
+          matchedTopic: 'ai_studio_admin_config',
+          suggestedQuickActions: [
+            { label: 'Configurer Studio Créa Admin', action: 'open_admin_ai_studio', variant: 'primary' },
+            { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'secondary' },
+          ],
+        }),
+      });
+    }
   }
 
   // Pick the highest scoring deterministic intent
@@ -2903,12 +3392,12 @@ export function evaluateAdvisorMessage(input: {
   // 11. General Multi-Role Orientation Proposal
   return {
     reply:
-      `Bonjour ${input.userName || 'partenaire'} ! Je suis votre conseiller polyvalent WhatsAds (support, finance, marketing & conformité).\n\n` +
+      `Bonjour ${input.userName || 'partenaire'} ! Je suis votre conseiller polyvalent WhatsAds (support, finance, marketing, Studio Créa & conformité).\n\n` +
       (isPublisher
         ? "Je peux vous aider à connecter vos réseaux (WhatsApp, TikTok, YouTube...), appliquer les meilleures astuces pour booster vos vues, comprendre les règles de capture ou lancer un retrait Mobile Money."
         : isAgency
-        ? "Je peux vous orienter sur la gestion multi-clients (`budget_cap_minor`), le kit prospection CM, la tarification dès 1 000 vues ou l'envoi de rapports certifiés en marque blanche."
-        : "Je peux vous expliquer le fonctionnement précis de chaque canal (WhatsApp, TikTok, YouTube, Meta, Telegram), partager nos guides de conversion & modèles prêts à copier, ou chiffrer votre budget (min. 1 000 vues).") +
+        ? "Je peux vous orienter sur la gestion multi-clients (`budget_cap_minor`), la création de médias multi-marques dans Studio Créa, le kit prospection CM, la tarification dès 1 000 vues ou l'envoi de rapports certifiés en marque blanche."
+        : "Je peux vous présenter le fonctionnement complet de chaque canal (WhatsApp, TikTok, YouTube, Meta, Telegram, Web) et de Studio Créa (création, retouche Local ou IA FLUX, mannequinat, catalogues QR, vidéo 2.5D/Wan 2.1, audio), partager nos guides de conversion ou chiffrer votre budget (min. 1 000 vues).") +
       "\n\nPrécisez-moi simplement votre besoin ou demandez-moi « Parler à un humain » à tout moment.",
     escalatedToHuman: false,
     confidenceScore: 0.65,
@@ -2922,14 +3411,14 @@ export function evaluateAdvisorMessage(input: {
         ]
       : isAgency
       ? [
-          { label: 'Ouvrir Astuces Agence', action: 'open_tips', variant: 'primary' },
+          { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'primary' },
+          { label: 'Ouvrir Astuces Agence', action: 'open_tips', variant: 'secondary' },
           { label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'secondary' },
-          { label: 'Kit Prospection Agence', action: 'ask_tips_copy_kits', variant: 'secondary' },
           { label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' },
         ]
       : [
-          { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
-          { label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' },
+          { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'primary' },
+          { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'secondary' },
           { label: 'Tarifs (1 000 vues min)', action: 'view_pricing', variant: 'secondary' },
           { label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' },
         ],

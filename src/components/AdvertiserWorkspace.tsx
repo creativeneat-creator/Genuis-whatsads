@@ -1399,7 +1399,7 @@ export function AdvertiserWorkspace({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                             <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                            <span>Coffre-Fort Médias AI Studio (Image &amp; Vidéo)</span>
+                            <span>Coffre-Fort Médias Studio Créa (Image &amp; Vidéo)</span>
                           </div>
                           <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
                             1 téléchargement HD par média après publication

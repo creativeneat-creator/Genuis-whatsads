@@ -1401,34 +1401,34 @@ function ensureDefaultFaqsSeeded(): void {
     }> = [
       {
         category: 'advertiser',
-        question: 'Comment fonctionne le module WhatsAds AI Product Studio et comment garantit-il la fidélité absolue à mon produit réel ?',
+        question: 'Comment fonctionne le module WhatsAds Studio Créa et comment garantit-il la fidélité absolue à mon produit réel ?',
         answer:
-          'L’AI Product Studio WhatsAds permet aux annonceurs de transformer des photos réelles de leurs produits en visuels publicitaires professionnels haute conversion, d’éditer les décors d’arrière-plan, de mettre en scène des mannequins, de générer des catalogues 2 à 6 articles avec QR codes et d’associer un jingle audio sur mesure. Contrairement aux outils IA génératifs qui recréent une image à partir de zéro et déforment logos ou emballages, notre moteur préserve strictement au pixel près la forme, les couleurs, le packaging et les inscriptions d’origine du produit réel, tout en générant un éclairage studio commercial et un appel à l’action percutant.',
-        tags: 'ai product studio fidelite produit reel pixel logo emballage retouche decor mannequin accroche cta',
+          'WhatsAds Studio Créa permet aux annonceurs de transformer des photos réelles de leurs produits en visuels publicitaires professionnels haute conversion (via le Moteur Interne Local à 0 coût externe ou le Moteur IA FLUX), d’éditer les décors d’arrière-plan, de mettre en scène des mannequins, de générer des catalogues 2 à 6 articles avec QR codes et d’associer une piste audio ou voix off sur mesure. Contrairement aux outils qui déforment logos ou emballages, notre moteur préserve strictement la forme, les couleurs, le packaging et les inscriptions d’origine du produit réel.',
+        tags: 'studio crea ai product studio fidelite produit reel pixel logo emballage retouche decor mannequin accroche cta',
         sortOrder: 1,
       },
       {
         category: 'general',
-        question: 'Quels sont les formats et canaux publicitaires supportés par l’AI Product Studio (WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram, Web) ?',
+        question: 'Quels sont les formats et canaux publicitaires supportés par Studio Créa (WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram, Web) ?',
         answer:
-          'L’AI Product Studio est 100 % multi-canaux. Il permet d’adapter vos créations en un clic selon le canal publicitaire ciblé : format vertical 9:16 pour Statuts WhatsApp, TikTok et YouTube Shorts ; format carré 1:1 pour Chaînes WhatsApp, Instagram Feed, Facebook et Telegram ; format paysage 16:9 pour vidéos YouTube et bannières Web partenaires. Les appels à l’action (« Commander sur WhatsApp », « Découvrir sur TikTok », « Acheter en ligne », etc.) et les codes QR interactifs s’adaptent automatiquement à chaque destination.',
-        tags: 'ai studio multi canaux formats 9 16 1 1 16 9 whatsapp statut tiktok instagram facebook youtube telegram web',
+          'WhatsAds Studio Créa est 100 % multi-canaux. Il permet d’adapter vos créations en un clic selon le canal publicitaire ciblé : format vertical 9:16 pour Statuts WhatsApp, TikTok et YouTube Shorts ; format carré 1:1 ou 4:5 pour Chaînes WhatsApp, Instagram Feed, Facebook et Telegram ; format paysage 16:9 pour vidéos YouTube et bannières Web partenaires. Les appels à l’action et les codes QR interactifs s’adaptent automatiquement à chaque destination.',
+        tags: 'studio crea ai studio multi canaux formats 9 16 1 1 16 9 whatsapp statut tiktok instagram facebook youtube telegram web',
         sortOrder: 2,
       },
       {
         category: 'advertiser',
-        question: 'Quels sont les tarifs d’AI Studio, les règles d’essai gratuit et les fonctionnalités 100 % gratuites ?',
+        question: 'Quels sont les tarifs de Studio Créa, les règles d’essai gratuit et les fonctionnalités 100 % gratuites ?',
         answer:
-          'WhatsAds propose une politique tarifaire transparente à coût minimal :\n1. **Essai gratuit :** 1 visuel HD débloqué est offert sans carte bancaire à tout compte annonceur vérifié (OTP téléphone / email actif).\n2. **Gratuités incluses à 0 crédit à vie :** la composition de planches catalogues (2 à 6 produits avec QR codes interactifs), le générateur de jingles audio libres de droits et les prévisualisations protégées sont 100 % gratuites à 0 crédit décompté.\n3. **Paliers ultra-compétitifs :** Pack Solo (150 FCFA / 0.23 €), Pack 10 (1 000 FCFA / 1.52 €), Pack 50 (4 000 FCFA / 6.10 €) et formules mensuelles Starter (2 500 FCFA/mois = 30 visuels) ou Pro (7 500 FCFA/mois = 120 visuels + audio/vidéo illimités).\n4. **Cashback Campagne :** tout lancement de campagne sponsorisée ≥ 25 000 FCFA crédite automatiquement +2 crédits offerts sur votre solde Studio.',
-        tags: 'tarifs ai studio essai gratuit 150 fcfa packs credits catalogues gratuits 0 credit jingles audio cashback 25000 fcfa',
+          'WhatsAds Studio Créa propose une politique tarifaire transparente à coût minimal :\n1. **Essai gratuit :** 1 visuel HD débloqué est offert sans carte bancaire à tout compte annonceur vérifié (OTP téléphone / email actif).\n2. **Outils internes gratuits ou à bas coût :** le détourage Zéro-Perte (pinceaux Vert/Rouge), l’enregistreur Voix Off Micro (0 crédit), l’optimiseur de prompt interne et les aperçus restent accessibles selon les barèmes Admin.\n3. **Paliers ultra-compétitifs :** Pack Solo (150 FCFA / 0.23 €), Pack 10 (1 000 FCFA / 1.52 €), Pack 50 (4 000 FCFA / 6.10 €) et formules mensuelles Starter ou Pro (avec report de 50 % des crédits mensuels + Audio & Vidéo 2.5D illimités).\n4. **Cashback Campagne :** tout lancement de campagne sponsorisée au seuil configuré crédite automatiquement des crédits offerts sur votre solde Studio Créa.',
+        tags: 'tarifs studio crea ai studio essai gratuit 150 fcfa packs credits catalogues gratuits 0 credit jingles audio cashback',
         sortOrder: 2,
       },
       {
         category: 'general',
-        question: 'Ai-je la pleine propriété commerciale des visuels, catalogues et jingles audio créés dans AI Studio ?',
+        question: 'Ai-je la pleine propriété commerciale des visuels, catalogues et vidéos créés dans Studio Créa ?',
         answer:
           'Oui, absolument. Dès qu’un visuel, un catalogue ou une vidéo est validé et débloqué dans votre compte, vous disposez d’une licence d’exploitation commerciale exclusive, mondiale et illimitée dans le temps. WhatsAds ne revendique aucun droit de propriété sur vos photos de produits ni sur les créations générées, et ne réutilise jamais vos visuels privés pour l’entraînement public de modèles tiers.',
-        tags: 'propriete commerciale droits visuels licence exploitation illimitee confidentialite protection donnees',
+        tags: 'propriete commerciale droits visuels licence exploitation illimitee confidentialite protection donnees studio crea',
         sortOrder: 3,
       },
     ];
@@ -1493,10 +1493,10 @@ function ensureDefaultFaqsSeeded(): void {
       },
       {
         category: 'general',
-        question: 'Que deviennent mes vidéos et images AI Studio après 30 jours sur le serveur ? Sont-elles perdues après téléchargement ?',
+        question: 'Que deviennent mes vidéos et images Studio Créa après 30 jours sur le serveur ? Sont-elles perdues après téléchargement ?',
         answer:
-          'Pour garantir des tarifs ultra-accessibles et préserver des performances serveur optimales, les fichiers lourds (vidéos MP4 et visuels haute définition non rattachés à une campagne active) sont automatiquement purgés des serveurs WhatsAds après **30 jours (1 mois)**.\n• **Aperçu toujours visible :** la vignette légère d’aperçu et l’historique de vos créations restent consultables dans votre bibliothèque AI Studio.\n• **Conservation sur votre appareil :** dès que vous cliquez sur « Télécharger & Garder hors-ligne », le fichier complet est enregistré sur votre téléphone ET mémorisé dans le cache local sécurisé de votre navigateur. Il reste lisible chez vous même après la suppression serveur des 30 jours.',
-        tags: 'retention 30 jours purge serveur suppression cache appareil telephone apercu vignette telechargement',
+          'Pour garantir des tarifs ultra-accessibles et préserver des performances serveur optimales, les fichiers lourds (vidéos MP4 et visuels haute définition non rattachés à une campagne active) sont automatiquement purgés des serveurs WhatsAds après **30 jours (1 mois)**.\n• **Aperçu toujours visible :** la vignette légère d’aperçu et l’historique de vos créations restent consultables dans votre bibliothèque Studio Créa.\n• **Téléchargement unique post-publication :** après approbation de votre campagne et publication par au moins un éditeur, vous disposez d’un (1) téléchargement HD pour l’image et d’un (1) téléchargement HD pour la vidéo séparément (hors audio seul, jamais téléchargeable isolément).',
+        tags: 'retention 30 jours purge serveur suppression cache appareil telephone apercu vignette telechargement studio crea',
         sortOrder: 4,
       },
       {
@@ -1585,18 +1585,18 @@ function ensureDefaultFaqsSeeded(): void {
       },
       {
         category: 'general',
-        question: 'Les musiques d’AI Studio (instrumentales et mélodies) sont-elles 100 % libres de droits commerciaux ?',
+        question: 'Les musiques de Studio Créa (646+ instrumentales et mélodies) sont-elles 100 % libres de droits commerciaux ?',
         answer:
-          'Oui, à 100 %. Chaque piste sonore disponible dans la bibliothèque AI Studio (qu’il s’agisse d’instrumentales rythmées ou de compositions mélodiques complètes) est certifiée libre de droits commerciaux pour une diffusion publicitaire sereine sur WhatsApp, TikTok, Facebook, Instagram et YouTube, sans risque de blocage audio ni de litige de droits d’auteur.',
-        tags: 'musique instru audio libre de droits commercial sans droits d auteur jingle diffusion publicite',
+          'Oui, à 100 %. Chaque piste sonore disponible dans la bibliothèque Studio Créa (qu’il s’agisse d’instrumentales rythmées ou de compositions mélodiques complètes) est certifiée libre de droits commerciaux pour une diffusion publicitaire sereine sur WhatsApp, TikTok, Facebook, Instagram et YouTube, sans risque de blocage audio ni de litige de droits d’auteur (en streaming protégé ou mixée dans votre vidéo finale).',
+        tags: 'musique instru audio libre de droits commercial sans droits d auteur jingle diffusion publicite studio crea',
         sortOrder: 7,
       },
       {
         category: 'agency',
         question: 'L’administrateur peut-il attribuer des limites, des quotas et des coûts pour chaque fonctionnalité individuellement et en groupe ?',
         answer:
-          'Oui, absolument. La console d’administration WhatsAds AI Studio offre un contrôle granulaire complet : l’administrateur peut activer ou désactiver chaque fonctionnalité individuellement (détourage zéro-perte, retouche pro, templates, catalogues, composition vidéo, musique/audio, réécriture prompt), fixer son coût unitaire en crédits (gratuit ou payant), définir un plafond mensuel de sécurité de générations par utilisateur et composer des packs ou forfaits mensuels groupés multi-devises adaptés aux besoins des marques et des agences.',
-        tags: 'admin limites couts tarification individuelle groupee quotas packs abonnements gestion securite',
+          'Oui, absolument. La console d’administration WhatsAds Studio Créa offre un contrôle granulaire complet : l’administrateur peut activer ou désactiver chaque fonctionnalité individuellement (détourage zéro-perte, retouche locale vs IA FLUX, mannequinat, catalogues, composition vidéo 2.5D/Wan 2.1, musique/voix off, réécriture prompt), fixer son coût unitaire en crédits (gratuit ou payant), définir un plafond mensuel de sécurité par utilisateur et composer des packs ou forfaits mensuels groupés multi-devises adaptés aux besoins des marques et des agences.',
+        tags: 'admin limites couts tarification individuelle groupee quotas packs abonnements gestion securite studio crea',
         sortOrder: 5,
       },
     ];
@@ -1655,16 +1655,16 @@ function ensureDefaultFaqsSeeded(): void {
         category: 'advertiser',
         question: 'Mon image détourée peut-elle être testée sur le décor final avant validation ?',
         answer:
-          'Oui, directement dans la fenêtre d’édition AI Studio. Le sélecteur d’ambiance en direct vous permet de prévisualiser votre produit détouré sur damier transparent (contrôle des contours et anti-halo), sur fond blanc pur, sur fond sombre ou immédiatement posé sur le décor réel et les couleurs finales de votre publicité avant de valider.',
-        tags: 'detourage apercu direct damier fond blanc sombre decor reel validation ai studio',
+          'Oui, directement dans la fenêtre d’édition Studio Créa. Le sélecteur d’ambiance en direct vous permet de prévisualiser votre produit détouré sur damier transparent (contrôle des contours et anti-halo), sur fond blanc pur, sur fond sombre ou immédiatement posé sur le décor réel et les couleurs finales de votre publicité avant de valider.',
+        tags: 'detourage apercu direct damier fond blanc sombre decor reel validation studio crea ai studio',
         sortOrder: 9,
       },
       {
         category: 'agency',
         question: 'L’administrateur peut-il attribuer des limites, des quotas et des coûts pour chaque fonctionnalité individuellement et en groupe ?',
         answer:
-          'Oui, à 100 % — même pour notre système interne (comme le détourage zéro-perte). Depuis la console Admin AI Studio, l’administrateur règle individuellement pour chacune des 11 fonctionnalités : l’activation, le coût unitaire (0 cr. gratuit ou N crédits) et la limite mensuelle par utilisateur (0 = illimité). Il dispose en plus de contrôles groupés par famille (Système Interne, Visuels IA, Catalogues & Audio, Vidéo) permettant de fixer un plafond mensuel partagé, d’appliquer un tarif en lot et de proposer des packs ou abonnements groupés multi-devises.',
-        tags: 'admin limites couts tarification individuelle groupee quotas famille interne packs abonnements',
+          'Oui, à 100 % — même pour notre système interne (comme le détourage zéro-perte). Depuis la console Admin Studio Créa, l’administrateur règle individuellement pour chacune des 18 options : l’activation, le coût unitaire (0 cr. gratuit ou N crédits) et la limite mensuelle par utilisateur (0 = illimité). Il dispose en plus de contrôles groupés par 4 familles (Système Interne, Visuels IA, Catalogues & Audio, Vidéo) permettant de fixer un plafond mensuel partagé, d’appliquer un tarif en lot et de proposer des packs ou abonnements groupés multi-devises.',
+        tags: 'admin limites couts tarification individuelle groupee quotas famille interne packs abonnements studio crea',
         sortOrder: 5,
       },
     ];
@@ -1703,6 +1703,67 @@ function ensureDefaultFaqsSeeded(): void {
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
       VALUES ('faq_v21_ai_studio_live_preview_and_limits', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV22Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v22_studio_crea_rebrand_and_local_vs_flux'")
+    .get() as { value: string } | undefined;
+
+  if (faqV22Flag?.value !== 'true') {
+    const rowsToRebrand = db
+      .prepare('SELECT id, question, answer, tags FROM faq_items')
+      .all() as Array<{ id: string; question: string; answer: string; tags: string }>;
+
+    const rebrandString = (txt: string): string =>
+      txt
+        .replace(/\bWhatsAds AI Product Studio\b/gi, 'WhatsAds Studio Créa')
+        .replace(/\bWhatsAds AI Studio\b/gi, 'WhatsAds Studio Créa')
+        .replace(/\bL['’]AI Product Studio\b/gi, 'Studio Créa')
+        .replace(/\bd['’]AI Product Studio\b/gi, 'de Studio Créa')
+        .replace(/\bd['’]AI Studio\b/gi, 'de Studio Créa')
+        .replace(/\bl['’]AI Studio\b/gi, 'Studio Créa')
+        .replace(/\bAI Product Studio\b/gi, 'Studio Créa')
+        .replace(/\bAI Studio\b/gi, 'Studio Créa');
+
+    const updateRebrand = db.prepare(
+      'UPDATE faq_items SET question = ?, answer = ?, tags = ?, updated_at = ? WHERE id = ?'
+    );
+    for (const r of rowsToRebrand) {
+      const nextQ = rebrandString(r.question);
+      const nextA = rebrandString(r.answer);
+      const nextTags = r.tags && !r.tags.includes('studio crea') ? `${r.tags} studio crea`.slice(0, 300) : r.tags;
+      if (nextQ !== r.question || nextA !== r.answer || nextTags !== r.tags) {
+        updateRebrand.run(nextQ, nextA, nextTags, now, r.id);
+      }
+    }
+
+    const v22NewQuestion =
+      'Quelle est la différence entre le mode Local (Système Interne) et le moteur IA FLUX dans Studio Créa ?';
+    const v22Key = normalizeFaqQuestionKey(v22NewQuestion);
+    const existingRowsV22 = db
+      .prepare('SELECT id, question FROM faq_items')
+      .all() as Array<{ id: string; question: string }>;
+    const alreadyExistsV22 = existingRowsV22.some((er) => normalizeFaqQuestionKey(er.question) === v22Key);
+
+    if (!alreadyExistsV22) {
+      db.prepare(`
+        INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+        VALUES (?, 'advertiser', ?, ?, ?, 4, 1, 0, 0, 0, ?, ?)
+      `).run(
+        randomUUID(),
+        v22NewQuestion,
+        'Dans Studio Créa (onglets Prompt, Retouche & Décor, Mannequinat et Catalogue QR), vous choisissez librement entre deux moteurs complémentaires :\n• **Système Interne (Local WhatsAds) :** propulsé par nos modèles ONNX/FFmpeg internes (0 coût d’API externe), idéal pour un détourage Zéro-Perte rapide, un ajustement HD et une mise sur décor studio sans modifier un seul pixel de votre produit.\n• **Moteur IA FLUX :** génère un rééclairage et des décors créatifs photoréalistes autour de votre produit réel détouré (ombres portées et reflets naturels), selon le barème en crédits configuré par l’administrateur.',
+        'studio crea local interne flux ia retouche decor mannequinat catalogue difference moteur',
+        now,
+        now
+      );
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v22_studio_crea_rebrand_and_local_vs_flux', 'true', ?)
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }

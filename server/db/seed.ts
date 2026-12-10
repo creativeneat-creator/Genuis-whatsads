@@ -985,6 +985,183 @@ Idéal pour les agences et CM qui veulent des résultats traçables sans passer 
     ).run(now);
   }
 
+  // Seed des 14 astuces et bonnes pratiques Studio Créa pour les Annonceurs (Moteur Interne Local & IA)
+  const studioCreaTipsApplied = db
+    .prepare("SELECT version FROM schema_migrations WHERE version = 'v7_seed_advertiser_studio_crea_tips'")
+    .get() as { version: string } | undefined;
+
+  if (!studioCreaTipsApplied) {
+    const studioCreaTips: Array<{
+      id: string;
+      role: string;
+      category: string;
+      badge: string | null;
+      title: string;
+      body: string;
+      copyTemplate: string | null;
+    }> = [
+      {
+        id: 'tip_adv_studiocrea_local_vs_flux',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: 'Retouche · Local vs IA',
+        title: 'Retouche & Décor : choisissez Local pour la vitesse (0 coût API) ou IA FLUX pour la créativité',
+        body: 'Dans l’onglet Retouche & Décor (Shoot Studio, Détourage, Retouche HD), utilisez le Système Interne (Local) pour un détourage et des retouches rapides à coût minimal sans altérer un pixel, ou basculez vers le Moteur IA FLUX lorsque vous voulez un décor photoréaliste inédit avec ombres et lumière harmonisées.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_zero_loss_brushes',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: 'Pinceaux Zéro-Perte',
+        title: 'Protégez bijoux, anses et étiquettes grâce aux Pinceaux Vert / Rouge Zéro-Perte',
+        body: 'Avant de valider un détourage, encadrez votre article avec Cible Sujet puis passez le Pinceau Vert (Protéger, 0 crédit) sur les zones fines (anses, flacons transparents, logos) et le Pinceau Rouge (Effacer) sur les résidus. Vérifiez ensuite l’aperçu en direct sur damier, fond noir ou décor final et activez l’Anti-Halo.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_prompt_templates_copy',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: 'Prompt · 2 modèles',
+        title: 'Rédigez un prompt Studio Créa qui vend en 4 éléments (ou laissez Gemini l’optimiser)',
+        body: 'Un bon prompt publicitaire précise toujours : 1) le produit exact, 2) l’ambiance/décor réel, 3) l’éclairage, 4) le cadrage vertical 9:16 avec zone haute libre pour votre prix. Utilisez l’Optimiseur de prompt interne gratuit ou l’IA Gemini Flash Lite pour structurer votre idée en 1 clic.',
+        copyTemplate: `Modèle 1 — E-commerce Produit Luxe / Beauté :
+« Flacon de sérum doré posé sur du travertin chaud sous une lumière matinale douce, quelques gouttes d'eau fraîches autour, arrière-plan épuré légèrement flouté (bokeh), cadrage vertical 9:16 avec large espace libre en haut pour afficher le prix promotionnel, style photo publicitaire haute netteté. »
+
+Modèle 2 — Restauration / Offre Flash Locale :
+« Assiette généreuse de grillades croustillantes fumantes sur table en bois sombre, éclairage chaleureux de restaurant, boisson fraîche à côté, prise de vue appétissante à 45 degrés, format vertical 9:16 pour Statut WhatsApp avec haut dégagé pour titre promo et appel à l'action. »`,
+      },
+      {
+        id: 'tip_adv_studiocrea_mannequinat_mise_en_scene',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: 'Mannequinat · Local/IA',
+        title: 'Mettez votre produit en situation (Mannequinat) pour déclencher l’envie d’acheter',
+        body: 'Un vêtement, un sac ou un accessoire convertit beaucoup mieux lorsqu’il est porté ou tenu en situation réelle. Utilisez l’onglet Mannequinat (Local ONNX + décor ou IA FLUX) en activant la préservation des pixels de votre article afin que le client reconnaisse exactement votre modèle et ses couleurs.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_templates_7couleurs_remix',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: '7 Couleurs & Remix A/B',
+        title: 'Verrouillez vos 7 couleurs de marque et créez 2 variantes pour l’A/B Testing 80/20',
+        body: 'Dans Templates & Remix, personnalisez les 7 couleurs maîtresses (fond haut/bas, cartes, bouton CTA, texte, titres, bordures) aux couleurs exactes de votre entreprise. Dupliquez ensuite la création en 2 variantes (ex. fond clair vs fond sombre ou accroche promo différente) pour laisser WhatsAds allouer 80 % au visuel gagnant.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_catalogue_qr_panier',
+        role: 'advertiser',
+        category: 'whatsapp_conversion',
+        badge: 'Catalogue QR 2–6 articles',
+        title: 'Doublez votre panier moyen avec une planche Catalogue QR (2 à 6 produits)',
+        body: 'Au lieu de promouvoir un seul article sur un Statut WhatsApp ou un post, composez une planche Catalogue QR (Grille Verre, Bento ou Menu Gourmet) regroupant 2 à 6 best-sellers avec leur prix local exact et un QR Code pointant directement vers votre Pont WhatsApp ou votre lien traçable /t/....',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_video_3_vitesses',
+        role: 'advertiser',
+        category: 'offer_creative',
+        badge: 'Vidéo 2.5D / Story / Wan',
+        title: 'Choisissez la bonne vitesse vidéo : 2.5D HD, Storyboard 3 plans ou IA Wan 2.1',
+        body: '• Vidéo 2.5D HD : idéale pour lancer vite une promo flash depuis une photo produit (incluse en illimité dans l’abonnement Pro). • Storyboard 3 scènes : parfait pour raconter une offre étape par étape (Problème → Solution → Offre). • Wan 2.1 (3s–15s) : réservé aux spots cinématiques à fort impact, avec remboursement automatique des crédits si la génération échoue.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_audio_voix_off_micro',
+        role: 'advertiser',
+        category: 'whatsapp_conversion',
+        badge: '646+ Musiques & Voix Off',
+        title: 'Enregistrez votre Voix Off au micro (0 crédit) sur l’une des 646+ musiques libres de droits',
+        body: 'Une voix humaine authentique qui annonce clairement le prix, le quartier de livraison et la garantie rassure instantanément sur WhatsApp et TikTok. Enregistrez gratuitement votre Voix Off au micro (0 crédit) par-dessus une instrumentale du catalogue 646+ pistes sans droits d’auteur, ou générez une voix TTS IA multilingue.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_audio_regle_non_autonome',
+        role: 'advertiser',
+        category: 'campaign_setup',
+        badge: 'Audio mixé en Vidéo',
+        title: 'Mixez toujours votre piste audio dans une Vidéo 2.5D ou un Storyboard avant diffusion',
+        body: 'Pour garantir un impact maximal et respecter la politique des plateformes, aucune piste audio seule ne peut être lancée en campagne ni téléchargée isolément : sélectionnez votre visuel dans Studio Créa et mixez votre musique ou voix off dans une Vidéo 2.5D MP4 prête à diffuser.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_multi_ratios_canaux',
+        role: 'advertiser',
+        category: 'campaign_setup',
+        badge: 'Multi-Formats 9:16–16:9',
+        title: 'Exportez chaque création au ratio exact de votre canal (zéro visuel coupé)',
+        body: 'Recadrez vos créations dans Studio Créa selon le canal ciblé : 9:16 plein écran pour Statut WhatsApp et TikTok, 4:5 ou 1:1 pour Instagram/Facebook, et 16:9 pour YouTube Power-Boost. Des dimensions exactes évitent tout recadrage automatique disgracieux chez vos éditeurs.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_liaison_campagne_obligatoire',
+        role: 'advertiser',
+        category: 'campaign_setup',
+        badge: 'Liaison Brouillon / Campagne',
+        title: 'Rattachez chaque session Studio Créa à un brouillon pour injecter vos médias en 1 clic',
+        body: 'Studio Créa relie automatiquement chaque création à votre campagne ou à un brouillon dédié : dès qu’un visuel ou une vidéo est prêt, cliquez sur « Utiliser dans la campagne » pour remplir directement votre créateur de campagne sans perte de qualité ni ré-import manuel.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_packs_vs_pro_cashback',
+        role: 'advertiser',
+        category: 'budget_protection',
+        badge: 'Packs, Pro 50% & Cashback',
+        title: 'Maîtrisez votre budget Studio Créa : Essai gratuit, Packs permanents, Pro (report 50 %) & Cashback',
+        body: 'Profitez du 1er déblocage gratuit après vérification OTP, privilégiez les Packs (1/10/50 crédits sans expiration) pour un usage ponctuel, ou passez en abonnement mensuel Pro pour débloquer Vidéo 2.5D + Audio illimités avec report de 50 % des crédits non utilisés. Bonus : chaque campagne lancée au seuil requis vous crédite automatiquement du cashback !',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_filigrane_download_1x',
+        role: 'advertiser',
+        category: 'budget_protection',
+        badge: 'Filigrane & Téléchargement 1×',
+        title: 'Comprenez le filigrane et le téléchargement HD unique (1×) après publication',
+        body: 'Le déblocage par crédit retire le filigrane pour diffuser votre média en toute liberté sur WhatsAds. Pour protéger les créations contre le détournement hors plateforme, le téléchargement HD externe (1 fois pour l’image, 1 fois pour la vidéo) se débloque uniquement après approbation de la campagne et publication par au moins un éditeur.',
+        copyTemplate: null,
+      },
+      {
+        id: 'tip_adv_studiocrea_retention_30j_brief_script',
+        role: 'advertiser',
+        category: 'budget_protection',
+        badge: 'Rétention 30j · Script 3 plans',
+        title: 'Lancez vos médias sous 30 jours et structurez vos Storyboards / Voix Off en 3 temps',
+        body: 'Les fichiers lourds non rattachés à une campagne active sont purgés des serveurs après 30 jours (les vignettes d’historique restent visibles). Avant de générer un Storyboard ou une Voix Off, copiez cette trame éprouvée en 3 séquences de 5 secondes pour maximiser vos messages WhatsApp.',
+        copyTemplate: `Trame Storyboard & Voix Off Studio Créa (15 secondes qui convertissent) :
+
+• Plan 1 (0–5s · Accroche visuelle + Problème) : « Vous cherchez [Nom du produit] authentique livré dès aujourd'hui sans mauvaise surprise ? »
+• Plan 2 (5–10s · Démonstration Produit + Bénéfice) : « Voici notre [Modèle/Pack] garanti qualité, disponible maintenant à [Prix exact] avec [Bonus / Livraison]. »
+• Plan 3 (10–15s · Urgence + Appel à l'action WhatsApp) : « Stock limité cette semaine ! Cliquez sur le lien ci-dessous ou scannez le QR Code pour commander sur WhatsApp en 1 clic. »`,
+      },
+    ];
+
+    const upsertStudioCreaTip = db.prepare(`
+      INSERT INTO tips_and_tricks (
+        id, target_role, category, title, badge_label, content_type, media_url, body_text, copy_template, active, pinned_priority_until, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, 'text', NULL, ?, ?, 1, NULL, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `);
+    for (const tip of studioCreaTips) {
+      upsertStudioCreaTip.run(
+        tip.id,
+        tip.role,
+        tip.category,
+        tip.title,
+        tip.badge,
+        tip.body,
+        tip.copyTemplate,
+        now,
+        now
+      );
+    }
+
+    db.prepare(
+      "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('v7_seed_advertiser_studio_crea_tips', ?)"
+    ).run(now);
+  }
+
   // 6. Seed & Consolidate Advertiser Payment Methods configurable by Admin
   // Unified Mobile Money (FeexPay) replaces separate operator cards while preserving Card & Bank Transfer untouched
   const legacyMobileRows = db

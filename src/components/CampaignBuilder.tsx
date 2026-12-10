@@ -685,7 +685,7 @@ export function CampaignBuilder({
         destinationUrl: pendingStudioReturn.suggestedDestinationUrl || prev.destinationUrl,
       };
     });
-    setSuccessMsg('Création AI Studio débloquée et pré-sélectionnée dans votre campagne.');
+    setSuccessMsg('Création Studio Créa débloquée et pré-sélectionnée dans votre campagne.');
     onConsumedStudioReturn?.();
   }, [draftLoaded, pendingStudioReturn, onConsumedStudioReturn]);
 
@@ -736,7 +736,7 @@ export function CampaignBuilder({
       );
       setStudioOfficialTracks(audioRes.officialTracks || []);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Impossible de charger la bibliothèque AI Studio.');
+      setError(err instanceof Error ? err.message : 'Impossible de charger la bibliothèque Studio Créa.');
     } finally {
       setStudioLibraryLoading(false);
     }
@@ -2262,7 +2262,7 @@ export function CampaignBuilder({
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <Music2 className="w-4 h-4 text-emerald-700 shrink-0" />
                         <span className="text-[11px] font-semibold text-emerald-900 truncate">
-                          {creative.audioTitle || 'Musique AI Studio associée'}
+                          {creative.audioTitle || 'Musique Studio Créa associée'}
                         </span>
                       </div>
                       <StudioProtectedAudio
@@ -2290,7 +2290,7 @@ export function CampaignBuilder({
                     </div>
                   )}
                   <p className="text-[11px] text-slate-500">
-                    Créez votre visuel ou vidéo dans <strong>AI Studio</strong> (filigrané en brouillon ; téléchargement unique 1x débloqué après publication, son mixé dans la vidéo uniquement).
+                    Créez votre visuel ou vidéo dans <strong>Studio Créa</strong> (filigrané en brouillon ; téléchargement unique 1x débloqué après publication, son mixé dans la vidéo uniquement).
                   </p>
                 </div>
               </div>
@@ -2603,7 +2603,7 @@ export function CampaignBuilder({
                           onClick={() => void handleOpenStudioLibrary(idx)}
                           className="px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-semibold shrink-0"
                         >
-                          AI Studio
+                          Studio Créa
                         </button>
                       </div>
                     </div>
@@ -3317,9 +3317,9 @@ export function CampaignBuilder({
                       <Wand2 className="w-5 h-5 text-white" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-extrabold">Générer avec l’IA (AI Studio)</div>
+                      <div className="text-xs font-extrabold">Créer avec Studio Créa (Interne &amp; IA)</div>
                       <div className="text-[11px] text-emerald-100 truncate">
-                        Retouche produit réel, décor studio, catalogue, mannequin &amp; musique
+                        Détourage zéro-perte, retouche Local ou FLUX, catalogue QR, mannequin &amp; vidéo
                       </div>
                     </div>
                   </div>
@@ -3355,7 +3355,7 @@ export function CampaignBuilder({
                   <FolderOpen className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold">Bibliothèque AI Studio</div>
+                  <div className="text-xs font-bold">Bibliothèque Studio Créa</div>
                   <div className="text-[11px] text-slate-500 truncate">
                     Réutiliser vos visuels débloqués, catalogues &amp; musiques enregistrées
                   </div>
@@ -3378,8 +3378,8 @@ export function CampaignBuilder({
               <div>
                 <h4 className="text-sm font-bold text-slate-900">
                   {studioLibraryTargetVariantIdx !== null
-                    ? `Choisir un visuel AI Studio (Variante ${abVariants[studioLibraryTargetVariantIdx]?.variantLabel || 'B'})`
-                    : 'Bibliothèque AI Studio'}
+                    ? `Choisir un visuel Studio Créa (Variante ${abVariants[studioLibraryTargetVariantIdx]?.variantLabel || 'B'})`
+                    : 'Bibliothèque Studio Créa'}
                 </h4>
                 <p className="text-xs text-slate-500">Créations débloquées et pistes musicales prêtes pour vos campagnes</p>
               </div>
@@ -3394,7 +3394,7 @@ export function CampaignBuilder({
 
             <div className="p-5 overflow-y-auto space-y-5 flex-1">
               {studioLibraryLoading ? (
-                <div className="text-center py-10 text-xs text-slate-500">Chargement de vos créations AI Studio...</div>
+                <div className="text-center py-10 text-xs text-slate-500">Chargement de vos créations Studio Créa...</div>
               ) : (
                 <>
                   <div className="space-y-2.5">
@@ -3409,7 +3409,7 @@ export function CampaignBuilder({
                           }}
                           className="text-[11px] font-semibold text-emerald-700 hover:underline"
                         >
-                          + Créer dans AI Studio
+                          + Créer dans Studio Créa
                         </button>
                       )}
                     </div>
@@ -3531,7 +3531,7 @@ export function CampaignBuilder({
                   {studioLibraryTargetVariantIdx === null && (
                     <div className="space-y-2.5 border-t border-slate-100 pt-4">
                       <div className="text-xs font-bold text-slate-800">
-                        Musiques &amp; Jingles AI Studio (écoute / mixage vidéo uniquement — jamais téléchargeable seul)
+                        Musiques &amp; Jingles Studio Créa (écoute / mixage vidéo uniquement — jamais téléchargeable seul)
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {[

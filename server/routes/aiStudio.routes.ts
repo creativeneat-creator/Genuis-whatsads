@@ -99,10 +99,15 @@ export const aiStudioRouter = Router();
 const ALLOWED_VISUAL_MODES = new Set([
   'prompt',
   'enhance',
+  'enhance_ai',
+  'bg_replace_local',
   'bg_replace',
+  'studio_shot_local',
   'studio_shot',
   'mannequin',
+  'mannequin_local',
   'catalog',
+  'catalog_ai',
 ]);
 
 const ALLOWED_AUDIO_MOODS = new Set<StudioAudioMood>(
@@ -1212,7 +1217,9 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
     const isLocalVisualMode =
       cfg.providerRoutingMode === 'local_zero_cost' ||
       requestedRenderEngine === 'internal' ||
-      ['enhance', 'mannequin_local', 'catalog'].includes(effectiveBillingMode);
+      ['enhance', 'bg_replace_local', 'studio_shot_local', 'mannequin_local', 'catalog'].includes(
+        effectiveBillingMode
+      );
     if (!isLocalVisualMode) {
       try {
         assertExternalAiPreviewAllowance(userId, req.user!.role);
@@ -1227,17 +1234,31 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
     const visualMode = rawMode as
       | 'prompt'
       | 'enhance'
+      | 'enhance_ai'
+      | 'bg_replace_local'
       | 'bg_replace'
+      | 'studio_shot_local'
       | 'studio_shot'
       | 'mannequin'
-      | 'catalog';
+      | 'mannequin_local'
+      | 'catalog'
+      | 'catalog_ai';
     const prompt = String(body.prompt || '').trim().slice(0, 600);
     if (!prompt && !body.productImageBase64 && visualMode === 'prompt') {
       res.status(400).json({ error: 'Décrivez votre visuel publicitaire ou importez une photo produit.' });
       return;
     }
     if (
-      ['enhance', 'bg_replace', 'studio_shot', 'mannequin'].includes(visualMode) &&
+      [
+        'enhance',
+        'enhance_ai',
+        'bg_replace',
+        'bg_replace_local',
+        'studio_shot',
+        'studio_shot_local',
+        'mannequin',
+        'mannequin_local',
+      ].includes(visualMode) &&
       (!body.productImageBase64 || typeof body.productImageBase64 !== 'string')
     ) {
       res.status(400).json({ error: 'Importez la photo réelle de votre produit pour préserver sa fidélité.' });
@@ -2119,7 +2140,9 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       const usesExternalVisualAi =
         cfg.providerRoutingMode !== 'local_zero_cost' &&
         freshVisualRenderEngine !== 'internal' &&
-        generatedFreshVisualMode !== 'mannequin_local';
+        !['enhance', 'bg_replace_local', 'studio_shot_local', 'mannequin_local', 'catalog'].includes(
+          generatedFreshVisualMode
+        );
       if (usesExternalVisualAi) {
         try {
           assertExternalAiPreviewAllowance(userId, userRole);

@@ -1925,7 +1925,7 @@ export function PublicShowcase({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
                 <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>Avantages WhatsAds AI Studio intégrés</span>
+                <span>Avantages WhatsAds Studio Créa intégrés</span>
               </span>
               <span className="text-[11px] text-slate-500">
                 Cliquez sur une phrase pour ouvrir l’explication simple
@@ -1957,7 +1957,7 @@ export function PublicShowcase({
           <div className="bg-white border border-emerald-200/80 rounded-2xl p-5 space-y-2 shadow-2xs">
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 text-[11px] font-bold">
               <Wand2 className="w-3.5 h-3.5 text-emerald-600" />
-              <span>AI Product Studio Multi-Canaux</span>
+              <span>Studio Créa Multi-Canaux (Interne &amp; IA)</span>
             </div>
             <h3 className="text-sm font-extrabold text-slate-900">
               Détourage Zéro-Perte &amp; Vidéo 2.5D
@@ -4252,7 +4252,7 @@ export function PublicShowcase({
                 <div className="space-y-1">
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 text-[11px] font-bold">
                     <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>WhatsAds AI Studio</span>
+                    <span>WhatsAds Studio Créa</span>
                   </div>
                   <h4 id="studio-adv-modal-title" className="text-base sm:text-lg font-extrabold text-slate-900">
                     {activeAdv.title}

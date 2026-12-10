@@ -1156,6 +1156,7 @@ export function AIStudioWorkspace({
   const [productImageBase64, setProductImageBase64] = useState<string>('');
   const [removeBackground, setRemoveBackground] = useState(true);
   const [promptRenderEngine, setPromptRenderEngine] = useState<'internal' | 'ai'>('internal');
+  const [productRenderEngine, setProductRenderEngine] = useState<'internal' | 'ai'>('internal');
   const [mannequinEngine, setMannequinEngine] = useState<'internal' | 'ai'>('internal');
   const [catalogEngine, setCatalogEngine] = useState<'internal' | 'ai'>('internal');
   const [rewritingPrompt, setRewritingPrompt] = useState<'internal' | 'ai' | null>(null);
@@ -1416,7 +1417,7 @@ export function AIStudioWorkspace({
       const res = await apiRequest<{ draft: StudioDraftBinding }>('/api/v1/ai-studio/quick-draft', {
         method: 'POST',
         body: {
-          title: headline.trim() || brandName.trim() || 'Brouillon campagne AI Studio',
+          title: headline.trim() || brandName.trim() || 'Brouillon campagne Studio Créa',
           channelType: targetChannel,
         },
       });
@@ -1426,7 +1427,7 @@ export function AIStudioWorkspace({
         ...prev,
         drafts: [res.draft, ...prev.drafts.filter((d) => d.id !== res.draft.id)],
       }));
-      setSuccessMsg(`Brouillon « ${res.draft.title} » créé et lié à AI Studio !`);
+      setSuccessMsg(`Brouillon « ${res.draft.title} » créé et lié à Studio Créa !`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Impossible de créer le brouillon de campagne.');
     } finally {
@@ -1436,7 +1437,7 @@ export function AIStudioWorkspace({
 
   const executePromptRewrite = async (engine: 'internal' | 'ai') => {
     if (!hasCampaignBinding && !isAdminUser) {
-      setErrorMsg('Liez d’abord un brouillon de campagne ou une campagne WhatsAds pour utiliser l’optimiseur AI Studio.');
+      setErrorMsg('Liez d’abord un brouillon de campagne ou une campagne WhatsAds pour utiliser l’optimiseur Studio Créa.');
       return;
     }
     setRewritingPrompt(engine);
@@ -1688,7 +1689,7 @@ export function AIStudioWorkspace({
         setLastImageAsset((prev) => prev || latestImg);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erreur chargement AI Studio.');
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur chargement Studio Créa.');
     }
   }, [preferredCurrency, loadAudioLibraryPage, loadTemplatesPage, campaignContext?.draftId]);
 
@@ -1839,7 +1840,7 @@ export function AIStudioWorkspace({
     setSuccessMsg(null);
 
     if (!hasCampaignBinding && !isAdminUser) {
-      setErrorMsg('Démarrez un brouillon de campagne (1 clic) ou liez une campagne existante avant de générer dans AI Studio.');
+      setErrorMsg('Démarrez un brouillon de campagne (1 clic) ou liez une campagne existante avant de générer dans Studio Créa.');
       return;
     }
 
@@ -1955,6 +1956,8 @@ export function AIStudioWorkspace({
               ? catalogEngine
               : modeToSend === 'prompt'
               ? promptRenderEngine
+              : activeTab === 'product'
+              ? productRenderEngine
               : undefined,
           productImageBase64: productImageBase64 || undefined,
           catalogItems:
@@ -2783,7 +2786,7 @@ export function AIStudioWorkspace({
       setWalletStatus(res.status);
       setPendingAutoPurchase(null);
       setShowPurchaseModal(false);
-      setSuccessMsg(`Achat validé ! +${res.creditsAdded} crédit(s) AI Studio disponibles.`);
+      setSuccessMsg(`Achat validé ! +${res.creditsAdded} crédit(s) Studio Créa disponibles.`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 402 && err.data?.code === 'INSUFFICIENT_WALLET_BALANCE') {
         const suggested = Number(
@@ -2815,7 +2818,7 @@ export function AIStudioWorkspace({
       setWalletStatus(res.status);
       setSuccessMsg(
         res.autoRenew
-          ? 'Renouvellement automatique activé sur votre abonnement AI Studio.'
+          ? 'Renouvellement automatique activé sur votre abonnement Studio Créa.'
           : 'Renouvellement automatique désactivé (50% de vos crédits mensuels non utilisés seront conservés).'
       );
     } catch (err) {
@@ -2844,6 +2847,35 @@ export function AIStudioWorkspace({
     : w?.planCode && w.planCode !== 'free'
     ? `Plan ${w.planCode.toUpperCase()} (${w.monthlyRemaining} mens.${(w.creditsBalance ?? 0) > 0 ? ` + ${w.creditsBalance} cr.` : ''})`
     : `${w?.creditsBalance ?? 0} crédit(s)`;
+
+  const isModeDisabled = useCallback(
+    (modeKey: string) => {
+      const rule = walletStatus?.usagePricing?.[modeKey];
+      const grp = rule?.featureGroup ? walletStatus?.usageGroups?.[rule.featureGroup] : undefined;
+      return rule?.enabled === false || grp?.enabled === false;
+    },
+    [walletStatus?.usageGroups, walletStatus?.usagePricing]
+  );
+
+  const productLocalModeKey =
+    productSubMode === 'enhance'
+      ? 'enhance'
+      : productSubMode === 'bg_replace'
+      ? 'bg_replace_local'
+      : 'studio_shot_local';
+  const productAiModeKey =
+    productSubMode === 'enhance'
+      ? 'enhance_ai'
+      : productSubMode === 'bg_replace'
+      ? 'bg_replace'
+      : 'studio_shot';
+  const productLocalRule = walletStatus?.usagePricing?.[productLocalModeKey];
+  const productAiRule = walletStatus?.usagePricing?.[productAiModeKey];
+  const productLocalDisabled = isModeDisabled(productLocalModeKey);
+  const productAiBlockedByAdmin =
+    isLocalZeroCostRouting ||
+    productAiRule?.enabled === false ||
+    Boolean(productAiRule?.featureGroup && walletStatus?.usageGroups?.[productAiRule.featureGroup]?.enabled === false);
 
   const mannequinLocalRule = walletStatus?.usagePricing?.mannequin_local;
   const mannequinAiRule = walletStatus?.usagePricing?.mannequin;
@@ -2878,20 +2910,28 @@ export function AIStudioWorkspace({
     if (catalogAiBlockedByAdmin && catalogEngine === 'ai') {
       setCatalogEngine('internal');
     }
-  }, [promptAiBlockedByAdmin, promptRenderEngine, mannequinAiBlockedByAdmin, mannequinEngine, catalogAiBlockedByAdmin, catalogEngine]);
-
-  const isModeDisabled = useCallback(
-    (modeKey: string) => {
-      const rule = walletStatus?.usagePricing?.[modeKey];
-      const grp = rule?.featureGroup ? walletStatus?.usageGroups?.[rule.featureGroup] : undefined;
-      return rule?.enabled === false || grp?.enabled === false;
-    },
-    [walletStatus?.usageGroups, walletStatus?.usagePricing]
-  );
+    if (productAiBlockedByAdmin && productRenderEngine === 'ai') {
+      setProductRenderEngine('internal');
+    } else if (productLocalDisabled && !productAiBlockedByAdmin && productRenderEngine === 'internal') {
+      setProductRenderEngine('ai');
+    }
+  }, [
+    promptAiBlockedByAdmin,
+    promptRenderEngine,
+    mannequinAiBlockedByAdmin,
+    mannequinEngine,
+    catalogAiBlockedByAdmin,
+    catalogEngine,
+    productAiBlockedByAdmin,
+    productLocalDisabled,
+    productRenderEngine,
+  ]);
 
   const activeModeKey =
     activeTab === 'product'
-      ? productSubMode
+      ? productRenderEngine === 'ai'
+        ? productAiModeKey
+        : productLocalModeKey
       : activeTab === 'mannequin'
       ? mannequinEngine === 'internal'
         ? 'mannequin_local'
@@ -2921,6 +2961,8 @@ export function AIStudioWorkspace({
   const audioCreateDisabled = isModeDisabled('audio');
   const activeFeatureDisabled =
     isModeDisabled(activeModeKey) ||
+    (activeTab === 'product' && productRenderEngine === 'ai' && productAiBlockedByAdmin) ||
+    (activeTab === 'product' && productRenderEngine === 'internal' && productLocalDisabled) ||
     (activeTab === 'mannequin' && mannequinEngine === 'ai' && mannequinAiBlockedByAdmin) ||
     (activeTab === 'catalog' && catalogEngine === 'ai' && catalogAiBlockedByAdmin);
 
@@ -2970,7 +3012,9 @@ export function AIStudioWorkspace({
           reusableImageAsset.unlockCostCredits ??
           0
       : videoMode !== 'pure_ai'
-      ? walletStatus?.usagePricing?.[hasFreshUploadForVideo ? 'studio_shot' : 'prompt']?.effectiveCreditsCost ?? 1
+      ? walletStatus?.usagePricing?.[
+          hasFreshUploadForVideo ? (isLocalZeroCostRouting ? 'studio_shot_local' : 'studio_shot') : 'prompt'
+        ]?.effectiveCreditsCost ?? 1
       : 0;
   const totalVideoCreditsRequired = isAdminUser ? 0 : visualUnlockCostForVideo + activeVideoCost;
   const combinedTotalCredits =
@@ -3031,10 +3075,10 @@ export function AIStudioWorkspace({
         <div>
           <h2 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
             <Wand2 className="w-5 h-5 text-emerald-600" />
-            WhatsAds AI Product Studio
+            WhatsAds Studio Créa
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Fidélité produit réel garantie · Visuels HD multi-canaux (WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram, Web), catalogues QR, audio &amp; vidéos
+            Moteur Interne Zéro-Perte &amp; IA FLUX au choix · Visuels HD multi-canaux (WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram, Web), catalogues QR, audio &amp; vidéos
           </p>
         </div>
 
@@ -3080,7 +3124,7 @@ export function AIStudioWorkspace({
                   : 'Rattachement obligatoire à une campagne ou un brouillon'}
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-                Toute action AI Studio (gratuite ou payante) doit être liée à un brouillon ou une campagne. Téléchargement unique (1x) débloqué uniquement après validation &amp; publication par nos éditeurs (l’audio reste mixé dans la vidéo).
+                Toute action Studio Créa (gratuite ou payante, en Local ou IA) doit être liée à un brouillon ou une campagne. Téléchargement unique (1x) débloqué uniquement après validation &amp; publication par nos éditeurs (l’audio reste mixé dans la vidéo).
               </p>
             </div>
           </div>
@@ -3253,7 +3297,7 @@ export function AIStudioWorkspace({
           {activeTab === 'library' ? (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Mes créations AI Studio</h3>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Mes créations Studio Créa</h3>
                 <span className="text-[11px] text-slate-500">
                   {assets.filter((a) => a.status === 'unlocked').length} débloqué(s)
                 </span>
@@ -4637,30 +4681,104 @@ export function AIStudioWorkspace({
                 </div>
               )}
 
-              {/* Submode picker for Product Photo */}
+              {/* Submode picker & Engine Choice (Local vs FLUX AI) for Product Photo */}
               {activeTab === 'product' && (
-                <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
-                  {[
-                    { id: 'studio_shot', label: 'Shoot Studio' },
-                    { id: 'bg_replace', label: 'Détourage' },
-                    { id: 'enhance', label: 'Retouche HD' },
-                  ].map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => {
-                        setProductSubMode(s.id as ProductSubMode);
-                        setHasPendingVisualChanges(true);
-                      }}
-                      className={`py-2 min-h-[42px] rounded-lg text-[11px] font-bold transition-colors ${
-                        productSubMode === s.id
-                          ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {s.label}
-                    </button>
-                  ))}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                    {[
+                      { id: 'studio_shot', label: 'Shoot Studio' },
+                      { id: 'bg_replace', label: 'Détourage' },
+                      { id: 'enhance', label: 'Retouche HD' },
+                    ].map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          setProductSubMode(s.id as ProductSubMode);
+                          setHasPendingVisualChanges(true);
+                        }}
+                        className={`py-2 min-h-[42px] rounded-lg text-[11px] font-bold transition-colors ${
+                          productSubMode === s.id
+                            ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Moteur de retouche &amp; décor
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                      <button
+                        type="button"
+                        disabled={productLocalDisabled}
+                        onClick={() => {
+                          setProductRenderEngine('internal');
+                          setHasPendingVisualChanges(true);
+                        }}
+                        className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-45 flex flex-col items-center justify-center gap-0.5 ${
+                          productRenderEngine === 'internal'
+                            ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <span>Notre système interne (Local)</span>
+                        <span className="text-[9px] font-mono opacity-80">
+                          {formatCostPill(
+                            productLocalRule?.effectiveCreditsCost ?? 0,
+                            !productLocalDisabled,
+                            productLocalModeKey
+                          )}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={productAiBlockedByAdmin}
+                        onClick={() => {
+                          setProductRenderEngine('ai');
+                          setHasPendingVisualChanges(true);
+                        }}
+                        className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-45 flex flex-col items-center justify-center gap-0.5 ${
+                          productRenderEngine === 'ai'
+                            ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <span>Utiliser l&apos;IA (FLUX)</span>
+                        <span className="text-[9px] font-mono opacity-80">
+                          {isLocalZeroCostRouting
+                            ? 'Mode 100% Local'
+                            : formatCostPill(
+                                productAiRule?.effectiveCreditsCost ?? 1,
+                                !productAiBlockedByAdmin,
+                                productAiModeKey
+                              )}
+                        </span>
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {productRenderEngine === 'internal'
+                        ? productSubMode === 'enhance'
+                          ? 'Retouche HD locale (netteté, contraste, éclairage) sans altérer un pixel ni appel API externe.'
+                          : productSubMode === 'bg_replace'
+                          ? 'Détourage ONNX local haute précision et incrustation sur nos décors studio HD embarqués.'
+                          : 'Shoot publicitaire studio local avec détourage, ombrage porté et décor HD embarqué.'
+                        : productSubMode === 'enhance'
+                        ? 'Sublimation créative, rééclairage studio et intégration artistique par FLUX tout en préservant le produit.'
+                        : productSubMode === 'bg_replace'
+                        ? 'Suppression de l’arrière-plan et ré-intégration photoréaliste dans un décor sur-mesure généré par FLUX.'
+                        : 'Shoot publicitaire photoréaliste généré par FLUX avec ombres, reflets et décor sur-mesure autour du produit.'}
+                    </p>
+                    {productAiBlockedByAdmin && !isLocalZeroCostRouting && (
+                      <div className="text-[10px] text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
+                        L’option IA (FLUX) pour ce mode de retouche est actuellement désactivée par l’administrateur. Le moteur interne local reste disponible.
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -4799,7 +4917,9 @@ export function AIStudioWorkspace({
                   {productImageBase64 && (
                     activeTab === 'product' && productSubMode === 'enhance' ? (
                       <div className="text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg px-2.5 py-1.5">
-                        Retouche HD active : la photo originale complète est conservée et sublimée sans détourage.
+                        {productRenderEngine === 'ai'
+                          ? 'Retouche créative IA (FLUX) active : rééclairage, sublimation et décor générés par IA tout en préservant l’identité du produit.'
+                          : 'Retouche HD locale active : la photo originale complète est conservée et sublimée sans détourage.'}
                       </div>
                     ) : (
                       <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer pt-1">
@@ -5492,7 +5612,7 @@ export function AIStudioWorkspace({
                     ? `Aperçu Template Animé · ${previewingTemplate.title}`
                     : activeAsset
                     ? activeAsset.title
-                    : 'Zone de rendu AI Studio'}
+                    : 'Zone de rendu Studio Créa'}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -5949,10 +6069,10 @@ export function AIStudioWorkspace({
           const nextAuto = pendingAutoPurchase;
           setPendingAutoPurchase(null);
           if (nextAuto) {
-            setSuccessMsg('Portefeuille crédité ! Finalisation automatique de votre achat AI Studio...');
+            setSuccessMsg('Portefeuille crédité ! Finalisation automatique de votre achat Studio Créa...');
             void handlePurchase(nextAuto.purchaseType, nextAuto.code);
           } else {
-            setSuccessMsg('Portefeuille crédité ! Vous pouvez maintenant acheter vos crédits ou activer votre formule AI Studio.');
+            setSuccessMsg('Portefeuille crédité ! Vous pouvez maintenant acheter vos crédits ou activer votre formule Studio Créa.');
             void loadStudioState();
           }
         }}

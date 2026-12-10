@@ -308,7 +308,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Music2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                   <span className="text-[10px] font-semibold text-cyan-100 truncate">
-                    {creative.audioTitle || 'Musique AI Studio'}
+                    {creative.audioTitle || 'Musique Studio Créa'}
                   </span>
                 </div>
                 <StudioProtectedAudio
@@ -397,7 +397,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Music2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span className="text-[11px] font-semibold text-emerald-200 truncate">
-                    {creative.audioTitle || 'Musique AI Studio associée'}
+                    {creative.audioTitle || 'Musique Studio Créa associée'}
                   </span>
                 </div>
                 <StudioProtectedAudio
@@ -565,7 +565,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Music2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                   <span className="text-[11px] font-semibold text-emerald-950 truncate">
-                    {creative.audioTitle || 'Musique AI Studio associée'}
+                    {creative.audioTitle || 'Musique Studio Créa associée'}
                   </span>
                 </div>
                 <StudioProtectedAudio
@@ -608,7 +608,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
           <div className="flex items-start gap-2 text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2">
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600" />
             <span>
-              Visuel AI Studio prêt : le titre, le prix, le bouton et le QR sont déjà intégrés dans l’image ou la vidéo. Les champs du formulaire servent de métadonnées et texte d’accompagnement.
+              Visuel Studio Créa prêt : le titre, le prix, le bouton et le QR sont déjà intégrés dans l’image ou la vidéo. Les champs du formulaire servent de métadonnées et texte d’accompagnement.
             </span>
           </div>
         )}

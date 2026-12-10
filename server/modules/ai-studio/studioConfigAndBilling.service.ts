@@ -84,8 +84,10 @@ export type AiStudioMode =
   | 'enhance'
   | 'enhance_ai'
   | 'bg_replace'
+  | 'bg_replace_local'
   | 'cutout_zero_loss'
   | 'studio_shot'
+  | 'studio_shot_local'
   | 'mannequin'
   | 'mannequin_local'
   | 'catalog'
@@ -238,11 +240,21 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
     enabled: true,
     monthlyLimit: 0,
   },
+  bg_replace_local: {
+    mode: 'bg_replace_local',
+    featureGroup: 'internal_retouch',
+    label: 'Détourage & Décor Studio (Système Interne)',
+    description: 'Détourage ONNX local haute précision et placement sur nos décors HD embarqués sans API externe (0 crédit par défaut)',
+    isFree: true,
+    creditsCost: 0,
+    enabled: true,
+    monthlyLimit: 0,
+  },
   bg_replace: {
     mode: 'bg_replace',
     featureGroup: 'visual_ai',
-    label: 'Détourage & Nouveau décor',
-    description: 'Suppression propre de l’arrière-plan et incrustation sur décor pro',
+    label: 'Détourage & Décor créatif IA (FLUX)',
+    description: 'Suppression de l’arrière-plan et ré-intégration photoréaliste dans un décor sur-mesure généré par FLUX',
     isFree: false,
     creditsCost: 1,
     enabled: true,
@@ -258,11 +270,21 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
     enabled: true,
     monthlyLimit: 0,
   },
+  studio_shot_local: {
+    mode: 'studio_shot_local',
+    featureGroup: 'internal_retouch',
+    label: 'Shoot publicitaire studio (Système Interne)',
+    description: 'Mise en scène commerciale studio locale avec détourage, ombrage et typographie sans API externe (0 crédit par défaut)',
+    isFree: true,
+    creditsCost: 0,
+    enabled: true,
+    monthlyLimit: 0,
+  },
   studio_shot: {
     mode: 'studio_shot',
     featureGroup: 'visual_ai',
-    label: 'Shoot publicitaire studio',
-    description: 'Mise en scène commerciale studio + cadrage, badge et prix',
+    label: 'Shoot publicitaire studio IA (FLUX)',
+    description: 'Mise en scène commerciale studio photoréaliste générée par FLUX autour du produit réel',
     isFree: false,
     creditsCost: 1,
     enabled: true,
@@ -374,8 +396,10 @@ const ALL_USAGE_MODES: readonly AiStudioMode[] = [
   'prompt',
   'enhance',
   'enhance_ai',
+  'bg_replace_local',
   'bg_replace',
   'cutout_zero_loss',
+  'studio_shot_local',
   'studio_shot',
   'mannequin',
   'mannequin_local',
@@ -400,6 +424,24 @@ export function resolveVisualBillingMode(
     }
     if (renderEngine === 'ai') {
       return 'enhance_ai';
+    }
+    return mode as AiStudioMode;
+  }
+  if (mode === 'bg_replace' || mode === 'bg_replace_local') {
+    if (routingMode === 'local_zero_cost' || renderEngine === 'internal') {
+      return 'bg_replace_local';
+    }
+    if (renderEngine === 'ai') {
+      return 'bg_replace';
+    }
+    return mode as AiStudioMode;
+  }
+  if (mode === 'studio_shot' || mode === 'studio_shot_local') {
+    if (routingMode === 'local_zero_cost' || renderEngine === 'internal') {
+      return 'studio_shot_local';
+    }
+    if (renderEngine === 'ai') {
+      return 'studio_shot';
     }
     return mode as AiStudioMode;
   }
@@ -1401,7 +1443,12 @@ export function computeUnlockCreditCost(params: {
   }
 
   const modeKey: AiStudioMode =
-    routingMode === 'local_zero_cost' && (rawModeKey === 'mannequin' || rawModeKey === 'catalog_ai' || rawModeKey === 'enhance_ai')
+    routingMode === 'local_zero_cost' &&
+    (rawModeKey === 'mannequin' ||
+      rawModeKey === 'catalog_ai' ||
+      rawModeKey === 'enhance_ai' ||
+      rawModeKey === 'bg_replace' ||
+      rawModeKey === 'studio_shot')
       ? resolveVisualBillingMode(rawModeKey, undefined, routingMode)
       : rawModeKey;
 
@@ -1569,7 +1616,7 @@ export function assertExternalAiPreviewAllowance(userId: string, userRole?: stri
        WHERE user_id = ?
          AND created_at >= ?
          AND status = 'completed'
-         AND mode IN ('prompt', 'mannequin', 'bg_replace', 'studio_shot', 'catalog_ai', 'catalog')
+         AND mode IN ('prompt', 'mannequin', 'enhance_ai', 'bg_replace', 'studio_shot', 'catalog_ai', 'catalog')
          AND provider_used LIKE 'flux%'`
     )
     .get(userId, startOfMonth) as { cnt: number } | undefined;

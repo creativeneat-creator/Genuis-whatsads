@@ -67,6 +67,8 @@ interface ChatMessage {
 const NAVIGATION_ACTIONS = new Set([
   'open_tips',
   'open_builder',
+  'open_ai_studio',
+  'open_admin_ai_studio',
   'open_guide',
   'open_dashboard',
   'open_channels',
@@ -97,6 +99,11 @@ const ACTION_TO_PROMPT: Record<string, string> = {
   marketing_advice: 'Quelles sont les bonnes pratiques marketing et quel réseau choisir ?',
   ask_tips_copy_kits: 'Montre-moi les astuces essentielles et les modèles prêts à copier-coller',
   ask_tips: 'Quelles sont les bonnes pratiques officielles pour mon espace ?',
+  ask_ai_studio: 'Comment fonctionne Studio Créa et ses différents onglets ?',
+  ai_studio_engines: 'Quelle est la différence entre le mode Local et le moteur IA FLUX dans Studio Créa ?',
+  ai_studio_retouch: 'Comment utiliser Retouche & Décor et le détourage zéro-perte dans Studio Créa ?',
+  ai_studio_video_audio: 'Comment fonctionnent les vidéos 2.5D, Storyboard, Wan 2.1, musiques et voix off dans Studio Créa ?',
+  ai_studio_pricing: 'Quels sont les coûts en crédits, packs, abonnements et conditions de téléchargement 1× dans Studio Créa ?',
   check_blocker: 'Peux-tu vérifier si mon compte est bloqué ou a un problème ?',
   check_my_status: 'Où en est mon compte actuellement ?',
   call_human: 'Parler à un conseiller humain',
@@ -259,22 +266,23 @@ export function AdvisorChatWidget({
     }
     if (isAgency) {
       return [
-        { label: 'Ouvrir Astuces Agence', action: 'open_tips', variant: 'primary' },
-        { label: 'Kit Prospection & ROI', action: 'ask_tips_copy_kits', variant: 'secondary' },
+        { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'primary' },
+        { label: 'Ouvrir Astuces Agence', action: 'open_tips', variant: 'secondary' },
         { label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'secondary' },
-        { label: 'Ouvrir Spectateurs & Trafic', action: 'open_agency_spectators', variant: 'secondary' },
+        { label: 'Kit Prospection & ROI', action: 'ask_tips_copy_kits', variant: 'secondary' },
       ];
     }
     if (isAdmin) {
       return [
-        { label: 'Ouvrir Studio Astuces Admin', action: 'open_admin_tips', variant: 'primary' },
+        { label: 'Configurer Studio Créa Admin', action: 'open_admin_ai_studio', variant: 'primary' },
+        { label: 'Ouvrir Studio Astuces Admin', action: 'open_admin_tips', variant: 'secondary' },
         { label: 'Politique Anti-Monopole', action: 'ask_anti_monopoly', variant: 'secondary' },
         { label: 'Tarifs & Minimum 1 000 vues', action: 'view_pricing', variant: 'secondary' },
       ];
     }
     return [
-      { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
-      { label: 'Astuces + modèles à copier', action: 'ask_tips_copy_kits', variant: 'secondary' },
+      { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'primary' },
+      { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'secondary' },
       { label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' },
       { label: 'Tarifs 1 000 vues min', action: 'view_pricing', variant: 'secondary' },
     ];
@@ -282,17 +290,17 @@ export function AdvisorChatWidget({
 
   const quickSuggestions = isAdmin
     ? [
+        'Comment configurer les crédits & moteurs Studio Créa (Admin) ?',
         'Politique anti-monopole & clôture auto',
         'Astuces et modèles à copier',
-        'Expliquer TikTok UGC à mon équipe',
-        'Différence TikTok vs YouTube',
+        'Différence Local vs IA FLUX dans Studio Créa',
         'Comment fonctionne ce chat interne ?',
       ]
     : isAdvertiser
     ? [
+        'Comment marche Studio Créa (Retouche Local vs IA, Vidéo, Catalogue) ?',
+        'Crédits Studio Créa, filigrane & téléchargement 1×',
         'Astuces & modèles pour vendre plus',
-        'Message pré-rempli WhatsApp & A/B 80/20',
-        'Politique anti-monopole & clôture auto',
         'Comment marche le Brief Créateur TikTok ?',
         'Combien coûte 1 000 vues ?',
         'Parler à un conseiller humain',
@@ -308,15 +316,15 @@ export function AdvisorChatWidget({
       ]
     : isAgency
     ? [
+        'Comment utiliser Studio Créa pour nos marques clientes ?',
         'Astuces Agence, ROI & marque blanche',
-        'Kit prospection CM prêt à copier',
         'Plafond budget_cap_minor & CAPI',
-        'Comment gérer TikTok UGC pour mes clients ?',
+        'Crédits Studio Créa, packs & abonnements Pro',
         'Tarifs agence 1 000 vues min',
         'Parler à un conseiller humain',
       ]
     : [
-        'Comment fonctionne WhatsAds ?',
+        'Comment fonctionne WhatsAds et Studio Créa ?',
         'Bonnes pratiques & modèles à copier',
         'Politique anti-monopole & clôture auto',
         'Comment marchent les annonces TikTok ?',
@@ -428,14 +436,14 @@ export function AdvisorChatWidget({
             content:
               `👋 Bonjour ${userName} ! Je suis votre conseiller officiel WhatsAds (doté d'une mémoire active de vos besoins).\n\n` +
               (isAdmin
-                ? "Mode Supervision Équipe & Partenaires prêt : je maîtrise l'ensemble du back-office, le funnel, les 8 modèles de facturation, TikTok UGC, le grand livre et les règles de conformité."
+                ? "Mode Supervision Équipe & Partenaires prêt : je maîtrise l'ensemble du back-office, Studio Créa (tarifs, routage Local/FLUX, crédits & quotas), le funnel, les 8 modèles de facturation, TikTok UGC, le grand livre et la conformité."
                 : isAdvertiser
-                ? "Je maîtrise tout WhatsAds et je vous accompagne pour lancer vos campagnes (8 canaux, 8 modèles dont Hybride/CPD/CPV dès 1 000 vues), suivre vos performances en direct et gérer votre budget sous séquestre."
+                ? "Je maîtrise tout WhatsAds et Studio Créa (création, retouche Local ou FLUX, mannequinat, catalogues QR, vidéo 2.5D/Wan 2.1, voix off) pour lancer vos campagnes sur 8 canaux dès 1 000 vues et suivre vos performances sous séquestre."
                 : isPublisher
                 ? "Je vous guide pas à pas sur toutes vos missions (WhatsApp, TikTok 1er commentaire, YouTube...), vos paliers, Community XP, preuves et retraits Mobile Money."
                 : isAgency
-                ? "Je vous assiste pour piloter vos comptes clients (`budget_cap_minor`), valider les brouillons UGC 24h, prouver le ROI et partager des rapports certifiés."
-                : "Je suis à votre disposition pour répondre à toutes vos questions sur la plateforme.") +
+                ? "Je vous assiste pour piloter vos comptes clients (`budget_cap_minor`), produire vos créas dans Studio Créa, valider les brouillons UGC 24h, prouver le ROI et partager des rapports certifiés."
+                : "Je suis à votre disposition pour répondre à toutes vos questions sur la plateforme et notre atelier créatif Studio Créa.") +
               memoryGreetingAddon +
               "\n\nComment puis-je vous aider aujourd'hui ?",
             createdAt: new Date().toISOString(),

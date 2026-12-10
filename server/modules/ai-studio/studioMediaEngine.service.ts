@@ -1255,8 +1255,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
     const backdropDirective = BACKDROP_AI_DIRECTIVES[backdrop] || BACKDROP_AI_DIRECTIVES.emerald_brand;
     const enrichedScenePrompt = `${input.prompt}. Setting: ${backdropDirective}`;
 
-    if (input.mode === 'catalog') {
-      if (explicitRenderEngine === 'ai') {
+    if (input.mode === 'catalog' || input.mode === 'catalog_ai') {
+      if ((input.mode === 'catalog_ai' || explicitRenderEngine === 'ai') && explicitRenderEngine !== 'internal') {
         if (routingMode === 'local_zero_cost') {
           routingProviderLabel = 'whatsads_local_catalog_forced';
         } else {
@@ -1276,8 +1276,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           routingProviderLabel = 'flux_catalog_hybrid';
         }
       }
-    } else if (input.mode === 'mannequin') {
-      if (explicitRenderEngine === 'internal' || routingMode === 'local_zero_cost') {
+    } else if (input.mode === 'mannequin' || input.mode === 'mannequin_local') {
+      if (input.mode === 'mannequin_local' || explicitRenderEngine === 'internal' || routingMode === 'local_zero_cost') {
         routingProviderLabel = 'whatsads_internal_mannequin_studio';
       } else {
         if (hasRealProductPhoto) {
@@ -1295,20 +1295,63 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           }
         }
       }
-    } else if (input.mode === 'enhance') {
-      // Retouche HD conserve la photo originale complète sans régénérer l'arrière-plan par IA
+    } else if (input.mode === 'enhance' || input.mode === 'enhance_ai') {
+      const wantsLocalEnhance =
+        (input.mode === 'enhance' && explicitRenderEngine !== 'ai') ||
+        explicitRenderEngine === 'internal' ||
+        routingMode === 'local_zero_cost';
+      if (wantsLocalEnhance) {
+        // Retouche HD locale conserve la photo originale complète sans régénérer l'arrière-plan par IA
+        routingProviderLabel =
+          routingProviderLabel === 'whatsads_local_studio'
+            ? 'whatsads_local_enhance'
+            : routingProviderLabel;
+      } else {
+        if (hasRealProductPhoto) {
+          const fluxEnhanceRes = await tryGenerateFluxEditBuffer({
+            prompt: `Creative commercial photo retouching, studio relighting, color grading and aesthetic decor enhancement keeping the real product crisp and authentic. ${enrichedScenePrompt}`,
+            aspectRatio: ratio,
+            productImageBase64: input.productImageBase64,
+            mode: 'enhance_ai',
+            preserveProductPixels: input.preserveProductPixels !== false,
+          });
+          aiStagedFullImageBuffer = fluxEnhanceRes.buffer;
+          if (fluxEnhanceRes.error) providerErrors.push(fluxEnhanceRes.error);
+          if (aiStagedFullImageBuffer) {
+            routingProviderLabel = 'flux_kontext_enhance';
+          }
+        }
+        if (!aiStagedFullImageBuffer) {
+          const detail = providerErrors.length > 0 ? ` Détail : ${providerErrors.join(' · ')}.` : '';
+          throw new Error(
+            `Le mode « Retouche & Décor IA (FLUX) » nécessite une clé FAL_KEY active côté serveur.${detail} Aucun crédit n’a été prélevé. Vous pouvez basculer sur « Notre système interne (Local) » pour une retouche HD immédiate sans API externe.`
+          );
+        }
+      }
+    } else if (
+      input.mode === 'bg_replace_local' ||
+      input.mode === 'studio_shot_local' ||
+      routingMode === 'local_zero_cost' ||
+      explicitRenderEngine === 'internal'
+    ) {
       routingProviderLabel =
-        routingProviderLabel === 'whatsads_local_studio'
-          ? 'whatsads_local_enhance'
-          : routingProviderLabel;
-    } else if (routingMode !== 'local_zero_cost' && explicitRenderEngine !== 'internal') {
+        input.mode === 'bg_replace_local' || input.mode === 'bg_replace'
+          ? 'whatsads_local_bg_replace'
+          : input.mode === 'studio_shot_local' || input.mode === 'studio_shot'
+          ? 'whatsads_local_studio_shot'
+          : 'whatsads_local_prompt';
+    } else {
       if (
         hasRealProductPhoto &&
-        (input.mode === 'studio_shot' || input.mode === 'prompt') &&
+        (input.mode === 'bg_replace' || input.mode === 'studio_shot' || input.mode === 'prompt') &&
         (routingMode === 'flux_first' || routingMode === 'hybrid_flux_local')
       ) {
+        const fluxEditPrompt =
+          input.mode === 'bg_replace'
+            ? `Clean background replacement and photorealistic commercial product staging with natural contact shadows and reflections. ${enrichedScenePrompt}`
+            : enrichedScenePrompt;
         const fluxEditRes = await tryGenerateFluxEditBuffer({
-          prompt: enrichedScenePrompt,
+          prompt: fluxEditPrompt,
           aspectRatio: ratio,
           productImageBase64: input.productImageBase64,
           mode: input.mode,
@@ -1317,8 +1360,29 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         aiStagedFullImageBuffer = fluxEditRes.buffer;
         if (fluxEditRes.error) providerErrors.push(fluxEditRes.error);
         if (aiStagedFullImageBuffer) {
-          routingProviderLabel = input.mode === 'prompt' ? 'flux_kontext_prompt' : 'flux_kontext_studio';
+          routingProviderLabel =
+            input.mode === 'prompt'
+              ? 'flux_kontext_prompt'
+              : input.mode === 'bg_replace'
+              ? 'flux_kontext_bg_replace'
+              : 'flux_kontext_studio';
         }
+      }
+
+      if (
+        explicitRenderEngine === 'ai' &&
+        (input.mode === 'bg_replace' || input.mode === 'studio_shot') &&
+        hasRealProductPhoto &&
+        !aiStagedFullImageBuffer
+      ) {
+        const detail = providerErrors.length > 0 ? ` Détail : ${providerErrors.join(' · ')}.` : '';
+        const modeLabel =
+          input.mode === 'bg_replace'
+            ? 'Détourage & Décor créatif IA (FLUX)'
+            : 'Shoot publicitaire studio IA (FLUX)';
+        throw new Error(
+          `Le mode « ${modeLabel} » nécessite une clé FAL_KEY active côté serveur.${detail} Aucun crédit n’a été prélevé. Vous pouvez basculer sur « Notre système interne (Local) » pour un rendu studio HD immédiat sans API externe.`
+        );
       }
 
       if (!aiStagedFullImageBuffer) {
@@ -1331,6 +1395,18 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         if (fluxRes.error) providerErrors.push(fluxRes.error);
         if (aiBackdropBuffer) {
           routingProviderLabel = 'flux_2_klein_hybrid';
+        } else if (
+          explicitRenderEngine === 'ai' &&
+          (input.mode === 'bg_replace' || input.mode === 'studio_shot')
+        ) {
+          const detail = providerErrors.length > 0 ? ` Détail : ${providerErrors.join(' · ')}.` : '';
+          const modeLabel =
+            input.mode === 'bg_replace'
+              ? 'Détourage & Décor créatif IA (FLUX)'
+              : 'Shoot publicitaire studio IA (FLUX)';
+          throw new Error(
+            `Le mode « ${modeLabel} » nécessite une clé FAL_KEY active côté serveur.${detail} Aucun crédit n’a été prélevé. Vous pouvez basculer sur « Notre système interne (Local) » pour un rendu studio HD immédiat sans API externe.`
+          );
         }
       }
     }
@@ -1375,7 +1451,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       : wrapTextLines(direction.subtitle, ratio === '16:9' ? 36 : 26, 2);
     const brandClean = input.brandName?.trim() ? input.brandName.trim() : '';
 
-    if (input.mode === 'catalog') {
+    if (input.mode === 'catalog' || input.mode === 'catalog_ai') {
       const items = Array.isArray(input.catalogItems) ? input.catalogItems.slice(0, 6) : [];
       if (items.length < 2) {
         throw new Error('Le mode Catalogue nécessite au moins 2 articles ou services (jusqu’à 6).');
@@ -1508,15 +1584,18 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       // Skip local ONNX cutout when FLUX Kontext already generated the complete staged product photo
       if (hasProductPhoto && input.productImageBase64 && !aiStagedFullImageBuffer) {
         const prodBuf = decodeBase64ImageBuffer(input.productImageBase64);
-        const shouldRemoveBg =
-          input.mode === 'enhance'
-            ? false
-            : input.removeBackground === false
-            ? false
-            : input.mode === 'bg_replace' ||
-              input.mode === 'studio_shot' ||
-              input.mode === 'mannequin' ||
-              Boolean(input.removeBackground);
+        const isEnhanceMode = input.mode === 'enhance' || input.mode === 'enhance_ai';
+        const shouldRemoveBg = isEnhanceMode
+          ? false
+          : input.removeBackground === false
+          ? false
+          : input.mode === 'bg_replace' ||
+            input.mode === 'bg_replace_local' ||
+            input.mode === 'studio_shot' ||
+            input.mode === 'studio_shot_local' ||
+            input.mode === 'mannequin' ||
+            input.mode === 'mannequin_local' ||
+            Boolean(input.removeBackground);
 
         preparedProductPath = await prepareProductCutoutFile({
           sourceBuffer: prodBuf,
@@ -1638,8 +1717,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           priceTag: input.priceTag,
           ctaLabel: '',
           isMannequinLocal:
-            input.mode === 'mannequin' &&
-            (explicitRenderEngine === 'internal' || routingMode === 'local_zero_cost'),
+            (input.mode === 'mannequin' || input.mode === 'mannequin_local') &&
+            (input.mode === 'mannequin_local' || explicitRenderEngine === 'internal' || routingMode === 'local_zero_cost'),
           sceneHintPrompt: input.prompt,
           hasProductPhoto,
           hideTextOverlay: true,
@@ -1756,7 +1835,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
     const safeAssetTitle =
       direction.headline ||
       brandClean ||
-      (input.mode === 'catalog' ? 'Catalogue Boutique' : 'Visuel Publicitaire');
+      (input.mode === 'catalog' || input.mode === 'catalog_ai' ? 'Catalogue Boutique' : 'Visuel Publicitaire');
 
     return {
       cleanBuffer,

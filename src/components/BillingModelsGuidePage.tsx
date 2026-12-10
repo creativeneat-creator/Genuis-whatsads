@@ -1259,20 +1259,20 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
         </div>
       </div>
 
-      {/* Section 6: Guide Officiel Complet — WhatsAds AI Studio (5 Modules Internes & IA + Contrôles Admin) */}
+      {/* Section 6: Guide Officiel Complet — WhatsAds Studio Créa (8 Modules Hybrides : Moteur Interne & IA + Contrôles Admin) */}
       <div className={`${cardClass} p-5 sm:p-6 space-y-5`}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 border-slate-100 dark:border-slate-800">
           <div className="space-y-0.5">
             <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>Guide Officiel Complet — WhatsAds AI Studio (Système Interne &amp; IA)</span>
+              <span>Guide Officiel Complet — WhatsAds Studio Créa (Moteur Interne &amp; IA)</span>
             </h3>
             <p className={`text-xs ${mutedText}`}>
-              Documentation détaillée des 5 modules opérationnels : outils 100 % internes (0 coût d’API externe), moteurs IA génératifs et matrice de coûts &amp; limites Admin.
+              Documentation détaillée des 8 modules opérationnels : outils 100 % internes (Zéro-Perte, 0 coût d’API externe), moteurs IA génératifs (FLUX, Gemini, Wan 2.1) et matrice de coûts &amp; limites Admin.
             </p>
           </div>
           <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-            5 Modules · 0 Coût d’API externe · Limites &amp; Coûts Admin
+            8 Modules · Moteur Interne &amp; IA · Limites &amp; Coûts Admin
           </span>
         </div>
 
@@ -1287,7 +1287,7 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-600 text-white">Moteur Interne</span>
             </div>
             <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              Propulsé par notre moteur neuronal de segmentation ONNX local + Sharp/Canvas (zéro appel à des API externes payantes).
+              En onglet <strong>Retouche &amp; Décor</strong>, choisissez librement entre notre moteur neuronal ONNX local + Sharp/Canvas (0 coût d’API externe) et le moteur <strong>IA FLUX</strong> (inpainting/décor créatif photoréaliste).
             </p>
             <ul className={`text-[11px] space-y-1 pl-3.5 list-disc leading-relaxed ${mutedText}`}>
               <li><strong>Recadrage Multi-Formats :</strong> ratios exacts <code>9:16</code> (Statut/TikTok), <code>1:1</code>, <code>4:3</code>, <code>4:5</code> (Insta/FB), <code>16:9</code> (YouTube) avec cadre glisser-déposer.</li>

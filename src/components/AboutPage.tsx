@@ -88,7 +88,7 @@ const FALLBACK_PLATFORMS: AboutPlatformItem[] = [
     capabilities: [
       '{channelsCount} canaux de diffusion (dont YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
       'Séquestre #ESC bloqué avant publication et Grand Livre comptable à double entrée',
-      'AI Product Studio intégré : détourage zéro-perte 100 % interne, 7 couleurs, 6 décors, catalogues QR, musiques libres de droits et vidéo 2.5D',
+      'Studio Créa intégré (Moteur Interne Zéro-Perte & IA) : retouche et détourage local ou IA FLUX, 7 couleurs, 6 décors, catalogues QR, 646+ musiques libres de droits et vidéo 2.5D / Wan 2.1',
       'Validation des preuves P1–P4 anti-fraude, verrou YouTube 30 jours et zéro export des contacts WhatsApp',
     ],
   },

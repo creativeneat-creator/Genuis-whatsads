@@ -41,8 +41,11 @@ interface AdminStudioPlan {
 type AdminUsageMode =
   | 'prompt'
   | 'enhance'
+  | 'enhance_ai'
+  | 'bg_replace_local'
   | 'bg_replace'
   | 'cutout_zero_loss'
+  | 'studio_shot_local'
   | 'studio_shot'
   | 'mannequin'
   | 'mannequin_local'
@@ -220,7 +223,7 @@ export function AdminAiStudioPanel({
       setCurrencyPreviews(res.currencyPreviews || []);
       setTracks(res.officialTracks || []);
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'Erreur chargement configuration AI Studio.');
+      onError?.(err instanceof Error ? err.message : 'Erreur chargement configuration Studio Créa.');
     } finally {
       setLoading(false);
     }
@@ -247,10 +250,10 @@ export function AdminAiStudioPanel({
         body: config,
       });
       setConfig(res.config);
-      onMessage?.('Configuration AI Studio enregistrée et tarifaire multi-devises recalculé.');
+      onMessage?.('Configuration Studio Créa enregistrée et tarifaire multi-devises recalculé.');
       await loadAdminStudio();
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'Échec sauvegarde AI Studio.');
+      onError?.(err instanceof Error ? err.message : 'Échec sauvegarde Studio Créa.');
     } finally {
       setSaving(false);
     }
@@ -432,7 +435,7 @@ export function AdminAiStudioPanel({
   if (loading || !config) {
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-6 text-xs text-slate-500">
-        Chargement du panneau AI Studio...
+        Chargement du panneau Studio Créa...
       </div>
     );
   }
@@ -545,7 +548,7 @@ export function AdminAiStudioPanel({
         <div className="bg-emerald-950 text-white rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs font-bold flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-emerald-400" />
-            Recettes AI Studio (Grand Livre Double-Entrée)
+            Recettes Studio Créa (Grand Livre Double-Entrée)
           </div>
           <div className="flex flex-wrap gap-3 text-xs font-mono tabular-nums">
             {analytics.revenueByCurrency.map((r) => (
@@ -592,7 +595,7 @@ export function AdminAiStudioPanel({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
           {[
-            { key: 'enabled', label: 'Activer AI Studio pour les annonceurs' },
+            { key: 'enabled', label: 'Activer Studio Créa pour les annonceurs' },
             { key: 'requireVerifiedAccountForFreeTrial', label: 'Exiger e-mail/téléphone vérifié pour l’essai gratuit' },
             { key: 'freeCatalogAndAudioEnabled', label: 'Catalogue local & Musiques/Instrus libres de droits à 0 cr. (hors Catalogue IA FLUX)' },
             { key: 'freeVideoComposeForSubscribers', label: 'Vidéo 2.5D HD incluse pour abonnés' },

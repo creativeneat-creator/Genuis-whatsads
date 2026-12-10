@@ -252,6 +252,7 @@ export function extractAndMergeAdvisorMemory(
     [/\b(retrait|retirer|gagner|revenus|monetiser|payout|withdraw|earn)\b/i, 'Gains & Retraits'],
     [/\b(agence|clients|marque blanche|agency|white label)\b/i, 'Pilotage Agence'],
     [/\b(communaute|xp|certification|badge|defi|challenge|pioneer)\b/i, 'Community & Paliers'],
+    [/\b(studio\s*cr[eé]a|ai\s*studio|studio\s*ia|detourage|retouche|mannequin|catalogue\s*qr|wan\s*2\.1|voix\s*off|filigrane|storyboard|video\s*2\.?5d|flux)\b/i, 'Création Médias Studio Créa'],
   ];
   for (const [rx, goal] of goalDetections) {
     if (rx.test(norm)) {

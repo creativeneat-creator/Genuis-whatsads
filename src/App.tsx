@@ -170,7 +170,7 @@ const ADMIN_SUB_OPTIONS: Array<{
   { id: 'legal_forensics', label: 'Dossiers Juridiques & Preuves', icon: Scale },
   { id: 'database', label: 'Base & Supabase', icon: Database },
   { id: 'roles', label: 'Rôles & Capacités', icon: UserCheck },
-  { id: 'ai_studio', label: 'AI Studio (Médias & Tarifs)', icon: Wand2 },
+  { id: 'ai_studio', label: 'Studio Créa (Médias & Tarifs)', icon: Wand2 },
 ];
 
 export default function App() {
@@ -1174,6 +1174,11 @@ export default function App() {
       if (action === 'open_admin_tips' || action === 'open_tips') {
         setActiveTab('admin');
         setAdminSection('tips');
+      } else if (action === 'open_admin_ai_studio') {
+        setActiveTab('admin');
+        setAdminSection('ai_studio');
+      } else if (action === 'open_ai_studio') {
+        setActiveTab('ai_studio');
       } else if (action === 'open_admin_settings') {
         setActiveTab('admin');
         setAdminSection('settings');
@@ -1194,6 +1199,8 @@ export default function App() {
 
     if (action === 'open_tips') {
       setActiveTab('tips');
+    } else if (action === 'open_ai_studio') {
+      setActiveTab('ai_studio');
     } else if (action === 'open_billing_guide') {
       setActiveTab('billing_guide');
     } else if (action === 'open_community') {
@@ -1547,7 +1554,7 @@ export default function App() {
     { id: 'traffic_map', label: 'Carte des Visites', mobileLabel: 'Visites', group: 'Pilotage', icon: Globe, show: !isFinancier, mobilePriority: 6 },
     { id: 'agency', label: 'Agency Center', mobileLabel: 'Agence', group: 'Pilotage', icon: Building2, show: user.role === 'agency', mobilePriority: 2 },
     { id: 'builder', label: 'Créer une campagne', mobileLabel: 'Créer', group: 'Croissance & Réseau', icon: PlusCircle, show: user.role === 'advertiser' || user.role === 'agency' || (isAdmin && !isFinancier && !isSuperviseur), mobilePriority: 3 },
-    { id: 'ai_studio', label: 'AI Studio', mobileLabel: 'AI Studio', group: 'Croissance & Réseau', icon: Wand2, show: user.role === 'advertiser' || user.role === 'agency' || (isAdmin && !isFinancier && !isSuperviseur), mobilePriority: 4 },
+    { id: 'ai_studio', label: 'Studio Créa', mobileLabel: 'Studio Créa', group: 'Croissance & Réseau', icon: Wand2, show: user.role === 'advertiser' || user.role === 'agency' || (isAdmin && !isFinancier && !isSuperviseur), mobilePriority: 4 },
     { id: 'agency_clients', label: 'Gestion des Clients', mobileLabel: 'Client', group: 'Pilotage', icon: Briefcase, show: user.role === 'agency', mobilePriority: 3 },
     { id: 'marketplace', label: 'Catalogue Éditeurs', mobileLabel: 'Éditeurs', group: 'Croissance & Réseau', icon: Store, show: !isFinancier, mobilePriority: 7 },
     { id: 'wallet', label: 'Portefeuille & Historique', mobileLabel: 'Solde', group: 'Finances & Sécurité', icon: Wallet, show: !isAdmin || isFinancier, mobilePriority: 4 },

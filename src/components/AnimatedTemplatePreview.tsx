@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import { useId, type ReactElement } from 'react';
 import { Eye, Film, Music2, Sparkles, Wand2 } from 'lucide-react';
 
 export interface AnimatedTemplateItem {
@@ -52,7 +52,8 @@ function renderCategorySceneSvg(
   category: string,
   primaryColor: string,
   accentColor: string,
-  mutedBefore?: boolean
+  mutedBefore?: boolean,
+  svgIdPrefix = 'wa'
 ): ReactElement {
   const accent = mutedBefore ? '#94a3b8' : accentColor;
   const glowOpacity = mutedBefore ? 0.12 : 0.42;
@@ -62,7 +63,7 @@ function renderCategorySceneSvg(
       return (
         <svg viewBox="0 0 180 180" className="w-full h-full drop-shadow-xl">
           <defs>
-            <linearGradient id={`bg-${category}-${mutedBefore ? 'b' : 'a'}`} x1="0" y1="0" x2="1" y2="1">
+            <linearGradient id={`bg-${svgIdPrefix}-${category}-${mutedBefore ? 'b' : 'a'}`} x1="0" y1="0" x2="1" y2="1">
               <stop offset="0%" stopColor={accent} stopOpacity="0.95" />
               <stop offset="100%" stopColor="#ffffff" stopOpacity="0.35" />
             </linearGradient>
@@ -70,7 +71,7 @@ function renderCategorySceneSvg(
           <ellipse cx="90" cy="144" rx="52" ry="12" fill="#000000" fillOpacity="0.45" />
           <ellipse cx="90" cy="140" rx="46" ry="9" fill={accent} fillOpacity={glowOpacity} />
           {/* Luxury Serum Bottle */}
-          <rect x="64" y="68" width="52" height="68" rx="12" fill={`url(#bg-${category}-${mutedBefore ? 'b' : 'a'})`} stroke="#ffffff" strokeOpacity="0.5" strokeWidth="1.5" />
+          <rect x="64" y="68" width="52" height="68" rx="12" fill={`url(#bg-${svgIdPrefix}-${category}-${mutedBefore ? 'b' : 'a'})`} stroke="#ffffff" strokeOpacity="0.5" strokeWidth="1.5" />
           <rect x="70" y="84" width="40" height="36" rx="4" fill={primaryColor} fillOpacity="0.92" />
           <line x1="77" y1="97" x2="103" y2="97" stroke="#ffffff" strokeWidth="2.5" strokeLinecap="round" />
           <line x1="82" y1="106" x2="98" y2="106" stroke={accent} strokeWidth="2" strokeLinecap="round" />
@@ -363,6 +364,7 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
   onPreview,
   onCustomize,
 }: AnimatedTemplatePreviewProps<T>) {
+  const svgIdPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
   const isStage = size === 'stage';
 
   const frameAspectClass =
@@ -444,14 +446,14 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
           <div className="relative w-full h-full flex items-center justify-center">
             {/* After layer (vibrant) */}
             <div className={`${isStage ? 'w-44 h-44' : 'w-24 h-24'}`}>
-              {renderCategorySceneSvg(template.category, template.primaryColor, template.accentColor, false)}
+              {renderCategorySceneSvg(template.category, template.primaryColor, template.accentColor, false, svgIdPrefix)}
             </div>
             {/* Before layer clipped smoothly */}
             <div
               className="wa-tpl-split-wipe absolute inset-0 flex items-center justify-center bg-slate-900/80 backdrop-grayscale"
             >
               <div className={`${isStage ? 'w-44 h-44' : 'w-24 h-24'} opacity-55 grayscale`}>
-                {renderCategorySceneSvg(template.category, '#334155', '#94a3b8', true)}
+                {renderCategorySceneSvg(template.category, '#334155', '#94a3b8', true, svgIdPrefix)}
               </div>
               <span className="absolute top-1 left-2 px-1.5 py-0.5 rounded bg-slate-800/90 text-[7px] font-bold text-slate-200 uppercase">
                 Avant
@@ -472,7 +474,7 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
               isStage ? 'w-44 h-44 sm:w-52 sm:h-52' : 'w-24 h-24'
             } flex items-center justify-center`}
           >
-            {renderCategorySceneSvg(template.category, template.primaryColor, template.accentColor, false)}
+            {renderCategorySceneSvg(template.category, template.primaryColor, template.accentColor, false, svgIdPrefix)}
           </div>
         )}
       </div>

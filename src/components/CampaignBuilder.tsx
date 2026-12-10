@@ -315,6 +315,9 @@ export function CampaignBuilder({
       durationSec?: number | null;
       sizeBytes?: number;
       previewUrl?: string;
+      thumbnailPreviewDataUrl?: string | null;
+      storagePurged?: boolean;
+      hideTextOverlay?: boolean;
       unlockedUrl: string | null;
       createdAt: string;
     }>
@@ -628,24 +631,46 @@ export function CampaignBuilder({
     consumedStudioNonceRef.current = pendingStudioReturn.nonce;
 
     setCreative((prev) => {
-      const nextFormat: AdFormat =
-        pendingStudioReturn.mediaType === 'video'
-          ? 'video'
-          : pendingStudioReturn.mediaType === 'audio'
-          ? 'audio'
-          : pendingStudioReturn.aspectRatio === '9:16'
-          ? 'story_status'
-          : 'image';
+      const isPureAudioReturn =
+        pendingStudioReturn.mediaType === 'audio' && !pendingStudioReturn.compiledVideoUrl;
+
+      const nextFormat: AdFormat = pendingStudioReturn.compiledVideoUrl
+        ? 'video'
+        : isPureAudioReturn
+        ? prev.mediaUrl
+          ? prev.format
+          : 'audio'
+        : pendingStudioReturn.mediaType === 'video'
+        ? 'video'
+        : pendingStudioReturn.aspectRatio === '9:16'
+        ? 'story_status'
+        : 'image';
+
       const mergedAssetIds = Array.from(
         new Set([...(prev.studioAssetIds || []), ...(pendingStudioReturn.studioAssetIds || [])])
       );
+
+      const nextMediaUrl = pendingStudioReturn.compiledVideoUrl
+        ? pendingStudioReturn.compiledVideoUrl
+        : isPureAudioReturn
+        ? prev.mediaUrl || pendingStudioReturn.mediaUrl
+        : pendingStudioReturn.mediaUrl || prev.mediaUrl;
+
+      const nextMediaType = pendingStudioReturn.compiledVideoUrl
+        ? 'video'
+        : isPureAudioReturn
+        ? prev.mediaUrl
+          ? prev.mediaType
+          : 'audio'
+        : pendingStudioReturn.mediaType;
+
       return {
         ...prev,
-        mediaUrl: pendingStudioReturn.compiledVideoUrl || pendingStudioReturn.mediaUrl || prev.mediaUrl,
-        mediaType: pendingStudioReturn.compiledVideoUrl ? 'video' : pendingStudioReturn.mediaType,
-        mediaWidth: pendingStudioReturn.width ?? prev.mediaWidth,
-        mediaHeight: pendingStudioReturn.height ?? prev.mediaHeight,
-        mediaSizeBytes: pendingStudioReturn.sizeBytes ?? prev.mediaSizeBytes,
+        mediaUrl: nextMediaUrl,
+        mediaType: nextMediaType,
+        mediaWidth: isPureAudioReturn ? prev.mediaWidth : pendingStudioReturn.width ?? prev.mediaWidth,
+        mediaHeight: isPureAudioReturn ? prev.mediaHeight : pendingStudioReturn.height ?? prev.mediaHeight,
+        mediaSizeBytes: isPureAudioReturn ? prev.mediaSizeBytes : pendingStudioReturn.sizeBytes ?? prev.mediaSizeBytes,
         mediaDurationSec: pendingStudioReturn.durationSec ?? prev.mediaDurationSec,
         format: nextFormat,
         audioUrl: pendingStudioReturn.audioUrl ?? prev.audioUrl,
@@ -653,7 +678,7 @@ export function CampaignBuilder({
         audioAssetId: pendingStudioReturn.audioAssetId ?? prev.audioAssetId,
         compiledVideoUrl: pendingStudioReturn.compiledVideoUrl ?? prev.compiledVideoUrl,
         studioAssetIds: mergedAssetIds,
-        studioTextBaked: pendingStudioReturn.studioTextBaked ?? prev.studioTextBaked,
+        studioTextBaked: isPureAudioReturn ? prev.studioTextBaked : pendingStudioReturn.studioTextBaked ?? prev.studioTextBaked,
         headline: pendingStudioReturn.suggestedHeadline || prev.headline,
         ctaText: pendingStudioReturn.suggestedCtaText || prev.ctaText,
         brandName: pendingStudioReturn.suggestedBrandName || prev.brandName,
@@ -706,7 +731,9 @@ export function CampaignBuilder({
         apiRequest<{ assets: typeof studioLibraryAssets }>('/api/v1/ai-studio/assets?unlocked=1'),
         apiRequest<{ officialTracks: typeof studioOfficialTracks }>('/api/v1/ai-studio/audio-library'),
       ]);
-      setStudioLibraryAssets((assetsRes.assets || []).filter((a) => Boolean(a.unlockedUrl || a.previewUrl)));
+      setStudioLibraryAssets(
+        (assetsRes.assets || []).filter((a) => Boolean(a.unlockedUrl || a.previewUrl || a.thumbnailPreviewDataUrl))
+      );
       setStudioOfficialTracks(audioRes.officialTracks || []);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Impossible de charger la bibliothèque AI Studio.');
@@ -813,6 +840,13 @@ export function CampaignBuilder({
         ...prev,
         mediaUrl: uploaded.secureUrl,
         mediaType: uploaded.resourceType,
+        mediaWidth: undefined,
+        mediaHeight: undefined,
+        mediaSizeBytes: uploaded.sizeBytes,
+        mediaDurationSec: undefined,
+        compiledVideoUrl: undefined,
+        studioAssetIds: undefined,
+        studioTextBaked: undefined,
         format:
           uploaded.resourceType === 'video'
             ? 'video'
@@ -2123,7 +2157,19 @@ export function CampaignBuilder({
                     <input
                       type="text"
                       value={creative.mediaUrl}
-                      onChange={(e) => setCreative({ ...creative, mediaUrl: e.target.value })}
+                      onChange={(e) => {
+                        const nextUrl = e.target.value;
+                        setCreative((prev) => ({
+                          ...prev,
+                          mediaUrl: nextUrl,
+                          compiledVideoUrl: undefined,
+                          studioAssetIds: undefined,
+                          studioTextBaked: undefined,
+                          mediaWidth: undefined,
+                          mediaHeight: undefined,
+                          mediaDurationSec: undefined,
+                        }));
+                      }}
                       placeholder="https://... ou cliquez sur Média"
                       className="flex-1 min-w-0 text-sm border border-slate-300 rounded-lg px-3 py-2"
                     />
@@ -2191,7 +2237,19 @@ export function CampaignBuilder({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setCreative((prev) => ({ ...prev, mediaUrl: '', compiledVideoUrl: undefined }))}
+                        onClick={() =>
+                          setCreative((prev) => ({
+                            ...prev,
+                            mediaUrl: '',
+                            compiledVideoUrl: undefined,
+                            studioAssetIds: undefined,
+                            studioTextBaked: undefined,
+                            mediaWidth: undefined,
+                            mediaHeight: undefined,
+                            mediaDurationSec: undefined,
+                            mediaSizeBytes: undefined,
+                          }))
+                        }
                         className="p-1 text-slate-400 hover:text-rose-600 rounded"
                         title="Retirer le média"
                       >
@@ -3363,12 +3421,15 @@ export function CampaignBuilder({
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                         {studioLibraryAssets
                           .filter((a) => a.assetKind !== 'audio')
-                          .map((item) => (
+                          .map((item) => {
+                            const isPurgedOrUnavailable = Boolean(item.storagePurged || !item.unlockedUrl);
+                            return (
                             <button
                               key={item.id}
                               type="button"
+                              disabled={isPurgedOrUnavailable}
                               onClick={() => {
-                                if (!item.unlockedUrl) return;
+                                if (isPurgedOrUnavailable || !item.unlockedUrl) return;
                                 if (studioLibraryTargetVariantIdx !== null) {
                                   setAbVariants((prev) =>
                                     prev.map((v, i) =>
@@ -3388,6 +3449,7 @@ export function CampaignBuilder({
                                     mediaWidth: item.width ?? prev.mediaWidth,
                                     mediaHeight: item.height ?? prev.mediaHeight,
                                     mediaDurationSec: item.durationSec ?? prev.mediaDurationSec,
+                                    studioTextBaked: !item.hideTextOverlay,
                                     format:
                                       item.assetKind === 'video'
                                         ? 'video'
@@ -3400,10 +3462,10 @@ export function CampaignBuilder({
                                 }
                                 setShowStudioLibraryModal(false);
                               }}
-                              className="group rounded-xl border border-slate-200 hover:border-emerald-500 overflow-hidden bg-slate-50 text-left transition-all"
+                              className="group rounded-xl border border-slate-200 hover:border-emerald-500 disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:border-slate-200 overflow-hidden bg-slate-50 text-left transition-all"
                             >
                               <div className="aspect-[4/3] bg-slate-900 relative overflow-hidden select-none">
-                                {item.assetKind === 'video' && item.unlockedUrl ? (
+                                {item.assetKind === 'video' && item.unlockedUrl && !item.storagePurged ? (
                                   <StudioProtectedVideo
                                     src={item.unlockedUrl}
                                     preload="metadata"
@@ -3419,7 +3481,7 @@ export function CampaignBuilder({
                                     }}
                                     className="w-full h-full object-cover"
                                   />
-                                ) : item.unlockedUrl ? (
+                                ) : item.unlockedUrl && !item.storagePurged ? (
                                   <StudioProtectedImage
                                     src={item.unlockedUrl}
                                     alt={item.title}
@@ -3427,10 +3489,23 @@ export function CampaignBuilder({
                                     onContextMenu={(e) => e.preventDefault()}
                                     className="w-full h-full object-cover select-none"
                                   />
+                                ) : item.thumbnailPreviewDataUrl ? (
+                                  <img
+                                    src={item.thumbnailPreviewDataUrl}
+                                    alt={item.title}
+                                    draggable={false}
+                                    onContextMenu={(e) => e.preventDefault()}
+                                    className="w-full h-full object-cover select-none opacity-80"
+                                  />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center text-slate-400">
                                     <ImageIcon className="w-6 h-6" />
                                   </div>
+                                )}
+                                {item.storagePurged && (
+                                  <span className="absolute top-1.5 left-1.5 bg-amber-950/90 text-amber-200 text-[9px] font-bold px-1.5 py-0.5 rounded">
+                                    Expiré &gt;30j — Aperçu seul
+                                  </span>
                                 )}
                                 <span className="absolute bottom-1.5 right-1.5 bg-slate-950/80 text-white text-[10px] font-mono px-1.5 py-0.5 rounded">
                                   {item.aspectRatio}
@@ -3439,11 +3514,16 @@ export function CampaignBuilder({
                               <div className="p-2">
                                 <div className="text-[11px] font-semibold text-slate-900 truncate">{item.title}</div>
                                 <div className="text-[10px] text-slate-500">
-                                  {item.assetKind === 'video' ? 'Vidéo MP4 (filigranée)' : 'Image HD (filigranée)'}
+                                  {item.storagePurged
+                                    ? 'Purgé >30j (non réattachable)'
+                                    : item.assetKind === 'video'
+                                    ? 'Vidéo MP4 (filigranée)'
+                                    : 'Image HD (filigranée)'}
                                 </div>
                               </div>
                             </button>
-                          ))}
+                            );
+                          })}
                       </div>
                     )}
                   </div>
@@ -3481,10 +3561,8 @@ export function CampaignBuilder({
                                   audioUrl: track.audioUrl,
                                   audioTitle: track.title,
                                   audioAssetId: track.id,
-                                  mediaUrl: prev.mediaUrl || track.audioUrl,
-                                  mediaType: prev.mediaUrl ? prev.mediaType : 'audio',
                                 }));
-                                setSuccessMsg(`Fond musical "${track.title}" associé.`);
+                                setSuccessMsg(`Fond musical "${track.title}" associé pour vos visuels et montages vidéo.`);
                                 setShowStudioLibraryModal(false);
                               }}
                               className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0"

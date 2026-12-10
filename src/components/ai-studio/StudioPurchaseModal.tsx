@@ -20,6 +20,7 @@ export interface StudioPurchaseWalletPayload {
   policies: {
     freeTrialUnlocks?: number;
     requireVerifiedAccountForFreeTrial?: boolean;
+    freeVideoComposeForSubscribers?: boolean;
     campaignCashbackThresholdXofMinor: number;
     campaignCashbackCredits: number;
   };
@@ -97,9 +98,15 @@ export function StudioPurchaseModal({
       : 0;
   const remainingAfterUnitMinor = Math.max(0, gatewayMinMinor - unitCreditMinor);
   const cashbackXof = Number(walletStatus.policies?.campaignCashbackThresholdXofMinor ?? 25000);
+  const cashbackDisplayMinor = Math.max(
+    1,
+    Math.round(convertMoney(cashbackXof, 'XOF', displayCurrency) * getMinorFactorForCurrency(displayCurrency))
+  );
+  const formattedCashbackThreshold = formatSmartMoney(cashbackDisplayMinor, displayCurrency);
   const cashbackCredits = Number(walletStatus.policies?.campaignCashbackCredits ?? 0);
   const freeTrialUnlocks = Number(walletStatus.policies?.freeTrialUnlocks ?? 1);
   const requireVerified = walletStatus.policies?.requireVerifiedAccountForFreeTrial ?? true;
+  const freeVideoComposeEnabled = walletStatus.policies?.freeVideoComposeForSubscribers !== false;
   const hasPaidPlan = Boolean(walletStatus.wallet.planCode && walletStatus.wallet.planCode !== 'free');
   const autoRenewEnabled = Boolean(walletStatus.wallet.autoRenew);
 
@@ -292,7 +299,7 @@ export function StudioPurchaseModal({
                     <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
                       {plan.monthlyCredits} visuels HD/mois
                       {plan.includesUnlimitedAudio ? ' · Audio illimité' : ''}
-                      {plan.includesUnlimitedVideoCompose ? ' · Vidéo 2.5D illimitée' : ''}
+                      {plan.includesUnlimitedVideoCompose && freeVideoComposeEnabled ? ' · Vidéo 2.5D illimitée' : ''}
                     </div>
                   </div>
 
@@ -362,7 +369,7 @@ export function StudioPurchaseModal({
               <li>
                 <strong className="text-slate-900 dark:text-white">Cashback Campagne automatique :</strong> +
                 {cashbackCredits} crédit(s) offerts automatiquement dès le lancement d’une campagne sponsorisée d’un
-                montant supérieur ou égal à {Math.round(cashbackXof).toLocaleString('fr-FR')} FCFA.
+                montant supérieur ou égal à {formattedCashbackThreshold}.
               </li>
             )}
             <li>

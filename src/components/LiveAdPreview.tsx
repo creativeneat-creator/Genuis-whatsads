@@ -110,6 +110,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
     image: 'Image',
     text_image: 'Texte + Image',
     video: 'Vidéo',
+    audio: 'Audio',
     banner: 'Bannière',
     social_post: 'Publication',
     qr_code: 'QR Code',
@@ -165,6 +166,22 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     onContextMenu={(e) => e.preventDefault()}
                     className={`w-full h-full ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
                   />
+                ) : isAudioMedia ? (
+                  <div className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/80 flex flex-col items-center justify-center p-6 text-center space-y-3">
+                    <div className="w-12 h-12 rounded-2xl bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center">
+                      <Music2 className="w-6 h-6 text-cyan-300" />
+                    </div>
+                    <span className="text-xs font-bold text-white">
+                      {creative.audioTitle || 'Piste audio publicitaire'}
+                    </span>
+                    <StudioProtectedAudio
+                      src={creative.mediaUrl}
+                      controls
+                      controlsList="nodownload"
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="w-full max-w-[200px] h-8"
+                    />
+                  </div>
                 ) : (
                   <StudioProtectedImage
                     src={creative.mediaUrl}
@@ -323,6 +340,22 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     onContextMenu={(e) => e.preventDefault()}
                     className={`w-full h-full ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
                   />
+                ) : isAudioMedia ? (
+                  <div className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-950 to-red-950/70 flex flex-col items-center justify-center p-4 text-center space-y-2.5">
+                    <div className="w-11 h-11 rounded-2xl bg-red-600/30 border border-red-500/40 flex items-center justify-center">
+                      <Music2 className="w-5 h-5 text-red-400" />
+                    </div>
+                    <span className="text-xs font-bold text-white">
+                      {creative.audioTitle || 'Piste audio publicitaire'}
+                    </span>
+                    <StudioProtectedAudio
+                      src={creative.mediaUrl}
+                      controls
+                      controlsList="nodownload"
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="w-full max-w-[220px] h-8"
+                    />
+                  </div>
                 ) : (
                   <StudioProtectedImage
                     src={creative.mediaUrl}

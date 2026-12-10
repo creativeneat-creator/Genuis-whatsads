@@ -266,6 +266,7 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
     const isStudioPublicId = Boolean(
       asset.public_id &&
         (asset.public_id.includes('_ai_studio.') ||
+          asset.public_id.includes('_base.') ||
           asset.public_id.includes('_status_studio.') ||
           asset.public_id.includes('_remix_studio.') ||
           asset.public_id.includes('_voiceover.') ||
@@ -294,7 +295,9 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
         }
       | undefined;
 
-    if (studioRow || isStudioPublicId) {
+    const isProtectedStudioAsset = Boolean(studioRow || isStudioPublicId);
+
+    if (isProtectedStudioAsset) {
       const { token } = extractSessionTokenFromRequest(req);
       let viewer: { id: string; role: string } | undefined;
       if (token) {
@@ -392,7 +395,12 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
       if (asset.resource_type === 'document') {
         res.setHeader('Content-Disposition', `inline; filename="${safeDownloadName}"`);
       }
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      if (isProtectedStudioAsset) {
+        res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      }
 
       const total = mediaBuf.length;
       const rangeHeader = req.headers.range;
@@ -987,6 +995,18 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
 
     if (!title || title.length < 3) {
       res.status(400).json({ error: 'Titre de campagne requis (min. 3 caractères).' });
+      return;
+    }
+
+    const compiledVideoUrl = (creative as unknown as Record<string, unknown> | undefined)?.compiledVideoUrl;
+    if (
+      creative?.mediaType === 'audio' &&
+      !(typeof compiledVideoUrl === 'string' && compiledVideoUrl.trim().length > 0) &&
+      launchNow
+    ) {
+      res.status(400).json({
+        error: 'Une piste audio seule ne peut pas être diffusée comme média principal. Mixez-la avec un visuel en vidéo 2.5D avant de lancer la campagne.',
+      });
       return;
     }
 

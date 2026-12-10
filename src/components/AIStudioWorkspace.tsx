@@ -197,6 +197,7 @@ interface StudioAssetItem {
     brandName?: string;
   };
   providerUsed?: string;
+  metadata_json?: string | null;
   createdAt: string;
 }
 
@@ -1154,6 +1155,7 @@ export function AIStudioWorkspace({
   const [destinationUrl, setDestinationUrl] = useState(() => campaignContext?.destinationUrl || '');
   const [productImageBase64, setProductImageBase64] = useState<string>('');
   const [removeBackground, setRemoveBackground] = useState(true);
+  const [promptRenderEngine, setPromptRenderEngine] = useState<'internal' | 'ai'>('internal');
   const [mannequinEngine, setMannequinEngine] = useState<'internal' | 'ai'>('internal');
   const [catalogEngine, setCatalogEngine] = useState<'internal' | 'ai'>('internal');
   const [rewritingPrompt, setRewritingPrompt] = useState<'internal' | 'ai' | null>(null);
@@ -1249,6 +1251,7 @@ export function AIStudioWorkspace({
   const [creatingQuickDraft, setCreatingQuickDraft] = useState(false);
   const [downloadingAssetId, setDownloadingAssetId] = useState<string | null>(null);
   const [pendingOneTimeDownloadAsset, setPendingOneTimeDownloadAsset] = useState<StudioAssetItem | null>(null);
+  const initialBindingAppliedRef = useRef(false);
 
   const activeCampaignId = selectedCampaignId || null;
   const activeDraftId = campaignContext?.draftId || selectedDraftId || null;
@@ -1661,13 +1664,15 @@ export function AIStudioWorkspace({
       const loadedAssets = libRes.assets || [];
       setAssets(loadedAssets);
       setBindings({ drafts: bindRes.drafts || [], campaigns: bindRes.campaigns || [] });
-      if (!campaignContext?.draftId) {
-        setSelectedDraftId((prevDraft) => {
-          if (prevDraft || selectedCampaignId) return prevDraft;
-          return bindRes.drafts?.[0]?.id || '';
-        });
-        if (!selectedDraftId && !selectedCampaignId && (!bindRes.drafts || bindRes.drafts.length === 0) && bindRes.campaigns?.length) {
+      if (!campaignContext?.draftId && !initialBindingAppliedRef.current) {
+        if (bindRes.drafts?.[0]?.id) {
+          setSelectedDraftId(bindRes.drafts[0].id);
+          setSelectedCampaignId('');
+          initialBindingAppliedRef.current = true;
+        } else if (bindRes.campaigns?.[0]?.id) {
           setSelectedCampaignId(bindRes.campaigns[0].id);
+          setSelectedDraftId('');
+          initialBindingAppliedRef.current = true;
         }
       }
       await Promise.all([loadAudioLibraryPage(), loadTemplatesPage()]);
@@ -1685,7 +1690,7 @@ export function AIStudioWorkspace({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erreur chargement AI Studio.');
     }
-  }, [preferredCurrency, loadAudioLibraryPage, loadTemplatesPage, campaignContext?.draftId, selectedCampaignId, selectedDraftId]);
+  }, [preferredCurrency, loadAudioLibraryPage, loadTemplatesPage, campaignContext?.draftId]);
 
   useEffect(() => {
     loadStudioState();
@@ -1872,7 +1877,16 @@ export function AIStudioWorkspace({
         );
         await loadStudioState();
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Erreur génération musicale.');
+        const msg = err instanceof Error ? err.message : 'Erreur génération musicale.';
+        setErrorMsg(msg);
+        if (
+          (err instanceof ApiError && err.status === 402) ||
+          msg.toLowerCase().includes('crédit') ||
+          msg.toLowerCase().includes('solde') ||
+          msg.toLowerCase().includes('essai')
+        ) {
+          setShowPurchaseModal(true);
+        }
       } finally {
         setGenerating(false);
       }
@@ -1939,6 +1953,8 @@ export function AIStudioWorkspace({
               ? mannequinEngine
               : modeToSend === 'catalog'
               ? catalogEngine
+              : modeToSend === 'prompt'
+              ? promptRenderEngine
               : undefined,
           productImageBase64: productImageBase64 || undefined,
           catalogItems:
@@ -1970,7 +1986,17 @@ export function AIStudioWorkspace({
       );
       await loadStudioState();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erreur lors de la génération.');
+      const msg = err instanceof Error ? err.message : 'Erreur lors de la génération.';
+      setErrorMsg(msg);
+      if (
+        (err instanceof ApiError && err.status === 402) ||
+        msg.toLowerCase().includes('crédit') ||
+        msg.toLowerCase().includes('solde') ||
+        msg.toLowerCase().includes('essai') ||
+        msg.toLowerCase().includes('aperçus')
+      ) {
+        setShowPurchaseModal(true);
+      }
     } finally {
       setGenerating(false);
     }
@@ -1994,6 +2020,30 @@ export function AIStudioWorkspace({
       : lastImageAsset && !lastImageAsset.storagePurged
       ? lastImageAsset
       : null;
+
+  const selectTrackForMood = useCallback(
+    async (targetMood: StudioAudioMood) => {
+      const localMatch = allAudioChoices.find((tr) => tr.mood === targetMood);
+      if (localMatch) {
+        setSelectedAudioTrackId(localMatch.id);
+        setCachedSelectedTrack(localMatch);
+        return;
+      }
+      try {
+        const res = await apiRequest<{ officialTracks?: StudioAudioTrack[]; userTracks?: StudioAudioTrack[] }>(
+          `/api/v1/ai-studio/audio-library?mood=${encodeURIComponent(targetMood)}&limit=1`
+        );
+        const found = res.officialTracks?.[0] || res.userTracks?.[0];
+        if (found) {
+          setSelectedAudioTrackId(found.id);
+          setCachedSelectedTrack(found);
+        }
+      } catch {
+        // silent fallback
+      }
+    },
+    [allAudioChoices]
+  );
 
   const handleApplyTemplate = (tpl: StudioTemplateItem) => {
     setSelectedTemplateId(tpl.id);
@@ -2026,11 +2076,12 @@ export function AIStudioWorkspace({
     setBadgeText(tpl.badgeText);
     setCtaLabel(tpl.ctaLabel);
     setAudioMood(tpl.recommendedMood);
-    const matchingTrack = allAudioChoices.find((tr) => tr.mood === tpl.recommendedMood);
-    if (matchingTrack) setSelectedAudioTrackId(matchingTrack.id);
+    void selectTrackForMood(tpl.recommendedMood);
     setHasPendingVisualChanges(true);
     setStageViewMode('live');
-    setActiveTab('prompt');
+    if (!['product', 'mannequin', 'video', 'catalog'].includes(activeTab)) {
+      setActiveTab('prompt');
+    }
     setSuccessMsg(
       `Template ${tpl.offerType === 'service' ? 'Service' : 'Produit'} « ${tpl.title} » appliqué ! Modifiez toutes les couleurs, recadrez/détourez votre photo puis générez.`
     );
@@ -2202,6 +2253,7 @@ export function AIStudioWorkspace({
         videoMode: effectiveVideoMode,
         pureAiVideo: effectiveVideoMode === 'pure_ai',
         wanResolution: effectiveVideoMode === 'pure_ai' ? wanResolution : undefined,
+        renderEngine: isPromptFlow ? promptRenderEngine : undefined,
       };
 
       if (useActive && reusableImageAsset) {
@@ -2554,6 +2606,15 @@ export function AIStudioWorkspace({
       setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de valider votre création.');
       return;
     }
+    if (activeAsset.assetKind === 'audio') {
+      const willAutoCompose = Boolean(composeVideoOnValidate && reusableImageAsset);
+      if (!willAutoCompose) {
+        setErrorMsg(
+          'Une piste audio seule ne peut pas être diffusée comme média principal de campagne. Mixez-la avec un visuel en vidéo 2.5D ci-dessous avant de valider.'
+        );
+        return;
+      }
+    }
     setErrorMsg(null);
     setSuccessMsg(null);
     setValidating(true);
@@ -2634,9 +2695,17 @@ export function AIStudioWorkspace({
             colorOverrides: currentColorPalette,
             templateId: selectedTemplateId || undefined,
             channelScope: targetChannel,
-            durationSec:
-              videoDurationSec ||
-              (selectedTrack?.durationSec ? Math.min(18, selectedTrack.durationSec) : 12),
+            durationSec: Math.max(
+              6,
+              Math.min(
+                20,
+                videoDurationSec >= 6
+                  ? videoDurationSec
+                  : selectedTrack?.durationSec
+                  ? Math.min(18, Math.max(6, selectedTrack.durationSec))
+                  : 12
+              )
+            ),
             campaignId: activeCampaignId || undefined,
             draftId: activeDraftId || undefined,
           },
@@ -2793,14 +2862,32 @@ export function AIStudioWorkspace({
     catalogAiRule?.enabled === false ||
     Boolean(catalogAiRule?.featureGroup && walletStatus?.usageGroups?.[catalogAiRule.featureGroup]?.enabled === false);
 
+  const promptAiRule = walletStatus?.usagePricing?.prompt;
+  const promptAiBlockedByAdmin =
+    isLocalZeroCostRouting ||
+    promptAiRule?.enabled === false ||
+    Boolean(promptAiRule?.featureGroup && walletStatus?.usageGroups?.[promptAiRule.featureGroup]?.enabled === false);
+
   useEffect(() => {
+    if (promptAiBlockedByAdmin && promptRenderEngine === 'ai') {
+      setPromptRenderEngine('internal');
+    }
     if (mannequinAiBlockedByAdmin && mannequinEngine === 'ai') {
       setMannequinEngine('internal');
     }
     if (catalogAiBlockedByAdmin && catalogEngine === 'ai') {
       setCatalogEngine('internal');
     }
-  }, [mannequinAiBlockedByAdmin, mannequinEngine, catalogAiBlockedByAdmin, catalogEngine]);
+  }, [promptAiBlockedByAdmin, promptRenderEngine, mannequinAiBlockedByAdmin, mannequinEngine, catalogAiBlockedByAdmin, catalogEngine]);
+
+  const isModeDisabled = useCallback(
+    (modeKey: string) => {
+      const rule = walletStatus?.usagePricing?.[modeKey];
+      const grp = rule?.featureGroup ? walletStatus?.usageGroups?.[rule.featureGroup] : undefined;
+      return rule?.enabled === false || grp?.enabled === false;
+    },
+    [walletStatus?.usageGroups, walletStatus?.usagePricing]
+  );
 
   const activeModeKey =
     activeTab === 'product'
@@ -2826,6 +2913,29 @@ export function AIStudioWorkspace({
   const videoComposeRule = walletStatus?.usagePricing?.video_compose;
   const storyboardVideoRule = walletStatus?.usagePricing?.video_storyboard;
   const pureAiVideoRule = walletStatus?.usagePricing?.video_pure_ai;
+  const videoComposeDisabled = isModeDisabled('video_compose');
+  const videoStoryboardDisabled = isModeDisabled('video_storyboard');
+  const videoPureAiDisabled = isModeDisabled('video_pure_ai');
+  const mannequinLocalDisabled = isModeDisabled('mannequin_local');
+  const catalogLocalDisabled = isModeDisabled('catalog');
+  const audioCreateDisabled = isModeDisabled('audio');
+  const activeFeatureDisabled =
+    isModeDisabled(activeModeKey) ||
+    (activeTab === 'mannequin' && mannequinEngine === 'ai' && mannequinAiBlockedByAdmin) ||
+    (activeTab === 'catalog' && catalogEngine === 'ai' && catalogAiBlockedByAdmin);
+
+  useEffect(() => {
+    if (videoMode === 'storyboard' && videoStoryboardDisabled && !videoComposeDisabled) {
+      setVideoMode('25d');
+      setVideoPureAiMode(false);
+      setVideoDurationSec((d) => (d < 8 ? 12 : d));
+    } else if (videoMode === 'pure_ai' && videoPureAiDisabled && !videoComposeDisabled) {
+      setVideoMode('25d');
+      setVideoPureAiMode(false);
+      setVideoDurationSec((d) => (d < 8 ? 12 : d));
+    }
+  }, [videoMode, videoStoryboardDisabled, videoPureAiDisabled, videoComposeDisabled]);
+
   const voiceoverTtsRule = walletStatus?.usagePricing?.voiceover_tts;
   const voiceoverTtsGrp = voiceoverTtsRule?.featureGroup
     ? walletStatus?.usageGroups?.[voiceoverTtsRule.featureGroup]
@@ -3178,6 +3288,24 @@ export function AIStudioWorkspace({
                             setActiveAsset(item);
                             if (item.assetKind === 'image' && !item.storagePurged) {
                               setLastImageAsset(item);
+                            } else if (item.assetKind === 'audio') {
+                              let isVo = false;
+                              try {
+                                const parsed = JSON.parse(item.metadata_json || '{}');
+                                if (parsed.trackType === 'voiceover' || item.mode?.includes('voiceover')) isVo = true;
+                              } catch {}
+                              if (isVo) {
+                                setSelectedVoiceoverId(item.id);
+                              } else {
+                                setSelectedAudioTrackId(item.id);
+                                setCachedSelectedTrack({
+                                  id: item.id,
+                                  title: item.title,
+                                  durationSec: item.durationSec || 15,
+                                  audioUrl: item.unlockedUrl || item.previewUrl,
+                                  isOfficial: false,
+                                });
+                              }
                             }
                             setHasPendingVisualChanges(false);
                             setPreviewingTemplate(null);
@@ -3229,6 +3357,19 @@ export function AIStudioWorkspace({
                             </div>
                           </div>
                         </button>
+                        {item.assetKind === 'audio' && item.status === 'preview_locked' && (
+                          <button
+                            type="button"
+                            disabled={unlockingAudioAssetId === item.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleUnlockLockedAudioAsset(item);
+                            }}
+                            className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[10px] font-bold shrink-0"
+                          >
+                            {unlockingAudioAssetId === item.id ? '...' : 'Débloquer'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleDeleteAsset(item.id)}
@@ -3405,8 +3546,9 @@ export function AIStudioWorkspace({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                 <button
                   type="button"
+                  disabled={videoComposeDisabled}
                   onClick={() => selectVideoMode('25d')}
-                  className={`p-2.5 rounded-xl border text-left transition-colors ${
+                  className={`p-2.5 rounded-xl border text-left transition-colors disabled:opacity-45 ${
                     videoMode === '25d'
                       ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100'
                       : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
@@ -3415,13 +3557,13 @@ export function AIStudioWorkspace({
                   <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold">
                     <span>Animation 2.5D</span>
                     <span className="font-mono text-[10px] text-emerald-700">
-                      {formatCostPill(videoComposeRule?.effectiveCreditsCost ?? 1, videoComposeRule?.enabled !== false, 'video_compose')}
+                      {formatCostPill(videoComposeRule?.effectiveCreditsCost ?? 1, !videoComposeDisabled, 'video_compose')}
                     </span>
                   </div>
                   <div className="text-[10px] text-slate-500 mt-0.5">Zoom/parallaxe HD sur votre produit</div>
                 </button>
 
-                {(!storyboardVideoRule || storyboardVideoRule.enabled !== false) && (
+                {!videoStoryboardDisabled && (
                   <button
                     type="button"
                     onClick={() => selectVideoMode('storyboard')}
@@ -3434,14 +3576,14 @@ export function AIStudioWorkspace({
                     <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold">
                       <span>Storyboard 3×</span>
                       <span className="font-mono text-[10px] text-emerald-700">
-                        {formatCostPill(storyboardVideoRule?.effectiveCreditsCost ?? 2, storyboardVideoRule?.enabled !== false, 'video_storyboard')}
+                        {formatCostPill(storyboardVideoRule?.effectiveCreditsCost ?? 2, !videoStoryboardDisabled, 'video_storyboard')}
                       </span>
                     </div>
                     <div className="text-[10px] text-slate-500 mt-0.5">3 plans xfade dynamiques (éco IA)</div>
                   </button>
                 )}
 
-                {(!pureAiVideoRule || pureAiVideoRule.enabled !== false) && (
+                {!videoPureAiDisabled && (
                   <button
                     type="button"
                     onClick={() => selectVideoMode('pure_ai')}
@@ -3509,8 +3651,9 @@ export function AIStudioWorkspace({
                         setVideoTransitionStyle(pr.transitionStyle);
                         setAudioMood(pr.mood);
                         setAccentColor(pr.accentColor);
-                        const matching = allAudioChoices.find((t) => t.mood === pr.mood);
-                        if (matching) setSelectedAudioTrackId(matching.id);
+                        void selectTrackForMood(pr.mood);
+                        setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
                       }}
                       className={`p-2 rounded-xl border text-left text-[11px] font-bold transition-colors ${
                         videoMotionPreset === pr.motionPreset
@@ -3825,7 +3968,7 @@ export function AIStudioWorkspace({
                         ))}
                       </select>
                       <select
-                        value={videoDurationSec}
+                        value={videoDurationSec < 8 ? 12 : videoDurationSec}
                         onChange={(e) => {
                           setVideoDurationSec(Number(e.target.value));
                           setHasPendingVisualChanges(true);
@@ -3892,15 +4035,16 @@ export function AIStudioWorkspace({
                   </label>
 
                   {!hideTextOverlay && (
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <input
                         type="text"
-                        value={badgeText}
+                        value={brandName}
                         onChange={(e) => {
-                          setBadgeText(e.target.value);
+                          setBrandName(e.target.value);
                           setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
                         }}
-                        placeholder="Badge (ex: LIVRAISON 24H)"
+                        placeholder="Nom marque / boutique"
                         className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
                       />
                       <input
@@ -3909,9 +4053,65 @@ export function AIStudioWorkspace({
                         onChange={(e) => {
                           setPriceTag(e.target.value);
                           setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
                         }}
                         placeholder="Prix animé (ex: 15 000 F)"
                         className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={badgeText}
+                        onChange={(e) => {
+                          setBadgeText(e.target.value);
+                          setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
+                        }}
+                        placeholder="Badge (ex: LIVRAISON 24H)"
+                        className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={ctaLabel}
+                        onChange={(e) => {
+                          setCtaLabel(e.target.value);
+                          setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
+                        }}
+                        placeholder={`Bouton CTA (ex: ${currentChannelMeta.defaultCta})`}
+                        className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={headline}
+                        onChange={(e) => {
+                          setHeadline(e.target.value);
+                          setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
+                        }}
+                        placeholder="Accroche principale sur la vidéo"
+                        className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
+                      />
+                      <input
+                        type="text"
+                        value={subtitle}
+                        onChange={(e) => {
+                          setSubtitle(e.target.value);
+                          setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
+                        }}
+                        placeholder="Sous-titre / accroche secondaire (optionnel)"
+                        className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
+                      />
+                      <input
+                        type="url"
+                        value={destinationUrl}
+                        onChange={(e) => {
+                          setDestinationUrl(e.target.value);
+                          setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
+                        }}
+                        placeholder={`Lien / QR (${currentChannelMeta.urlPlaceholder})`}
+                        className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
                       />
                     </div>
                   )}
@@ -3967,7 +4167,7 @@ export function AIStudioWorkspace({
               <div className="flex flex-col gap-2">
                 <button
                   type="button"
-                  disabled={composingVideo || activeUsageRule?.enabled === false}
+                  disabled={composingVideo || activeFeatureDisabled}
                   onClick={() => handleComposeVideo25D()}
                   className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm"
                 >
@@ -3978,7 +4178,7 @@ export function AIStudioWorkspace({
                       : videoMode === 'storyboard'
                       ? 'Montage Storyboard 3 scènes...'
                       : 'Rendu Vidéo 2.5D HD en cours...'
-                    : activeUsageRule?.enabled === false
+                    : activeFeatureDisabled
                     ? 'Mode désactivé par l’administrateur'
                     : videoMode === 'pure_ai'
                     ? `Générer Vidéo IA Wan 2.1 (${wanResolution}, ${clampedWanDuration}s) · ${isAdminUser ? 'Admin' : `${totalVideoCreditsRequired} cr.`}`
@@ -4258,13 +4458,15 @@ export function AIStudioWorkspace({
                   />
                   <button
                     type="button"
-                    disabled={generating || walletStatus?.usagePricing?.audio?.enabled === false}
+                    disabled={generating || audioCreateDisabled}
                     onClick={handleGenerate}
                     className="px-3.5 h-10 rounded-xl bg-slate-900 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5"
                   >
                     <Music2 className="w-3.5 h-3.5" />
                     {generating
                       ? '...'
+                      : audioCreateDisabled
+                      ? 'Désactivé'
                       : walletStatus?.usagePricing?.audio?.effectiveCreditsCost
                       ? `Créer (${walletStatus.usagePricing.audio.effectiveCreditsCost} cr.)`
                       : 'Créer'}
@@ -4471,7 +4673,7 @@ export function AIStudioWorkspace({
                   <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
                     <button
                       type="button"
-                      disabled={mannequinLocalRule?.enabled === false}
+                      disabled={mannequinLocalDisabled}
                       onClick={() => {
                         setMannequinEngine('internal');
                         setHasPendingVisualChanges(true);
@@ -4484,7 +4686,7 @@ export function AIStudioWorkspace({
                     >
                       <span>Notre système interne (Local)</span>
                       <span className="text-[9px] font-mono opacity-80">
-                        {formatCostPill(mannequinLocalRule?.effectiveCreditsCost ?? 0, mannequinLocalRule?.enabled !== false, 'mannequin_local')}
+                        {formatCostPill(mannequinLocalRule?.effectiveCreditsCost ?? 0, !mannequinLocalDisabled, 'mannequin_local')}
                       </span>
                     </button>
                     <button
@@ -4504,7 +4706,7 @@ export function AIStudioWorkspace({
                       <span className="text-[9px] font-mono opacity-80">
                         {isLocalZeroCostRouting
                           ? 'Mode 100% Local'
-                          : formatCostPill(mannequinAiRule?.effectiveCreditsCost ?? 1, mannequinAiRule?.enabled !== false, 'mannequin')}
+                          : formatCostPill(mannequinAiRule?.effectiveCreditsCost ?? 1, !mannequinAiBlockedByAdmin, 'mannequin')}
                       </span>
                     </button>
                   </div>
@@ -4628,7 +4830,7 @@ export function AIStudioWorkspace({
                     <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
                       <button
                         type="button"
-                        disabled={catalogLocalRule?.enabled === false}
+                        disabled={catalogLocalDisabled}
                         onClick={() => {
                           setCatalogEngine('internal');
                           setHasPendingVisualChanges(true);
@@ -4642,7 +4844,7 @@ export function AIStudioWorkspace({
                       >
                         <span>Système interne (Local)</span>
                         <span className="text-[9px] font-mono opacity-80">
-                          {formatCostPill(catalogLocalRule?.effectiveCreditsCost ?? 0, catalogLocalRule?.enabled !== false, 'catalog')}
+                          {formatCostPill(catalogLocalRule?.effectiveCreditsCost ?? 0, !catalogLocalDisabled, 'catalog')}
                         </span>
                       </button>
                       <button
@@ -4663,7 +4865,7 @@ export function AIStudioWorkspace({
                         <span className="text-[9px] font-mono opacity-80">
                           {isLocalZeroCostRouting
                             ? 'Mode 100% Local'
-                            : formatCostPill(catalogAiRule?.effectiveCreditsCost ?? 1, catalogAiRule?.enabled !== false, 'catalog_ai')}
+                            : formatCostPill(catalogAiRule?.effectiveCreditsCost ?? 1, !catalogAiBlockedByAdmin, 'catalog_ai')}
                         </span>
                       </button>
                     </div>
@@ -4912,6 +5114,59 @@ export function AIStudioWorkspace({
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* Engine Choice for Prompt Mode: Internal vs FLUX AI */}
+              {activeTab === 'prompt' && (
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    Moteur de rendu Visuel
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPromptRenderEngine('internal');
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors flex flex-col items-center justify-center gap-0.5 ${
+                        promptRenderEngine === 'internal'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span>Moteur interne (Local)</span>
+                      <span className="text-[9px] font-mono opacity-80">
+                        0 crédit externe
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={promptAiBlockedByAdmin}
+                      onClick={() => {
+                        setPromptRenderEngine('ai');
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-45 flex flex-col items-center justify-center gap-0.5 ${
+                        promptRenderEngine === 'ai'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span>Générer par IA (FLUX)</span>
+                      <span className="text-[9px] font-mono opacity-80">
+                        {isLocalZeroCostRouting
+                          ? 'Mode 100% Local'
+                          : formatCostPill(promptAiRule?.effectiveCreditsCost ?? 1, !promptAiBlockedByAdmin, 'prompt')}
+                      </span>
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    {promptRenderEngine === 'internal'
+                      ? 'Composition studio sur nos décors HD sans consommation d’API externe.'
+                      : 'Génération photoréaliste sur-mesure via FLUX (clé FAL_KEY côté serveur).'}
+                  </p>
                 </div>
               )}
 
@@ -5203,14 +5458,14 @@ export function AIStudioWorkspace({
 
               <button
                 type="button"
-                disabled={generating || activeUsageRule?.enabled === false}
+                disabled={generating || activeFeatureDisabled}
                 onClick={handleGenerate}
                 className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm"
               >
                 <Sparkles className="w-4 h-4" />
                 {generating
                   ? 'Création Studio en cours...'
-                  : activeUsageRule?.enabled === false
+                  : activeFeatureDisabled
                   ? 'Mode désactivé par l’administrateur'
                   : hasPendingVisualChanges && activeAsset
                   ? `Mettre à jour l’aperçu · ${formatCostPill(activeUsageRule?.effectiveCreditsCost, true, activeModeKey)}`
@@ -5342,7 +5597,9 @@ export function AIStudioWorkspace({
                   ctaLabel={ctaLabel}
                   hideTextOverlay={hideTextOverlay}
                   productImageBase64={
-                    activeTab === 'video' && selectedVideoSourceIsExistingAsset ? undefined : productImageBase64
+                    activeTab === 'video' && selectedVideoSourceIsExistingAsset && reusableImageAsset
+                      ? reusableImageAsset.thumbnailPreviewDataUrl || reusableImageAsset.previewUrl || undefined
+                      : productImageBase64
                   }
                   catalogLayout={catalogLayout}
                   catalogItems={catalogItems}
@@ -5849,6 +6106,10 @@ export function AIStudioWorkspace({
         draftId={activeDraftId}
         cutoutCreditsCost={isAdminUser ? 0 : cutoutCreditsCost}
         cutoutEnabled={isAdminUser || cutoutEnabled}
+        onCreditsChanged={() => {
+          void loadStudioState();
+        }}
+        onInsufficientCredits={() => setShowPurchaseModal(true)}
         onClose={() => setPhotoEditorTarget(null)}
         onApply={(editedBase64) => {
           if (photoEditorTarget?.kind === 'catalog') {

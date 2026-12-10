@@ -82,6 +82,7 @@ export function isStudioAdminRole(role?: string | null): boolean {
 export type AiStudioMode =
   | 'prompt'
   | 'enhance'
+  | 'enhance_ai'
   | 'bg_replace'
   | 'cutout_zero_loss'
   | 'studio_shot'
@@ -227,6 +228,16 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
     enabled: true,
     monthlyLimit: 0,
   },
+  enhance_ai: {
+    mode: 'enhance_ai',
+    featureGroup: 'visual_ai',
+    label: 'Retouche & Sublimation créative IA (FLUX)',
+    description: 'Sublimation esthétique, rééclairage studio et décor IA personnalisé autour du produit réel',
+    isFree: false,
+    creditsCost: 1,
+    enabled: true,
+    monthlyLimit: 0,
+  },
   bg_replace: {
     mode: 'bg_replace',
     featureGroup: 'visual_ai',
@@ -362,6 +373,7 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
 const ALL_USAGE_MODES: readonly AiStudioMode[] = [
   'prompt',
   'enhance',
+  'enhance_ai',
   'bg_replace',
   'cutout_zero_loss',
   'studio_shot',
@@ -382,22 +394,29 @@ export function resolveVisualBillingMode(
   renderEngine?: 'internal' | 'ai',
   routingMode?: AiStudioProviderRoutingMode
 ): AiStudioMode {
-  if (routingMode === 'local_zero_cost' || renderEngine === 'internal') {
-    if (mode === 'catalog' || mode === 'catalog_ai') {
+  if (mode === 'enhance' || mode === 'enhance_ai') {
+    if (routingMode === 'local_zero_cost' || renderEngine === 'internal') {
+      return 'enhance';
+    }
+    if (renderEngine === 'ai') {
+      return 'enhance_ai';
+    }
+    return mode as AiStudioMode;
+  }
+  if (mode === 'catalog' || mode === 'catalog_ai') {
+    if (routingMode === 'local_zero_cost' || renderEngine === 'internal') {
       return 'catalog';
     }
-    if (mode === 'enhance' || mode === 'cutout_zero_loss') {
-      return mode as AiStudioMode;
+    if (renderEngine === 'ai') {
+      return 'catalog_ai';
     }
-    if (mode === 'mannequin' || mode === 'mannequin_local' || mode === 'prompt' || mode === 'studio_shot' || mode === 'bg_replace') {
+    return mode as AiStudioMode;
+  }
+  if (mode === 'mannequin' || mode === 'mannequin_local') {
+    if (routingMode === 'local_zero_cost' || renderEngine === 'internal') {
       return 'mannequin_local';
     }
-  }
-  if (mode === 'mannequin' && renderEngine === 'internal') {
-    return 'mannequin_local';
-  }
-  if (mode === 'catalog' && renderEngine === 'ai') {
-    return 'catalog_ai';
+    return 'mannequin';
   }
   if (ALL_USAGE_MODES.includes(mode as AiStudioMode)) {
     return mode as AiStudioMode;
@@ -1382,8 +1401,7 @@ export function computeUnlockCreditCost(params: {
   }
 
   const modeKey: AiStudioMode =
-    routingMode === 'local_zero_cost' &&
-    !['enhance', 'cutout_zero_loss', 'audio', 'voiceover_tts', 'video_compose', 'video_storyboard', 'video_pure_ai', 'prompt_rewrite_ai'].includes(rawModeKey)
+    routingMode === 'local_zero_cost' && (rawModeKey === 'mannequin' || rawModeKey === 'catalog_ai' || rawModeKey === 'enhance_ai')
       ? resolveVisualBillingMode(rawModeKey, undefined, routingMode)
       : rawModeKey;
 
@@ -1452,9 +1470,11 @@ export function deductCombinedStudioCredits(params: {
              credits_balance = credits_balance - ?,
              total_unlocked = total_unlocked + ?,
              updated_at = ?
-         WHERE user_id = ? AND credits_balance >= ?`
+         WHERE user_id = ?
+           AND credits_balance >= ?
+           AND (? = 0 OR (plan_code != 'free' AND (monthly_quota - monthly_used) >= ?))`
       )
-      .run(fromMonthly, fromCredits, unlockInc, now, params.userId, fromCredits);
+      .run(fromMonthly, fromCredits, unlockInc, now, params.userId, fromCredits, fromMonthly, fromMonthly);
 
     if (updated.changes === 0) {
       throw new Error('Crédits AI Studio insuffisants lors du débit.');
@@ -1595,29 +1615,41 @@ export function consumeStudioUnlockBalance(params: {
   const now = new Date().toISOString();
 
   if (trial.eligible && trial.remaining > 0 && cost <= 1) {
+    const cfgForTrial = getAiStudioAdminConfig();
+    const trialCap = Math.max(0, Number(cfgForTrial.freeTrialUnlocks || 0));
+    let claimedTrial = false;
     withTransaction((database) => {
-      database
-        .prepare('UPDATE ai_studio_wallets SET free_trial_used = free_trial_used + 1, total_unlocked = total_unlocked + 1, updated_at = ? WHERE user_id = ?')
-        .run(now, params.userId);
-      database
-        .prepare(`
-          INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-          VALUES (?, ?, 'free_trial', 'trial_1', 0, 0, ?, ?, ?, ?)
-        `)
-        .run(randomUUID(), params.userId, userCurrency, params.assetId, '1ère création offerte AI Studio validée', now);
+      const upd = database
+        .prepare(
+          'UPDATE ai_studio_wallets SET free_trial_used = free_trial_used + 1, total_unlocked = total_unlocked + 1, updated_at = ? WHERE user_id = ? AND free_trial_used < ?'
+        )
+        .run(now, params.userId, trialCap);
+      if (upd.changes > 0) {
+        claimedTrial = true;
+        database
+          .prepare(`
+            INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
+            VALUES (?, ?, 'free_trial', 'trial_1', 0, 0, ?, ?, ?, ?)
+          `)
+          .run(randomUUID(), params.userId, userCurrency, params.assetId, '1ère création offerte AI Studio validée', now);
+      }
     });
-    schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
-    return { usedSource: 'free_trial', creditsCost: 0 };
+    if (claimedTrial) {
+      schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
+      return { usedSource: 'free_trial', creditsCost: 0 };
+    }
   }
 
-  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
-  const totalAvailable = monthlyRemaining + wallet.creditsBalance;
+  const latestWallet = ensureAiStudioWallet(params.userId);
+  const monthlyRemaining =
+    latestWallet.planCode !== 'free' ? Math.max(0, latestWallet.monthlyQuota - latestWallet.monthlyUsed) : 0;
+  const totalAvailable = monthlyRemaining + latestWallet.creditsBalance;
 
   if (totalAvailable >= cost) {
     const deducted = deductCombinedStudioCredits({
       userId: params.userId,
       cost,
-      txPackOrPlanCode: monthlyRemaining >= cost ? wallet.planCode : 'credits',
+      txPackOrPlanCode: monthlyRemaining >= cost ? latestWallet.planCode : 'credits',
       referenceId: params.assetId,
       notePrefix: `Déblocage création AI Studio (${params.mode})`,
       incrementTotalUnlocked: true,
@@ -1690,29 +1722,41 @@ export function consumeComposedVideoBillingAtomic(params: {
   if (params.allowFreeTrial && totalCost <= 1 && paidSteps.length === 1) {
     const trial = checkFreeTrialEligibility(params.userId);
     if (trial.eligible && trial.remaining > 0) {
+      const cfgForTrial = getAiStudioAdminConfig();
+      const trialCap = Math.max(0, Number(cfgForTrial.freeTrialUnlocks || 0));
+      let claimedTrial = false;
       withTransaction((database) => {
-        database
-          .prepare('UPDATE ai_studio_wallets SET free_trial_used = free_trial_used + 1, total_unlocked = total_unlocked + 1, updated_at = ? WHERE user_id = ?')
-          .run(now, params.userId);
-        database
-          .prepare(`
-            INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
-            VALUES (?, ?, 'free_trial', 'trial_1', 0, 0, ?, ?, ?, ?)
-          `)
-          .run(randomUUID(), params.userId, userCurrency, paidSteps[0].assetId, '1ère création offerte AI Studio validée', now);
+        const upd = database
+          .prepare(
+            'UPDATE ai_studio_wallets SET free_trial_used = free_trial_used + 1, total_unlocked = total_unlocked + 1, updated_at = ? WHERE user_id = ? AND free_trial_used < ?'
+          )
+          .run(now, params.userId, trialCap);
+        if (upd.changes > 0) {
+          claimedTrial = true;
+          database
+            .prepare(`
+              INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
+              VALUES (?, ?, 'free_trial', 'trial_1', 0, 0, ?, ?, ?, ?)
+            `)
+            .run(randomUUID(), params.userId, userCurrency, paidSteps[0].assetId, '1ère création offerte AI Studio validée', now);
+        }
       });
-      schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
-      return {
-        usedSource: 'free_trial',
-        totalChargedUnits: 0,
-        totalPermanentCreditsSpent: 0,
-        totalMonthlySpent: 0,
-      };
+      if (claimedTrial) {
+        schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
+        return {
+          usedSource: 'free_trial',
+          totalChargedUnits: 0,
+          totalPermanentCreditsSpent: 0,
+          totalMonthlySpent: 0,
+        };
+      }
     }
   }
 
-  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
-  const totalAvailable = monthlyRemaining + wallet.creditsBalance;
+  const latestWallet = ensureAiStudioWallet(params.userId);
+  const monthlyRemaining =
+    latestWallet.planCode !== 'free' ? Math.max(0, latestWallet.monthlyQuota - latestWallet.monthlyUsed) : 0;
+  const totalAvailable = monthlyRemaining + latestWallet.creditsBalance;
 
   if (totalAvailable < totalCost) {
     const cfg = getAiStudioAdminConfig();
@@ -1754,9 +1798,20 @@ export function consumeComposedVideoBillingAtomic(params: {
              credits_balance = credits_balance - ?,
              total_unlocked = total_unlocked + ?,
              updated_at = ?
-         WHERE user_id = ? AND credits_balance >= ?`
+         WHERE user_id = ?
+           AND credits_balance >= ?
+           AND (? = 0 OR (plan_code != 'free' AND (monthly_quota - monthly_used) >= ?))`
       )
-      .run(totalFromMonthly, totalFromCredits, totalUnlockInc, now, params.userId, totalFromCredits);
+      .run(
+        totalFromMonthly,
+        totalFromCredits,
+        totalUnlockInc,
+        now,
+        params.userId,
+        totalFromCredits,
+        totalFromMonthly,
+        totalFromMonthly
+      );
 
     if (updated.changes === 0) {
       throw new Error('Crédits AI Studio insuffisants lors du débit.');
@@ -2352,6 +2407,7 @@ export function consumeCutoutZeroLossCredits(params: {
     userId: params.userId,
     userRole: params.userRole,
     skipQuotaCheck: Boolean(params.isRefinementStroke),
+    isRefinementStroke: Boolean(params.isRefinementStroke),
   });
   if (check.exempt || params.isRefinementStroke) {
     return { creditsSpent: 0, fromMonthly: 0, usedSource: check.exempt ? 'admin_exempt' : 'free_included', remainingCredits: wallet.creditsBalance };
@@ -2682,58 +2738,100 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
   const db = getDb();
   const cfg = getAiStudioAdminConfig();
   const retentionDays = Math.max(7, cfg.retentionDays || 30);
+  const staleDraftDays = Math.max(retentionDays * 2, 60);
   const nowIso = new Date().toISOString();
   const fallbackCutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+  const staleDraftCutoffIso = new Date(Date.now() - staleDraftDays * 24 * 60 * 60 * 1000).toISOString();
 
-  const expiredRows = db
-    .prepare(
-      `SELECT id, unlocked_media_asset_id, r2_preview_key, r2_clean_key
-       FROM ai_studio_assets
-       WHERE COALESCE(storage_purged, 0) = 0
-         AND (
-           (expires_at IS NOT NULL AND expires_at <= ?)
-           OR (expires_at IS NULL AND created_at <= ?)
-         )
-       LIMIT 300`
-    )
-    .all(nowIso, fallbackCutoffIso) as Array<{
-    id: string;
-    unlocked_media_asset_id: string | null;
-    r2_preview_key: string | null;
-    r2_clean_key: string | null;
-  }>;
+  const expiredBatchStmt = db.prepare(
+    `SELECT id, campaign_id, draft_id, status, unlocked_media_asset_id, r2_preview_key, r2_clean_key
+     FROM ai_studio_assets
+     WHERE COALESCE(storage_purged, 0) = 0
+       AND (
+         (expires_at IS NOT NULL AND expires_at <= ?)
+         OR (expires_at IS NULL AND created_at <= ?)
+       )
+     ORDER BY created_at ASC
+     LIMIT 300 OFFSET ?`
+  );
 
-  if (expiredRows.length === 0) {
-    return { purgedAssets: 0, purgedMediaBlobs: 0, purgedR2Objects: 0 };
-  }
-
+  const checkActiveCampaignByIdStmt = db.prepare(`
+    SELECT id FROM campaigns
+    WHERE id = ?
+      AND status IN ('active', 'pending_review', 'paused', 'stopping', 'completed')
+    LIMIT 1
+  `);
   const checkActiveCampaignStmt = db.prepare(`
     SELECT id FROM campaigns
     WHERE status IN ('active', 'pending_review', 'paused', 'stopping', 'completed')
       AND (creative_json LIKE ? OR variants_json LIKE ?)
     LIMIT 1
   `);
+  const checkDraftByIdStmt = db.prepare(`
+    SELECT id FROM campaign_drafts
+    WHERE id = ?
+      AND updated_at >= ?
+    LIMIT 1
+  `);
   const checkDraftStmt = db.prepare(`
     SELECT id FROM campaign_drafts
     WHERE payload_json LIKE ?
+      AND updated_at >= ?
     LIMIT 1
   `);
   const getMediaRowStmt = db.prepare(
     'SELECT id, provider, public_id FROM media_assets WHERE id = ?'
   );
 
-  const r2KeysToDelete = new Set<string>();
-  const mediaIdsToDelete: string[] = [];
+  let purgedAssets = 0;
+  let purgedMediaBlobs = 0;
+  let purgedR2Objects = 0;
+  let scanOffset = 0;
 
-  for (const row of expiredRows) {
-    if (row.r2_preview_key) r2KeysToDelete.add(row.r2_preview_key);
-    if (row.r2_clean_key) r2KeysToDelete.add(row.r2_clean_key);
+  while (true) {
+    const batchRows = expiredBatchStmt.all(nowIso, fallbackCutoffIso, scanOffset) as Array<{
+      id: string;
+      campaign_id: string | null;
+      draft_id: string | null;
+      status: string;
+      unlocked_media_asset_id: string | null;
+      r2_preview_key: string | null;
+      r2_clean_key: string | null;
+    }>;
 
-    if (row.unlocked_media_asset_id) {
-      const pattern = `%${row.unlocked_media_asset_id}%`;
-      const usedInActiveCampaign = checkActiveCampaignStmt.get(pattern, pattern);
-      const usedInDraft = checkDraftStmt.get(pattern);
-      if (!usedInActiveCampaign && !usedInDraft) {
+    if (batchRows.length === 0) break;
+
+    const r2KeysToDelete = new Set<string>();
+    const mediaIdsToDelete: string[] = [];
+    const rowsToPurge: Array<(typeof batchRows)[number]> = [];
+    let skippedCount = 0;
+
+    for (const row of batchRows) {
+      const assetPattern = `%${row.id}%`;
+      const mediaPattern = row.unlocked_media_asset_id ? `%${row.unlocked_media_asset_id}%` : null;
+
+      const usedInActiveCampaign = Boolean(
+        (row.campaign_id && checkActiveCampaignByIdStmt.get(row.campaign_id)) ||
+          checkActiveCampaignStmt.get(assetPattern, assetPattern) ||
+          (mediaPattern && checkActiveCampaignStmt.get(mediaPattern, mediaPattern))
+      );
+      const usedInDraft = Boolean(
+        (row.draft_id && checkDraftByIdStmt.get(row.draft_id, staleDraftCutoffIso)) ||
+          checkDraftStmt.get(assetPattern, staleDraftCutoffIso) ||
+          (mediaPattern && checkDraftStmt.get(mediaPattern, staleDraftCutoffIso))
+      );
+
+      if (usedInActiveCampaign || usedInDraft) {
+        // Preserve watermarked preview, metadata, and media_assets while active campaign/recent draft uses this asset
+        skippedCount += 1;
+        continue;
+      }
+
+      rowsToPurge.push(row);
+      if (row.r2_preview_key) r2KeysToDelete.add(row.r2_preview_key);
+      if (row.r2_clean_key) r2KeysToDelete.add(row.r2_clean_key);
+
+      if (row.unlocked_media_asset_id) {
         const mediaRow = getMediaRowStmt.get(row.unlocked_media_asset_id) as
           | { id: string; provider: string; public_id: string }
           | undefined;
@@ -2745,51 +2843,55 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
         }
       }
     }
-  }
 
-  // 1. Delete expired objects from Cloudflare R2 storage
-  let purgedR2Objects = 0;
-  for (const r2Key of r2KeysToDelete) {
-    const deleted = await deleteFromCloudflareR2(r2Key);
-    if (deleted) purgedR2Objects += 1;
-  }
+    if (rowsToPurge.length > 0) {
+      // 1. Delete expired objects from Cloudflare R2 storage
+      for (const r2Key of r2KeysToDelete) {
+        const deleted = await deleteFromCloudflareR2(r2Key);
+        if (deleted) purgedR2Objects += 1;
+      }
 
-  // 2. Clear blobs + references on ai_studio_assets (preserving tiny JPEG thumbnail_preview_base64) and delete unused media_assets rows
-  let purgedAssets = 0;
-  let purgedMediaBlobs = 0;
+      // 2. Clear blobs + references on ai_studio_assets (preserving tiny JPEG thumbnail_preview_base64) and delete unused media_assets rows
+      withTransaction((database) => {
+        const markPurgedStmt = database.prepare(`
+          UPDATE ai_studio_assets
+          SET storage_purged = 1,
+              purged_at = ?,
+              clean_data_base64 = NULL,
+              preview_data_base64 = NULL,
+              r2_preview_key = NULL,
+              r2_clean_key = NULL,
+              unlocked_url = NULL
+          WHERE id = ?
+        `);
 
-  withTransaction((database) => {
-    const markPurgedStmt = database.prepare(`
-      UPDATE ai_studio_assets
-      SET storage_purged = 1,
-          purged_at = ?,
-          clean_data_base64 = NULL,
-          preview_data_base64 = NULL,
-          r2_preview_key = NULL,
-          r2_clean_key = NULL,
-          unlocked_url = NULL
-      WHERE id = ?
-    `);
+        const deleteMediaStmt = database.prepare('DELETE FROM media_assets WHERE id = ?');
 
-    const deleteMediaStmt = database.prepare('DELETE FROM media_assets WHERE id = ?');
+        for (const row of rowsToPurge) {
+          markPurgedStmt.run(nowIso, row.id);
+          purgedAssets += 1;
+        }
 
-    for (const row of expiredRows) {
-      markPurgedStmt.run(nowIso, row.id);
-      purgedAssets += 1;
+        for (const mediaId of mediaIdsToDelete) {
+          const res = deleteMediaStmt.run(mediaId);
+          if (res.changes > 0) purgedMediaBlobs += 1;
+        }
+      });
+
+      // 3. Remove deleted media_assets records from Supabase PostgreSQL to keep DB clean & slim
+      for (const mediaId of mediaIdsToDelete) {
+        await deleteRemotePostgresRow('media_assets', mediaId).catch(() => {});
+      }
     }
 
-    for (const mediaId of mediaIdsToDelete) {
-      const res = deleteMediaStmt.run(mediaId);
-      if (res.changes > 0) purgedMediaBlobs += 1;
-    }
-  });
-
-  // 3. Remove deleted media_assets records from Supabase PostgreSQL to keep DB clean & slim
-  for (const mediaId of mediaIdsToDelete) {
-    await deleteRemotePostgresRow('media_assets', mediaId).catch(() => {});
+    // Advance OFFSET only by skipped (still storage_purged = 0) rows so next batch scans remaining unpurged expired assets
+    scanOffset += skippedCount;
+    if (batchRows.length < 300) break;
   }
 
-  schedulePostgresTablesSync(['ai_studio_assets'], 500);
+  if (purgedAssets > 0) {
+    schedulePostgresTablesSync(['ai_studio_assets'], 500);
+  }
   return { purgedAssets, purgedMediaBlobs, purgedR2Objects };
 }
 

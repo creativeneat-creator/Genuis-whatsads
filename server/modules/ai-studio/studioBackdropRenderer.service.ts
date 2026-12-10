@@ -32,6 +32,7 @@ export interface BackdropThemePalette {
   secondaryGlow: string;
   accent: string;
   textPrimary: string;
+  textSecondary?: string;
   textMuted: string;
   cardFill: string;
   cardStroke: string;

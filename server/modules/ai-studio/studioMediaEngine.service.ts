@@ -1352,12 +1352,13 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       input.mode === 'prompt' &&
       !aiBackdropBuffer &&
       !aiStagedFullImageBuffer &&
-      routingMode !== 'local_zero_cost'
+      routingMode !== 'local_zero_cost' &&
+      explicitRenderEngine !== 'internal'
     ) {
       throw new Error(
         hasRealProductPhoto
-          ? `La génération de décor IA par prompt (FLUX) nécessite une clé FAL_KEY active côté serveur.${providerDetail} Aucun crédit n’a été prélevé. Utilisez « Retouche & Décor » (Détourage & Nouveau décor) pour un montage immédiat sur nos décors HD locaux.`
-          : `La génération 100% IA par prompt sans photo produit nécessite une clé FAL_KEY / FLUX active côté serveur.${providerDetail} Aucun crédit n’a été prélevé. Importez une photo dans « Retouche & Décor » pour profiter immédiatement de nos décors studio HD embarqués.`
+          ? `La génération de décor IA par prompt (FLUX) nécessite une clé FAL_KEY active côté serveur.${providerDetail} Aucun crédit n’a été prélevé. Basculez sur « Moteur interne (Local) » ou utilisez « Retouche & Décor » pour un montage immédiat sur nos décors HD locaux.`
+          : `La génération 100% IA par prompt sans photo produit nécessite une clé FAL_KEY / FLUX active côté serveur.${providerDetail} Aucun crédit n’a été prélevé. Basculez sur « Moteur interne (Local) » ou importez une photo pour profiter immédiatement de nos décors studio HD embarqués.`
       );
     }
 
@@ -2678,6 +2679,41 @@ async function renderOverlayPngForDimensions(params: {
   return true;
 }
 
+async function prepareVideoProductLayerPng(params: {
+  evenW: number;
+  evenH: number;
+  workDir: string;
+  outPngPath: string;
+  productCutoutBase64?: string;
+}): Promise<boolean> {
+  if (!params.productCutoutBase64 || !params.productCutoutBase64.trim()) return false;
+  const prodBuf = decodeBase64ImageBuffer(params.productCutoutBase64);
+  const cutoutPath = await prepareProductCutoutFile({
+    sourceBuffer: prodBuf,
+    workDir: params.workDir,
+    fileStem: 'vid_prod_layer',
+    removeBackground: true,
+    enhanceLighting: true,
+    maxWidth: Math.round(params.evenW * 0.68),
+    maxHeight: Math.round(params.evenH * 0.46),
+  });
+  await execFileAsync(
+    'convert',
+    [
+      '-size',
+      `${params.evenW}x${params.evenH}`,
+      'xc:none',
+      cutoutPath,
+      '-gravity',
+      'Center',
+      '-composite',
+      params.outPngPath,
+    ],
+    { timeout: 20_000 }
+  );
+  return true;
+}
+
 function buildZoompanExpr(motion: StudioMotionPreset, evenW: number, evenH: number, totalFrames: number): string {
   if (motion === 'luxury_drift') {
     return `zoompan=z='1.08':x='(iw-iw/zoom)*(0.15+0.7*on/${totalFrames})':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
@@ -2767,6 +2803,15 @@ export async function compose25DCommercialVideo(params: {
         { timeout: 20_000 }
       );
 
+      const productLayerPng = path.join(workDir, 'product_layer.png');
+      const hasProductLayer = await prepareVideoProductLayerPng({
+        evenW,
+        evenH,
+        workDir,
+        outPngPath: productLayerPng,
+        productCutoutBase64: params.productCutoutBase64,
+      });
+
       const hasOverlayElements = await renderOverlayPngForDimensions({
         evenW,
         evenH,
@@ -2781,7 +2826,6 @@ export async function compose25DCommercialVideo(params: {
         destinationUrl: params.destinationUrl,
         accentColor: params.accentColor,
         colorOverrides: params.colorOverrides,
-        productCutoutBase64: params.productCutoutBase64,
         hideTextOverlay: params.hideTextOverlay,
       });
 
@@ -2810,6 +2854,11 @@ export async function compose25DCommercialVideo(params: {
         imgPrepared,
       ];
       let nextIdx = 1;
+      let productIdx: number | null = null;
+      if (hasProductLayer) {
+        ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', productLayerPng);
+        productIdx = nextIdx++;
+      }
       let overlayIdx: number | null = null;
       if (hasOverlayElements) {
         ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', overlayPng);
@@ -2824,12 +2873,17 @@ export async function compose25DCommercialVideo(params: {
         ffmpegArgs.push('-i', voPath);
       }
 
+      const stageFilter =
+        productIdx !== null
+          ? `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[bgraw];[${productIdx}:v]format=rgba[prod];[bgraw][prod]overlay=0:'6*sin(t*1.8)':shortest=1[stage]`
+          : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[stage]`;
+
       const videoChain =
         overlayIdx !== null
           ? shouldEmitCleanMaster
-            ? `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter},split=2[bgc][bgo];[bgc]format=yuv420p[vclean];[${overlayIdx}:v]format=rgba[fg];[bgo][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
-            : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[bg];[${overlayIdx}:v]format=rgba[fg];[bg][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
-          : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter},format=yuv420p[v]`;
+            ? `${stageFilter};[stage]split=2[bgc][bgo];[bgc]format=yuv420p[vclean];[${overlayIdx}:v]format=rgba[fg];[bgo][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
+            : `${stageFilter};[${overlayIdx}:v]format=rgba[fg];[stage][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
+          : `${stageFilter};[stage]format=yuv420p[v]`;
 
       let audioChain = `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.88[aout]`;
       if (voInputIdx !== null) {
@@ -2935,6 +2989,7 @@ export async function composeMultiSceneStoryboardVideo(params: {
   destinationUrl?: string;
   accentColor?: string;
   colorOverrides?: StudioColorOverrides;
+  productCutoutBase64?: string;
   hideTextOverlay?: boolean;
   emitUnburnedCleanMaster?: boolean;
 }): Promise<{
@@ -3035,6 +3090,15 @@ export async function composeMultiSceneStoryboardVideo(params: {
         scenePaths.push(normP);
       }
 
+      const productLayerPng = path.join(workDir, 'product_layer.png');
+      const hasProductLayer = await prepareVideoProductLayerPng({
+        evenW,
+        evenH,
+        workDir,
+        outPngPath: productLayerPng,
+        productCutoutBase64: params.productCutoutBase64,
+      });
+
       const overlayPng = path.join(workDir, 'overlay.png');
       const hasOverlay = await renderOverlayPngForDimensions({
         evenW,
@@ -3085,6 +3149,11 @@ export async function composeMultiSceneStoryboardVideo(params: {
         ffmpegArgs.push('-loop', '1', '-framerate', '24', '-t', String(clipDur), '-i', p);
       });
       let nextIdx = scenePaths.length;
+      let productIdx: number | null = null;
+      if (hasProductLayer) {
+        ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', productLayerPng);
+        productIdx = nextIdx++;
+      }
       let overlayIdx: number | null = null;
       if (hasOverlay) {
         ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', overlayPng);
@@ -3104,6 +3173,7 @@ export async function composeMultiSceneStoryboardVideo(params: {
       const m2 = buildZoompanExpr('slide_reveal', evenW, evenH, clipFrames);
 
       const shouldEmitCleanMaster = Boolean(hasOverlay && params.emitUnburnedCleanMaster);
+      const fadeOutStartStr = Math.max(1, totalDur - 0.5).toFixed(2);
       const vFilters = [
         `[0:v]scale=${evenW * 2}:${evenH * 2},${m0},setpts=PTS-STARTPTS[s0]`,
         `[1:v]scale=${evenW * 2}:${evenH * 2},${m1},setpts=PTS-STARTPTS[s1]`,
@@ -3111,20 +3181,26 @@ export async function composeMultiSceneStoryboardVideo(params: {
         `[s0][s1]xfade=transition=${xfadeTransition}:duration=${fadeOverlap}:offset=${offset1}[x01]`,
         `[x01][s2]xfade=transition=${xfadeTransition}:duration=${fadeOverlap}:offset=${offset2}[xbase]`,
       ];
+      if (productIdx !== null) {
+        vFilters.push(
+          `[xbase]fade=t=out:st=${fadeOutStartStr}:d=0.5[xfaded];[${productIdx}:v]format=rgba[prod];[xfaded][prod]overlay=0:'4*sin(t*1.8)':shortest=1[stage]`
+        );
+      } else {
+        vFilters.push(`[xbase]fade=t=out:st=${fadeOutStartStr}:d=0.5[stage]`);
+      }
+
       if (overlayIdx !== null) {
         if (shouldEmitCleanMaster) {
           vFilters.push(
-            `[xbase]fade=t=out:st=${Math.max(1, totalDur - 0.5).toFixed(2)}:d=0.5,split=2[xc][xo];[xc]format=yuv420p[vclean];[${overlayIdx}:v]format=rgba[fg];[xo][fg]overlay=0:'4*sin(t*1.8)':shortest=1,format=yuv420p[vout]`
+            `[stage]split=2[xc][xo];[xc]format=yuv420p[vclean];[${overlayIdx}:v]format=rgba[fg];[xo][fg]overlay=0:'4*sin(t*1.8)':shortest=1,format=yuv420p[vout]`
           );
         } else {
           vFilters.push(
-            `[${overlayIdx}:v]format=rgba[fg];[xbase][fg]overlay=0:'4*sin(t*1.8)':shortest=1,fade=t=out:st=${Math.max(1, totalDur - 0.5).toFixed(2)}:d=0.5,format=yuv420p[vout]`
+            `[${overlayIdx}:v]format=rgba[fg];[stage][fg]overlay=0:'4*sin(t*1.8)':shortest=1,format=yuv420p[vout]`
           );
         }
       } else {
-        vFilters.push(
-          `[xbase]fade=t=out:st=${Math.max(1, totalDur - 0.5).toFixed(2)}:d=0.5,format=yuv420p[vout]`
-        );
+        vFilters.push(`[stage]format=yuv420p[vout]`);
       }
 
       let aFilter = `[${audioIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.88[aout]`;
@@ -3441,6 +3517,7 @@ export async function remixStudioVideoAudioAndOverlay(params: {
 }): Promise<{
   buffer: Buffer;
   thumbnailBase64: string;
+  hasOverlayBaked: boolean;
   mimeType: 'video/mp4';
   width: number;
   height: number;
@@ -3572,6 +3649,7 @@ export async function remixStudioVideoAudioAndOverlay(params: {
       return {
         buffer: fs.readFileSync(outPath),
         thumbnailBase64,
+        hasOverlayBaked: hasOverlay,
         mimeType: 'video/mp4',
         width: evenW,
         height: evenH,

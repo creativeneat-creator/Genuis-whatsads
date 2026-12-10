@@ -719,15 +719,15 @@ export function AdminAiStudioPanel({
             />
             {(() => {
               const base = Number(config.pureAiVideoCredits ?? 2);
-              const calc = (dur: number, res: '360p' | '720p' | '1080p') => {
+              const calc = (dur: number, res: '360p' | '480p' | '720p' | '1080p') => {
                 if (base <= 0 || config.usagePricing?.video_pure_ai?.isFree) return 0;
                 const dScale = dur <= 3 ? 0.7 : dur <= 5 ? 1.0 : dur <= 8 ? 1.4 : dur <= 10 ? 1.8 : 2.2;
-                const rScale = res === '360p' ? 0.6 : res === '1080p' ? 1.6 : 1.0;
+                const rScale = res === '360p' ? 0.6 : res === '480p' ? 0.8 : res === '1080p' ? 1.6 : 1.0;
                 return Math.max(1, Math.round(Math.max(1, Math.round(base)) * dScale * rScale));
               };
               return (
                 <p className="mt-1 text-[10px] text-slate-500 font-mono leading-tight">
-                  Base 5s 720p = {calc(5, '720p')} cr. · 3s 360p ≈ {calc(3, '360p')} cr. · 15s 1080p ≈ {calc(15, '1080p')} cr.
+                  Base 5s 720p = {calc(5, '720p')} cr. · 5s 480p ≈ {calc(5, '480p')} cr. · 3s 360p ≈ {calc(3, '360p')} cr. · 15s 1080p ≈ {calc(15, '1080p')} cr.
                 </p>
               );
             })()}

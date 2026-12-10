@@ -1,5 +1,6 @@
 import { Sparkles } from 'lucide-react';
 import type { StudioColorPalette } from './StudioColorCustomizer.tsx';
+import { useAuthorizedMediaSrc } from './ai-studio/StudioProtectedMedia.tsx';
 
 export type CatalogLayoutStyle =
   | 'grid_glass'
@@ -60,10 +61,38 @@ export function LiveStudioStagePreview({
   destinationUrl,
   isVideoTab,
   videoMode,
+  videoMotionPreset,
   videoDurationSec,
   onGenerateHd,
   generating,
 }: LiveStudioStagePreviewProps) {
+  const authorizedProductSrc = useAuthorizedMediaSrc(productImageBase64);
+  const motionHintLabel =
+    videoMotionPreset === 'zoom_in'
+      ? 'Zoom avant'
+      : videoMotionPreset === 'zoom_out'
+      ? 'Zoom arrière'
+      : videoMotionPreset === 'pan_left'
+      ? 'Travelling G.'
+      : videoMotionPreset === 'pan_right'
+      ? 'Travelling D.'
+      : videoMotionPreset === 'pulse_beat'
+      ? 'Pulse Beat'
+      : 'Parallaxe';
+  const motionStageClass = !isVideoTab
+    ? ''
+    : videoMotionPreset === 'zoom_in'
+    ? 'scale-[1.04] transition-transform duration-700'
+    : videoMotionPreset === 'zoom_out'
+    ? 'scale-95 transition-transform duration-700'
+    : videoMotionPreset === 'pan_left'
+    ? '-translate-x-1 transition-transform duration-700'
+    : videoMotionPreset === 'pan_right'
+    ? 'translate-x-1 transition-transform duration-700'
+    : videoMotionPreset === 'pulse_beat'
+    ? 'animate-pulse'
+    : 'transition-transform duration-700';
+
   const aspectFrameClass =
     aspectRatio === '1:1'
       ? 'aspect-square max-w-[380px] w-full'
@@ -277,22 +306,24 @@ export function LiveStudioStagePreview({
                       </div>
                     )}
 
-                    <div className={`min-w-0 ${isServiceRow || isFirstHero ? 'flex-1' : 'pt-1'}`}>
-                      <div
-                        className="text-[10px] font-bold leading-tight truncate"
-                        style={{ color: colors.textColor }}
-                      >
-                        {item.title || `Offre ${idx + 1}`}
-                      </div>
-                      {item.priceLabel && (
+                    {!hideTextOverlay && (
+                      <div className={`min-w-0 ${isServiceRow || isFirstHero ? 'flex-1' : 'pt-1'}`}>
                         <div
-                          className="text-[10px] font-black font-mono tabular-nums truncate mt-0.5"
-                          style={{ color: colors.accentColor }}
+                          className="text-[10px] font-bold leading-tight truncate"
+                          style={{ color: colors.textColor }}
                         >
-                          {item.priceLabel}
+                          {item.title || `Offre ${idx + 1}`}
                         </div>
-                      )}
-                    </div>
+                        {item.priceLabel && (
+                          <div
+                            className="text-[10px] font-black font-mono tabular-nums truncate mt-0.5"
+                            style={{ color: colors.accentColor }}
+                          >
+                            {item.priceLabel}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -365,19 +396,19 @@ export function LiveStudioStagePreview({
                   {videoMode === 'pure_ai'
                     ? `Wan 2.1 IA · ${videoDurationSec || 5}s`
                     : videoMode === 'storyboard'
-                    ? `Storyboard 3× · ${videoDurationSec || 12}s`
-                    : `Vidéo 2.5D · ${videoDurationSec || 12}s`}
+                    ? `Storyboard 3× · ${motionHintLabel} · ${videoDurationSec || 12}s`
+                    : `Vidéo 2.5D · ${motionHintLabel} · ${videoDurationSec || 12}s`}
                 </div>
               )}
-              {productImageBase64 ? (
+              {authorizedProductSrc ? (
                 <img
-                  src={productImageBase64}
+                  src={authorizedProductSrc}
                   alt="Aperçu produit"
-                  className="max-h-full max-w-full object-contain drop-shadow-2xl rounded-xl"
+                  className={`max-h-full max-w-full object-contain drop-shadow-2xl rounded-xl ${motionStageClass}`}
                 />
               ) : (
                 <div
-                  className="w-28 h-28 rounded-2xl border flex flex-col items-center justify-center text-center p-3 shadow-lg"
+                  className={`w-28 h-28 rounded-2xl border flex flex-col items-center justify-center text-center p-3 shadow-lg ${motionStageClass}`}
                   style={{
                     backgroundColor: `${colors.cardColor}cc`,
                     borderColor: `${colors.accentColor}66`,

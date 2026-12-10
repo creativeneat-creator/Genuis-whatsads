@@ -18,7 +18,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { apiRequest } from '../lib/api.ts';
+import { ApiError, apiRequest } from '../lib/api.ts';
 
 type EditorTab = 'crop' | 'cutout' | 'adjust' | 'style';
 type CropPreset = 'free' | '1:1' | '4:5' | '9:16' | '16:9';
@@ -33,6 +33,14 @@ interface FocusBoxNormalized {
   h: number;
 }
 
+interface CutoutHistoryEntry {
+  cutoutUrl: string;
+  sourceUrl?: string;
+  protectMaskUrl?: string;
+  eraseMaskUrl?: string;
+  hasPendingGuides: boolean;
+}
+
 interface StudioPhotoEditorModalProps {
   isOpen: boolean;
   initialImageBase64: string;
@@ -43,6 +51,8 @@ interface StudioPhotoEditorModalProps {
   draftId?: string | null;
   cutoutCreditsCost?: number;
   cutoutEnabled?: boolean;
+  onCreditsChanged?: () => void;
+  onInsufficientCredits?: () => void;
   onClose: () => void;
   onApply: (editedImageBase64: string) => void;
 }
@@ -180,6 +190,8 @@ export function StudioPhotoEditorModal({
   draftId,
   cutoutCreditsCost = 0,
   cutoutEnabled = true,
+  onCreditsChanged,
+  onInsufficientCredits,
   onClose,
   onApply,
 }: StudioPhotoEditorModalProps) {
@@ -213,8 +225,12 @@ export function StudioPhotoEditorModal({
   const [contactShadow, setContactShadow] = useState<number>(0);
   const [smartExpand, setSmartExpand] = useState<boolean>(true);
 
-  const [cutoutHistory, setCutoutHistory] = useState<string[]>([]);
-  const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const [cutoutHistoryState, setCutoutHistoryState] = useState<{
+    entries: CutoutHistoryEntry[];
+    index: number;
+  }>({ entries: [], index: -1 });
+  const cutoutHistory = cutoutHistoryState.entries;
+  const historyIndex = cutoutHistoryState.index;
   const [hasPendingGuides, setHasPendingGuides] = useState<boolean>(false);
   const [cutoutEngineStatus, setCutoutEngineStatus] = useState<'idle' | 'ai_ok' | 'fallback_warning'>('idle');
   const [removingBg, setRemovingBg] = useState<boolean>(false);
@@ -228,9 +244,11 @@ export function StudioPhotoEditorModal({
   const cutoutSourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const protectMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const eraseMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cutoutAppliedCropRef = useRef<CropPreset>('1:1');
   const [renderTick, setRenderTick] = useState(0);
 
-  const activeCutoutDataUrl = historyIndex >= 0 ? cutoutHistory[historyIndex] || '' : '';
+  const activeHistoryEntry = historyIndex >= 0 ? cutoutHistory[historyIndex] || null : null;
+  const activeCutoutDataUrl = activeHistoryEntry?.cutoutUrl || '';
 
   const pointerRef = useRef<{
     active: boolean;
@@ -332,13 +350,37 @@ export function StudioPhotoEditorModal({
     }
   }, []);
 
-  const loadCutoutIntoWorkingCanvas = useCallback(
-    (dataUrl: string) => {
-      if (!dataUrl) {
+  const loadCutoutEntryIntoWorkingCanvases = useCallback(
+    (entry: CutoutHistoryEntry | null) => {
+      if (!entry?.cutoutUrl) {
         workingCutoutCanvasRef.current = null;
+        setHasPendingGuides(false);
         setRenderTick((t) => t + 1);
         return;
       }
+
+      const restoreCanvasDataUrl = (
+        url: string | undefined,
+        targetRef: React.MutableRefObject<HTMLCanvasElement | null>,
+        w: number,
+        h: number
+      ) => {
+        if (!targetRef.current) targetRef.current = document.createElement('canvas');
+        targetRef.current.width = w;
+        targetRef.current.height = h;
+        const c = targetRef.current.getContext('2d');
+        if (!c) return;
+        c.clearRect(0, 0, w, h);
+        if (!url) return;
+        const maskImg = new Image();
+        maskImg.onload = () => {
+          c.clearRect(0, 0, w, h);
+          c.drawImage(maskImg, 0, 0, w, h);
+          setRenderTick((t) => t + 1);
+        };
+        maskImg.src = url;
+      };
+
       const img = new Image();
       img.onload = () => {
         const wc = workingCutoutCanvasRef.current || document.createElement('canvas');
@@ -351,8 +393,23 @@ export function StudioPhotoEditorModal({
         }
         workingCutoutCanvasRef.current = wc;
 
-        // Preserve exact pre-cutout framed source pixels for Protéger brush & Bokeh/Avant-Après
-        if (cutoutSourceCanvasRef.current && cutoutSourceCanvasRef.current.width > 0) {
+        if (entry.sourceUrl) {
+          const srcImg = new Image();
+          srcImg.onload = () => {
+            const sc = cutoutSourceCanvasRef.current || document.createElement('canvas');
+            sc.width = img.width;
+            sc.height = img.height;
+            const sCtx = sc.getContext('2d');
+            if (sCtx) {
+              sCtx.clearRect(0, 0, img.width, img.height);
+              sCtx.drawImage(srcImg, 0, 0, img.width, img.height);
+            }
+            cutoutSourceCanvasRef.current = sc;
+            framedSourceCanvasRef.current = sc;
+            setRenderTick((t) => t + 1);
+          };
+          srcImg.src = entry.sourceUrl;
+        } else if (cutoutSourceCanvasRef.current && cutoutSourceCanvasRef.current.width > 0) {
           framedSourceCanvasRef.current = cutoutSourceCanvasRef.current;
         } else if (baseImgRef.current) {
           const fsCanvas = framedSourceCanvasRef.current || document.createElement('canvas');
@@ -361,17 +418,12 @@ export function StudioPhotoEditorModal({
           cutoutSourceCanvasRef.current = fsCanvas;
         }
 
-        if (!protectMaskCanvasRef.current) protectMaskCanvasRef.current = document.createElement('canvas');
-        protectMaskCanvasRef.current.width = img.width;
-        protectMaskCanvasRef.current.height = img.height;
-
-        if (!eraseMaskCanvasRef.current) eraseMaskCanvasRef.current = document.createElement('canvas');
-        eraseMaskCanvasRef.current.width = img.width;
-        eraseMaskCanvasRef.current.height = img.height;
-
+        restoreCanvasDataUrl(entry.protectMaskUrl, protectMaskCanvasRef, img.width, img.height);
+        restoreCanvasDataUrl(entry.eraseMaskUrl, eraseMaskCanvasRef, img.width, img.height);
+        setHasPendingGuides(Boolean(entry.hasPendingGuides));
         setRenderTick((t) => t + 1);
       };
-      img.src = dataUrl;
+      img.src = entry.cutoutUrl;
     },
     [drawImageFramedOnCanvas]
   );
@@ -381,6 +433,7 @@ export function StudioPhotoEditorModal({
     if (!isOpen || !initialImageBase64) return;
     setActiveTab('crop');
     setCropPreset('1:1');
+    cutoutAppliedCropRef.current = '1:1';
     setZoom(1);
     setPanX(0);
     setPanY(0);
@@ -405,8 +458,7 @@ export function StudioPhotoEditorModal({
     setDecontaminateColors(true);
     setContactShadow(0);
     setSmartExpand(true);
-    setCutoutHistory([]);
-    setHistoryIndex(-1);
+    setCutoutHistoryState({ entries: [], index: -1 });
     setHasPendingGuides(false);
     setCutoutEngineStatus('idle');
     setCutoutError(null);
@@ -426,17 +478,30 @@ export function StudioPhotoEditorModal({
   }, [isOpen, initialImageBase64]);
 
   useEffect(() => {
-    loadCutoutIntoWorkingCanvas(activeCutoutDataUrl);
-  }, [activeCutoutDataUrl, loadCutoutIntoWorkingCanvas]);
+    loadCutoutEntryIntoWorkingCanvases(activeHistoryEntry);
+  }, [activeHistoryEntry, loadCutoutEntryIntoWorkingCanvases]);
 
-  const pushHistorySnapshot = useCallback((cutoutUrl: string) => {
-    setCutoutHistory((prev) => {
-      const sliced = prev.slice(0, historyIndex + 1);
-      const next = [...sliced, cutoutUrl].slice(-14);
-      setHistoryIndex(next.length - 1);
-      return next;
-    });
-  }, [historyIndex]);
+  const pushHistorySnapshot = useCallback(
+    (cutoutUrl: string, pendingGuidesOverride?: boolean) => {
+      const nextEntry: CutoutHistoryEntry = {
+        cutoutUrl,
+        sourceUrl: cutoutSourceCanvasRef.current?.toDataURL('image/png'),
+        protectMaskUrl: protectMaskCanvasRef.current?.toDataURL('image/png'),
+        eraseMaskUrl: eraseMaskCanvasRef.current?.toDataURL('image/png'),
+        hasPendingGuides:
+          pendingGuidesOverride !== undefined ? pendingGuidesOverride : hasPendingGuides,
+      };
+      setCutoutHistoryState((prev) => {
+        const sliced = prev.entries.slice(0, prev.index + 1);
+        const next = [...sliced, nextEntry].slice(-14);
+        return {
+          entries: next,
+          index: next.length - 1,
+        };
+      });
+    },
+    [hasPendingGuides]
+  );
 
   const renderToCanvas = useCallback(
     (targetCanvas: HTMLCanvasElement, maxLongSide: number, forceOriginal = false, isInteractivePreview = false) => {
@@ -634,7 +699,12 @@ export function StudioPhotoEditorModal({
       const targetSide = 960;
       const useGuides = Boolean(opts?.useCurrentCutoutAsBase && workingCutoutCanvasRef.current);
       const hasTransformAfterCutout =
-        zoom !== 1 || panX !== 0 || panY !== 0 || rotationDeg !== 0 || flipH;
+        cropPreset !== cutoutAppliedCropRef.current ||
+        zoom !== 1 ||
+        panX !== 0 ||
+        panY !== 0 ||
+        rotationDeg !== 0 ||
+        flipH;
 
       const fsCanvas = document.createElement('canvas');
       let baseCutoutBase64: string | undefined;
@@ -673,8 +743,7 @@ export function StudioPhotoEditorModal({
           }
         }
       } else {
-        const srcForCutout = cutoutSourceCanvasRef.current || baseImgRef.current;
-        drawImageFramedOnCanvas(srcForCutout, fsCanvas, targetSide);
+        drawImageFramedOnCanvas(baseImgRef.current, fsCanvas, targetSide);
       }
 
       // Persist an immutable snapshot of the exact framed source that produced this cutout
@@ -696,6 +765,7 @@ export function StudioPhotoEditorModal({
         height: number;
         engineUsed: string;
         aiSucceeded: boolean;
+        creditsSpent?: number;
       }>('/api/v1/ai-studio/remove-background', {
         method: 'POST',
         body: {
@@ -713,6 +783,7 @@ export function StudioPhotoEditorModal({
       });
 
       // Reset crop transforms because framing is now baked 1:1 into cutoutSource & workingCutout
+      cutoutAppliedCropRef.current = cropPreset;
       setZoom(1);
       setPanX(0);
       setPanY(0);
@@ -722,12 +793,24 @@ export function StudioPhotoEditorModal({
       ensureMaskCanvasesSized(res.width || fsCanvas.width, res.height || fsCanvas.height, true);
       setCutoutEngineStatus(res.aiSucceeded ? 'ai_ok' : 'fallback_warning');
       setBgBokehBlur(0);
-      pushHistorySnapshot(res.cutoutBase64);
+      pushHistorySnapshot(res.cutoutBase64, false);
       if (cutoutTool === 'focus') {
         setCutoutTool('pan');
       }
+      if (res.creditsSpent && res.creditsSpent > 0) {
+        onCreditsChanged?.();
+      }
     } catch (err) {
-      setCutoutError(err instanceof Error ? err.message : 'Erreur lors du détourage.');
+      const msg = err instanceof Error ? err.message : 'Erreur lors du détourage.';
+      setCutoutError(msg);
+      if (
+        (err instanceof ApiError && err.status === 402) ||
+        msg.toLowerCase().includes('crédit') ||
+        msg.toLowerCase().includes('solde') ||
+        msg.toLowerCase().includes('essai')
+      ) {
+        onInsufficientCredits?.();
+      }
     } finally {
       setRemovingBg(false);
     }
@@ -967,7 +1050,7 @@ export function StudioPhotoEditorModal({
 
     if ((st.mode === 'protect' || st.mode === 'erase') && st.paintedAny && workingCutoutCanvasRef.current) {
       st.paintedAny = false;
-      pushHistorySnapshot(workingCutoutCanvasRef.current.toDataURL('image/png'));
+      pushHistorySnapshot(workingCutoutCanvasRef.current.toDataURL('image/png'), true);
     }
     if (st.mode === 'focus' && focusBox && (focusBox.w < 0.08 || focusBox.h < 0.08)) {
       setFocusBox(null);
@@ -975,17 +1058,22 @@ export function StudioPhotoEditorModal({
   };
 
   const handleUndoCutout = () => {
-    if (historyIndex <= 0) return;
-    setHistoryIndex((idx) => Math.max(0, idx - 1));
+    setCutoutHistoryState((prev) => {
+      if (prev.index <= 0) return prev;
+      return { ...prev, index: prev.index - 1 };
+    });
   };
 
   const handleRedoCutout = () => {
-    if (historyIndex >= cutoutHistory.length - 1) return;
-    setHistoryIndex((idx) => Math.min(cutoutHistory.length - 1, idx + 1));
+    setCutoutHistoryState((prev) => {
+      if (prev.index >= prev.entries.length - 1) return prev;
+      return { ...prev, index: prev.index + 1 };
+    });
   };
 
   const handleResetAll = () => {
     setCropPreset('1:1');
+    cutoutAppliedCropRef.current = '1:1';
     setZoom(1);
     setPanX(0);
     setPanY(0);
@@ -1005,8 +1093,7 @@ export function StudioPhotoEditorModal({
     setFocusBox(null);
     setEdgeTightness(0);
     setContactShadow(0);
-    setCutoutHistory([]);
-    setHistoryIndex(-1);
+    setCutoutHistoryState({ entries: [], index: -1 });
     setHasPendingGuides(false);
     setCutoutEngineStatus('idle');
     setCutoutError(null);
@@ -1350,8 +1437,7 @@ export function StudioPhotoEditorModal({
                   <button
                     type="button"
                     onClick={() => {
-                      setCutoutHistory([]);
-                      setHistoryIndex(-1);
+                      setCutoutHistoryState({ entries: [], index: -1 });
                       workingCutoutCanvasRef.current = null;
                       framedSourceCanvasRef.current = null;
                       cutoutSourceCanvasRef.current = null;
@@ -1474,7 +1560,7 @@ export function StudioPhotoEditorModal({
                       <Sparkles className="w-3.5 h-3.5" />
                       {removingBg
                         ? 'Affinage IA...'
-                        : `Affiner les contours autour des tracés (${cutoutCreditsCost > 0 ? `${cutoutCreditsCost} cr.` : '0 cr.'})`}
+                        : 'Affiner les contours autour des tracés (0 cr. · inclus)'}
                     </button>
                   )}
                 </div>

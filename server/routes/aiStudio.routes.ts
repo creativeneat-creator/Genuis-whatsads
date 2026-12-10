@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
-import { getDb } from '../db/client.ts';
+import { getDb, withTransaction } from '../db/client.ts';
 import {
   ensureDynamicConfigFreshFromSupabase,
   ensureOperationalTablesFreshFromSupabase,
@@ -9,11 +9,9 @@ import { deleteRemotePostgresRow, schedulePostgresTablesSync } from '../db/sync.
 import {
   ADMIN_ROLES,
   authenticateSession,
-  extractSessionTokenFromRequest,
   requireRoles,
   type AuthRequest,
 } from '../modules/identity/auth.middleware.ts';
-import { hashToken } from '../modules/identity/auth.service.ts';
 import { logAudit } from '../modules/audit/audit.service.ts';
 import {
   deleteFromCloudflareR2,
@@ -45,11 +43,13 @@ import {
   getStudioPricingCatalogForCurrency,
   purchaseAiStudioWithWallet,
   purgeExpiredAiStudioMediaFiles,
+  refundComposedVideoBilling,
   resolveVisualBillingMode,
   setAiStudioAutoRenew,
   StudioInsufficientWalletError,
   updateAiStudioAdminConfig,
   type AiStudioMode,
+  type AiStudioPlanId,
 } from '../modules/ai-studio/studioConfigAndBilling.service.ts';
 import {
   analyzeCampaignObjectiveForMotion,
@@ -108,6 +108,85 @@ const ALLOWED_VISUAL_MODES = new Set([
 const ALLOWED_AUDIO_MOODS = new Set<StudioAudioMood>(
   Object.keys(AUDIO_MOOD_METADATA) as StudioAudioMood[]
 );
+
+function mapStudioErrorStatus(err: unknown): number {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  if (
+    msg.includes('crédit') ||
+    msg.includes('solde') ||
+    msg.includes('insufficient') ||
+    msg.includes('essai') ||
+    msg.includes('aperçus')
+  ) {
+    return 402;
+  }
+  if (msg.includes('limite') || msg.includes('plafond')) {
+    return 429;
+  }
+  if (msg.includes('désactiv') || msg.includes('suspendu') || msg.includes('interdit')) {
+    return 403;
+  }
+  return 400;
+}
+
+function sendBufferWithRange(
+  req: AuthRequest,
+  res: {
+    status: (code: number) => {
+      end: () => void;
+      send: (body?: Buffer) => void;
+    };
+    setHeader: (name: string, value: string) => void;
+    send: (body?: Buffer) => void;
+  },
+  buffer: Buffer,
+  mimeType: string,
+  cacheControl: string
+): void {
+  const total = buffer.byteLength;
+  res.setHeader('Content-Type', mimeType);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('Cache-Control', cacheControl);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+  if (!rangeHeader) {
+    res.setHeader('Content-Length', String(total));
+    res.send(buffer);
+    return;
+  }
+
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
+  if (!match || total === 0) {
+    res.setHeader('Content-Range', `bytes */${total}`);
+    res.status(416).end();
+    return;
+  }
+  const [, rawStart, rawEnd] = match;
+  let start = rawStart ? Number.parseInt(rawStart, 10) : 0;
+  let end = rawEnd ? Number.parseInt(rawEnd, 10) : total - 1;
+  if (!rawStart && rawEnd) {
+    const suffixLen = Number.parseInt(rawEnd, 10);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+      res.setHeader('Content-Range', `bytes */${total}`);
+      res.status(416).end();
+      return;
+    }
+    start = Math.max(0, total - suffixLen);
+    end = total - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || end < start) {
+    res.setHeader('Content-Range', `bytes */${total}`);
+    res.status(416).end();
+    return;
+  }
+  end = Math.min(end, total - 1);
+  const chunk = buffer.subarray(start, end + 1);
+  res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+  res.setHeader('Content-Length', String(chunk.byteLength));
+  res.status(206).send(chunk);
+}
 
 // 1. User Studio Wallet, Free Trial, Credits & Multi-Currency Pricing
 aiStudioRouter.get('/wallet', authenticateSession, async (req: AuthRequest, res) => {
@@ -371,7 +450,7 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
       .prepare(
         `SELECT id, title, mode, duration_sec, mime_type, status, unlocked_url, metadata_json, created_at
          FROM ai_studio_assets
-         WHERE user_id = ? AND asset_kind = 'audio' AND status = 'unlocked' AND COALESCE(storage_purged, 0) = 0
+         WHERE user_id = ? AND asset_kind = 'audio' AND status IN ('unlocked', 'preview_locked') AND COALESCE(storage_purged, 0) = 0
          ORDER BY created_at DESC
          LIMIT 25`
       )
@@ -408,7 +487,7 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
               tags: ['officiel', t.track_type, t.mood],
               estimatedKb: Math.round((t.duration_sec || 15) * 16),
               mimeType: t.mime_type,
-              audioUrl: t.audio_url || `/api/v1/ai-studio/audio/${t.id}/stream`,
+              audioUrl: `/api/v1/ai-studio/audio/${t.id}/stream`,
               isOfficial: true,
               createdAt: t.created_at,
             };
@@ -466,6 +545,7 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
           id: u.id,
           title: u.title,
           trackType,
+          status: u.status,
           durationSec: Number(u.duration_sec || 15),
           mimeType: u.mime_type,
           audioUrl: `/api/v1/ai-studio/audio/${u.id}/stream`,
@@ -515,17 +595,7 @@ aiStudioRouter.get('/audio/:trackId/stream', authenticateSession, async (req: Au
       | undefined;
 
     if (userAudioAsset) {
-      const { token } = extractSessionTokenFromRequest(req);
-      let viewer: { id: string; role: string } | undefined;
-      if (token) {
-        const sRow = db
-          .prepare(
-            `SELECT u.id, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.revoked_at IS NULL`
-          )
-          .get(hashToken(token)) as { id: string; role: string } | undefined;
-        viewer = sRow;
-      }
-      if (!viewer || (viewer.id !== userAudioAsset.user_id && !ADMIN_ROLES.includes(viewer.role as never))) {
+      if (userAudioAsset.user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role)) {
         res.status(403).json({ error: 'Accès interdit à cette piste audio.' });
         return;
       }
@@ -568,13 +638,7 @@ aiStudioRouter.get('/audio/:trackId/stream', authenticateSession, async (req: Au
         return;
       }
 
-      res.setHeader('Content-Type', audioMime);
-      res.setHeader('Content-Length', String(audioBuf.byteLength));
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Content-Disposition', 'inline');
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.send(audioBuf);
+      sendBufferWithRange(req, res, audioBuf, audioMime, 'no-store, no-cache, must-revalidate, private');
       return;
     }
 
@@ -587,13 +651,7 @@ aiStudioRouter.get('/audio/:trackId/stream', authenticateSession, async (req: Au
     if (track && track.active === 1 && !track.data_base64) {
       const r2Custom = await fetchFromCloudflareR2(track.r2_key || `whatsads/studio-audio/${trackId}.mp3`);
       if (r2Custom) {
-        res.setHeader('Content-Type', track.mime_type || r2Custom.contentType || 'audio/mpeg');
-        res.setHeader('Content-Length', String(r2Custom.buffer.byteLength));
-        res.setHeader('Accept-Ranges', 'bytes');
-        res.setHeader('Content-Disposition', 'inline');
-        res.setHeader('Cache-Control', 'no-store, private');
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.send(r2Custom.buffer);
+        sendBufferWithRange(req, res, r2Custom.buffer, track.mime_type || r2Custom.contentType || 'audio/mpeg', 'no-store, private');
         return;
       }
     }
@@ -639,13 +697,7 @@ aiStudioRouter.get('/audio/:trackId/stream', authenticateSession, async (req: Au
     }
 
     const buf = Buffer.from(track.data_base64, 'base64');
-    res.setHeader('Content-Type', track.mime_type || 'audio/mpeg');
-    res.setHeader('Content-Length', String(buf.byteLength));
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Content-Disposition', 'inline');
-    res.setHeader('Cache-Control', 'no-store, private');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.send(buf);
+    sendBufferWithRange(req, res, buf, track.mime_type || 'audio/mpeg', 'no-store, private');
   } catch {
     res.status(500).json({ error: 'Erreur lecture audio.' });
   }
@@ -708,6 +760,29 @@ aiStudioRouter.post('/rewrite-prompt', authenticateSession, async (req: AuthRequ
     const parsedBrand = typeof body.brandName === 'string' ? body.brandName : undefined;
 
     if (engine === 'ai') {
+      const cfg = getAiStudioAdminConfig();
+      if (!cfg.enabled) {
+        res.status(503).json({ error: 'AI Studio est temporairement en maintenance.' });
+        return;
+      }
+      if (!cfg.allowGeminiCopyEnrichment) {
+        res.status(403).json({
+          error:
+            'La réécriture de prompt par IA avancée est désactivée par l’administrateur. Utilisez l’Optimiseur Interne Gratuit.',
+        });
+        return;
+      }
+      try {
+        assertStudioFeatureQuotaAvailable({
+          userId,
+          mode: 'prompt_rewrite_ai',
+          userRole,
+        });
+      } catch (quotaErr) {
+        const msg = quotaErr instanceof Error ? quotaErr.message : 'Accès réécriture IA refusé.';
+        res.status(msg.includes('Limite') ? 429 : 403).json({ error: msg });
+        return;
+      }
       const isCached = hasCachedPromptRewrite({
         rawPrompt: rawPromptStr,
         brandName: parsedBrand,
@@ -718,7 +793,13 @@ aiStudioRouter.post('/rewrite-prompt', authenticateSession, async (req: AuthRequ
         language: parsedLang,
       });
       if (!isCached) {
-        assertCanAffordPromptRewriteAi({ userId, userRole });
+        try {
+          assertCanAffordPromptRewriteAi({ userId, userRole });
+        } catch (creditErr) {
+          const msg = creditErr instanceof Error ? creditErr.message : 'Crédits insuffisants.';
+          res.status(msg.includes('Limite') ? 429 : msg.includes('désactiv') || msg.includes('suspendu') ? 403 : 402).json({ error: msg });
+          return;
+        }
       }
     }
 
@@ -791,6 +872,7 @@ aiStudioRouter.post('/remove-background', authenticateSession, async (req: AuthR
         userId,
         userRole,
         skipQuotaCheck: isRefinementStroke,
+        isRefinementStroke,
       });
     } catch (quotaOrCreditErr) {
       const msg = quotaOrCreditErr instanceof Error ? quotaOrCreditErr.message : 'Accès détourage refusé.';
@@ -926,8 +1008,9 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         userRole: req.user!.role,
       });
     } catch (quotaErr) {
-      res.status(429).json({
-        error: quotaErr instanceof Error ? quotaErr.message : 'Limite mensuelle atteinte pour cette fonctionnalité.',
+      const msg = quotaErr instanceof Error ? quotaErr.message : 'Limite mensuelle atteinte pour cette fonctionnalité.';
+      res.status(msg.includes('désactiv') || msg.includes('suspendu') ? 403 : 429).json({
+        error: msg,
       });
       return;
     }
@@ -975,6 +1058,10 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       let previewAudioB64: string | null = null;
       let cleanAudioB64: string | null = null;
 
+      let uploadedR2Key: string | null = null;
+      let persistedAudioB64: string | null = null;
+      let unlockedAudioMime = optimized.mimeType;
+
       if (unlockCost === 0) {
         const mediaId = randomUUID();
         const objectKey = `whatsads/ads/${userId}/${mediaId}_studio_audio.${optimized.extension}`;
@@ -986,23 +1073,8 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         // Always proxy via protected backend endpoint — never expose raw R2 URL for audio
         const proxyAudioUrl = `/api/v1/ai-studio/audio/${assetId}/stream`;
         unlockedUrl = proxyAudioUrl;
-        const persistedBase64 = r2.uploaded ? null : optimized.buffer.toString('base64');
-
-        db.prepare(`
-          INSERT INTO media_assets (
-            id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
-            data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-          ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'audio', ?, ?, 'approved', ?)
-        `).run(
-          mediaId,
-          userId,
-          objectKey,
-          proxyAudioUrl,
-          persistedBase64,
-          optimized.mimeType,
-          optimized.compressedBytes,
-          now
-        );
+        persistedAudioB64 = r2.uploaded ? null : optimized.buffer.toString('base64');
+        if (r2.uploaded) uploadedR2Key = objectKey;
         unlockedMediaAssetId = mediaId;
         status = 'unlocked';
       } else {
@@ -1014,6 +1086,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         });
         if (r2Temp.uploaded) {
           r2TempAudioKey = tempKey;
+          uploadedR2Key = tempKey;
         } else {
           const b64 = optimized.buffer.toString('base64');
           previewAudioB64 = b64;
@@ -1021,47 +1094,75 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         }
       }
 
-      db.prepare(`
-        INSERT INTO ai_studio_jobs (
-          id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
-          prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, created_at, completed_at
-        ) VALUES (?, ?, ?, ?, 'audio', ?, '1:1', ?, 1, 'completed', 'whatsads_polyphonic_synth', ?, 0, ?, ?)
-      `).run(jobId, userId, campaignId, draftId, vertical, `${trackType}:${mood} (${durationSec}s)`, unlockCost, now, now);
+      try {
+        withTransaction((txDb) => {
+          if (unlockCost === 0 && unlockedMediaAssetId && uploadedR2Key !== r2TempAudioKey) {
+            const mediaObjectKey = `whatsads/ads/${userId}/${unlockedMediaAssetId}_studio_audio.${optimized.extension}`;
+            txDb.prepare(`
+              INSERT INTO media_assets (
+                id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+                data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+              ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'audio', ?, ?, 'approved', ?)
+            `).run(
+              unlockedMediaAssetId,
+              userId,
+              mediaObjectKey,
+              unlockedUrl,
+              persistedAudioB64,
+              unlockedAudioMime,
+              optimized.compressedBytes,
+              now
+            );
+          }
 
-      db.prepare(`
-        INSERT INTO ai_studio_assets (
-          id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
-          mime_type, duration_sec, size_bytes, status, is_free_preview, preview_data_base64,
-          clean_data_base64, r2_preview_key, r2_clean_key, unlocked_media_asset_id, unlocked_url,
-          expires_at, storage_purged, metadata_json, created_at, unlocked_at
-        ) VALUES (?, ?, ?, ?, ?, 'audio', ?, 'audio', '1:1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-      `).run(
-        assetId,
-        jobId,
-        userId,
-        campaignId,
-        draftId,
-        trackTitle,
-        optimized.mimeType,
-        synth.durationSec,
-        optimized.compressedBytes,
-        status,
-        unlockCost === 0 ? 0 : 1,
-        previewAudioB64,
-        cleanAudioB64,
-        r2TempAudioKey,
-        r2TempAudioKey,
-        unlockedMediaAssetId,
-        unlockedUrl,
-        expiresAt,
-        JSON.stringify({ mood, trackType, bpm: synth.bpm, durationSec: synth.durationSec }),
-        now,
-        status === 'unlocked' ? now : null
-      );
+          txDb.prepare(`
+            INSERT INTO ai_studio_jobs (
+              id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+              prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, created_at, completed_at
+            ) VALUES (?, ?, ?, ?, 'audio', ?, '1:1', ?, 1, 'completed', 'whatsads_polyphonic_synth', ?, 0, ?, ?)
+          `).run(jobId, userId, campaignId, draftId, vertical, `${trackType}:${mood} (${durationSec}s)`, unlockCost, now, now);
 
-      db.prepare(
-        'UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?'
-      ).run(now, userId);
+          txDb.prepare(`
+            INSERT INTO ai_studio_assets (
+              id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
+              mime_type, duration_sec, size_bytes, status, is_free_preview, preview_data_base64,
+              clean_data_base64, r2_preview_key, r2_clean_key, unlocked_media_asset_id, unlocked_url,
+              expires_at, storage_purged, metadata_json, created_at, unlocked_at
+            ) VALUES (?, ?, ?, ?, ?, 'audio', ?, 'audio', '1:1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+          `).run(
+            assetId,
+            jobId,
+            userId,
+            campaignId,
+            draftId,
+            trackTitle,
+            optimized.mimeType,
+            synth.durationSec,
+            optimized.compressedBytes,
+            status,
+            unlockCost === 0 ? 0 : 1,
+            previewAudioB64,
+            cleanAudioB64,
+            r2TempAudioKey,
+            r2TempAudioKey,
+            unlockedMediaAssetId,
+            unlockedUrl,
+            expiresAt,
+            JSON.stringify({ mood, trackType, bpm: synth.bpm, durationSec: synth.durationSec }),
+            now,
+            status === 'unlocked' ? now : null
+          );
+
+          txDb.prepare(
+            'UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?'
+          ).run(now, userId);
+        });
+      } catch (txErr) {
+        if (uploadedR2Key) {
+          await deleteFromCloudflareR2(uploadedR2Key).catch(() => {});
+        }
+        throw txErr;
+      }
 
       schedulePostgresTablesSync(
         ['ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets', 'media_assets'],
@@ -1108,7 +1209,10 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       return;
     }
 
-    const isLocalVisualMode = ['enhance', 'mannequin_local', 'catalog'].includes(effectiveBillingMode);
+    const isLocalVisualMode =
+      cfg.providerRoutingMode === 'local_zero_cost' ||
+      requestedRenderEngine === 'internal' ||
+      ['enhance', 'mannequin_local', 'catalog'].includes(effectiveBillingMode);
     if (!isLocalVisualMode) {
       try {
         assertExternalAiPreviewAllowance(userId, req.user!.role);
@@ -1213,87 +1317,99 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       }).catch(() => ({ uploaded: false, key: tempCleanKey, publicUrl: null })),
     ]);
 
-    db.prepare(`
-      INSERT INTO ai_studio_jobs (
-        id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
-        prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, created_at, completed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, 0, ?, ?)
-    `).run(
-      jobId,
-      userId,
-      campaignId,
-      draftId,
-      effectiveBillingMode,
-      vertical,
-      aspectRatio,
-      prompt || visualMode,
-      body.preserveProductPixels === false ? 0 : 1,
-      generated.providerUsed,
-      unlockCostCredits,
-      now,
-      now
-    );
+    try {
+      withTransaction((txDb) => {
+        txDb.prepare(`
+          INSERT INTO ai_studio_jobs (
+            id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+            prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, created_at, completed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, 0, ?, ?)
+        `).run(
+          jobId,
+          userId,
+          campaignId,
+          draftId,
+          effectiveBillingMode,
+          vertical,
+          aspectRatio,
+          prompt || visualMode,
+          body.preserveProductPixels === false ? 0 : 1,
+          generated.providerUsed,
+          unlockCostCredits,
+          now,
+          now
+        );
 
-    db.prepare(`
-      INSERT INTO ai_studio_assets (
-        id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
-        mime_type, width, height, size_bytes, status, is_free_preview, watermark_tag,
-        preview_data_base64, clean_data_base64, r2_preview_key, r2_clean_key,
-        thumbnail_preview_base64, template_id, motion_preset,
-        expires_at, storage_purged, metadata_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, 'image', ?, ?, ?, 'image/png', ?, ?, ?, 'preview_locked', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-    `).run(
-      assetId,
-      jobId,
-      userId,
-      campaignId,
-      draftId,
-      generated.title,
-      effectiveBillingMode,
-      aspectRatio,
-      generated.width,
-      generated.height,
-      generated.cleanBuffer.byteLength,
-      wmTag,
-      r2Preview.uploaded ? null : generated.previewBuffer.toString('base64'),
-      r2Clean.uploaded ? null : generated.cleanBuffer.toString('base64'),
-      r2Preview.uploaded ? tempPreviewKey : null,
-      r2Clean.uploaded ? tempCleanKey : null,
-      generated.thumbnailBase64 || null,
-      typeof body.templateId === 'string' ? body.templateId.slice(0, 64) : null,
-      motionAnalysis.motionPreset,
-      expiresAt,
-      JSON.stringify({
-        artDirection: generated.artDirection,
-        vertical,
-        providerUsed: generated.providerUsed,
-        renderEngine: requestedRenderEngine || (isLocalVisualMode ? 'internal' : 'ai'),
-        preserveProductPixels: body.preserveProductPixels !== false,
-        hideTextOverlay: Boolean(body.hideTextOverlay),
-      }),
-      now
-    );
+        txDb.prepare(`
+          INSERT INTO ai_studio_assets (
+            id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
+            mime_type, width, height, size_bytes, status, is_free_preview, watermark_tag,
+            preview_data_base64, clean_data_base64, r2_preview_key, r2_clean_key,
+            thumbnail_preview_base64, template_id, motion_preset,
+            expires_at, storage_purged, metadata_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, 'image', ?, ?, ?, 'image/png', ?, ?, ?, 'preview_locked', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        `).run(
+          assetId,
+          jobId,
+          userId,
+          campaignId,
+          draftId,
+          generated.title,
+          effectiveBillingMode,
+          aspectRatio,
+          generated.width,
+          generated.height,
+          generated.cleanBuffer.byteLength,
+          wmTag,
+          r2Preview.uploaded ? null : generated.previewBuffer.toString('base64'),
+          r2Clean.uploaded ? null : generated.cleanBuffer.toString('base64'),
+          r2Preview.uploaded ? tempPreviewKey : null,
+          r2Clean.uploaded ? tempCleanKey : null,
+          generated.thumbnailBase64 || null,
+          typeof body.templateId === 'string' ? body.templateId.slice(0, 64) : null,
+          motionAnalysis.motionPreset,
+          expiresAt,
+          JSON.stringify({
+            artDirection: generated.artDirection,
+            vertical,
+            providerUsed: generated.providerUsed,
+            renderEngine: requestedRenderEngine || (isLocalVisualMode ? 'internal' : 'ai'),
+            preserveProductPixels: body.preserveProductPixels !== false,
+            hideTextOverlay: Boolean(body.hideTextOverlay),
+          }),
+          now
+        );
 
-    db.prepare(
-      'UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?'
-    ).run(now, userId);
+        txDb.prepare(
+          'UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?'
+        ).run(now, userId);
+      });
+    } catch (txErr) {
+      await Promise.all([
+        r2Preview.uploaded ? deleteFromCloudflareR2(tempPreviewKey).catch(() => {}) : Promise.resolve(),
+        r2Clean.uploaded ? deleteFromCloudflareR2(tempCleanKey).catch(() => {}) : Promise.resolve(),
+      ]);
+      throw txErr;
+    }
 
     let communityTemplateId: string | null = null;
     if (cfg.autoPublishMutatedTemplates) {
-      const remixed = mutateAndPublishCommunityTemplate({
-        sourceAssetId: assetId,
-        vertical,
-        channelScope: typeof body.channelScope === 'string' ? body.channelScope : undefined,
-        aspectRatio,
-        motionPreset: motionAnalysis.motionPreset,
-        transitionStyle: motionAnalysis.transitionStyle,
-        primaryColor: generated.artDirection.palettePrimary,
-        accentColor: generated.artDirection.accentHex,
-        recommendedMood: motionAnalysis.recommendedMood,
-        promptText: prompt,
-        sourceTemplateId: typeof body.templateId === 'string' ? body.templateId : null,
-      });
-      communityTemplateId = remixed?.id || null;
+      try {
+        const remixed = mutateAndPublishCommunityTemplate({
+          sourceAssetId: assetId,
+          vertical,
+          channelScope: typeof body.channelScope === 'string' ? body.channelScope : undefined,
+          aspectRatio,
+          motionPreset: motionAnalysis.motionPreset,
+          transitionStyle: motionAnalysis.transitionStyle,
+          primaryColor: generated.artDirection.palettePrimary,
+          accentColor: generated.artDirection.accentHex,
+          recommendedMood: motionAnalysis.recommendedMood,
+          promptText: prompt,
+          sourceTemplateId: typeof body.templateId === 'string' ? body.templateId : null,
+        });
+        communityTemplateId = remixed?.id || null;
+      } catch {}
     }
 
     schedulePostgresTablesSync(['ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets'], 250);
@@ -1384,16 +1500,26 @@ aiStudioRouter.get('/preview/:assetId', authenticateSession, async (req: AuthReq
 
     // Always prioritize watermarked preview for images & videos!
     if (!asset.storage_purged && asset.preview_data_base64) {
-      res.setHeader('Content-Type', asset.mime_type || (asset.asset_kind === 'video' ? 'video/mp4' : 'image/png'));
-      res.send(Buffer.from(asset.preview_data_base64, 'base64'));
+      sendBufferWithRange(
+        req,
+        res,
+        Buffer.from(asset.preview_data_base64, 'base64'),
+        asset.mime_type || (asset.asset_kind === 'video' ? 'video/mp4' : 'image/png'),
+        'no-store, no-cache, must-revalidate, private'
+      );
       return;
     }
 
     if (!asset.storage_purged && asset.r2_preview_key) {
       const remotePrev = await fetchFromCloudflareR2(asset.r2_preview_key);
       if (remotePrev) {
-        res.setHeader('Content-Type', asset.mime_type || remotePrev.contentType || (asset.asset_kind === 'video' ? 'video/mp4' : 'image/png'));
-        res.send(remotePrev.buffer);
+        sendBufferWithRange(
+          req,
+          res,
+          remotePrev.buffer,
+          asset.mime_type || remotePrev.contentType || (asset.asset_kind === 'video' ? 'video/mp4' : 'image/png'),
+          'no-store, no-cache, must-revalidate, private'
+        );
         return;
       }
     }
@@ -1406,15 +1532,25 @@ aiStudioRouter.get('/preview/:assetId', authenticateSession, async (req: AuthReq
         | { data_base64: string | null; mime_type: string; public_id: string; provider: string }
         | undefined;
       if (m?.data_base64) {
-        res.setHeader('Content-Type', m.mime_type || asset.mime_type);
-        res.send(Buffer.from(m.data_base64, 'base64'));
+        sendBufferWithRange(
+          req,
+          res,
+          Buffer.from(m.data_base64, 'base64'),
+          m.mime_type || asset.mime_type,
+          'no-store, no-cache, must-revalidate, private'
+        );
         return;
       }
       if (m?.provider === 'cloudflare_r2' && m.public_id) {
         const remote = await fetchFromCloudflareR2(m.public_id);
         if (remote) {
-          res.setHeader('Content-Type', m.mime_type || asset.mime_type);
-          res.send(remote.buffer);
+          sendBufferWithRange(
+            req,
+            res,
+            remote.buffer,
+            m.mime_type || asset.mime_type,
+            'no-store, no-cache, must-revalidate, private'
+          );
           return;
         }
       }
@@ -1538,13 +1674,26 @@ aiStudioRouter.post('/assets/:assetId/unlock', authenticateSession, async (req: 
       return;
     }
 
-    const billing = consumeStudioUnlockBalance({
-      userId: req.user!.id,
+    const unlockWallet = ensureAiStudioWallet(req.user!.id);
+    const unlockCostPreview = computeUnlockCreditCost({
       mode: asset.mode,
       assetKind: asset.asset_kind,
-      assetId: asset.id,
-      userRole: req.user!.role,
+      planCode: unlockWallet.planCode,
     });
+    try {
+      assertCanAffordCombinedStudioCost({
+        userId: req.user!.id,
+        userRole: req.user!.role,
+        cost: unlockCostPreview,
+        allowFreeTrial: unlockCostPreview <= 1,
+        actionLabel: 'Déblocage création AI Studio',
+      });
+    } catch (creditErr) {
+      res.status(402).json({
+        error: creditErr instanceof Error ? creditErr.message : 'Crédits AI Studio insuffisants pour débloquer cette création.',
+      });
+      return;
+    }
 
     const optimized = await optimizeMediaBufferBeforeCloudflare({
       buffer: cleanBuf,
@@ -1559,7 +1708,7 @@ aiStudioRouter.post('/assets/:assetId/unlock', authenticateSession, async (req: 
       key: objectKey,
       buffer: optimized.buffer,
       contentType: optimized.mimeType,
-    });
+    }).catch(() => ({ uploaded: false, key: objectKey, publicUrl: null }));
     // Always route AI Studio assets through the backend authorization & watermark proxy (never raw public R2 URL)
     const guardedProxyUrl =
       asset.asset_kind === 'audio'
@@ -1568,53 +1717,84 @@ aiStudioRouter.post('/assets/:assetId/unlock', authenticateSession, async (req: 
     const persistedBase64 = r2.uploaded ? null : optimized.buffer.toString('base64');
     const now = new Date().toISOString();
 
-    db.prepare(`
-      INSERT INTO media_assets (
-        id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
-        data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-      ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?)
-    `).run(
-      mediaId,
-      req.user!.id,
-      objectKey,
-      guardedProxyUrl,
-      asset.asset_kind === 'image' ? `/api/v1/ai-studio/preview/${asset.id}` : null,
-      persistedBase64,
-      optimized.resourceType,
-      optimized.mimeType,
-      optimized.compressedBytes,
-      now
-    );
+    let billing: ReturnType<typeof consumeStudioUnlockBalance>;
+    try {
+      billing = withTransaction((txDb) => {
+        const consumed = consumeStudioUnlockBalance({
+          userId: req.user!.id,
+          mode: asset.mode,
+          assetKind: asset.asset_kind,
+          assetId: asset.id,
+          userRole: req.user!.role,
+        });
+
+        txDb.prepare(`
+          INSERT INTO media_assets (
+            id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+            data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+          ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?)
+        `).run(
+          mediaId,
+          req.user!.id,
+          objectKey,
+          guardedProxyUrl,
+          asset.asset_kind === 'image' ? `/api/v1/ai-studio/preview/${asset.id}` : null,
+          persistedBase64,
+          optimized.resourceType,
+          optimized.mimeType,
+          optimized.compressedBytes,
+          now
+        );
+
+        txDb.prepare(`
+          UPDATE ai_studio_assets
+          SET status = 'unlocked',
+              is_free_preview = 0,
+              unlocked_media_asset_id = ?,
+              unlocked_url = ?,
+              clean_data_base64 = NULL,
+              r2_clean_key = NULL,
+              campaign_id = COALESCE(?, campaign_id),
+              draft_id = COALESCE(?, draft_id),
+              linked_audio_asset_id = COALESCE(?, linked_audio_asset_id),
+              size_bytes = ?,
+              unlocked_at = ?
+          WHERE id = ?
+        `).run(
+          mediaId,
+          guardedProxyUrl,
+          campaignId,
+          draftId,
+          linkedAudioAssetId,
+          optimized.compressedBytes,
+          now,
+          asset.id
+        );
+
+        return consumed;
+      });
+    } catch (txErr) {
+      if (r2.uploaded) {
+        await deleteFromCloudflareR2(objectKey).catch(() => {});
+      }
+      const msg = txErr instanceof Error ? txErr.message : 'Impossible de préparer cette création pour votre campagne.';
+      const lower = msg.toLowerCase();
+      const statusCode =
+        lower.includes('désactiv') || lower.includes('suspendu')
+          ? 403
+          : lower.includes('limite')
+          ? 429
+          : lower.includes('crédit') || lower.includes('solde') || lower.includes('quota')
+          ? 402
+          : 400;
+      res.status(statusCode).json({ error: msg });
+      return;
+    }
 
     // Delete only redundant temporary clean copy — KEEP r2_preview_key & preview_data_base64 so previews remain watermarked!
     if (asset.r2_clean_key && asset.r2_clean_key !== asset.r2_preview_key) {
-      await deleteFromCloudflareR2(asset.r2_clean_key);
+      await deleteFromCloudflareR2(asset.r2_clean_key).catch(() => {});
     }
-
-    db.prepare(`
-      UPDATE ai_studio_assets
-      SET status = 'unlocked',
-          is_free_preview = 0,
-          unlocked_media_asset_id = ?,
-          unlocked_url = ?,
-          clean_data_base64 = NULL,
-          r2_clean_key = NULL,
-          campaign_id = COALESCE(?, campaign_id),
-          draft_id = COALESCE(?, draft_id),
-          linked_audio_asset_id = COALESCE(?, linked_audio_asset_id),
-          size_bytes = ?,
-          unlocked_at = ?
-      WHERE id = ?
-    `).run(
-      mediaId,
-      guardedProxyUrl,
-      campaignId,
-      draftId,
-      linkedAudioAssetId,
-      optimized.compressedBytes,
-      now,
-      asset.id
-    );
 
     schedulePostgresTablesSync(['media_assets', 'ai_studio_assets', 'ai_studio_wallets', 'ai_studio_transactions'], 250);
 
@@ -1760,7 +1940,15 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       veoResolution,
       wanResolution,
       resolution,
+      renderEngine: rawRenderEngine,
     } = body;
+
+    const freshVisualRenderEngine: 'internal' | 'ai' | undefined =
+      rawRenderEngine === 'internal'
+        ? 'internal'
+        : rawRenderEngine === 'ai'
+        ? 'ai'
+        : undefined;
 
     const safeColorOverrides: StudioColorOverrides | undefined =
       colorOverrides && typeof colorOverrides === 'object' ? colorOverrides : undefined;
@@ -1834,8 +2022,9 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         userRole,
       });
     } catch (quotaErr) {
-      res.status(429).json({
-        error: quotaErr instanceof Error ? quotaErr.message : 'Limite mensuelle vidéo atteinte.',
+      const msg = quotaErr instanceof Error ? quotaErr.message : 'Limite mensuelle vidéo atteinte.';
+      res.status(msg.includes('désactiv') || msg.includes('suspendu') ? 403 : 429).json({
+        error: msg,
       });
       return;
     }
@@ -1905,8 +2094,42 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         });
       }
     } else if (resolvedVideoMode !== 'pure_ai') {
-      // Fresh scene plate generated during 2.5D/storyboard pipeline -> costs visual generation/unlock unless Pro/free
-      generatedFreshVisualMode = hasProductUpload ? 'studio_shot' : 'prompt';
+      // Fresh scene plate generated during 2.5D/storyboard pipeline -> respects Local/AI routing, admin locks & quotas
+      generatedFreshVisualMode = resolveVisualBillingMode(
+        hasProductUpload ? 'studio_shot' : 'prompt',
+        freshVisualRenderEngine,
+        cfg.providerRoutingMode
+      );
+      const freshRule = cfg.usagePricing?.[generatedFreshVisualMode];
+      if (freshRule && freshRule.enabled === false) {
+        res.status(403).json({ error: `Le mode visuel « ${freshRule.label} » est désactivé par l’administrateur.` });
+        return;
+      }
+      try {
+        assertStudioFeatureQuotaAvailable({
+          userId,
+          mode: generatedFreshVisualMode,
+          userRole,
+        });
+      } catch (freshQuotaErr) {
+        const msg = freshQuotaErr instanceof Error ? freshQuotaErr.message : 'Limite mensuelle atteinte pour le décor visuel.';
+        res.status(msg.includes('désactiv') || msg.includes('suspendu') ? 403 : 429).json({ error: msg });
+        return;
+      }
+      const usesExternalVisualAi =
+        cfg.providerRoutingMode !== 'local_zero_cost' &&
+        freshVisualRenderEngine !== 'internal' &&
+        generatedFreshVisualMode !== 'mannequin_local';
+      if (usesExternalVisualAi) {
+        try {
+          assertExternalAiPreviewAllowance(userId, userRole);
+        } catch (capErr) {
+          res.status(402).json({
+            error: capErr instanceof Error ? capErr.message : 'Limite d’aperçus IA externes atteinte.',
+          });
+          return;
+        }
+      }
       visualUnlockCost = computeUnlockCreditCost({
         mode: generatedFreshVisualMode,
         assetKind: 'image',
@@ -2082,6 +2305,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
           accentColor: chosenAccent,
           colorOverrides: safeColorOverrides,
           hideTextOverlay: true,
+          renderEngine: freshVisualRenderEngine,
           productImageBase64: undefined,
           preserveProductPixels: true,
           removeBackground: false,
@@ -2110,7 +2334,8 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
           primaryColor: typeof primaryColor === 'string' ? primaryColor : appliedTemplate?.primaryColor,
           accentColor: chosenAccent,
           colorOverrides: safeColorOverrides,
-          hideTextOverlay: resolvedVideoMode === 'storyboard' ? true : isPureVisualVideo,
+          hideTextOverlay: true,
+          renderEngine: freshVisualRenderEngine,
           channelScope: typeof channelScope === 'string' ? channelScope : undefined,
         });
         imageBuffer = step1.cleanBuffer;
@@ -2146,7 +2371,81 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       ? ''
       : (typeof body.destinationUrl === 'string' ? body.destinationUrl.trim().slice(0, 260) : '');
 
-    // Helper to persist video result, unlock pending asset & deduct credits atomically AFTER synthesis succeeds
+    type BillingStep = {
+      mode: string;
+      assetId: string;
+      cost: number;
+      notePrefix: string;
+      txPackOrPlanCode?: string;
+      incrementTotalUnlocked?: boolean;
+    };
+    type AtomicBillingResult = ReturnType<typeof consumeComposedVideoBillingAtomic>;
+
+    const buildVideoBillingSteps = (opts: {
+      videoAssetId: string;
+      modeLabel: AiStudioMode;
+      durationForNote: number;
+    }): BillingStep[] => {
+      const latestWallet = ensureAiStudioWallet(userId);
+      const steps: BillingStep[] = [];
+      if (pendingImgAssetToUnlock) {
+        const resolvedPendingImgCost = computeUnlockCreditCost({
+          mode: pendingImgAssetToUnlock.mode,
+          assetKind: 'image',
+          planCode: latestWallet.planCode,
+        });
+        if (resolvedPendingImgCost > 0) {
+          steps.push({
+            mode: pendingImgAssetToUnlock.mode,
+            assetId: pendingImgAssetToUnlock.id,
+            cost: resolvedPendingImgCost,
+            notePrefix: `Déblocage création AI Studio (${pendingImgAssetToUnlock.mode})`,
+            incrementTotalUnlocked: true,
+          });
+        }
+      } else if (generatedFreshVisualMode) {
+        const freshCost = computeUnlockCreditCost({
+          mode: generatedFreshVisualMode,
+          assetKind: 'image',
+          planCode: latestWallet.planCode,
+        });
+        if (freshCost > 0) {
+          steps.push({
+            mode: generatedFreshVisualMode,
+            assetId: opts.videoAssetId,
+            cost: freshCost,
+            notePrefix: `Déblocage visuel studio (${generatedFreshVisualMode})`,
+            incrementTotalUnlocked: true,
+          });
+        }
+      }
+
+      const finalVideoCost =
+        opts.modeLabel === 'video_pure_ai'
+          ? computePureAiVideoCreditCost({ durationSec: clampedDuration, resolution: wanRes })
+          : computeUnlockCreditCost({
+              mode: opts.modeLabel,
+              assetKind: 'video',
+              planCode: latestWallet.planCode,
+            });
+
+      if (finalVideoCost > 0) {
+        steps.push({
+          mode: opts.modeLabel,
+          assetId: opts.videoAssetId,
+          cost: finalVideoCost,
+          notePrefix:
+            opts.modeLabel === 'video_pure_ai'
+              ? `Vidéo IA Pure Wan 2.1 (${opts.durationForNote}s · ${wanRes})`
+              : `Déblocage création AI Studio (${opts.modeLabel})`,
+          txPackOrPlanCode: opts.modeLabel === 'video_pure_ai' ? 'pure_ai_video' : undefined,
+          incrementTotalUnlocked: true,
+        });
+      }
+      return steps;
+    };
+
+    // Helper to persist video result, unlock pending asset & deduct credits atomically AFTER FFmpeg + R2 uploads succeed
     const finalizeComposedVideo = async (opts: {
       videoAssetId: string;
       videoJobId: string;
@@ -2163,129 +2462,28 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         durationSec: number;
       };
       insertJobRow: boolean;
+      preBilled?: AtomicBillingResult;
     }) => {
-      const { videoAssetId, videoJobId, modeLabel, providerUsed, composed, insertJobRow } = opts;
-      const latestWallet = ensureAiStudioWallet(userId);
-      const billingSteps: Array<{
-        mode: string;
-        assetId: string;
-        cost: number;
-        notePrefix: string;
-        txPackOrPlanCode?: string;
-        incrementTotalUnlocked?: boolean;
-      }> = [];
-
-      let resolvedPendingImgCost = 0;
-      if (pendingImgAssetToUnlock) {
-        resolvedPendingImgCost = computeUnlockCreditCost({
-          mode: pendingImgAssetToUnlock.mode,
-          assetKind: 'image',
-          planCode: latestWallet.planCode,
-        });
-        if (resolvedPendingImgCost > 0) {
-          billingSteps.push({
-            mode: pendingImgAssetToUnlock.mode,
-            assetId: pendingImgAssetToUnlock.id,
-            cost: resolvedPendingImgCost,
-            notePrefix: `Déblocage création AI Studio (${pendingImgAssetToUnlock.mode})`,
-            incrementTotalUnlocked: true,
-          });
-        }
-      } else if (generatedFreshVisualMode) {
-        const freshCost = computeUnlockCreditCost({
-          mode: generatedFreshVisualMode,
-          assetKind: 'image',
-          planCode: latestWallet.planCode,
-        });
-        if (freshCost > 0) {
-          billingSteps.push({
-            mode: generatedFreshVisualMode,
-            assetId: videoAssetId,
-            cost: freshCost,
-            notePrefix: `Déblocage visuel studio (${generatedFreshVisualMode})`,
-            incrementTotalUnlocked: true,
-          });
-        }
-      }
-
-      const finalVideoCost =
-        modeLabel === 'video_pure_ai'
-          ? computePureAiVideoCreditCost({ durationSec: clampedDuration, resolution: wanRes })
-          : computeUnlockCreditCost({
-              mode: modeLabel,
-              assetKind: 'video',
-              planCode: latestWallet.planCode,
-            });
-
-      if (finalVideoCost > 0) {
-        billingSteps.push({
-          mode: modeLabel,
-          assetId: videoAssetId,
-          cost: finalVideoCost,
-          notePrefix:
-            modeLabel === 'video_pure_ai'
-              ? `Vidéo IA Pure Wan 2.1 (${composed.durationSec}s · ${wanRes})`
-              : `Déblocage création AI Studio (${modeLabel})`,
-          txPackOrPlanCode: modeLabel === 'video_pure_ai' ? 'pure_ai_video' : undefined,
-          incrementTotalUnlocked: true,
-        });
-      }
-
-      const atomicSum = billingSteps.reduce((acc, s) => acc + s.cost, 0);
-      const billingRes = consumeComposedVideoBillingAtomic({
-        userId,
-        userRole,
-        allowFreeTrial: atomicSum === 1 && modeLabel !== 'video_pure_ai',
-        steps: billingSteps,
-      });
-      const totalSpent = billingRes.totalPermanentCreditsSpent;
-
-      if (pendingImgAssetToUnlock) {
-        const baseMediaId = randomUUID();
-        const baseKey = `whatsads/ads/${userId}/${baseMediaId}_base.png`;
-        const baseR2 = await uploadBufferToCloudflareR2({
-          key: baseKey,
-          buffer: pendingImgAssetToUnlock.buffer,
-          contentType: 'image/png',
-        });
-        const baseUrl = `/api/v1/campaigns/media/asset/${baseMediaId}`;
-        const nowBase = new Date().toISOString();
-        db.prepare(`
-          INSERT INTO media_assets (id, owner_user_id, provider, public_id, secure_url, thumbnail_url, data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at)
-          VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, 'image', 'image/png', ?, 'approved', ?)
-        `).run(
-          baseMediaId,
-          userId,
-          baseKey,
-          baseUrl,
-          `/api/v1/ai-studio/preview/${pendingImgAssetToUnlock.id}`,
-          baseR2.uploaded ? null : pendingImgAssetToUnlock.buffer.toString('base64'),
-          pendingImgAssetToUnlock.buffer.byteLength,
-          nowBase
-        );
-        if (pendingImgAssetToUnlock.r2CleanKey && pendingImgAssetToUnlock.r2CleanKey !== pendingImgAssetToUnlock.r2PreviewKey) {
-          await deleteFromCloudflareR2(pendingImgAssetToUnlock.r2CleanKey);
-        }
-        db.prepare(`
-          UPDATE ai_studio_assets
-          SET status = 'unlocked',
-              is_free_preview = 0,
-              unlocked_media_asset_id = ?,
-              unlocked_url = ?,
-              clean_data_base64 = NULL,
-              r2_clean_key = NULL,
-              campaign_id = COALESCE(?, campaign_id),
-              draft_id = COALESCE(?, draft_id),
-              unlocked_at = ?
-          WHERE id = ?
-        `).run(baseMediaId, baseUrl, resolvedBinding.resolvedCampaignId, resolvedBinding.resolvedDraftId, nowBase, pendingImgAssetToUnlock.id);
-      }
+      const { videoAssetId, videoJobId, modeLabel, providerUsed, composed, insertJobRow, preBilled } = opts;
 
       const previewVideoBuffer = await generateWatermarkedPreviewVideo(
         composed.buffer,
         composed.width,
         composed.height
       );
+
+      let baseMediaId: string | null = null;
+      let baseKey: string | null = null;
+      let baseR2: { uploaded: boolean; key: string; publicUrl: string | null } | null = null;
+      if (pendingImgAssetToUnlock) {
+        baseMediaId = randomUUID();
+        baseKey = `whatsads/ads/${userId}/${baseMediaId}_base.png`;
+        baseR2 = await uploadBufferToCloudflareR2({
+          key: baseKey,
+          buffer: pendingImgAssetToUnlock.buffer,
+          contentType: 'image/png',
+        }).catch(() => ({ uploaded: false, key: baseKey!, publicUrl: null }));
+      }
 
       const videoMediaId = randomUUID();
       const objectKey = `whatsads/ads/${userId}/${videoMediaId}_status_studio.mp4`;
@@ -2330,13 +2528,6 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       const retentionDays = Math.max(7, cfg.retentionDays || 30);
       const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString();
 
-      db.prepare(`
-        INSERT INTO media_assets (
-          id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
-          data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-        ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'video', 'video/mp4', ?, 'approved', ?)
-      `).run(videoMediaId, userId, objectKey, guardedVideoUrl, persistedBase64, composed.buffer.byteLength, now);
-
       const videoTitle =
         modeLabel === 'video_pure_ai'
           ? `${sourceTitle} (Vidéo IA Wan 2.1 ${sourceRatio})`
@@ -2363,126 +2554,230 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         communityTemplateId = remixed?.id || null;
       }
 
-      const videoPayload = {
-        id: videoAssetId,
-        mediaAssetId: videoMediaId,
-        campaignId: resolvedBinding.resolvedCampaignId,
-        draftId: resolvedBinding.resolvedDraftId,
-        previewUrl: `/api/v1/ai-studio/preview/${videoAssetId}`,
-        secureUrl: guardedVideoUrl,
-        title: videoTitle,
-        mode: modeLabel,
-        providerUsed,
-        creditsSpent: totalSpent,
-        monthlyQuotaSpent: billingRes.totalMonthlySpent,
-        aspectRatio: sourceRatio,
-        width: composed.width,
-        height: composed.height,
-        durationSec: composed.durationSec,
-        sizeBytes: composed.buffer.byteLength,
-        audioTitle: voiceoverTitle ? `${audioTitle} + Voix (${voiceoverTitle})` : audioTitle,
-        motionPreset: chosenMotion,
-        transitionStyle: chosenTransition,
-        expiresAt,
-        thumbnailPreviewDataUrl: composed.thumbnailBase64 ? `data:image/jpeg;base64,${composed.thumbnailBase64}` : null,
-        communityTemplateId,
+      const billingSteps = buildVideoBillingSteps({
+        videoAssetId,
+        modeLabel,
+        durationForNote: composed.durationSec,
+      });
+
+      let videoPayload: {
+        id: string;
+        mediaAssetId: string;
+        campaignId: string | null;
+        draftId: string | null;
+        previewUrl: string;
+        secureUrl: string;
+        title: string;
+        mode: AiStudioMode;
+        providerUsed: string;
+        creditsSpent: number;
+        monthlyQuotaSpent: number;
+        aspectRatio: StudioAspectRatio;
+        width: number;
+        height: number;
+        durationSec: number;
+        sizeBytes: number;
+        audioTitle: string;
+        motionPreset: StudioMotionPreset;
+        transitionStyle: StudioTransitionStyle;
+        expiresAt: string;
+        thumbnailPreviewDataUrl: string | null;
+        communityTemplateId: string | null;
       };
 
-      if (insertJobRow) {
-        db.prepare(`
-          INSERT INTO ai_studio_jobs (
-            id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
-            prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial,
-            progress_pct, stage_label, result_json, created_at, completed_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'completed', ?, ?, 0, 100, 'Vidéo prête !', ?, ?, ?)
-        `).run(
-          videoJobId,
-          userId,
-          resolvedBinding.resolvedCampaignId,
-          resolvedBinding.resolvedDraftId,
-          modeLabel,
-          typeof vertical === 'string' ? vertical : 'general',
-          sourceRatio,
-          `${sourceTitle} + ${audioTitle} (${modeLabel})`,
-          providerUsed,
-          billingRes.totalChargedUnits,
-          JSON.stringify({ video: videoPayload }),
-          now,
-          now
-        );
-      } else {
-        db.prepare(`
-          UPDATE ai_studio_jobs
-          SET status = 'completed',
-              provider_used = ?,
-              cost_credits = ?,
-              progress_pct = 100,
-              stage_label = 'Vidéo prête !',
-              result_json = ?,
-              completed_at = ?
-          WHERE id = ?
-        `).run(providerUsed, billingRes.totalChargedUnits, JSON.stringify({ video: videoPayload }), now, videoJobId);
+      try {
+        videoPayload = withTransaction((txDb) => {
+          const billingRes =
+            preBilled ??
+            consumeComposedVideoBillingAtomic({
+              userId,
+              userRole,
+              allowFreeTrial: billingSteps.reduce((acc, s) => acc + s.cost, 0) === 1 && modeLabel !== 'video_pure_ai',
+              steps: billingSteps,
+            });
+          const totalSpent = billingRes.totalPermanentCreditsSpent;
+
+          if (pendingImgAssetToUnlock && baseMediaId && baseKey) {
+            const baseUrl = `/api/v1/campaigns/media/asset/${baseMediaId}`;
+            txDb.prepare(`
+              INSERT INTO media_assets (id, owner_user_id, provider, public_id, secure_url, thumbnail_url, data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at)
+              VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, 'image', 'image/png', ?, 'approved', ?)
+            `).run(
+              baseMediaId,
+              userId,
+              baseKey,
+              baseUrl,
+              `/api/v1/ai-studio/preview/${pendingImgAssetToUnlock.id}`,
+              baseR2?.uploaded ? null : pendingImgAssetToUnlock.buffer.toString('base64'),
+              pendingImgAssetToUnlock.buffer.byteLength,
+              now
+            );
+            txDb.prepare(`
+              UPDATE ai_studio_assets
+              SET status = 'unlocked',
+                  is_free_preview = 0,
+                  unlocked_media_asset_id = ?,
+                  unlocked_url = ?,
+                  clean_data_base64 = NULL,
+                  r2_clean_key = NULL,
+                  campaign_id = COALESCE(?, campaign_id),
+                  draft_id = COALESCE(?, draft_id),
+                  unlocked_at = ?
+              WHERE id = ?
+            `).run(
+              baseMediaId,
+              baseUrl,
+              resolvedBinding.resolvedCampaignId,
+              resolvedBinding.resolvedDraftId,
+              now,
+              pendingImgAssetToUnlock.id
+            );
+          }
+
+          txDb.prepare(`
+            INSERT INTO media_assets (
+              id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+              data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+            ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'video', 'video/mp4', ?, 'approved', ?)
+          `).run(videoMediaId, userId, objectKey, guardedVideoUrl, persistedBase64, composed.buffer.byteLength, now);
+
+          const payload = {
+            id: videoAssetId,
+            mediaAssetId: videoMediaId,
+            campaignId: resolvedBinding.resolvedCampaignId,
+            draftId: resolvedBinding.resolvedDraftId,
+            previewUrl: `/api/v1/ai-studio/preview/${videoAssetId}`,
+            secureUrl: guardedVideoUrl,
+            title: videoTitle,
+            mode: modeLabel,
+            providerUsed,
+            creditsSpent: totalSpent,
+            monthlyQuotaSpent: billingRes.totalMonthlySpent,
+            aspectRatio: sourceRatio,
+            width: composed.width,
+            height: composed.height,
+            durationSec: composed.durationSec,
+            sizeBytes: composed.buffer.byteLength,
+            audioTitle: voiceoverTitle ? `${audioTitle} + Voix (${voiceoverTitle})` : audioTitle,
+            motionPreset: chosenMotion,
+            transitionStyle: chosenTransition,
+            expiresAt,
+            thumbnailPreviewDataUrl: composed.thumbnailBase64 ? `data:image/jpeg;base64,${composed.thumbnailBase64}` : null,
+            communityTemplateId,
+          };
+
+          if (insertJobRow) {
+            txDb.prepare(`
+              INSERT INTO ai_studio_jobs (
+                id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+                prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial,
+                progress_pct, stage_label, result_json, created_at, completed_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'completed', ?, ?, 0, 100, 'Vidéo prête !', ?, ?, ?)
+            `).run(
+              videoJobId,
+              userId,
+              resolvedBinding.resolvedCampaignId,
+              resolvedBinding.resolvedDraftId,
+              modeLabel,
+              typeof vertical === 'string' ? vertical : 'general',
+              sourceRatio,
+              `${sourceTitle} + ${audioTitle} (${modeLabel})`,
+              providerUsed,
+              billingRes.totalChargedUnits,
+              JSON.stringify({ video: payload }),
+              now,
+              now
+            );
+          } else {
+            txDb.prepare(`
+              UPDATE ai_studio_jobs
+              SET status = 'completed',
+                  provider_used = ?,
+                  cost_credits = ?,
+                  progress_pct = 100,
+                  stage_label = 'Vidéo prête !',
+                  result_json = ?,
+                  completed_at = ?
+              WHERE id = ?
+            `).run(providerUsed, billingRes.totalChargedUnits, JSON.stringify({ video: payload }), now, videoJobId);
+          }
+
+          txDb.prepare(`
+            INSERT INTO ai_studio_assets (
+              id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
+              mime_type, width, height, duration_sec, size_bytes, status, is_free_preview, watermark_tag,
+              preview_data_base64, clean_data_base64, r2_preview_key, r2_clean_key,
+              unlocked_media_asset_id, unlocked_url, linked_audio_asset_id,
+              thumbnail_preview_base64, template_id, motion_preset, expires_at, storage_purged,
+              metadata_json, created_at, unlocked_at
+            ) VALUES (?, ?, ?, ?, ?, 'video', ?, ?, ?, 'video/mp4', ?, ?, ?, ?, 'unlocked', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+          `).run(
+            videoAssetId,
+            videoJobId,
+            userId,
+            resolvedBinding.resolvedCampaignId,
+            resolvedBinding.resolvedDraftId,
+            videoTitle,
+            modeLabel,
+            sourceRatio,
+            composed.width,
+            composed.height,
+            composed.durationSec,
+            composed.buffer.byteLength,
+            `WA_VID_PREV_${videoAssetId.slice(0, 8).toUpperCase()}`,
+            persistedPreviewBase64,
+            persistedCleanMasterB64,
+            r2PreviewVid.uploaded ? previewVideoKey : null,
+            storedCleanMasterKey,
+            videoMediaId,
+            guardedVideoUrl,
+            targetTrackId || null,
+            composed.thumbnailBase64 || null,
+            appliedTemplate?.id || (typeof templateId === 'string' ? templateId.slice(0, 64) : null),
+            chosenMotion,
+            expiresAt,
+            JSON.stringify({
+              sourceImageAssetId,
+              audioTrackId: targetTrackId || null,
+              voiceoverAssetId: typeof voiceoverAssetId === 'string' ? voiceoverAssetId : null,
+              audioTitle: payload.audioTitle,
+              audioMixedInVideo: true,
+              motionPreset: chosenMotion,
+              transitionStyle: chosenTransition,
+              badgeText: finalBadge,
+              priceTag: finalPriceTag || null,
+              ctaLabel: finalCta,
+              accentColor: chosenAccent,
+              hideTextOverlay: isPureVisualVideo,
+              textOverlayBaked: Boolean(composed.hasOverlayBaked),
+              hasUnburnedMaster,
+              providerUsed,
+            }),
+            now,
+            now
+          );
+
+          txDb.prepare('UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?').run(
+            now,
+            userId
+          );
+
+          return payload;
+        });
+      } catch (txErr) {
+        const orphanKeys = [
+          baseR2?.uploaded && baseKey ? baseKey : null,
+          r2.uploaded ? objectKey : null,
+          r2PreviewVid.uploaded ? previewVideoKey : null,
+          r2CleanMaster.uploaded ? cleanMasterKey : null,
+        ].filter((k): k is string => Boolean(k));
+        await Promise.all(orphanKeys.map((k) => deleteFromCloudflareR2(k).catch(() => {})));
+        throw txErr;
       }
 
-      db.prepare(`
-        INSERT INTO ai_studio_assets (
-          id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
-          mime_type, width, height, duration_sec, size_bytes, status, is_free_preview, watermark_tag,
-          preview_data_base64, clean_data_base64, r2_preview_key, r2_clean_key,
-          unlocked_media_asset_id, unlocked_url, linked_audio_asset_id,
-          thumbnail_preview_base64, template_id, motion_preset, expires_at, storage_purged,
-          metadata_json, created_at, unlocked_at
-        ) VALUES (?, ?, ?, ?, ?, 'video', ?, ?, ?, 'video/mp4', ?, ?, ?, ?, 'unlocked', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-      `).run(
-        videoAssetId,
-        videoJobId,
-        userId,
-        resolvedBinding.resolvedCampaignId,
-        resolvedBinding.resolvedDraftId,
-        videoTitle,
-        modeLabel,
-        sourceRatio,
-        composed.width,
-        composed.height,
-        composed.durationSec,
-        composed.buffer.byteLength,
-        `WA_VID_PREV_${videoAssetId.slice(0, 8).toUpperCase()}`,
-        persistedPreviewBase64,
-        persistedCleanMasterB64,
-        r2PreviewVid.uploaded ? previewVideoKey : null,
-        storedCleanMasterKey,
-        videoMediaId,
-        guardedVideoUrl,
-        targetTrackId || null,
-        composed.thumbnailBase64 || null,
-        appliedTemplate?.id || (typeof templateId === 'string' ? templateId.slice(0, 64) : null),
-        chosenMotion,
-        expiresAt,
-        JSON.stringify({
-          sourceImageAssetId,
-          audioTrackId: targetTrackId || null,
-          voiceoverAssetId: typeof voiceoverAssetId === 'string' ? voiceoverAssetId : null,
-          audioTitle: videoPayload.audioTitle,
-          audioMixedInVideo: true,
-          motionPreset: chosenMotion,
-          transitionStyle: chosenTransition,
-          badgeText: finalBadge,
-          priceTag: finalPriceTag || null,
-          ctaLabel: finalCta,
-          accentColor: chosenAccent,
-          hideTextOverlay: isPureVisualVideo,
-          textOverlayBaked: Boolean(composed.hasOverlayBaked),
-          hasUnburnedMaster,
-          providerUsed,
-        }),
-        now,
-        now
-      );
-
-      db.prepare('UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?').run(
-        now,
-        userId
-      );
+      if (pendingImgAssetToUnlock?.r2CleanKey && pendingImgAssetToUnlock.r2CleanKey !== pendingImgAssetToUnlock.r2PreviewKey) {
+        await deleteFromCloudflareR2(pendingImgAssetToUnlock.r2CleanKey).catch(() => {});
+      }
 
       schedulePostgresTablesSync(['media_assets', 'ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets'], 250);
       return videoPayload;
@@ -2491,27 +2786,61 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
     const videoAssetId = randomUUID();
     const videoJobId = randomUUID();
 
-    // Async background pipeline for Wan 2.1 Pure AI Video -> immediate HTTP 202 + live job polling
+    // Async background pipeline for Wan 2.1 Pure AI Video -> atomic pre-debit BEFORE spawning + auto-refund on failure
     if (resolvedVideoMode === 'pure_ai') {
+      const pureAiSteps = buildVideoBillingSteps({
+        videoAssetId,
+        modeLabel: 'video_pure_ai',
+        durationForNote: clampedDuration,
+      });
+      let preBilled: AtomicBillingResult;
+      try {
+        preBilled = consumeComposedVideoBillingAtomic({
+          userId,
+          userRole,
+          allowFreeTrial: false,
+          steps: pureAiSteps,
+        });
+      } catch (debitErr) {
+        res.status(402).json({
+          error: debitErr instanceof Error ? debitErr.message : 'Crédits AI Studio insuffisants pour lancer Wan 2.1.',
+        });
+        return;
+      }
+
       const createdAt = new Date().toISOString();
-      db.prepare(`
-        INSERT INTO ai_studio_jobs (
-          id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
-          prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial,
-          progress_pct, stage_label, created_at
-        ) VALUES (?, ?, ?, ?, 'video_pure_ai', ?, ?, ?, 1, 'processing', 'wan_pending', ?, 0, 5, 'Initialisation du moteur Wan 2.1...', ?)
-      `).run(
-        videoJobId,
-        userId,
-        resolvedBinding.resolvedCampaignId,
-        resolvedBinding.resolvedDraftId,
-        typeof vertical === 'string' ? vertical : 'general',
-        sourceRatio,
-        String(prompt || sourceTitle || 'Vidéo IA Wan 2.1'),
-        totalRequiredCredits,
-        createdAt
-      );
-      schedulePostgresTablesSync(['ai_studio_jobs'], 250);
+      try {
+        db.prepare(`
+          INSERT INTO ai_studio_jobs (
+            id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+            prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial,
+            progress_pct, stage_label, created_at
+          ) VALUES (?, ?, ?, ?, 'video_pure_ai', ?, ?, ?, 1, 'processing', 'wan_pending', ?, 0, 5, 'Initialisation du moteur Wan 2.1...', ?)
+        `).run(
+          videoJobId,
+          userId,
+          resolvedBinding.resolvedCampaignId,
+          resolvedBinding.resolvedDraftId,
+          typeof vertical === 'string' ? vertical : 'general',
+          sourceRatio,
+          String(prompt || sourceTitle || 'Vidéo IA Wan 2.1'),
+          totalRequiredCredits,
+          createdAt
+        );
+        schedulePostgresTablesSync(['ai_studio_jobs'], 250);
+      } catch (jobInsertErr) {
+        try {
+          refundComposedVideoBilling({
+            userId,
+            userRole,
+            referenceId: videoAssetId,
+            creditsToRefund: preBilled.totalPermanentCreditsSpent,
+            monthlyToRefund: preBilled.totalMonthlySpent,
+            note: 'Remboursement automatique : impossible d’initialiser la tâche Wan 2.1.',
+          });
+        } catch {}
+        throw jobInsertErr;
+      }
 
       void (async () => {
         try {
@@ -2553,9 +2882,20 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
             providerUsed: `wan_${wanResult.modelUsed}`,
             composed: wanResult,
             insertJobRow: false,
+            preBilled,
           });
         } catch (bgErr) {
           const errMsg = bgErr instanceof Error ? bgErr.message : 'Erreur génération Wan 2.1.';
+          try {
+            refundComposedVideoBilling({
+              userId,
+              userRole,
+              referenceId: videoAssetId,
+              creditsToRefund: preBilled.totalPermanentCreditsSpent,
+              monthlyToRefund: preBilled.totalMonthlySpent,
+              note: `Remboursement automatique suite à échec Wan 2.1 (${errMsg.slice(0, 90)})`,
+            });
+          } catch {}
           try {
             db.prepare(
               `UPDATE ai_studio_jobs SET status = 'failed', progress_pct = 0, stage_label = 'Échec de génération', error_message = ?, completed_at = ? WHERE id = ?`
@@ -2601,6 +2941,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         destinationUrl: finalDestUrl || undefined,
         accentColor: chosenAccent,
         colorOverrides: safeColorOverrides,
+        productCutoutBase64: cutoutForParallax,
         hideTextOverlay: isPureVisualVideo,
         emitUnburnedCleanMaster: true,
       });
@@ -2648,7 +2989,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
     });
     res.status(201).json({ video: videoPayload });
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur montage vidéo MP4.' });
+    res.status(mapStudioErrorStatus(err)).json({ error: err instanceof Error ? err.message : 'Erreur montage vidéo MP4.' });
   }
 });
 
@@ -2876,9 +3217,15 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
       remixed.height
     );
 
+    const prevMedia = asset.unlocked_media_asset_id
+      ? (db
+          .prepare('SELECT provider, public_id FROM media_assets WHERE id = ?')
+          .get(asset.unlocked_media_asset_id) as { provider: string; public_id: string } | undefined)
+      : undefined;
+
     const now = new Date().toISOString();
     const mediaId = asset.unlocked_media_asset_id || randomUUID();
-    const objectKey = `whatsads/ads/${asset.user_id}/${mediaId}_remix_studio.mp4`;
+    const objectKey = `whatsads/ads/${asset.user_id}/${mediaId}_${Date.now()}_remix_studio.mp4`;
     const previewKey = asset.r2_preview_key || `whatsads/studio-temp/${asset.user_id}/${asset.id}_preview.mp4`;
 
     const [r2Clean, r2Prev] = await Promise.all([
@@ -2895,47 +3242,73 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
     ]);
 
     const guardedUrl = `/api/v1/campaigns/media/asset/${mediaId}`;
-    if (asset.unlocked_media_asset_id) {
-      db.prepare(
-        `UPDATE media_assets SET public_id = ?, data_base64 = ?, size_bytes = ? WHERE id = ?`
-      ).run(objectKey, r2Clean.uploaded ? null : remixed.buffer.toString('base64'), remixed.buffer.byteLength, mediaId);
-    } else {
-      db.prepare(`
-        INSERT INTO media_assets (id, owner_user_id, provider, public_id, secure_url, data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at)
-        VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, 'video', 'video/mp4', ?, 'approved', ?)
-      `).run(mediaId, asset.user_id, objectKey, guardedUrl, r2Clean.uploaded ? null : remixed.buffer.toString('base64'), remixed.buffer.byteLength, now);
-    }
-
-    const updatedMeta = {
+    const updatedMeta: Record<string, unknown> = {
       ...meta,
       audioTrackId: nextAudioTrackId || null,
       voiceoverAssetId: nextVoiceoverId || null,
       audioTitle: voRes.buffer ? `${musRes.title} + Voix (${voRes.title})` : musRes.title,
+      ...(body.brandName !== undefined ? { brandName: String(body.brandName || '').slice(0, 60) } : {}),
+      ...(body.headline !== undefined ? { headline: String(body.headline || '').slice(0, 80) } : {}),
+      ...(body.subtitle !== undefined ? { subtitle: String(body.subtitle || '').slice(0, 140) } : {}),
+      ...(body.badgeText !== undefined ? { badgeText: String(body.badgeText || '').slice(0, 26) } : {}),
+      ...(body.priceTag !== undefined ? { priceTag: String(body.priceTag || '').slice(0, 32) || null } : {}),
+      ...(body.ctaLabel !== undefined ? { ctaLabel: String(body.ctaLabel || '').slice(0, 36) } : {}),
+      ...(body.destinationUrl !== undefined ? { destinationUrl: String(body.destinationUrl || '').slice(0, 260) } : {}),
+      ...(typeof body.accentColor === 'string' ? { accentColor: body.accentColor } : {}),
+      hideTextOverlay: suppressRedundantTextOverlay,
+      textOverlayBaked: suppressRedundantTextOverlay
+        ? (textOverlayLockedBecauseBaked ? Boolean(meta.textOverlayBaked) : false)
+        : Boolean(remixed.hasOverlayBaked),
+      hasUnburnedMaster: usedUnburnedMaster || Boolean(meta.hasUnburnedMaster),
       lastRemixedAt: now,
     };
 
-    db.prepare(`
-      UPDATE ai_studio_assets
-      SET unlocked_media_asset_id = ?,
-          unlocked_url = ?,
-          linked_audio_asset_id = ?,
-          preview_data_base64 = ?,
-          r2_preview_key = ?,
-          thumbnail_preview_base64 = COALESCE(?, thumbnail_preview_base64),
-          size_bytes = ?,
-          metadata_json = ?
-      WHERE id = ?
-    `).run(
-      mediaId,
-      guardedUrl,
-      nextAudioTrackId || null,
-      r2Prev.uploaded ? null : previewRemixedBuffer.toString('base64'),
-      r2Prev.uploaded ? previewKey : null,
-      remixed.thumbnailBase64 || null,
-      remixed.buffer.byteLength,
-      JSON.stringify(updatedMeta),
-      asset.id
-    );
+    try {
+      withTransaction((txDb) => {
+        if (asset.unlocked_media_asset_id) {
+          txDb.prepare(
+            `UPDATE media_assets SET public_id = ?, data_base64 = ?, size_bytes = ? WHERE id = ?`
+          ).run(objectKey, r2Clean.uploaded ? null : remixed.buffer.toString('base64'), remixed.buffer.byteLength, mediaId);
+        } else {
+          txDb.prepare(`
+            INSERT INTO media_assets (id, owner_user_id, provider, public_id, secure_url, data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at)
+            VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, 'video', 'video/mp4', ?, 'approved', ?)
+          `).run(mediaId, asset.user_id, objectKey, guardedUrl, r2Clean.uploaded ? null : remixed.buffer.toString('base64'), remixed.buffer.byteLength, now);
+        }
+
+        txDb.prepare(`
+          UPDATE ai_studio_assets
+          SET unlocked_media_asset_id = ?,
+              unlocked_url = ?,
+              linked_audio_asset_id = ?,
+              preview_data_base64 = ?,
+              r2_preview_key = ?,
+              thumbnail_preview_base64 = COALESCE(?, thumbnail_preview_base64),
+              size_bytes = ?,
+              metadata_json = ?
+          WHERE id = ?
+        `).run(
+          mediaId,
+          guardedUrl,
+          nextAudioTrackId || null,
+          r2Prev.uploaded ? null : previewRemixedBuffer.toString('base64'),
+          r2Prev.uploaded ? previewKey : null,
+          remixed.thumbnailBase64 || null,
+          remixed.buffer.byteLength,
+          JSON.stringify(updatedMeta),
+          asset.id
+        );
+      });
+    } catch (txErr) {
+      if (r2Clean.uploaded) {
+        await deleteFromCloudflareR2(objectKey).catch(() => {});
+      }
+      throw txErr;
+    }
+
+    if (prevMedia?.provider === 'cloudflare_r2' && prevMedia.public_id && prevMedia.public_id !== objectKey) {
+      await deleteFromCloudflareR2(prevMedia.public_id).catch(() => {});
+    }
 
     schedulePostgresTablesSync(['media_assets', 'ai_studio_assets'], 250);
 
@@ -2959,6 +3332,7 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
         durationSec: remixed.durationSec,
         sizeBytes: remixed.buffer.byteLength,
         audioTitle: updatedMeta.audioTitle,
+        hideTextOverlay: Boolean(updatedMeta.hideTextOverlay),
         expiresAt: asset.expires_at,
         thumbnailPreviewDataUrl: remixed.thumbnailBase64 ? `data:image/jpeg;base64,${remixed.thumbnailBase64}` : null,
       },
@@ -3038,7 +3412,16 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
         assertCanAffordVoiceoverTts({ userId, userRole });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Accès voix off IA refusé.';
-        res.status(msg.includes('Limite') ? 429 : msg.includes('désactiv') ? 403 : 402).json({ error: msg });
+        const lower = msg.toLowerCase();
+        res
+          .status(
+            lower.includes('limite')
+              ? 429
+              : lower.includes('désactiv') || lower.includes('suspendu')
+              ? 403
+              : 402
+          )
+          .json({ error: msg });
         return;
       }
       const tts = await generateVoiceoverWithGeminiTts({
@@ -3060,15 +3443,6 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
     const retentionDays = Math.max(7, cfg.retentionDays || 30);
     const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString();
 
-    if (source === 'gemini_tts') {
-      const charge = consumeVoiceoverTtsCredits({
-        userId,
-        userRole,
-        referenceId: assetId,
-      });
-      creditsSpent = charge.creditsSpent;
-    }
-
     const objectKey = `whatsads/ads/${userId}/${mediaId}_voiceover.mp3`;
     const r2 = await uploadBufferToCloudflareR2({
       key: objectKey,
@@ -3076,52 +3450,70 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
       contentType: 'audio/mpeg',
     }).catch(() => ({ uploaded: false, key: objectKey, publicUrl: null }));
     const proxyUrl = `/api/v1/ai-studio/audio/${assetId}/stream`;
-
-    db.prepare(`
-      INSERT INTO media_assets (
-        id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
-        data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-      ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'audio', 'audio/mpeg', ?, 'approved', ?)
-    `).run(mediaId, userId, objectKey, proxyUrl, r2.uploaded ? null : mp3Buffer.toString('base64'), mp3Buffer.byteLength, now);
-
     const voiceoverMode = source === 'mic_upload' ? 'voiceover_mic' : 'voiceover_tts';
-    db.prepare(`
-      INSERT INTO ai_studio_jobs (
-        id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
-        prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, progress_pct, stage_label, created_at, completed_at
-      ) VALUES (?, ?, ?, ?, ?, 'general', '1:1', ?, 1, 'completed', ?, ?, 0, 100, 'Voix off prête', ?, ?)
-    `).run(jobId, userId, resolvedBinding.resolvedCampaignId, resolvedBinding.resolvedDraftId, voiceoverMode, title, providerUsed, creditsSpent, now, now);
 
-    db.prepare(`
-      INSERT INTO ai_studio_assets (
-        id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
-        mime_type, duration_sec, size_bytes, status, is_free_preview,
-        unlocked_media_asset_id, unlocked_url, expires_at, storage_purged, metadata_json, created_at, unlocked_at
-      ) VALUES (?, ?, ?, ?, ?, 'audio', ?, ?, '1:1', 'audio/mpeg', ?, ?, 'unlocked', 0, ?, ?, ?, 0, ?, ?, ?)
-    `).run(
-      assetId,
-      jobId,
-      userId,
-      resolvedBinding.resolvedCampaignId,
-      resolvedBinding.resolvedDraftId,
-      title,
-      voiceoverMode,
-      durationSec,
-      mp3Buffer.byteLength,
-      mediaId,
-      proxyUrl,
-      expiresAt,
-      JSON.stringify({ source, trackType: 'voiceover', providerUsed }),
-      now,
-      now
-    );
+    try {
+      withTransaction((txDb) => {
+        if (source === 'gemini_tts') {
+          const charge = consumeVoiceoverTtsCredits({
+            userId,
+            userRole,
+            referenceId: assetId,
+          });
+          creditsSpent = charge.creditsSpent;
+        }
 
-    db.prepare('UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?').run(
-      now,
-      userId
-    );
+        txDb.prepare(`
+          INSERT INTO media_assets (
+            id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+            data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+          ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'audio', 'audio/mpeg', ?, 'approved', ?)
+        `).run(mediaId, userId, objectKey, proxyUrl, r2.uploaded ? null : mp3Buffer.toString('base64'), mp3Buffer.byteLength, now);
 
-    schedulePostgresTablesSync(['media_assets', 'ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets'], 250);
+        txDb.prepare(`
+          INSERT INTO ai_studio_jobs (
+            id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+            prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial, progress_pct, stage_label, created_at, completed_at
+          ) VALUES (?, ?, ?, ?, ?, 'general', '1:1', ?, 1, 'completed', ?, ?, 0, 100, 'Voix off prête', ?, ?)
+        `).run(jobId, userId, resolvedBinding.resolvedCampaignId, resolvedBinding.resolvedDraftId, voiceoverMode, title, providerUsed, creditsSpent, now, now);
+
+        txDb.prepare(`
+          INSERT INTO ai_studio_assets (
+            id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
+            mime_type, duration_sec, size_bytes, status, is_free_preview,
+            unlocked_media_asset_id, unlocked_url, expires_at, storage_purged, metadata_json, created_at, unlocked_at
+          ) VALUES (?, ?, ?, ?, ?, 'audio', ?, ?, '1:1', 'audio/mpeg', ?, ?, 'unlocked', 0, ?, ?, ?, 0, ?, ?, ?)
+        `).run(
+          assetId,
+          jobId,
+          userId,
+          resolvedBinding.resolvedCampaignId,
+          resolvedBinding.resolvedDraftId,
+          title,
+          voiceoverMode,
+          durationSec,
+          mp3Buffer.byteLength,
+          mediaId,
+          proxyUrl,
+          expiresAt,
+          JSON.stringify({ source, trackType: 'voiceover', providerUsed }),
+          now,
+          now
+        );
+
+        txDb.prepare('UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?').run(
+          now,
+          userId
+        );
+      });
+    } catch (txErr) {
+      if (r2.uploaded) {
+        await deleteFromCloudflareR2(objectKey).catch(() => {});
+      }
+      throw txErr;
+    }
+
+    schedulePostgresTablesSync(['media_assets', 'ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets', 'ai_studio_transactions'], 250);
 
     res.status(201).json({
       voiceover: {
@@ -3137,7 +3529,7 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
       },
     });
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création voix off.' });
+    res.status(mapStudioErrorStatus(err)).json({ error: err instanceof Error ? err.message : 'Erreur création voix off.' });
   }
 });
 
@@ -3312,88 +3704,117 @@ aiStudioRouter.get('/assets/:assetId/download', authenticateSession, async (req:
       return;
     }
 
+    const now = new Date().toISOString();
+    let claimedSingleUse = false;
+    if (!isAdmin) {
+      const claimRes = db
+        .prepare(
+          `UPDATE ai_studio_assets
+           SET download_count = COALESCE(download_count, 0) + 1,
+               download_consumed = 1,
+               last_downloaded_at = ?,
+               campaign_id = COALESCE(campaign_id, ?)
+           WHERE id = ? AND COALESCE(download_consumed, 0) = 0`
+        )
+        .run(now, eligibility.campaignId, asset.id);
+      if (claimRes.changes === 0) {
+        res.status(410).json({
+          error: 'Téléchargement unique déjà effectué pour ce média.',
+        });
+        return;
+      }
+      claimedSingleUse = true;
+    }
+
+    const rollbackSingleUseClaim = () => {
+      if (!claimedSingleUse) return;
+      try {
+        db.prepare(
+          `UPDATE ai_studio_assets
+           SET download_count = MAX(0, COALESCE(download_count, 0) - 1),
+               download_consumed = 0,
+               last_downloaded_at = ?
+           WHERE id = ?`
+        ).run(asset.last_downloaded_at, asset.id);
+      } catch {}
+    };
+
     let cleanBuf: Buffer | null = null;
     let resolvedMime = asset.mime_type || (asset.asset_kind === 'video' ? 'video/mp4' : 'image/png');
 
-    if (asset.unlocked_media_asset_id) {
-      const m = db
-        .prepare('SELECT data_base64, mime_type, provider, public_id FROM media_assets WHERE id = ?')
-        .get(asset.unlocked_media_asset_id) as
-        | { data_base64: string | null; mime_type: string; provider: string; public_id: string }
-        | undefined;
-      if (m?.data_base64) {
-        cleanBuf = Buffer.from(m.data_base64, 'base64');
-        resolvedMime = m.mime_type || resolvedMime;
-      } else if (m?.provider === 'cloudflare_r2' && m.public_id) {
-        const remote = await fetchFromCloudflareR2(m.public_id);
-        if (remote) {
-          cleanBuf = remote.buffer;
-          resolvedMime = m.mime_type || remote.contentType || resolvedMime;
+    try {
+      if (asset.unlocked_media_asset_id) {
+        const m = db
+          .prepare('SELECT data_base64, mime_type, provider, public_id FROM media_assets WHERE id = ?')
+          .get(asset.unlocked_media_asset_id) as
+          | { data_base64: string | null; mime_type: string; provider: string; public_id: string }
+          | undefined;
+        if (m?.data_base64) {
+          cleanBuf = Buffer.from(m.data_base64, 'base64');
+          resolvedMime = m.mime_type || resolvedMime;
+        } else if (m?.provider === 'cloudflare_r2' && m.public_id) {
+          const remote = await fetchFromCloudflareR2(m.public_id);
+          if (remote) {
+            cleanBuf = remote.buffer;
+            resolvedMime = m.mime_type || remote.contentType || resolvedMime;
+          }
         }
       }
-    }
 
-    if (!cleanBuf && asset.clean_data_base64) {
-      cleanBuf = Buffer.from(asset.clean_data_base64, 'base64');
-    } else if (!cleanBuf && asset.r2_clean_key) {
-      const remoteClean = await fetchFromCloudflareR2(asset.r2_clean_key);
-      if (remoteClean) cleanBuf = remoteClean.buffer;
-    }
-
-    if (!cleanBuf) {
-      res.status(404).json({ error: 'Fichier maître introuvable ou expiré sur le serveur.' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const ext = asset.asset_kind === 'video' ? 'mp4' : resolvedMime.includes('jpeg') ? 'jpg' : 'png';
-    const safeSlug =
-      (asset.title || 'whatsads-media')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/(^-|-$)/g, '')
-        .slice(0, 48) || 'whatsads-media';
-
-    res.setHeader('Content-Type', resolvedMime);
-    res.setHeader('Content-Length', String(cleanBuf.byteLength));
-    res.setHeader('Content-Disposition', `attachment; filename="${safeSlug}-hd.${ext}"`);
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-
-    // Only commit single-use consumption once file bytes are completely delivered to client
-    res.on('finish', () => {
-      if (!isAdmin) {
-        try {
-          db.prepare(
-            `UPDATE ai_studio_assets
-             SET download_count = COALESCE(download_count, 0) + 1,
-                 download_consumed = 1,
-                 last_downloaded_at = ?,
-                 campaign_id = COALESCE(campaign_id, ?)
-             WHERE id = ? AND COALESCE(download_consumed, 0) = 0`
-          ).run(now, eligibility.campaignId, asset.id);
-          schedulePostgresTablesSync(['ai_studio_assets'], 200);
-        } catch {}
+      if (!cleanBuf && asset.clean_data_base64) {
+        cleanBuf = Buffer.from(asset.clean_data_base64, 'base64');
+      } else if (!cleanBuf && asset.r2_clean_key) {
+        const remoteClean = await fetchFromCloudflareR2(asset.r2_clean_key);
+        if (remoteClean) cleanBuf = remoteClean.buffer;
       }
-    });
 
-    logAudit({
-      actorUserId: req.user!.id,
-      actorRole: req.user!.role,
-      action: 'AI_STUDIO_ONE_TIME_DOWNLOAD',
-      targetType: 'ai_studio_assets',
-      targetId: asset.id,
-      details: {
-        assetKind: asset.asset_kind,
-        campaignId: eligibility.campaignId,
-        publishedPostsCount: eligibility.publishedPostsCount,
-        isAdminBypass: isAdmin,
-      },
-    });
+      if (!cleanBuf) {
+        rollbackSingleUseClaim();
+        res.status(404).json({ error: 'Fichier maître introuvable ou expiré sur le serveur.' });
+        return;
+      }
 
-    res.send(cleanBuf);
+      const ext = asset.asset_kind === 'video' ? 'mp4' : resolvedMime.includes('jpeg') ? 'jpg' : 'png';
+      const safeSlug =
+        (asset.title || 'whatsads-media')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '')
+          .slice(0, 48) || 'whatsads-media';
+
+      res.setHeader('Content-Type', resolvedMime);
+      res.setHeader('Content-Length', String(cleanBuf.byteLength));
+      res.setHeader('Content-Disposition', `attachment; filename="${safeSlug}-hd.${ext}"`);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'AI_STUDIO_ONE_TIME_DOWNLOAD',
+        targetType: 'ai_studio_assets',
+        targetId: asset.id,
+        details: {
+          assetKind: asset.asset_kind,
+          campaignId: eligibility.campaignId,
+          publishedPostsCount: eligibility.publishedPostsCount,
+          isAdminBypass: isAdmin,
+        },
+      });
+
+      if (claimedSingleUse) {
+        schedulePostgresTablesSync(['ai_studio_assets'], 200);
+      }
+
+      res.send(cleanBuf);
+    } catch (sendErr) {
+      rollbackSingleUseClaim();
+      throw sendErr;
+    }
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur téléchargement HD unique.' });
+    if (!res.headersSent) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur téléchargement HD unique.' });
+    }
   }
 });
 
@@ -3401,10 +3822,12 @@ aiStudioRouter.delete('/assets/:assetId', authenticateSession, async (req: AuthR
   try {
     const db = getDb();
     const existing = db
-      .prepare('SELECT user_id, r2_preview_key, r2_clean_key, unlocked_media_asset_id FROM ai_studio_assets WHERE id = ?')
+      .prepare('SELECT user_id, campaign_id, draft_id, r2_preview_key, r2_clean_key, unlocked_media_asset_id FROM ai_studio_assets WHERE id = ?')
       .get(req.params.assetId) as
       | {
           user_id: string;
+          campaign_id: string | null;
+          draft_id: string | null;
           r2_preview_key: string | null;
           r2_clean_key: string | null;
           unlocked_media_asset_id: string | null;
@@ -3420,28 +3843,61 @@ aiStudioRouter.delete('/assets/:assetId', authenticateSession, async (req: AuthR
       return;
     }
 
-    if (existing.r2_preview_key) await deleteFromCloudflareR2(existing.r2_preview_key);
+    const assetPattern = `%${req.params.assetId}%`;
+    const mediaPattern = existing.unlocked_media_asset_id ? `%${existing.unlocked_media_asset_id}%` : null;
+
+    const usedInCampaign = Boolean(
+      (existing.campaign_id &&
+        db
+          .prepare("SELECT id FROM campaigns WHERE id = ? AND status IN ('active', 'pending_review', 'paused', 'stopping', 'completed') LIMIT 1")
+          .get(existing.campaign_id)) ||
+        db
+          .prepare("SELECT id FROM campaigns WHERE status IN ('active', 'pending_review', 'paused', 'stopping', 'completed') AND (creative_json LIKE ? OR variants_json LIKE ?) LIMIT 1")
+          .get(assetPattern, assetPattern) ||
+        (mediaPattern &&
+          db
+            .prepare("SELECT id FROM campaigns WHERE status IN ('active', 'pending_review', 'paused', 'stopping', 'completed') AND (creative_json LIKE ? OR variants_json LIKE ?) LIMIT 1")
+            .get(mediaPattern, mediaPattern))
+    );
+
+    const usedInDraft = Boolean(
+      (existing.draft_id && db.prepare('SELECT id FROM campaign_drafts WHERE id = ? LIMIT 1').get(existing.draft_id)) ||
+        db.prepare('SELECT id FROM campaign_drafts WHERE payload_json LIKE ? LIMIT 1').get(assetPattern) ||
+        (mediaPattern && db.prepare('SELECT id FROM campaign_drafts WHERE payload_json LIKE ? LIMIT 1').get(mediaPattern))
+    );
+
+    if (usedInCampaign || usedInDraft) {
+      if (existing.r2_clean_key && existing.r2_clean_key !== existing.r2_preview_key) {
+        await deleteFromCloudflareR2(existing.r2_clean_key).catch(() => {});
+      }
+      db.prepare(
+        `UPDATE ai_studio_assets
+         SET status = 'archived',
+             clean_data_base64 = NULL,
+             r2_clean_key = NULL
+         WHERE id = ?`
+      ).run(req.params.assetId);
+      schedulePostgresTablesSync(['ai_studio_assets'], 250);
+      res.json({ deleted: true, archivedForActiveCampaign: true });
+      return;
+    }
+
+    if (existing.r2_preview_key) await deleteFromCloudflareR2(existing.r2_preview_key).catch(() => {});
     if (existing.r2_clean_key && existing.r2_clean_key !== existing.r2_preview_key) {
-      await deleteFromCloudflareR2(existing.r2_clean_key);
+      await deleteFromCloudflareR2(existing.r2_clean_key).catch(() => {});
     }
 
     let deletedMediaId: string | null = null;
     if (existing.unlocked_media_asset_id) {
-      const pattern = `%${existing.unlocked_media_asset_id}%`;
-      const usedInCampaign = db
-        .prepare("SELECT id FROM campaigns WHERE status IN ('active', 'pending_review', 'paused', 'stopping', 'completed') AND (creative_json LIKE ? OR variants_json LIKE ?) LIMIT 1")
-        .get(pattern, pattern);
-      if (!usedInCampaign) {
-        const mediaRow = db
-          .prepare('SELECT id, provider, public_id FROM media_assets WHERE id = ?')
-          .get(existing.unlocked_media_asset_id) as
-          | { id: string; provider: string; public_id: string }
-          | undefined;
-        if (mediaRow?.provider === 'cloudflare_r2' && mediaRow.public_id) {
-          await deleteFromCloudflareR2(mediaRow.public_id);
-        }
-        if (mediaRow) deletedMediaId = mediaRow.id;
+      const mediaRow = db
+        .prepare('SELECT id, provider, public_id FROM media_assets WHERE id = ?')
+        .get(existing.unlocked_media_asset_id) as
+        | { id: string; provider: string; public_id: string }
+        | undefined;
+      if (mediaRow?.provider === 'cloudflare_r2' && mediaRow.public_id) {
+        await deleteFromCloudflareR2(mediaRow.public_id).catch(() => {});
       }
+      if (mediaRow) deletedMediaId = mediaRow.id;
     }
 
     db.prepare('DELETE FROM ai_studio_assets WHERE id = ?').run(req.params.assetId);
@@ -3515,7 +3971,7 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
       )
       .all() as Array<{ mode: string; cnt: number }>;
 
-    const officialTracks = db
+    const officialTracksRaw = db
       .prepare(
         `SELECT id, title, COALESCE(track_type, 'musique') as track_type, mood,
                 COALESCE(genre, '') as genre, COALESCE(source_engine, 'polyphonic_studio') as source_engine,
@@ -3524,7 +3980,12 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
          WHERE id NOT LIKE 'wa_cat_%'
          ORDER BY created_at DESC LIMIT 60`
       )
-      .all();
+      .all() as Array<Record<string, unknown> & { id: string }>;
+
+    const officialTracks = officialTracksRaw.map((t) => ({
+      ...t,
+      audio_url: `/api/v1/ai-studio/audio/${t.id}/stream`,
+    }));
 
     res.json({
       config,
@@ -3639,7 +4100,7 @@ aiStudioRouter.post('/admin/audio-tracks', authenticateSession, requireRoles(...
       buffer: generatedBuffer,
       contentType: 'audio/mpeg',
     }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
-    const audioUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : `/api/v1/ai-studio/audio/${id}/stream`;
+    const audioUrl = `/api/v1/ai-studio/audio/${id}/stream`;
 
     const cleanGenre = String(
       genre || (cleanType === 'instru' ? AUDIO_MOOD_METADATA[cleanMood].genreInstru : AUDIO_MOOD_METADATA[cleanMood].genreMusique)
@@ -3723,7 +4184,7 @@ aiStudioRouter.post('/admin/audio-tracks/upload', authenticateSession, requireRo
       contentType: normalized.mimeType,
     }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
 
-    const audioUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : `/api/v1/ai-studio/audio/${id}/stream`;
+    const audioUrl = `/api/v1/ai-studio/audio/${id}/stream`;
 
     const db = getDb();
     db.prepare(`
@@ -3822,7 +4283,7 @@ aiStudioRouter.post('/admin/audio-tracks/batch-seed', authenticateSession, requi
         buffer: buf,
         contentType: 'audio/mpeg',
       }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
-      const audioUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : `/api/v1/ai-studio/audio/${id}/stream`;
+      const audioUrl = `/api/v1/ai-studio/audio/${id}/stream`;
       const meta = AUDIO_MOOD_METADATA[spec.mood];
 
       db.prepare(`

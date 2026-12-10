@@ -339,19 +339,19 @@ const TIP_CATEGORY_META: Record<string, { label: string; keywords: string }> = {
   },
   offer_creative: {
     label: 'Offre & Visuel 9:16',
-    keywords: 'prix avantage accroche 1 message 1 action visuel vertical 9 16 brief ugc brouillon 24h',
+    keywords: 'prix avantage accroche 1 message 1 action visuel vertical 9 16 brief ugc brouillon 24h studio crea retouche local flux pinceau vert rouge zero perte mannequinat templates 7 couleurs remix ab testing video 25d storyboard wan 2 1 prompt gemini',
   },
   whatsapp_conversion: {
     label: 'Conversion WhatsApp',
-    keywords: 'message pre rempli whatsapp moins 5 minutes reponses rapides catalogue 3 messages +1 client',
+    keywords: 'message pre rempli whatsapp moins 5 minutes reponses rapides catalogue 3 messages +1 client studio crea catalogue qr 2 6 produits audio musique 646 voix off micro tts ia',
   },
   campaign_setup: {
     label: 'Paramétrage & A/B',
-    keywords: 'ab testing 80 20 deux visuels cpv forfait cpc cpa week end paie fin mois geomatrix pays',
+    keywords: 'ab testing 80 20 deux visuels cpv forfait cpc cpa week end paie fin mois geomatrix pays studio crea audio mixe video multi formats 9 16 4 5 1 1 16 9 liaison brouillon campagne',
   },
   budget_protection: {
     label: 'Budget, Preuves & Kit',
-    keywords: 'sequestre esc arret 1 clic anti vpn 0 f p1 p4 memo express 5 astuces copier',
+    keywords: 'sequestre esc arret 1 clic anti vpn 0 f p1 p4 memo express 5 astuces copier studio crea packs pro report 50 cashback essai gratuit filigrane telechargement 1x retention 30 jours script 3 plans',
   },
   agency_roi: {
     label: 'Preuve & ROI Client',
@@ -464,10 +464,26 @@ export function searchDatabaseTips(
     ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(role);
 
   const normQuery = normalizeText(query);
-  const queryTokens = tokenizeText(query, true);
+  const queryTokens = tokenizeText(normQuery, true);
   const asksPublisherExplicitly = hasAny(normQuery, ['editeur', 'createur', 'statut whatsapp', 'mes vues', 'gains']);
   const asksAdvertiserExplicitly = hasAny(normQuery, ['annonceur', 'client final', 'booster ventes', 'vendre plus', 'conversion']);
   const asksAgencyExplicitly = hasAny(normQuery, ['agence', 'community manager', 'cm', 'marque blanche', 'sous-client', 'sous client']);
+  const asksStudioCreaTips = hasAny(normQuery, [
+    'studio crea',
+    'ai studio',
+    'retouche',
+    'detourage',
+    'mannequin',
+    'catalogue qr',
+    'wan 2 1',
+    'voix off',
+    'filigrane',
+    'storyboard',
+    'video 25d',
+    '7 couleurs',
+    'remix',
+    'pinceau',
+  ]);
 
   const allowedRoles = new Set<string>(['all']);
   if (isAdmin) {
@@ -478,14 +494,14 @@ export function searchDatabaseTips(
     allowedRoles.add('publisher');
   } else if (isAgency) {
     allowedRoles.add('agency');
-    if (asksAdvertiserExplicitly) allowedRoles.add('advertiser');
+    if (asksAdvertiserExplicitly || asksStudioCreaTips) allowedRoles.add('advertiser');
   } else if (isAdvertiser) {
     allowedRoles.add('advertiser');
   } else {
     // Visitor / pre-signup discovery
     if (asksPublisherExplicitly) allowedRoles.add('publisher');
     if (asksAgencyExplicitly) allowedRoles.add('agency');
-    if (asksAdvertiserExplicitly || (!asksPublisherExplicitly && !asksAgencyExplicitly)) {
+    if (asksAdvertiserExplicitly || asksStudioCreaTips || (!asksPublisherExplicitly && !asksAgencyExplicitly)) {
       allowedRoles.add('advertiser');
     }
     if (options?.allowAllPublicForBroadGuide) {
@@ -534,13 +550,15 @@ export function searchDatabaseTips(
     const catTokens = tokenizeText(`${catMeta.label} ${catMeta.keywords}`, true);
 
     let score = 0;
+    let catBonus = 0;
     for (const token of queryTokens) {
-      if (titleTokens.some((t) => t === token || t.startsWith(token))) score += 5;
-      if (badgeTokens.some((t) => t === token || t.startsWith(token))) score += 4;
-      if (catTokens.some((t) => t === token || t.startsWith(token))) score += 3;
-      if (bodyTokens.some((t) => t === token || t.startsWith(token))) score += 2;
+      if (titleTokens.some((t) => t === token || t.startsWith(token))) score += 6;
+      if (badgeTokens.some((t) => t === token || t.startsWith(token))) score += 5;
+      if (catTokens.some((t) => t === token || t.startsWith(token))) catBonus += 1;
+      if (bodyTokens.some((t) => t === token || t.startsWith(token))) score += 3;
       if (copyTokens.some((t) => t === token || t.startsWith(token))) score += 2;
     }
+    score += Math.min(3, catBonus);
 
     if (isAdmin) {
       if (asksPublisherExplicitly && row.target_role === 'publisher') score += 4;
@@ -614,19 +632,31 @@ function buildTipTemplatesAndActions(
   const contextualBadges = computeContextualBadges(role, tips);
   const quickActions: AdvisorQuickAction[] = [];
 
+  const hasStudioCreaTips = tips.some(
+    (t) => t.id.includes('studiocrea') || t.title.toLowerCase().includes('studio créa')
+  );
+
   if (isAdmin) {
     quickActions.push({ label: 'Ouvrir Studio Astuces Admin', action: 'open_admin_tips', variant: 'primary' });
+    if (hasStudioCreaTips) {
+      quickActions.push({ label: 'Configurer Studio Créa Admin', action: 'open_admin_ai_studio', variant: 'secondary' });
+    }
+    quickActions.push({ label: 'Ouvrir Guide Admin (5 chapitres)', action: 'open_role_guide', variant: 'secondary' });
   } else {
     quickActions.push({ label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' });
   }
 
   if (isPublisher) {
+    quickActions.push({ label: 'Guide Éditeur (5 chapitres)', action: 'open_role_guide', variant: 'secondary' });
     quickActions.push({ label: 'Ouvrir Mes Audiences (/c/...)', action: 'open_publisher_contacts', variant: 'secondary' });
     quickActions.push({ label: 'Ouvrir Mes Canaux', action: 'open_channels', variant: 'secondary' });
   } else if (isAgency) {
     const hasSpectatorTip = tips.some((t) => t.id.includes('spectateurs') || t.category === 'agency_roi');
     const hasClientTip = tips.some((t) => t.id.includes('plafond_budget') || t.id.includes('marque_blanche') || t.category === 'agency_ops');
     const hasInvoiceTip = tips.some((t) => t.id.includes('honoraires_bps') || t.id.includes('pack_mensuel') || t.category === 'agency_margin');
+    if (hasStudioCreaTips) {
+      quickActions.push({ label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'secondary' });
+    }
     if (hasClientTip) {
       quickActions.push({ label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'secondary' });
     }
@@ -636,11 +666,15 @@ function buildTipTemplatesAndActions(
     if (hasInvoiceTip) {
       quickActions.push({ label: 'Ouvrir Factures', action: 'open_agency_invoices', variant: 'secondary' });
     }
-    if (!hasClientTip && !hasSpectatorTip && !hasInvoiceTip) {
+    if (!hasClientTip && !hasSpectatorTip && !hasInvoiceTip && !hasStudioCreaTips) {
       quickActions.push({ label: 'Ouvrir Clients & Plafonds', action: 'open_agency_clients', variant: 'secondary' });
     }
-    quickActions.push({ label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' });
+    quickActions.push({ label: 'Guide Agence (5 chapitres)', action: 'open_role_guide', variant: 'secondary' });
   } else if (!isAdmin) {
+    if (hasStudioCreaTips) {
+      quickActions.push({ label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'secondary' });
+    }
+    quickActions.push({ label: 'Guide Annonceur (5 chapitres)', action: 'open_role_guide', variant: 'secondary' });
     quickActions.push({ label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' });
     quickActions.push({ label: 'Estimer mon budget', action: 'view_pricing', variant: 'secondary' });
   }
@@ -2438,8 +2472,27 @@ export function evaluateAdvisorMessage(input: {
     });
   }
 
-  // Intent Q: Dynamic Database Guides & Tips (tips_and_tricks — Publisher, Advertiser & Agency PDF guides + Admin additions)
+  // Intent Q: Dynamic Database Guides & Tips (tips_and_tricks + 5-Chapter Role Guides)
+  const asksForRoleGuideOverview = hasAny(normalizedMsg, [
+    'guide complet',
+    'guide editeur',
+    'guide de l editeur',
+    'guide annonceur',
+    'guide de l annonceur',
+    'guide des annonceurs',
+    'guide agence',
+    'guide de l agence',
+    'guide officiel',
+    'chapitres',
+    'chapitre 1',
+    'chapitre 2',
+    'chapitre 3',
+    'chapitre 4',
+    'chapitre 5',
+  ]);
+
   const asksTipsOrGuideContent =
+    asksForRoleGuideOverview ||
     hasAny(normalizedMsg, [
       'astuce',
       'bonne pratique',
@@ -2459,6 +2512,8 @@ export function evaluateAdvisorMessage(input: {
       'whatsapp business',
       'sonde quartier',
       'modele a copier',
+      'modele de prompt',
+      'modeles de prompt',
       'copier-coller',
       'copier coller',
       'kit express',
@@ -2490,26 +2545,42 @@ export function evaluateAdvisorMessage(input: {
       'booster mes vues',
       'multiplier mes clients',
       'convertir plus',
-      'guide complet',
-      'guide editeur',
-      'guide annonceur',
-      'guide agence',
     ]);
 
-  const asksForCopyKit = hasAny(normalizedMsg, [
-    'modele',
-    'copier',
-    'script',
-    'kit',
-    'message pre-rempli',
-    'message prerempli',
-    'reponse auto',
-    'liste de rappel',
-    'memo express',
-    'prospection',
-    '6 astuces',
-    '5 astuces',
+  const asksForBillingGuide = hasAny(normalizedMsg, [
+    'modeles de facturation',
+    'modele de facturation',
+    'guide de facturation',
+    'guide facturation',
+    '8 modeles',
+    'huit modeles',
   ]);
+
+  const asksForCopyKit =
+    !asksForBillingGuide &&
+    (hasAny(normalizedMsg, [
+      'modele a copier',
+      'modele de message',
+      'modele de prompt',
+      'modeles de prompt',
+      'modele whatsapp',
+      'modele de brief',
+      'modele prospection',
+      'copier',
+      'script',
+      'kit',
+      'message pre-rempli',
+      'message prerempli',
+      'reponse auto',
+      'liste de rappel',
+      'memo express',
+      'prospection',
+      '6 astuces',
+      '5 astuces',
+      'prompt',
+    ]) ||
+      (normalizedMsg.includes('modele') &&
+        !hasAny(normalizedMsg, ['facturation', 'cpv', 'cpm', 'cpc', 'cpl', 'cpa', 'cpd', 'forfait', 'hybride'])));
 
   const dbTipHits = searchDatabaseTips(rawMsg, role, {
     limit: 3,
@@ -2518,19 +2589,25 @@ export function evaluateAdvisorMessage(input: {
   });
 
   if (
-    dbTipHits.length > 0 &&
-    (asksTipsOrGuideContent ||
-      asksForCopyKit ||
-      (dbTipHits[0].score >= 10 &&
-        !isAskingPricing &&
-        !isAskingAntiMonopoly &&
-        !isAskingCrossBorderOrVpn &&
-        !isAskingCampaignStop &&
-        !hasAiStudioKeywords))
+    !asksForBillingGuide &&
+    (asksForRoleGuideOverview ||
+      (dbTipHits.length > 0 &&
+        (asksTipsOrGuideContent ||
+          asksForCopyKit ||
+          (dbTipHits[0].score >= 10 &&
+            !isAskingPricing &&
+            !isAskingAntiMonopoly &&
+            !isAskingCrossBorderOrVpn &&
+            !isAskingCampaignStop &&
+            !hasAiStudioKeywords))))
   ) {
-    const topTipScore = dbTipHits[0].score;
+    const topTipScore = dbTipHits[0]?.score ?? 12;
     const intentScore =
-      asksTipsOrGuideContent || asksForCopyKit ? 15 + Math.min(18, topTipScore * 1.4) : Math.min(11, topTipScore);
+      asksForRoleGuideOverview
+        ? 26
+        : asksTipsOrGuideContent || asksForCopyKit
+        ? 15 + Math.min(18, topTipScore * 1.4)
+        : Math.min(11, topTipScore);
     candidates.push({
       topic: 'tips_and_guides_db',
       score: intentScore,
@@ -2544,6 +2621,20 @@ export function evaluateAdvisorMessage(input: {
           : isAdvertiser
           ? 'Guide Annonceur & Conversion WhatsAds'
           : 'Guides & Bonnes Pratiques WhatsAds';
+
+        const chaptersOverview = asksForRoleGuideOverview
+          ? "**Sommaire des 5 Chapitres Officiels du Guide :**\n" +
+            "• **Chapitre 1 — Vue globale & Rôle :** " +
+            (isPublisher
+              ? "Sélection des missions, captures P3 originales, Community XP et retraits Mobile Money.\n"
+              : isAgency
+              ? "Portefeuille multi-clients isolé (`budget_cap_minor`), mandats OAuth cloisonnés et rapports marque blanche.\n"
+              : "Création guidée sur 8 canaux (dont **Studio Créa**), budget protégé sous **séquestre #ESC**, Arrêt 1 clic et attribution `+1 client`.\n") +
+            "• **Chapitre 2 — TikTok (Relais vs UGC & Commentaires) :** Vidéo prête vs Brief Créateur UGC (Storyboard 3 scènes, Brouillon 24h) et code épinglé en 1er commentaire.\n" +
+            `• **Chapitre 3 — YouTube, WhatsApp & 8 Canaux :** YouTube Power-Boost (CPV ≥ ${ctx.ytMinWatchSeconds}s + verrou ${ctx.ytRetentionDays}j), Statut WhatsApp 20h–24h, Chaînes, Meta, Telegram & Web.\n` +
+            "• **Chapitre 4 — Tracking `/t/...`, Paiements & Conseiller Intégré :** Filtrage anti-VPN/bots à 0 F, Pont WhatsApp, dépôts/retraits sécurisés et assistance 24/7.\n" +
+            "• **Chapitre 5 — Studio Créa (8 Onglets · Moteur Interne & IA) :** *Retouche & Décor* (**Local** 0 cr. Pinceaux Vert/Rouge vs **IA FLUX**), *Prompt* (Gemini), *Mannequinat*, *Templates 7 Couleurs/Remix*, *Catalogues QR* (2–6 produits), *646+ Musiques & Voix Off* (Micro 0 cr./TTS), *Vidéo 2.5D / Storyboard / Wan 2.1*, et *Téléchargement HD 1×* post-publication.\n\n"
+          : '';
 
         const formattedTips = dbTipHits
           .map((tip, idx) => {
@@ -2559,16 +2650,25 @@ export function evaluateAdvisorMessage(input: {
             ? '\n\n📋 *Modèle(s) prêt(s) à copier-coller ci-dessous en 1 clic !*'
             : '';
 
+        const guideActions: AdvisorQuickAction[] = asksForRoleGuideOverview
+          ? ([
+              { label: 'Ouvrir le Guide Complet (5 chapitres)', action: 'open_role_guide', variant: 'primary' as const },
+              ...kit.quickActions.filter((a) => a.action !== 'open_role_guide'),
+            ] as AdvisorQuickAction[]).slice(0, 4)
+          : kit.quickActions;
+
         return {
           reply:
             `**${roleHeading} (En direct de notre base officielle) :**\n\n` +
-            `${formattedTips}${copyHintLine}`,
+            chaptersOverview +
+            (formattedTips ? (asksForRoleGuideOverview ? `**Astuces associées à votre demande :**\n\n${formattedTips}` : formattedTips) : '') +
+            copyHintLine,
           escalatedToHuman: false,
           confidenceScore: Math.min(0.98, 0.8 + topTipScore * 0.02),
-          matchedTopic: `tips:${dbTipHits[0].category}`,
+          matchedTopic: asksForRoleGuideOverview ? 'role_guide_and_tips' : `tips:${dbTipHits[0].category}`,
           contextualBadges: kit.contextualBadges,
           copyableTemplates: kit.copyableTemplates,
-          suggestedQuickActions: kit.quickActions,
+          suggestedQuickActions: guideActions,
         };
       },
     });
@@ -3048,6 +3148,21 @@ export function evaluateAdvisorMessage(input: {
       topic: 'ai_studio_overview',
       score: 16 + overviewHits * 2 + (isAskingHowItWorks ? 4 : 0),
       build: () => {
+        const studioCopyTips = searchDatabaseTips('studio crea prompt script modele', isPublisher ? 'advertiser' : role, {
+          limit: 2,
+          preferTemplates: true,
+        });
+        const studioCopyTemplates: AdvisorCopyableTemplate[] = [];
+        for (const t of studioCopyTips) {
+          if (t.copyTemplate && studioCopyTemplates.length < 2) {
+            studioCopyTemplates.push({
+              id: t.id,
+              title: t.title,
+              badge: t.badgeLabel || undefined,
+              text: t.copyTemplate,
+            });
+          }
+        }
         const roleAddOn = isPublisher
           ? "\n\n📣 **Pour vous (Éditeur) :** Vous ne générez pas de médias dans Studio Créa, mais vous bénéficiez directement des créas produites par les annonceurs : visuels parfaitement dimensionnés (**9:16** WhatsApp/TikTok, **16:9** YouTube) et bandes audio libres de droits — zéro rejet pour format coupé."
           : isAgency
@@ -3062,7 +3177,7 @@ export function evaluateAdvisorMessage(input: {
           reply:
             studioEnabledNote +
             "**WhatsAds Studio Créa — Maîtrise Complète des 8 Onglets (Moteur Interne & IA) :**\n\n" +
-            "1. **Créer (Prompt)** : Génération d'affiche/visuel publicitaire depuis un texte, assistée par l'Optimiseur de prompt interne (gratuit) ou Gemini Flash Lite (`prompt_rewrite_ai` : " + fmtRule('prompt_rewrite_ai') + ").\n" +
+            "1. **Créer (Prompt)** : Génération d'affiche/visuel publicitaire depuis un texte — **Moteur interne Local** (" + fmtRule('prompt_local') + ") ou **IA FLUX** (" + fmtRule('prompt') + "), assistée par l'Optimiseur de prompt interne (gratuit) ou Gemini Flash Lite (`prompt_rewrite_ai` : " + fmtRule('prompt_rewrite_ai') + ").\n" +
             "2. **Retouche & Décor** : 3 sous-modes (*Shoot Studio*, *Détourage*, *Retouche HD*), chacun avec le sélecteur **Système Interne (Local)** vs **Moteur IA FLUX**, plus l'Éditeur Photo (pinceaux Vert/Rouge 0 cr., anti-halo, recadrage, flou bokeh) et verrouillage strict du produit réel.\n" +
             "3. **Mannequinat** : Mise en situation portée/utilisée avec choix **Local (ONNX + décor)** (" + fmtRule('mannequin_local') + ") ou **FLUX IA** (" + fmtRule('mannequin') + ").\n" +
             "4. **Catalogue QR** : Planche multi-articles (**2 à 6 produits**) avec prix locaux et QR Code traçable — **Local** (" + fmtRule('catalog') + ") ou **FLUX IA** (" + fmtRule('catalog_ai') + ").\n" +
@@ -3075,6 +3190,7 @@ export function evaluateAdvisorMessage(input: {
           escalatedToHuman: false,
           confidenceScore: 0.98,
           matchedTopic: 'ai_studio_overview',
+          copyableTemplates: isPublisher ? undefined : studioCopyTemplates,
           suggestedQuickActions: studioActionsPrimary,
         };
       },
@@ -3106,7 +3222,7 @@ export function evaluateAdvisorMessage(input: {
             `**Système Interne (Local) vs Moteur IA Externe (FLUX / Gemini / Wan 2.1) :**\n` +
             `*(Mode de routage global actuel : **${routingModeLabel}**)*\n\n` +
             "🟢 **1. Système Interne (Local WhatsAds — Zéro API tierce)** :\n" +
-            "• **Ce qu'il couvre :** Détourage neuronal ONNX Zéro-Perte (`cutout_zero_loss` : " + fmtRule('cutout_zero_loss') + "), Retouche HD locale (" + fmtRule('enhance') + "), Détourage & Décor local (" + fmtRule('bg_replace_local') + "), Shoot Studio local (" + fmtRule('studio_shot_local') + "), Mannequin/Décor local (" + fmtRule('mannequin_local') + "), Catalogue grille locale (" + fmtRule('catalog') + "), Optimiseur de prompt interne (0 cr.), Voix Off Micro (0 cr.), Vidéo 2.5D & Storyboard FFmpeg.\n" +
+            "• **Ce qu'il couvre :** Prompt texte Local (`prompt_local` : " + fmtRule('prompt_local') + "), Détourage neuronal ONNX Zéro-Perte (`cutout_zero_loss` : " + fmtRule('cutout_zero_loss') + "), Retouche HD locale (" + fmtRule('enhance') + "), Détourage & Décor local (" + fmtRule('bg_replace_local') + "), Shoot Studio local (" + fmtRule('studio_shot_local') + "), Mannequin/Décor local (" + fmtRule('mannequin_local') + "), Catalogue grille locale (" + fmtRule('catalog') + "), Optimiseur de prompt interne (0 cr.), Voix Off Micro (0 cr.), Vidéo 2.5D & Storyboard FFmpeg.\n" +
             "• **Points forts :** Ultra-rapide, fonctionne même hors ligne API externe (kill-switch), coût nul ou minimal, et **100 % des pixels du produit** conservés.\n\n" +
             "🟣 **2. Moteur IA Externe (FLUX Kontext / Inpainting · Gemini · Wan 2.1)** :\n" +
             "• **Ce qu'il couvre :** Prompt texte IA (" + fmtRule('prompt') + "), Retouche & Sublimation créative IA (" + fmtRule('enhance_ai') + "), Décor créatif IA FLUX (" + fmtRule('bg_replace') + "), Shoot Studio IA FLUX (" + fmtRule('studio_shot') + "), Mannequin IA FLUX (" + fmtRule('mannequin') + "), Catalogue décor IA FLUX (" + fmtRule('catalog_ai') + "), Réécriture Prompt Gemini Flash Lite (" + fmtRule('prompt_rewrite_ai') + "), Voix Off TTS IA (" + fmtRule('voiceover_tts') + ") et Vidéo IA Pure Wan 2.1 (" + fmtRule('video_pure_ai') + ").\n" +
@@ -3303,7 +3419,7 @@ export function evaluateAdvisorMessage(input: {
           reply:
             "**Console Admin Studio Créa (`Admin → Studio Créa`) — Contrôle Total en Direct :**\n\n" +
             `• **État & Routage :** Module **${stCfg?.enabled !== false ? 'Activé' : 'Désactivé'}** · Routage **${routingModeLabel}** · Essai gratuit **${stCfg?.freeTrialUnlocks ?? 1}** · Rétention **${stCfg?.retentionDays ?? 30}j** · Plafond global **${stCfg?.maxMonthlyGenerationsPerUser ?? 250} générations/mois/utilisateur**.\n` +
-            "• **Tarification Individuelle des 18 Options (Local vs IA)** : Réglez indépendamment l'activation (kill-switch instantané), le coût exact en crédits (0 = gratuit ou N crédits) et le plafond mensuel par utilisateur pour chaque option — y compris séparément pour **Retouche HD Locale** (`enhance`: " + fmtRule('enhance') + ") vs **Retouche Créative IA FLUX** (`enhance_ai`: " + fmtRule('enhance_ai') + "), **Décor Local** (`bg_replace_local`: " + fmtRule('bg_replace_local') + ") vs **Décor IA FLUX** (`bg_replace`: " + fmtRule('bg_replace') + "), **Shoot Local** (`studio_shot_local`: " + fmtRule('studio_shot_local') + ") vs **Shoot IA** (`studio_shot`: " + fmtRule('studio_shot') + "), Mannequin Local/IA, Catalogue Local/IA et Vidéos.\n" +
+            "• **Tarification Individuelle des 19 Options (Local vs IA)** : Réglez indépendamment l'activation (kill-switch instantané), le coût exact en crédits (0 = gratuit ou N crédits) et le plafond mensuel par utilisateur pour chaque option — y compris séparément pour **Prompt Local** (`prompt_local`: " + fmtRule('prompt_local') + ") vs **Prompt IA FLUX** (`prompt`: " + fmtRule('prompt') + "), **Retouche HD Locale** (`enhance`: " + fmtRule('enhance') + ") vs **Retouche Créative IA FLUX** (`enhance_ai`: " + fmtRule('enhance_ai') + "), **Décor Local** (`bg_replace_local`: " + fmtRule('bg_replace_local') + ") vs **Décor IA FLUX** (`bg_replace`: " + fmtRule('bg_replace') + "), **Shoot Local** (`studio_shot_local`: " + fmtRule('studio_shot_local') + ") vs **Shoot IA** (`studio_shot`: " + fmtRule('studio_shot') + "), Mannequin Local/IA, Catalogue Local/IA et Vidéos.\n" +
             "• **Contrôles Groupés par 4 Familles** : Fixez un plafond mensuel partagé ou appliquez un tarif en lot pour *Système Interne*, *Créations Visuelles IA*, *Catalogues & Audio* et *Vidéo 2.5D & IA*.\n" +
             "• **Packs, Abonnements & Santé Moteurs** : Créez/modifiez les packs & abonnements, ajustez le cashback campagnes et vérifiez en direct FLUX, Gemini, Wan 2.1, FFmpeg, ONNX et Cloudflare R2.",
           escalatedToHuman: false,

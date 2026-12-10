@@ -1329,6 +1329,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         }
       }
     } else if (
+      input.mode === 'prompt_local' ||
       input.mode === 'bg_replace_local' ||
       input.mode === 'studio_shot_local' ||
       routingMode === 'local_zero_cost' ||

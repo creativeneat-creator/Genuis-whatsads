@@ -801,7 +801,7 @@ export function RoleGuidePanel({
             </div>
             <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
               {role === 'admin'
-                ? 'Dans « Admin → Studio Créa », vous pilotez chacune des 18 options (y compris le détourage local cutout_zero_loss, Retouche Locale vs Retouche IA FLUX enhance_ai, Décor Local vs FLUX, Vidéo 2.5D/Storyboard/Wan 2.1) de façon individuelle (kill-switch actif/inactif, coût 0 cr. ou N crédits, limite mensuelle 0=illimité) ET de façon groupée par 4 familles (Système Interne, Visuels IA, Catalogues & Audio, Vidéo), en plus du routage global, des Packs 1/10/50, Abonnements Starter/Pro et cashback campagnes.'
+                ? 'Dans « Admin → Studio Créa », vous pilotez chacune des 19 options (y compris Prompt Local vs Prompt IA FLUX, détourage local cutout_zero_loss, Retouche Locale vs Retouche IA FLUX enhance_ai, Décor Local vs FLUX, Vidéo 2.5D/Storyboard/Wan 2.1) de façon individuelle (kill-switch actif/inactif, coût 0 cr. ou N crédits, limite mensuelle 0=illimité) ET de façon groupée par 4 familles (Système Interne, Visuels IA, Catalogues & Audio, Vidéo), en plus du routage global, des Packs 1/10/50, Abonnements Starter/Pro et cashback campagnes.'
                 : role === 'agency'
                 ? 'Adaptez en 1 clic les 7 couleurs et décors de chaque template à la charte visuelle de chacun de vos clients, détourez gratuitement leurs produits bruts grâce au moteur interne zéro-perte ou sublimez-les via IA FLUX, et injectez les rendus HD dans vos campagnes mandataires (liaison campagne obligatoire, filigrane jusqu’à publication, téléchargement 1× image/vidéo).'
                 : role === 'publisher'

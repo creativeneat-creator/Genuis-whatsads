@@ -39,6 +39,8 @@ interface LiveStudioStagePreviewProps {
   videoMode?: '25d' | 'storyboard' | 'pure_ai';
   videoMotionPreset?: string;
   videoDurationSec?: number;
+  hasActiveAsset?: boolean;
+  generateHdLabel?: string;
   onGenerateHd?: () => void;
   generating?: boolean;
 }
@@ -63,6 +65,8 @@ export function LiveStudioStagePreview({
   videoMode,
   videoMotionPreset,
   videoDurationSec,
+  hasActiveAsset = false,
+  generateHdLabel,
   onGenerateHd,
   generating,
 }: LiveStudioStagePreviewProps) {
@@ -156,8 +160,10 @@ export function LiveStudioStagePreview({
           ))}
         </div>
         <div className="pointer-events-none select-none absolute bottom-1.5 inset-x-2 z-30 flex justify-center">
-          <span className="px-2 py-0.5 rounded bg-slate-950/75 border border-white/15 text-[8px] font-bold text-white/90 tracking-wide">
-            Filigrane actif · Téléchargement 1x après publication
+          <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-white/15 text-[8px] font-bold text-white/95 tracking-wide">
+            {hasActiveAsset
+              ? 'Filigrane actif · Téléchargement 1x après publication'
+              : 'Maquette Live (non générée) · Cliquez sur « Générer l’aperçu HD » ci-dessous'}
           </span>
         </div>
 
@@ -483,7 +489,9 @@ export function LiveStudioStagePreview({
           className="px-4 py-2 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-extrabold flex items-center gap-1.5 shadow-lg transition-colors"
         >
           <Sparkles className="w-3.5 h-3.5" />
-          {generating ? 'Rendu HD en cours...' : 'Générer l’aperçu HD avec ces réglages'}
+          {generating
+            ? 'Rendu HD en cours...'
+            : generateHdLabel || 'Générer l’aperçu HD avec ces réglages'}
         </button>
       )}
     </div>

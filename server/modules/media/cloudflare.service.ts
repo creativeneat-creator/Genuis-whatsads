@@ -274,6 +274,7 @@ export async function uploadBufferToCloudflareR2(params: {
       Authorization: authorization,
     },
     body: new Uint8Array(params.buffer),
+    signal: AbortSignal.timeout(8000),
   });
 
   if (!response.ok) {
@@ -316,6 +317,7 @@ export async function fetchFromCloudflareR2(key: string): Promise<{ buffer: Buff
       'x-amz-date': amzDate,
       Authorization: authorization,
     },
+    signal: AbortSignal.timeout(8000),
   });
 
   if (!response.ok) return null;
@@ -356,6 +358,7 @@ export async function deleteFromCloudflareR2(key: string): Promise<boolean> {
         'x-amz-date': amzDate,
         Authorization: authorization,
       },
+      signal: AbortSignal.timeout(6000),
     });
     return response.ok || response.status === 204 || response.status === 404;
   } catch {

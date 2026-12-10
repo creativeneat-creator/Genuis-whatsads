@@ -1152,6 +1152,8 @@ export default function App() {
       const pubTarget =
         action === 'open_tips'
           ? 'tips'
+          : action === 'open_role_guide'
+          ? 'guide'
           : action === 'open_publisher_contacts'
           ? 'contacts'
           : action === 'open_channels'
@@ -1174,6 +1176,9 @@ export default function App() {
       if (action === 'open_admin_tips' || action === 'open_tips') {
         setActiveTab('admin');
         setAdminSection('tips');
+      } else if (action === 'open_role_guide') {
+        setActiveTab('admin');
+        setAdminSection('guide_admin');
       } else if (action === 'open_admin_ai_studio') {
         setActiveTab('admin');
         setAdminSection('ai_studio');
@@ -1199,6 +1204,8 @@ export default function App() {
 
     if (action === 'open_tips') {
       setActiveTab('tips');
+    } else if (action === 'open_role_guide') {
+      setActiveTab('role_guide');
     } else if (action === 'open_ai_studio') {
       setActiveTab('ai_studio');
     } else if (action === 'open_billing_guide') {

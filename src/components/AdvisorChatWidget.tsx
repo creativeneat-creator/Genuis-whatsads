@@ -70,6 +70,7 @@ const NAVIGATION_ACTIONS = new Set([
   'open_ai_studio',
   'open_admin_ai_studio',
   'open_guide',
+  'open_role_guide',
   'open_dashboard',
   'open_channels',
   'open_publisher_contacts',

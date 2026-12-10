@@ -124,6 +124,12 @@ export function getCurrencyDisplaySymbol(currency = 'XOF'): string {
   return found ? found.symbol : upper;
 }
 
+export function normalizeSupportedCurrency(raw?: string | null): CurrencyCode {
+  const upper = String(raw || 'XOF').toUpperCase().trim();
+  const found = SUPPORTED_CURRENCIES.find((c) => c.code === upper);
+  return found ? found.code : 'XOF';
+}
+
 export function formatMoney(amountMinor: number, currency = 'XOF'): string {
   const factor = MINOR_FACTORS[currency] ?? 1;
   const major = amountMinor / factor;
@@ -166,6 +172,62 @@ export function formatSmartMoney(
     .replace(/[\u00A0\u202F]/g, ' ');
   const unit = options?.useSymbol === false ? cur : getCurrencyDisplaySymbol(cur);
   return `${numStr} ${unit}`;
+}
+
+function formatCreativeNumericString(rawNum: string): string {
+  const cleaned = rawNum.replace(/[\s\u00A0\u202F]/g, '');
+  const decMatch = cleaned.match(/^(\d+)[.,](\d{1,2})$/);
+  if (decMatch) {
+    const intPart = Number(decMatch[1]);
+    const intStr = Number.isFinite(intPart)
+      ? intPart.toLocaleString('fr-FR').replace(/[\u00A0\u202F]/g, ' ')
+      : decMatch[1];
+    return `${intStr},${decMatch[2]}`;
+  }
+  const digitsOnly = cleaned.replace(/[.,]/g, '');
+  const parsed = Number(digitsOnly);
+  if (!Number.isFinite(parsed) || digitsOnly.length === 0) return rawNum.trim();
+  return parsed.toLocaleString('fr-FR').replace(/[\u00A0\u202F]/g, ' ');
+}
+
+export function formatStudioPriceLabel(
+  rawPrice: string | null | undefined,
+  currencyCode = 'XOF'
+): string {
+  const trimmed = String(rawPrice || '').trim();
+  if (!trimmed) return '';
+
+  // Already contains a currency code/symbol or shorthand suffix (ex: "15 000 F", "25 €", "12 000 FCFA")
+  if (
+    /\b(fcfa|cfa|xof|xaf|eur|euro|euros|usd|cad|gnf|ngn|gbp|mad|dh|chf|fr)\b|[€$£₦]|\d[\s\u00A0\u202F]*f(?:\b|\/)/i.test(
+      trimmed
+    )
+  ) {
+    return trimmed;
+  }
+
+  const symbol = getCurrencyDisplaySymbol(currencyCode || 'XOF');
+
+  const pureNumeric = trimmed.match(/^(\d+(?:[\s\u00A0\u202F.,]\d+)*)$/);
+  if (pureNumeric) {
+    return `${formatCreativeNumericString(pureNumeric[1])} ${symbol}`;
+  }
+
+  const prefixedNumeric = trimmed.match(
+    /^((?:d[eè]s|[aà]\s+partir\s+de|prix\s*:?|promo\s*:?|seulement|env\.?)\s+)(\d+(?:[\s\u00A0\u202F.,]\d+)*)$/i
+  );
+  if (prefixedNumeric) {
+    return `${prefixedNumeric[1]}${formatCreativeNumericString(prefixedNumeric[2])} ${symbol}`;
+  }
+
+  const recurringNumeric = trimmed.match(
+    /^(\d+(?:[\s\u00A0\u202F.,]\d+)*)(\s*\/\s*(?:mois|jour|j|h|m|an|kg|l|pcs?|pi[eè]ce|unit[eé]))$/i
+  );
+  if (recurringNumeric) {
+    return `${formatCreativeNumericString(recurringNumeric[1])} ${symbol}${recurringNumeric[2]}`;
+  }
+
+  return trimmed;
 }
 
 export function formatCurrencyAmount(

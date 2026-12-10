@@ -34,6 +34,12 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest, getAuthToken } from '../lib/api.ts';
+import {
+  SUPPORTED_CURRENCIES,
+  formatStudioPriceLabel,
+  normalizeSupportedCurrency,
+  type CurrencyCode,
+} from '../lib/formatters.ts';
 import type { AiStudioCampaignContext, AiStudioCampaignReturnPayload } from '../types/whatsads.ts';
 import { AnimatedTemplatePreview } from './AnimatedTemplatePreview.tsx';
 import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
@@ -1136,6 +1142,18 @@ export function AIStudioWorkspace({
   const [headline, setHeadline] = useState(() => campaignContext?.headline || '');
   const [subtitle, setSubtitle] = useState(() => campaignContext?.description || '');
   const [priceTag, setPriceTag] = useState('');
+  const [creativePriceCurrency, setCreativePriceCurrency] = useState<CurrencyCode>(() =>
+    normalizeSupportedCurrency(preferredCurrency)
+  );
+  const [priceCurrencyCustomPicked, setPriceCurrencyCustomPicked] = useState(false);
+
+  useEffect(() => {
+    if (!priceCurrencyCustomPicked) {
+      setCreativePriceCurrency(normalizeSupportedCurrency(preferredCurrency));
+    }
+  }, [preferredCurrency, priceCurrencyCustomPicked]);
+
+  const formattedCreativePrice = formatStudioPriceLabel(priceTag, creativePriceCurrency);
   const [badgeText, setBadgeText] = useState('');
   const [primaryColor, setPrimaryColor] = useState('#041f18');
   const [secondaryColor, setSecondaryColor] = useState('#02120e');
@@ -1933,7 +1951,8 @@ export function AIStudioWorkspace({
           brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
           headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
           subtitle: hideTextOverlay ? undefined : (subtitle.trim() || undefined),
-          priceTag: hideTextOverlay ? undefined : (priceTag.trim() || undefined),
+          priceTag: hideTextOverlay ? undefined : (formattedCreativePrice || undefined),
+          priceCurrency: creativePriceCurrency,
           ctaLabel: hideTextOverlay ? undefined : (ctaLabel.trim() || undefined),
           badgeText: hideTextOverlay ? undefined : (badgeText.trim() || undefined),
           destinationUrl: destinationUrl.trim() || undefined,
@@ -1967,7 +1986,9 @@ export function AIStudioWorkspace({
                   .map((c) => ({
                     imageBase64: c.imageBase64 || undefined,
                     title: c.title.trim() || 'Offre',
-                    priceLabel: c.priceLabel.trim() || undefined,
+                    priceLabel: c.priceLabel.trim()
+                      ? formatStudioPriceLabel(c.priceLabel, creativePriceCurrency)
+                      : undefined,
                     tagLabel: c.tagLabel.trim() || undefined,
                   }))
               : undefined,
@@ -2240,7 +2261,8 @@ export function AIStudioWorkspace({
         transitionStyle: videoTransitionStyle,
         templateId: selectedTemplateId || undefined,
         badgeText: hideTextOverlay ? '' : (badgeText.trim() || undefined),
-        priceTag: hideTextOverlay ? '' : (priceTag.trim() || undefined),
+        priceTag: hideTextOverlay ? '' : (formattedCreativePrice || undefined),
+        priceCurrency: creativePriceCurrency,
         ctaLabel: hideTextOverlay ? '' : (ctaLabel.trim() || undefined),
         brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
         headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
@@ -2396,7 +2418,8 @@ export function AIStudioWorkspace({
           subtitle: hideTextOverlay ? '' : subtitle.trim(),
           destinationUrl: hideTextOverlay ? '' : destinationUrl.trim(),
           badgeText: hideTextOverlay ? '' : badgeText.trim(),
-          priceTag: hideTextOverlay ? '' : priceTag.trim(),
+          priceTag: hideTextOverlay ? '' : formattedCreativePrice,
+          priceCurrency: creativePriceCurrency,
           ctaLabel: hideTextOverlay ? '' : ctaLabel.trim(),
           accentColor,
           colorOverrides: currentColorPalette,
@@ -2684,7 +2707,8 @@ export function AIStudioWorkspace({
             motionPreset: videoMotionPreset,
             transitionStyle: videoTransitionStyle,
             badgeText: hideTextOverlay ? '' : (badgeText.trim() || undefined),
-            priceTag: hideTextOverlay ? '' : (priceTag.trim() || undefined),
+            priceTag: hideTextOverlay ? '' : (formattedCreativePrice || undefined),
+            priceCurrency: creativePriceCurrency,
             ctaLabel: hideTextOverlay ? '' : (ctaLabel.trim() || undefined),
             brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
             headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
@@ -2894,6 +2918,8 @@ export function AIStudioWorkspace({
     catalogAiRule?.enabled === false ||
     Boolean(catalogAiRule?.featureGroup && walletStatus?.usageGroups?.[catalogAiRule.featureGroup]?.enabled === false);
 
+  const promptLocalRule = walletStatus?.usagePricing?.prompt_local;
+  const promptLocalDisabled = isModeDisabled('prompt_local');
   const promptAiRule = walletStatus?.usagePricing?.prompt;
   const promptAiBlockedByAdmin =
     isLocalZeroCostRouting ||
@@ -2903,6 +2929,8 @@ export function AIStudioWorkspace({
   useEffect(() => {
     if (promptAiBlockedByAdmin && promptRenderEngine === 'ai') {
       setPromptRenderEngine('internal');
+    } else if (promptLocalDisabled && !promptAiBlockedByAdmin && promptRenderEngine === 'internal') {
+      setPromptRenderEngine('ai');
     }
     if (mannequinAiBlockedByAdmin && mannequinEngine === 'ai') {
       setMannequinEngine('internal');
@@ -2917,6 +2945,7 @@ export function AIStudioWorkspace({
     }
   }, [
     promptAiBlockedByAdmin,
+    promptLocalDisabled,
     promptRenderEngine,
     mannequinAiBlockedByAdmin,
     mannequinEngine,
@@ -2946,9 +2975,13 @@ export function AIStudioWorkspace({
         : videoMode === 'storyboard'
         ? 'video_storyboard'
         : 'video_compose'
-      : activeTab === 'prompt' || activeTab === 'audio'
-      ? activeTab
-      : 'prompt';
+      : activeTab === 'prompt'
+      ? promptRenderEngine === 'internal'
+        ? 'prompt_local'
+        : 'prompt'
+      : activeTab === 'audio'
+      ? 'audio'
+      : 'prompt_local';
   const activeUsageRule = walletStatus?.usagePricing?.[activeModeKey];
   const videoComposeRule = walletStatus?.usagePricing?.video_compose;
   const storyboardVideoRule = walletStatus?.usagePricing?.video_storyboard;
@@ -2961,6 +2994,8 @@ export function AIStudioWorkspace({
   const audioCreateDisabled = isModeDisabled('audio');
   const activeFeatureDisabled =
     isModeDisabled(activeModeKey) ||
+    (activeTab === 'prompt' && promptRenderEngine === 'ai' && promptAiBlockedByAdmin) ||
+    (activeTab === 'prompt' && promptRenderEngine === 'internal' && promptLocalDisabled) ||
     (activeTab === 'product' && productRenderEngine === 'ai' && productAiBlockedByAdmin) ||
     (activeTab === 'product' && productRenderEngine === 'internal' && productLocalDisabled) ||
     (activeTab === 'mannequin' && mannequinEngine === 'ai' && mannequinAiBlockedByAdmin) ||
@@ -3013,8 +3048,14 @@ export function AIStudioWorkspace({
           0
       : videoMode !== 'pure_ai'
       ? walletStatus?.usagePricing?.[
-          hasFreshUploadForVideo ? (isLocalZeroCostRouting ? 'studio_shot_local' : 'studio_shot') : 'prompt'
-        ]?.effectiveCreditsCost ?? 1
+          hasFreshUploadForVideo
+            ? isLocalZeroCostRouting
+              ? 'studio_shot_local'
+              : 'studio_shot'
+            : isLocalZeroCostRouting || promptRenderEngine === 'internal'
+            ? 'prompt_local'
+            : 'prompt'
+        ]?.effectiveCreditsCost ?? 0
       : 0;
   const totalVideoCreditsRequired = isAdminUser ? 0 : visualUnlockCostForVideo + activeVideoCost;
   const combinedTotalCredits =
@@ -5079,36 +5120,55 @@ export function AIStudioWorkspace({
                     </div>
                   </div>
 
-                  {/* Items Header + Add Button */}
-                  <div className="flex items-center justify-between pt-1">
+                  {/* Items Header + Catalog Currency + Add Button */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
                       {catalogOfferKind === 'services' ? 'Prestations / Offres' : 'Articles du catalogue'} ({catalogItems.length}/6)
                     </span>
-                    {catalogItems.length < 6 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCatalogItems((prev) => [
-                            ...prev,
-                            {
-                              id: `c${Date.now()}`,
-                              title:
-                                catalogOfferKind === 'services'
-                                  ? `Service ${prev.length + 1}`
-                                  : `Article ${prev.length + 1}`,
-                              priceLabel: '',
-                              tagLabel: '',
-                              imageBase64: '',
-                            },
-                          ]);
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label="Devise des prix du catalogue"
+                        value={creativePriceCurrency}
+                        onChange={(e) => {
+                          setCreativePriceCurrency(normalizeSupportedCurrency(e.target.value));
+                          setPriceCurrencyCustomPicked(true);
                           setHasPendingVisualChanges(true);
                           setStageViewMode('live');
                         }}
-                        className="px-3 py-1.5 min-h-[38px] rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1"
+                        className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-[11px] font-bold text-slate-700 dark:text-slate-200"
                       >
-                        <Plus className="w-3.5 h-3.5" /> Ajouter
-                      </button>
-                    )}
+                        {SUPPORTED_CURRENCIES.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.code === 'XOF' || c.code === 'XAF' ? `${c.code} (FCFA)` : `${c.code} (${c.symbol})`}
+                          </option>
+                        ))}
+                      </select>
+                      {catalogItems.length < 6 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCatalogItems((prev) => [
+                              ...prev,
+                              {
+                                id: `c${Date.now()}`,
+                                title:
+                                  catalogOfferKind === 'services'
+                                    ? `Service ${prev.length + 1}`
+                                    : `Article ${prev.length + 1}`,
+                                priceLabel: '',
+                                tagLabel: '',
+                                imageBase64: '',
+                              },
+                            ]);
+                            setHasPendingVisualChanges(true);
+                            setStageViewMode('live');
+                          }}
+                          className="px-3 py-1.5 min-h-[36px] rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Ajouter
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {catalogOfferKind === 'services' && (
@@ -5246,11 +5306,12 @@ export function AIStudioWorkspace({
                   <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
                     <button
                       type="button"
+                      disabled={promptLocalDisabled}
                       onClick={() => {
                         setPromptRenderEngine('internal');
                         setHasPendingVisualChanges(true);
                       }}
-                      className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors flex flex-col items-center justify-center gap-0.5 ${
+                      className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-45 flex flex-col items-center justify-center gap-0.5 ${
                         promptRenderEngine === 'internal'
                           ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
                           : 'text-slate-600 dark:text-slate-300'
@@ -5258,7 +5319,7 @@ export function AIStudioWorkspace({
                     >
                       <span>Moteur interne (Local)</span>
                       <span className="text-[9px] font-mono opacity-80">
-                        0 crédit externe
+                        {formatCostPill(promptLocalRule?.effectiveCreditsCost ?? 0, !promptLocalDisabled, 'prompt_local')}
                       </span>
                     </button>
                     <button
@@ -5506,17 +5567,43 @@ export function AIStudioWorkspace({
                       placeholder="Nom de marque (optionnel)"
                       className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
                     />
-                    <input
-                      type="text"
-                      value={priceTag}
-                      onChange={(e) => {
-                        setPriceTag(e.target.value);
-                        setHasPendingVisualChanges(true);
-                        setStageViewMode('live');
-                      }}
-                      placeholder="Prix / Offre (ex: 15 000 F)"
-                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
-                    />
+                    <div className="space-y-1">
+                      <div className="flex h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 overflow-hidden focus-within:ring-2 focus-within:ring-emerald-500">
+                        <input
+                          type="text"
+                          value={priceTag}
+                          onChange={(e) => {
+                            setPriceTag(e.target.value);
+                            setHasPendingVisualChanges(true);
+                            setStageViewMode('live');
+                          }}
+                          placeholder="Prix / Offre (ex: 25000)"
+                          className="flex-1 min-w-0 bg-transparent px-3 text-xs font-mono focus:outline-none"
+                        />
+                        <select
+                          aria-label="Devise affichée sur le créa"
+                          value={creativePriceCurrency}
+                          onChange={(e) => {
+                            setCreativePriceCurrency(normalizeSupportedCurrency(e.target.value));
+                            setPriceCurrencyCustomPicked(true);
+                            setHasPendingVisualChanges(true);
+                            setStageViewMode('live');
+                          }}
+                          className="h-full border-l border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 shrink-0 focus:outline-none"
+                        >
+                          {SUPPORTED_CURRENCIES.map((c) => (
+                            <option key={c.code} value={c.code}>
+                              {c.code === 'XOF' || c.code === 'XAF' ? `${c.code} (FCFA)` : `${c.code} (${c.symbol})`}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {priceTag.trim() && (
+                        <div className="text-[10px] text-emerald-700 dark:text-emerald-400 font-medium px-1">
+                          Affiché sur le créa : <span className="font-mono font-bold">{formattedCreativePrice}</span>
+                        </div>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={badgeText}
@@ -5610,10 +5697,17 @@ export function AIStudioWorkspace({
                 <span className="text-xs font-bold text-slate-900 dark:text-white">
                   {previewingTemplate
                     ? `Aperçu Template Animé · ${previewingTemplate.title}`
-                    : activeAsset
+                    : activeAsset && stageViewMode === 'server'
                     ? activeAsset.title
-                    : 'Zone de rendu Studio Créa'}
+                    : !activeAsset
+                    ? 'Maquette Live (avant génération HD)'
+                    : `${activeAsset.title} · Maquette Live`}
                 </span>
+                {!activeAsset && !previewingTemplate && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                    Non généré
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {previewingTemplate ? (
@@ -5712,7 +5806,7 @@ export function AIStudioWorkspace({
                   brandName={brandName}
                   headline={headline}
                   subtitle={subtitle}
-                  priceTag={priceTag}
+                  priceTag={formattedCreativePrice}
                   badgeText={badgeText}
                   ctaLabel={ctaLabel}
                   hideTextOverlay={hideTextOverlay}
@@ -5722,12 +5816,33 @@ export function AIStudioWorkspace({
                       : productImageBase64
                   }
                   catalogLayout={catalogLayout}
-                  catalogItems={catalogItems}
+                  catalogItems={catalogItems.map((it) => ({
+                    ...it,
+                    priceLabel: formatStudioPriceLabel(it.priceLabel, creativePriceCurrency),
+                  }))}
                   destinationUrl={destinationUrl}
                   isVideoTab={activeTab === 'video'}
                   videoMode={videoMode}
                   videoMotionPreset={videoMotionPreset}
                   videoDurationSec={videoMode === 'pure_ai' ? clampedWanDuration : videoDurationSec}
+                  hasActiveAsset={Boolean(activeAsset)}
+                  generateHdLabel={
+                    activeTab === 'video'
+                      ? `Générer la vidéo HD · ${formatCostPill(
+                          totalVideoCreditsRequired,
+                          !activeFeatureDisabled,
+                          videoMode === 'pure_ai'
+                            ? 'video_pure_ai'
+                            : videoMode === 'storyboard'
+                            ? 'video_storyboard'
+                            : 'video_compose'
+                        )}`
+                      : `Générer l’aperçu HD · ${formatCostPill(
+                          activeUsageRule?.effectiveCreditsCost,
+                          !activeFeatureDisabled,
+                          activeModeKey
+                        )}`
+                  }
                   generating={generating || composingVideo}
                   onGenerateHd={() => (activeTab === 'video' ? handleComposeVideo25D() : handleGenerate())}
                 />
@@ -5981,15 +6096,20 @@ export function AIStudioWorkspace({
 
             {/* Desktop Validation Bar */}
             <div className="hidden lg:flex items-center justify-between gap-3 pt-1">
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
                 {activeAsset
-                  ? 'Aperçu filigrané prêt · Injectez dans votre brouillon pour payer et lancer votre campagne.'
-                  : 'Générez ou sélectionnez une création pour l’injecter dans votre brouillon de campagne.'}
+                  ? 'Aperçu HD généré · Validez pour l’injecter dans votre brouillon et lancer la campagne.'
+                  : 'Étape 1 requise : cliquez sur « Générer l’aperçu » (ou « Générer l’aperçu HD ») pour créer le visuel avant de valider.'}
               </div>
               <button
                 type="button"
                 disabled={!activeAsset || validating}
                 onClick={handleValidateAndUseInCampaign}
+                title={
+                  !activeAsset
+                    ? 'Cliquez d’abord sur « Générer l’aperçu » pour créer votre création HD'
+                    : undefined
+                }
                 className="px-5 py-3 min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-2 shrink-0"
               >
                 <CheckCircle2 className="w-4 h-4" />
@@ -6011,15 +6131,39 @@ export function AIStudioWorkspace({
         >
           {isAdminUser ? 'Admin' : `${combinedTotalCredits} cr.`}
         </button>
-        <button
-          type="button"
-          disabled={!activeAsset || validating}
-          onClick={handleValidateAndUseInCampaign}
-          className="flex-1 min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
-        >
-          <CheckCircle2 className="w-4 h-4" />
-          {validating ? 'Validation...' : 'Valider brouillon & Lancer'}
-        </button>
+        {!activeAsset && ['prompt', 'product', 'mannequin', 'catalog', 'video'].includes(activeTab) ? (
+          <button
+            type="button"
+            disabled={generating || composingVideo || activeFeatureDisabled}
+            onClick={() => (activeTab === 'video' ? handleComposeVideo25D() : handleGenerate())}
+            className="flex-1 min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
+          >
+            <Sparkles className="w-4 h-4" />
+            {generating || composingVideo
+              ? 'Génération HD...'
+              : activeTab === 'video'
+              ? `1. Générer la vidéo · ${formatCostPill(
+                  totalVideoCreditsRequired,
+                  !activeFeatureDisabled,
+                  videoMode === 'pure_ai'
+                    ? 'video_pure_ai'
+                    : videoMode === 'storyboard'
+                    ? 'video_storyboard'
+                    : 'video_compose'
+                )}`
+              : `1. Générer l’aperçu · ${formatCostPill(activeUsageRule?.effectiveCreditsCost, !activeFeatureDisabled, activeModeKey)}`}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!activeAsset || validating}
+            onClick={handleValidateAndUseInCampaign}
+            className="flex-1 min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {validating ? 'Validation...' : 'Valider brouillon & Lancer'}
+          </button>
+        )}
       </div>
 
       {/* Credit Packs & Monthly Plans Modal + Direct Inline Gateway Top-Up */}

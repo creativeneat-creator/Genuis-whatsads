@@ -81,6 +81,7 @@ export function isStudioAdminRole(role?: string | null): boolean {
 
 export type AiStudioMode =
   | 'prompt'
+  | 'prompt_local'
   | 'enhance'
   | 'enhance_ai'
   | 'bg_replace'
@@ -213,10 +214,20 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
   prompt: {
     mode: 'prompt',
     featureGroup: 'visual_ai',
-    label: 'Création depuis prompt texte',
-    description: 'Visuel publicitaire HD généré depuis une description commerciale',
+    label: 'Création depuis prompt texte IA (FLUX)',
+    description: 'Visuel publicitaire HD photoréaliste généré par FLUX depuis une description commerciale',
     isFree: false,
     creditsCost: 1,
+    enabled: true,
+    monthlyLimit: 0,
+  },
+  prompt_local: {
+    mode: 'prompt_local',
+    featureGroup: 'internal_retouch',
+    label: 'Création depuis prompt (Système Interne)',
+    description: 'Composition studio sur nos décors HD locaux sans consommation d’API externe (0 crédit par défaut)',
+    isFree: true,
+    creditsCost: 0,
     enabled: true,
     monthlyLimit: 0,
   },
@@ -394,6 +405,7 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
 
 const ALL_USAGE_MODES: readonly AiStudioMode[] = [
   'prompt',
+  'prompt_local',
   'enhance',
   'enhance_ai',
   'bg_replace_local',
@@ -418,6 +430,15 @@ export function resolveVisualBillingMode(
   renderEngine?: 'internal' | 'ai',
   routingMode?: AiStudioProviderRoutingMode
 ): AiStudioMode {
+  if (mode === 'prompt' || mode === 'prompt_local') {
+    if (routingMode === 'local_zero_cost' || renderEngine === 'internal') {
+      return 'prompt_local';
+    }
+    if (renderEngine === 'ai') {
+      return 'prompt';
+    }
+    return mode as AiStudioMode;
+  }
   if (mode === 'enhance' || mode === 'enhance_ai') {
     if (routingMode === 'local_zero_cost' || renderEngine === 'internal') {
       return 'enhance';
@@ -1444,7 +1465,8 @@ export function computeUnlockCreditCost(params: {
 
   const modeKey: AiStudioMode =
     routingMode === 'local_zero_cost' &&
-    (rawModeKey === 'mannequin' ||
+    (rawModeKey === 'prompt' ||
+      rawModeKey === 'mannequin' ||
       rawModeKey === 'catalog_ai' ||
       rawModeKey === 'enhance_ai' ||
       rawModeKey === 'bg_replace' ||

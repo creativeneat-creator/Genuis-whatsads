@@ -92,12 +92,19 @@ import {
   type StudioMotionPreset,
   type StudioTransitionStyle,
 } from '../modules/ai-studio/studioTemplates.service.ts';
-import { SUPPORTED_CURRENCY_CODES, formatSmartCurrencyAmount } from '../modules/finance/currencyPricing.service.ts';
+import {
+  SUPPORTED_CURRENCY_CODES,
+  formatSmartCurrencyAmount,
+  normalizeCurrencyCode,
+} from '../modules/finance/currencyPricing.service.ts';
+import { getUserPrimaryCurrency } from '../modules/finance/ledger.service.ts';
+import { formatStudioPriceLabel } from '../../src/lib/formatters.ts';
 
 export const aiStudioRouter = Router();
 
 const ALLOWED_VISUAL_MODES = new Set([
   'prompt',
+  'prompt_local',
   'enhance',
   'enhance_ai',
   'bg_replace_local',
@@ -1217,7 +1224,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
     const isLocalVisualMode =
       cfg.providerRoutingMode === 'local_zero_cost' ||
       requestedRenderEngine === 'internal' ||
-      ['enhance', 'bg_replace_local', 'studio_shot_local', 'mannequin_local', 'catalog'].includes(
+      ['prompt_local', 'enhance', 'bg_replace_local', 'studio_shot_local', 'mannequin_local', 'catalog'].includes(
         effectiveBillingMode
       );
     if (!isLocalVisualMode) {
@@ -1233,6 +1240,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
 
     const visualMode = rawMode as
       | 'prompt'
+      | 'prompt_local'
       | 'enhance'
       | 'enhance_ai'
       | 'bg_replace_local'
@@ -1278,6 +1286,25 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
           }
         : undefined;
 
+    const creativeCurrency = normalizeCurrencyCode(
+      typeof body.priceCurrency === 'string' && body.priceCurrency.trim()
+        ? body.priceCurrency
+        : getUserPrimaryCurrency(userId, 'XOF')
+    );
+    const formattedPriceTag =
+      typeof body.priceTag === 'string' && body.priceTag.trim()
+        ? formatStudioPriceLabel(body.priceTag, creativeCurrency).slice(0, 36)
+        : undefined;
+    const formattedCatalogItems = Array.isArray(body.catalogItems)
+      ? body.catalogItems.map((c: Record<string, unknown>) => ({
+          ...c,
+          priceLabel:
+            typeof c?.priceLabel === 'string' && c.priceLabel.trim()
+              ? formatStudioPriceLabel(c.priceLabel, creativeCurrency).slice(0, 32)
+              : undefined,
+        }))
+      : undefined;
+
     const generated = await generateStudioVisualAsset({
       userId,
       mode: visualMode,
@@ -1285,7 +1312,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       brandName: typeof body.brandName === 'string' ? body.brandName.slice(0, 60) : undefined,
       headline: typeof body.headline === 'string' ? body.headline.slice(0, 80) : undefined,
       subtitle: typeof body.subtitle === 'string' ? body.subtitle.slice(0, 140) : undefined,
-      priceTag: typeof body.priceTag === 'string' ? body.priceTag.slice(0, 32) : undefined,
+      priceTag: formattedPriceTag,
       ctaLabel: typeof body.ctaLabel === 'string' ? body.ctaLabel.slice(0, 36) : undefined,
       badgeText: typeof body.badgeText === 'string' ? body.badgeText.slice(0, 26) : undefined,
       destinationUrl: typeof body.destinationUrl === 'string' ? body.destinationUrl.slice(0, 260) : undefined,
@@ -1302,7 +1329,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       hideTextOverlay: Boolean(body.hideTextOverlay),
       renderEngine: requestedRenderEngine,
       productImageBase64: typeof body.productImageBase64 === 'string' ? body.productImageBase64 : undefined,
-      catalogItems: Array.isArray(body.catalogItems) ? body.catalogItems : undefined,
+      catalogItems: formattedCatalogItems,
       language: typeof body.language === 'string' ? body.language.slice(0, 12) : 'fr',
       channelScope: typeof body.channelScope === 'string' ? body.channelScope.slice(0, 32) : undefined,
     });
@@ -1325,7 +1352,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
     // so SQLite & Supabase never bloat with binary blobs
     const tempPreviewKey = `whatsads/studio-temp/${userId}/${assetId}_preview.png`;
     const tempCleanKey = `whatsads/studio-temp/${userId}/${assetId}_clean.png`;
-    const [r2Preview, r2Clean] = await Promise.all([
+    const r2UploadPromise = Promise.all([
       uploadBufferToCloudflareR2({
         key: tempPreviewKey,
         buffer: generated.previewBuffer,
@@ -1336,6 +1363,19 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         buffer: generated.cleanBuffer,
         contentType: 'image/png',
       }).catch(() => ({ uploaded: false, key: tempCleanKey, publicUrl: null })),
+    ]);
+
+    const fallbackR2Results: [
+      { uploaded: boolean; key: string; publicUrl: string | null },
+      { uploaded: boolean; key: string; publicUrl: string | null },
+    ] = [
+      { uploaded: false, key: tempPreviewKey, publicUrl: null },
+      { uploaded: false, key: tempCleanKey, publicUrl: null },
+    ];
+
+    const [r2Preview, r2Clean] = await Promise.race([
+      r2UploadPromise,
+      new Promise<typeof fallbackR2Results>((resolve) => setTimeout(() => resolve(fallbackR2Results), 3500)),
     ]);
 
     try {
@@ -2140,7 +2180,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       const usesExternalVisualAi =
         cfg.providerRoutingMode !== 'local_zero_cost' &&
         freshVisualRenderEngine !== 'internal' &&
-        !['enhance', 'bg_replace_local', 'studio_shot_local', 'mannequin_local', 'catalog'].includes(
+        !['prompt_local', 'enhance', 'bg_replace_local', 'studio_shot_local', 'mannequin_local', 'catalog'].includes(
           generatedFreshVisualMode
         );
       if (usesExternalVisualAi) {
@@ -2211,7 +2251,16 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
     const chosenAccent = accentColor || appliedTemplate?.accentColor || '#10b981';
     const chosenBadge = isPureVisualVideo ? '' : (badgeText ?? appliedTemplate?.badgeText ?? autoAnalysis.badgeText);
     const chosenCta = isPureVisualVideo ? '' : (ctaLabel ?? appliedTemplate?.ctaLabel ?? 'Commander maintenant');
-    const chosenPriceTag = isPureVisualVideo ? undefined : (typeof priceTag === 'string' && priceTag.trim() ? priceTag.trim() : undefined);
+    const videoPriceCurrency = normalizeCurrencyCode(
+      typeof body.priceCurrency === 'string' && body.priceCurrency.trim()
+        ? body.priceCurrency
+        : getUserPrimaryCurrency(userId, 'XOF')
+    );
+    const chosenPriceTag = isPureVisualVideo
+      ? undefined
+      : typeof priceTag === 'string' && priceTag.trim()
+      ? formatStudioPriceLabel(priceTag, videoPriceCurrency).slice(0, 36)
+      : undefined;
     const chosenBackdrop = (typeof backdropStyle === 'string' && backdropStyle ? backdropStyle : 'emerald_brand') as StudioBackdropStyle;
 
     let sourceRatio: StudioAspectRatio =
@@ -2344,7 +2393,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       } else {
         const step1 = await generateStudioVisualAsset({
           userId,
-          mode: 'prompt',
+          mode: generatedFreshVisualMode === 'prompt_local' ? 'prompt_local' : 'prompt',
           prompt: String(prompt).trim(),
           brandName: typeof brandName === 'string' ? brandName : undefined,
           headline: typeof headline === 'string' ? headline : undefined,
@@ -3214,6 +3263,11 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
         ? body.colorOverrides
         : undefined;
 
+    const remixPriceCurrency = normalizeCurrencyCode(
+      typeof body.priceCurrency === 'string' && body.priceCurrency.trim()
+        ? body.priceCurrency
+        : getUserPrimaryCurrency(asset.user_id, 'XOF')
+    );
     const remixed = await remixStudioVideoAudioAndOverlay({
       sourceVideoBuffer: cleanVideoBuf,
       audioBuffer: musRes.buffer,
@@ -3226,7 +3280,10 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
       headline: body.headline !== undefined ? String(body.headline || '') : undefined,
       subtitle: body.subtitle !== undefined ? String(body.subtitle || '') : undefined,
       badgeText: body.badgeText !== undefined ? String(body.badgeText || '') : undefined,
-      priceTag: body.priceTag !== undefined ? String(body.priceTag || '') : undefined,
+      priceTag:
+        body.priceTag !== undefined
+          ? formatStudioPriceLabel(String(body.priceTag || ''), remixPriceCurrency)
+          : undefined,
       ctaLabel: body.ctaLabel !== undefined ? String(body.ctaLabel || '') : undefined,
       destinationUrl: body.destinationUrl !== undefined ? String(body.destinationUrl || '') : undefined,
       accentColor: typeof body.accentColor === 'string' ? body.accentColor : undefined,

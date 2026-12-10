@@ -40,6 +40,7 @@ interface AdminStudioPlan {
 
 type AdminUsageMode =
   | 'prompt'
+  | 'prompt_local'
   | 'enhance'
   | 'enhance_ai'
   | 'bg_replace_local'

@@ -1,4 +1,13 @@
 import 'dotenv/config';
+
+// Global process resilience handlers to prevent unexpected termination from dropping HTTP connections
+process.on('uncaughtException', (err) => {
+  console.error('[WhatsAds Process Resilience] Uncaught exception safely intercepted:', err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[WhatsAds Process Resilience] Unhandled promise rejection safely intercepted:', reason);
+});
+
 import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
@@ -849,6 +858,10 @@ app.use('/api', (err: unknown, req: express.Request, res: express.Response, _nex
 async function startServer() {
   await initializePersistenceAndSeeds();
   const server = http.createServer(app);
+  // Configure keepAliveTimeout higher than Nginx keepalive_timeout (65s) to eliminate reverse-proxy 502 socket hangup race conditions
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 120_000;
 
   // 4. WebSocket Server for Real-time In-App Notifications (Zero Firebase FCM)
   const wss = new WebSocketServer({ noServer: true });

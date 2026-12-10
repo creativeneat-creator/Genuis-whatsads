@@ -32,6 +32,7 @@ export async function apiRequest<T = unknown>(
     headers?: Record<string, string>;
     offlineQueueable?: boolean;
     offlineLabel?: string;
+    noRetry?: boolean;
   } = {}
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
@@ -109,6 +110,12 @@ export async function apiRequest<T = unknown>(
   }
 
   if (!res.ok) {
+    // Transparently retry once on transient gateway errors (e.g. dev server reboot or connect lag)
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && !options.noRetry) {
+      await new Promise((resolve) => setTimeout(resolve, 850));
+      return apiRequest<T>(path, { ...options, noRetry: true });
+    }
+
     const obj = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
     const statusFallback =
       res.status === 401
@@ -119,6 +126,8 @@ export async function apiRequest<T = unknown>(
         ? 'Ressource introuvable.'
         : res.status === 429
         ? 'Trop de requêtes. Veuillez patienter quelques instants.'
+        : res.status === 502 || res.status === 504
+        ? 'Le serveur WhatsAds se synchronise ou redémarre. Veuillez patienter un instant et réessayer.'
         : res.status >= 500
         ? 'Erreur interne du serveur WhatsAds.'
         : `Erreur de requête (HTTP ${res.status}).`;

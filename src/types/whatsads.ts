@@ -190,6 +190,7 @@ export interface CreativeData {
   audioAssetId?: string;
   compiledVideoUrl?: string;
   studioAssetIds?: string[];
+  studioTextBaked?: boolean;
 }
 
 export interface AiStudioCampaignContext {
@@ -227,6 +228,7 @@ export interface AiStudioCampaignReturnPayload {
   suggestedCtaText?: string;
   suggestedBrandName?: string;
   suggestedDestinationUrl?: string;
+  studioTextBaked?: boolean;
 }
 
 export interface ForecastScenario {

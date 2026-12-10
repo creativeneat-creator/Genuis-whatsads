@@ -571,6 +571,14 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
 
       {/* Validation Status */}
       <div className="space-y-2 text-xs">
+        {hasStudioAsset && creative.studioTextBaked && (
+          <div className="flex items-start gap-2 text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600" />
+            <span>
+              Visuel AI Studio prêt : le titre, le prix, le bouton et le QR sont déjà intégrés dans l’image ou la vidéo. Les champs du formulaire servent de métadonnées et texte d’accompagnement.
+            </span>
+          </div>
+        )}
         {blockingErrors.length === 0 ? (
           <div className="flex items-center gap-2 text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" />

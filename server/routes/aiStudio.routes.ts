@@ -62,6 +62,7 @@ import {
   generateStudioVisualAsset,
   generateVoiceoverWithGeminiTts,
   generateWatermarkedPreviewVideo,
+  hasCachedPromptRewrite,
   remixStudioVideoAudioAndOverlay,
   removeBackgroundPreviewBuffer,
   rewriteStudioPromptWithAi,
@@ -698,19 +699,38 @@ aiStudioRouter.post('/rewrite-prompt', authenticateSession, async (req: AuthRequ
       return;
     }
 
+    const rawPromptStr = String(body.prompt || '');
+    const parsedVertical = (typeof body.vertical === 'string' ? body.vertical : 'general') as StudioVertical;
+    const parsedChannelScope = typeof body.channelScope === 'string' ? body.channelScope : undefined;
+    const parsedPriceTag = typeof body.priceTag === 'string' ? body.priceTag : undefined;
+    const parsedMode = typeof body.mode === 'string' ? body.mode : undefined;
+    const parsedLang = typeof body.language === 'string' ? body.language : 'fr';
+    const parsedBrand = typeof body.brandName === 'string' ? body.brandName : undefined;
+
     if (engine === 'ai') {
-      assertCanAffordPromptRewriteAi({ userId, userRole });
+      const isCached = hasCachedPromptRewrite({
+        rawPrompt: rawPromptStr,
+        brandName: parsedBrand,
+        vertical: parsedVertical,
+        channelScope: parsedChannelScope,
+        priceTag: parsedPriceTag,
+        mode: parsedMode,
+        language: parsedLang,
+      });
+      if (!isCached) {
+        assertCanAffordPromptRewriteAi({ userId, userRole });
+      }
     }
 
     const result = await rewriteStudioPromptWithAi({
       userId,
-      rawPrompt: String(body.prompt || ''),
-      brandName: typeof body.brandName === 'string' ? body.brandName : undefined,
-      vertical: (typeof body.vertical === 'string' ? body.vertical : 'general') as StudioVertical,
-      channelScope: typeof body.channelScope === 'string' ? body.channelScope : undefined,
-      priceTag: typeof body.priceTag === 'string' ? body.priceTag : undefined,
-      mode: typeof body.mode === 'string' ? body.mode : undefined,
-      language: typeof body.language === 'string' ? body.language : 'fr',
+      rawPrompt: rawPromptStr,
+      brandName: parsedBrand,
+      vertical: parsedVertical,
+      channelScope: parsedChannelScope,
+      priceTag: parsedPriceTag,
+      mode: parsedMode,
+      language: parsedLang,
       engine,
     });
 
@@ -892,7 +912,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
     const effectiveBillingMode: AiStudioMode =
       rawMode === 'audio'
         ? 'audio'
-        : resolveVisualBillingMode(rawMode, requestedRenderEngine);
+        : resolveVisualBillingMode(rawMode, requestedRenderEngine, cfg.providerRoutingMode);
 
     const modeRule = cfg.usagePricing?.[effectiveBillingMode];
     if (modeRule && modeRule.enabled === false) {
@@ -1139,6 +1159,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       prompt: prompt || 'Mise en valeur produit WhatsAds',
       brandName: typeof body.brandName === 'string' ? body.brandName.slice(0, 60) : undefined,
       headline: typeof body.headline === 'string' ? body.headline.slice(0, 80) : undefined,
+      subtitle: typeof body.subtitle === 'string' ? body.subtitle.slice(0, 140) : undefined,
       priceTag: typeof body.priceTag === 'string' ? body.priceTag.slice(0, 32) : undefined,
       ctaLabel: typeof body.ctaLabel === 'string' ? body.ctaLabel.slice(0, 36) : undefined,
       badgeText: typeof body.badgeText === 'string' ? body.badgeText.slice(0, 26) : undefined,
@@ -1151,7 +1172,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       colorOverrides,
       catalogLayout: typeof body.catalogLayout === 'string' ? (body.catalogLayout as CatalogLayoutStyle) : undefined,
       templateId: typeof body.templateId === 'string' ? body.templateId.slice(0, 64) : undefined,
-      removeBackground: Boolean(body.removeBackground ?? true),
+      removeBackground: body.removeBackground === undefined ? true : Boolean(body.removeBackground),
       preserveProductPixels: body.preserveProductPixels !== false,
       hideTextOverlay: Boolean(body.hideTextOverlay),
       renderEngine: requestedRenderEngine,
@@ -1897,7 +1918,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       resolvedVideoMode === 'pure_ai'
         ? Math.max(3, Math.min(15, Math.round(Number(durationSec || 5))))
         : resolvedVideoMode === 'storyboard'
-        ? Math.max(9, Math.min(18, Math.round(Number(durationSec || 12))))
+        ? Math.max(8, Math.min(20, Math.round(Number(durationSec || 12))))
         : Math.max(6, Math.min(20, Math.round(Number(durationSec || 12))));
 
     const videoSynthesizeCost =
@@ -2112,6 +2133,18 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
     const finalBadge = existingImageHasBakedText ? '' : chosenBadge;
     const finalPriceTag = existingImageHasBakedText ? undefined : chosenPriceTag;
     const finalCta = existingImageHasBakedText ? '' : chosenCta;
+    const finalBrand = existingImageHasBakedText || isPureVisualVideo
+      ? ''
+      : (typeof brandName === 'string' ? brandName.trim().slice(0, 60) : '');
+    const finalHeadline = existingImageHasBakedText || isPureVisualVideo
+      ? ''
+      : (typeof body.headline === 'string' ? body.headline.trim().slice(0, 80) : '');
+    const finalSubtitle = existingImageHasBakedText || isPureVisualVideo
+      ? ''
+      : (typeof body.subtitle === 'string' ? body.subtitle.trim().slice(0, 140) : '');
+    const finalDestUrl = existingImageHasBakedText || isPureVisualVideo
+      ? ''
+      : (typeof body.destinationUrl === 'string' ? body.destinationUrl.trim().slice(0, 260) : '');
 
     // Helper to persist video result, unlock pending asset & deduct credits atomically AFTER synthesis succeeds
     const finalizeComposedVideo = async (opts: {
@@ -2177,7 +2210,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
 
       const finalVideoCost =
         modeLabel === 'video_pure_ai'
-          ? computePureAiVideoCreditCost({ durationSec: composed.durationSec, resolution: wanRes })
+          ? computePureAiVideoCreditCost({ durationSec: clampedDuration, resolution: wanRes })
           : computeUnlockCreditCost({
               mode: modeLabel,
               assetKind: 'video',
@@ -2252,7 +2285,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         composed.buffer,
         composed.width,
         composed.height
-      ).catch(() => composed.buffer);
+      );
 
       const videoMediaId = randomUUID();
       const objectKey = `whatsads/ads/${userId}/${videoMediaId}_status_studio.mp4`;
@@ -2490,12 +2523,15 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
             imageBuffer,
             audioBuffer,
             voiceoverBuffer,
-            brandName: typeof brandName === 'string' ? brandName : undefined,
+            brandName: finalBrand || undefined,
+            headline: finalHeadline || undefined,
+            subtitle: finalSubtitle || undefined,
             vertical: (typeof vertical === 'string' ? vertical : 'general') as StudioVertical,
             channelScope: typeof channelScope === 'string' ? channelScope : undefined,
             badgeText: finalBadge,
             priceTag: finalPriceTag,
             ctaLabel: finalCta,
+            destinationUrl: finalDestUrl || undefined,
             accentColor: chosenAccent,
             colorOverrides: safeColorOverrides,
             hideTextOverlay: isPureVisualVideo,
@@ -2556,9 +2592,13 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
         aspectRatio: sourceRatio,
         durationSec: clampedDuration,
         transitionStyle: chosenTransition,
+        brandName: finalBrand || undefined,
+        headline: finalHeadline || undefined,
+        subtitle: finalSubtitle || undefined,
         badgeText: finalBadge,
         priceTag: finalPriceTag,
         ctaLabel: finalCta,
+        destinationUrl: finalDestUrl || undefined,
         accentColor: chosenAccent,
         colorOverrides: safeColorOverrides,
         hideTextOverlay: isPureVisualVideo,
@@ -2584,9 +2624,13 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       durationSec: clampedDuration,
       motionPreset: chosenMotion,
       transitionStyle: chosenTransition,
+      brandName: finalBrand || undefined,
+      headline: finalHeadline || undefined,
+      subtitle: finalSubtitle || undefined,
       badgeText: finalBadge,
       priceTag: finalPriceTag,
       ctaLabel: finalCta,
+      destinationUrl: finalDestUrl || undefined,
       accentColor: chosenAccent,
       colorOverrides: safeColorOverrides,
       productCutoutBase64: cutoutForParallax,
@@ -2777,6 +2821,7 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
     } catch {}
 
     const duration = Math.max(3, Math.min(25, Number(asset.duration_sec || 12)));
+    const explicitMuteAudio = body.audioTrackId === '' || Boolean(body.muteOriginalAudio);
     const nextAudioTrackId =
       typeof body.audioTrackId === 'string'
         ? body.audioTrackId
@@ -2809,12 +2854,17 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
       sourceVideoBuffer: cleanVideoBuf,
       audioBuffer: musRes.buffer,
       voiceoverBuffer: voRes.buffer,
+      muteOriginalAudio: explicitMuteAudio,
       width: Number(asset.width || 720),
       height: Number(asset.height || 1280),
       durationSec: duration,
+      brandName: body.brandName !== undefined ? String(body.brandName || '') : undefined,
+      headline: body.headline !== undefined ? String(body.headline || '') : undefined,
+      subtitle: body.subtitle !== undefined ? String(body.subtitle || '') : undefined,
       badgeText: body.badgeText !== undefined ? String(body.badgeText || '') : undefined,
       priceTag: body.priceTag !== undefined ? String(body.priceTag || '') : undefined,
       ctaLabel: body.ctaLabel !== undefined ? String(body.ctaLabel || '') : undefined,
+      destinationUrl: body.destinationUrl !== undefined ? String(body.destinationUrl || '') : undefined,
       accentColor: typeof body.accentColor === 'string' ? body.accentColor : undefined,
       colorOverrides: remixColorOverrides,
       hideTextOverlay: suppressRedundantTextOverlay,
@@ -2824,7 +2874,7 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
       remixed.buffer,
       remixed.width,
       remixed.height
-    ).catch(() => remixed.buffer);
+    );
 
     const now = new Date().toISOString();
     const mediaId = asset.unlocked_media_asset_id || randomUUID();
@@ -2931,6 +2981,20 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
     const userId = req.user!.id;
     const userRole = req.user!.role;
     const body = req.body ?? {};
+    const db = getDb();
+    ensureAiStudioWallet(userId);
+
+    const startOfMonth = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
+    const monthJobs = db
+      .prepare("SELECT COUNT(*) as cnt FROM ai_studio_jobs WHERE user_id = ? AND created_at >= ? AND status != 'failed'")
+      .get(userId, startOfMonth) as { cnt: number };
+
+    if (Number(monthJobs.cnt || 0) >= cfg.maxMonthlyGenerationsPerUser) {
+      res.status(429).json({
+        error: `Plafond mensuel de sécurité atteint (${cfg.maxMonthlyGenerationsPerUser} générations/mois).`,
+      });
+      return;
+    }
 
     let resolvedBinding: { resolvedCampaignId: string | null; resolvedDraftId: string | null };
     try {
@@ -3013,7 +3077,6 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
     }).catch(() => ({ uploaded: false, key: objectKey, publicUrl: null }));
     const proxyUrl = `/api/v1/ai-studio/audio/${assetId}/stream`;
 
-    const db = getDb();
     db.prepare(`
       INSERT INTO media_assets (
         id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
@@ -3053,7 +3116,12 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
       now
     );
 
-    schedulePostgresTablesSync(['media_assets', 'ai_studio_jobs', 'ai_studio_assets'], 250);
+    db.prepare('UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?').run(
+      now,
+      userId
+    );
+
+    schedulePostgresTablesSync(['media_assets', 'ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets'], 250);
 
     res.status(201).json({
       voiceover: {
@@ -3359,9 +3427,10 @@ aiStudioRouter.delete('/assets/:assetId', authenticateSession, async (req: AuthR
 
     let deletedMediaId: string | null = null;
     if (existing.unlocked_media_asset_id) {
+      const pattern = `%${existing.unlocked_media_asset_id}%`;
       const usedInCampaign = db
-        .prepare("SELECT id FROM campaigns WHERE status IN ('active', 'pending_review', 'paused') AND creative_json LIKE ? LIMIT 1")
-        .get(`%${existing.unlocked_media_asset_id}%`);
+        .prepare("SELECT id FROM campaigns WHERE status IN ('active', 'pending_review', 'paused', 'stopping', 'completed') AND (creative_json LIKE ? OR variants_json LIKE ?) LIMIT 1")
+        .get(pattern, pattern);
       if (!usedInCampaign) {
         const mediaRow = db
           .prepare('SELECT id, provider, public_id FROM media_assets WHERE id = ?')

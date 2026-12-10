@@ -653,6 +653,7 @@ export function CampaignBuilder({
         audioAssetId: pendingStudioReturn.audioAssetId ?? prev.audioAssetId,
         compiledVideoUrl: pendingStudioReturn.compiledVideoUrl ?? prev.compiledVideoUrl,
         studioAssetIds: mergedAssetIds,
+        studioTextBaked: pendingStudioReturn.studioTextBaked ?? prev.studioTextBaked,
         headline: pendingStudioReturn.suggestedHeadline || prev.headline,
         ctaText: pendingStudioReturn.suggestedCtaText || prev.ctaText,
         brandName: pendingStudioReturn.suggestedBrandName || prev.brandName,
@@ -3264,7 +3265,7 @@ export function CampaignBuilder({
                       </div>
                     </div>
                   </div>
-                  <span className="text-[11px] font-bold bg-white/20 px-2 py-1 rounded shrink-0">1er offert</span>
+                  <span className="text-[11px] font-bold bg-white/20 px-2 py-1 rounded shrink-0">Image · Vidéo · Audio</span>
                 </button>
               )}
 
@@ -3374,6 +3375,11 @@ export function CampaignBuilder({
                                       i === studioLibraryTargetVariantIdx ? { ...v, mediaUrl: item.unlockedUrl! } : v
                                     )
                                   );
+                                  setCreative((prev) => ({
+                                    ...prev,
+                                    studioAssetIds: Array.from(new Set([...(prev.studioAssetIds || []), item.id])),
+                                  }));
+                                  setSuccessMsg(`Variante "${item.title}" rattachée à votre campagne.`);
                                 } else {
                                   setCreative((prev) => ({
                                     ...prev,

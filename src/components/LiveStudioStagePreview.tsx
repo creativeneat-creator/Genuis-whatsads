@@ -25,6 +25,7 @@ interface LiveStudioStagePreviewProps {
   colors: StudioColorPalette;
   brandName?: string;
   headline?: string;
+  subtitle?: string;
   priceTag?: string;
   badgeText?: string;
   ctaLabel?: string;
@@ -48,6 +49,7 @@ export function LiveStudioStagePreview({
   colors,
   brandName,
   headline,
+  subtitle,
   priceTag,
   badgeText,
   ctaLabel,
@@ -155,7 +157,9 @@ export function LiveStudioStagePreview({
                     className="px-1.5 py-0.5 rounded text-[8px] font-extrabold uppercase shrink-0"
                     style={{ backgroundColor: colors.cardColor, color: colors.accentColor, border: `1px solid ${colors.accentColor}66` }}
                   >
-                    {catalogLayout === 'service_menu'
+                    {badgeText?.trim()
+                      ? badgeText.trim()
+                      : catalogLayout === 'service_menu'
                       ? 'MENU SERVICES'
                       : catalogLayout === 'editorial_magazine'
                       ? 'ÉDITORIAL'
@@ -174,6 +178,14 @@ export function LiveStudioStagePreview({
                 >
                   {headline || 'Collection Produits & Services'}
                 </div>
+                {subtitle?.trim() && (
+                  <div
+                    className="text-[10px] font-medium leading-tight line-clamp-1 opacity-85"
+                    style={{ color: colors.textColor }}
+                  >
+                    {subtitle.trim()}
+                  </div>
+                )}
               </div>
             )}
 
@@ -182,26 +194,36 @@ export function LiveStudioStagePreview({
               className={`flex-1 min-h-0 gap-1.5 overflow-hidden ${
                 catalogLayout === 'service_menu'
                   ? 'flex flex-col justify-center'
-                  : catalogLayout === 'editorial_magazine'
-                  ? 'grid grid-cols-2'
+                  : catalogLayout === 'bento_modern' && itemsToShow.length >= 4
+                  ? 'grid grid-cols-6'
+                  : aspectRatio === '16:9' && itemsToShow.length >= 4 && catalogLayout !== 'editorial_magazine'
+                  ? 'grid grid-cols-3'
                   : 'grid grid-cols-2'
               }`}
             >
               {itemsToShow.map((item, idx) => {
+                const isBentoActive = catalogLayout === 'bento_modern' && itemsToShow.length >= 4;
                 const isFirstHero =
-                  (catalogLayout === 'editorial_magazine' || catalogLayout === 'bento_modern') &&
-                  idx === 0 &&
-                  itemsToShow.length >= 3;
+                  catalogLayout === 'editorial_magazine' && idx === 0 && itemsToShow.length >= 3;
+                const bentoSpanClass = isBentoActive
+                  ? idx < 2
+                    ? 'col-span-3'
+                    : itemsToShow.length - 2 >= 3
+                    ? 'col-span-2'
+                    : 'col-span-3'
+                  : isFirstHero
+                  ? 'col-span-2'
+                  : '';
                 const isServiceRow = catalogLayout === 'service_menu';
 
                 return (
                   <div
                     key={item.id}
-                    className={`relative rounded-xl border overflow-hidden flex ${
+                    className={`relative rounded-xl border overflow-hidden flex ${bentoSpanClass} ${
                       isServiceRow
                         ? 'flex-row items-center gap-2 px-2 py-1.5'
                         : isFirstHero
-                        ? 'col-span-2 flex-row items-center gap-2 p-2'
+                        ? 'flex-row items-center gap-2 p-2'
                         : 'flex-col justify-between p-1.5'
                     }`}
                     style={{
@@ -288,9 +310,14 @@ export function LiveStudioStagePreview({
                 >
                   {ctaLabel || 'Commander sur WhatsApp'}
                 </div>
-                <div className="w-7 h-7 rounded-lg bg-white text-slate-900 flex items-center justify-center text-[7px] font-black shrink-0">
-                  QR
-                </div>
+                {Boolean(destinationUrl?.trim()) && (
+                  <div
+                    className="w-7 h-7 rounded-lg bg-white text-slate-900 flex items-center justify-center text-[7px] font-black shrink-0"
+                    title={`QR Code vers ${destinationUrl}`}
+                  >
+                    QR
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -384,6 +411,14 @@ export function LiveStudioStagePreview({
                 >
                   {headline || 'Votre titre publicitaire ici'}
                 </div>
+                {subtitle?.trim() && (
+                  <div
+                    className="text-[10px] font-medium leading-tight line-clamp-1 opacity-85"
+                    style={{ color: colors.textColor }}
+                  >
+                    {subtitle.trim()}
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-2">
                   <div
                     className="flex-1 py-2 px-3 rounded-xl text-[11px] font-extrabold shadow-md truncate text-center"

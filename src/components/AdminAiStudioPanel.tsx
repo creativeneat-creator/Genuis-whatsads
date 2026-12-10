@@ -446,7 +446,7 @@ export function AdminAiStudioPanel({
             { label: 'Générations', value: analytics.totalJobs },
             { label: 'Débloqués HD', value: analytics.totalUnlocked },
             { label: 'Aperçus protégés', value: analytics.totalLocked },
-            { label: 'Purgés (>30j)', value: analytics.totalPurged ?? 0 },
+            { label: `Purgés (>${config.retentionDays ?? 30}j)`, value: analytics.totalPurged ?? 0 },
             { label: 'Essais gratuits', value: analytics.totalFreeTrials },
             { label: 'Abonnés actifs', value: analytics.activeSubscribers },
           ].map((kpi) => (
@@ -1121,7 +1121,32 @@ export function AdminAiStudioPanel({
       {/* Pricing Packs & Plans Editor (Base XOF -> Auto-Converted to 7 Currencies) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
-          <div className="text-xs font-extrabold text-slate-900">Packs de Crédits (Prix base FCFA XOF)</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-extrabold text-slate-900">Packs de Crédits (Prix base FCFA XOF)</div>
+            <button
+              type="button"
+              onClick={() => {
+                const slug = `pack_custom_${Date.now().toString(36).slice(-4)}`;
+                setConfig({
+                  ...config,
+                  packs: [
+                    ...config.packs,
+                    {
+                      id: slug,
+                      label: 'Pack 25 Crédits',
+                      credits: 25,
+                      basePriceXofMinor: 3000,
+                      active: true,
+                    },
+                  ],
+                });
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Ajouter un pack
+            </button>
+          </div>
           {config.packs.map((pack, idx) => (
             <div key={pack.id} className="p-3 rounded-xl border border-slate-200 grid grid-cols-12 gap-2 items-center text-xs">
               <input
@@ -1133,10 +1158,11 @@ export function AdminAiStudioPanel({
                     packs: config.packs.map((p, i) => (i === idx ? { ...p, label: e.target.value } : p)),
                   })
                 }
-                className="col-span-6 h-9 rounded-lg border border-slate-200 px-2 font-semibold"
+                className="col-span-5 h-9 rounded-lg border border-slate-200 px-2 font-semibold"
               />
               <input
                 type="number"
+                min={1}
                 value={pack.credits}
                 onChange={(e) =>
                   setConfig({
@@ -1149,6 +1175,7 @@ export function AdminAiStudioPanel({
               />
               <input
                 type="number"
+                min={0}
                 value={pack.basePriceXofMinor}
                 onChange={(e) =>
                   setConfig({
@@ -1171,7 +1198,22 @@ export function AdminAiStudioPanel({
                   })
                 }
                 className="col-span-1 justify-self-center rounded border-slate-300 text-emerald-600"
+                title="Actif"
               />
+              <button
+                type="button"
+                disabled={config.packs.length <= 1}
+                onClick={() =>
+                  setConfig({
+                    ...config,
+                    packs: config.packs.filter((_, i) => i !== idx),
+                  })
+                }
+                className="col-span-1 justify-self-center p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30 cursor-pointer"
+                title="Supprimer ce pack"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
             </div>
           ))}
         </div>
@@ -1344,22 +1386,34 @@ export function AdminAiStudioPanel({
             <thead>
               <tr className="border-b border-slate-200 text-slate-500">
                 <th className="py-1.5 pr-3">Devise</th>
-                <th className="py-1.5 pr-3">1 Crédit</th>
-                <th className="py-1.5 pr-3">Pack 10</th>
-                <th className="py-1.5 pr-3">Pack 50</th>
-                <th className="py-1.5 pr-3">Starter / mois</th>
-                <th className="py-1.5">Pro / mois</th>
+                {currencyPreviews[0]?.packs.map((p) => (
+                  <th key={p.id} className="py-1.5 pr-3 whitespace-nowrap">
+                    {p.label}
+                  </th>
+                ))}
+                {currencyPreviews[0]?.plans.map((pl) => (
+                  <th key={pl.id} className="py-1.5 pr-3 whitespace-nowrap">
+                    {pl.label} / mois
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="font-mono">
               {currencyPreviews.map((row) => (
                 <tr key={row.currency} className="border-b border-slate-100">
                   <td className="py-1.5 pr-3 font-bold text-slate-800">{row.currency}</td>
-                  <td className="py-1.5 pr-3">{row.packs[0]?.formattedPrice || '-'}</td>
-                  <td className="py-1.5 pr-3">{row.packs[1]?.formattedPrice || '-'}</td>
-                  <td className="py-1.5 pr-3">{row.packs[2]?.formattedPrice || '-'}</td>
-                  <td className="py-1.5 pr-3">{row.plans[0]?.formattedMonthlyPrice || '-'}</td>
-                  <td className="py-1.5">{row.plans[1]?.formattedMonthlyPrice || '-'}</td>
+                  {currencyPreviews[0]?.packs.map((p, pIdx) => (
+                    <td key={p.id} className="py-1.5 pr-3 whitespace-nowrap">
+                      {row.packs.find((rp) => rp.id === p.id)?.formattedPrice || row.packs[pIdx]?.formattedPrice || '-'}
+                    </td>
+                  ))}
+                  {currencyPreviews[0]?.plans.map((pl, plIdx) => (
+                    <td key={pl.id} className="py-1.5 pr-3 whitespace-nowrap">
+                      {row.plans.find((rp) => rp.id === pl.id)?.formattedMonthlyPrice ||
+                        row.plans[plIdx]?.formattedMonthlyPrice ||
+                        '-'}
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>

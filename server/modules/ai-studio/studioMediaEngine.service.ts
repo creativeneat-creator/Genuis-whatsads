@@ -835,6 +835,60 @@ function buildInternalOptimizedPrompt(params: {
   return { optimizedPrompt, headline: headline.slice(0, 44), ctaLabel };
 }
 
+function buildPromptRewriteCacheHash(params: {
+  rawPrompt: string;
+  brandName?: string;
+  vertical?: StudioVertical;
+  channelScope?: string;
+  priceTag?: string;
+  mode?: string;
+  language?: string;
+}): string {
+  const cleanRaw = String(params.rawPrompt || '').trim();
+  return (
+    'studio_rw_' +
+    createHash('sha256')
+      .update(
+        JSON.stringify({
+          p: cleanRaw,
+          b: params.brandName || '',
+          v: params.vertical || 'general',
+          c: params.channelScope || 'whatsapp_status',
+          pr: params.priceTag || '',
+          m: params.mode || 'prompt',
+          l: params.language || 'fr',
+        })
+      )
+      .digest('hex')
+  );
+}
+
+export function hasCachedPromptRewrite(params: {
+  userId?: string;
+  rawPrompt: string;
+  brandName?: string;
+  vertical?: StudioVertical;
+  channelScope?: string;
+  priceTag?: string;
+  mode?: string;
+  language?: string;
+}): boolean {
+  const cleanRaw = String(params.rawPrompt || '').trim();
+  if (!cleanRaw) return false;
+  const db = getDb();
+  const hash = buildPromptRewriteCacheHash(params);
+  const row = params.userId
+    ? (db.prepare('SELECT response_json FROM ai_cache_logs WHERE prompt_hash = ? AND user_id = ?').get(hash, params.userId) as { response_json: string } | undefined)
+    : (db.prepare('SELECT response_json FROM ai_cache_logs WHERE prompt_hash = ?').get(hash) as { response_json: string } | undefined);
+  if (!row?.response_json) return false;
+  try {
+    const parsed = JSON.parse(row.response_json) as { optimizedPrompt?: string };
+    return Boolean(parsed?.optimizedPrompt);
+  } catch {
+    return false;
+  }
+}
+
 export async function rewriteStudioPromptWithAi(params: {
   userId: string;
   rawPrompt: string;
@@ -882,28 +936,7 @@ export async function rewriteStudioPromptWithAi(params: {
   }
 
   const cfg = getAiStudioAdminConfig();
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!cfg.allowGeminiCopyEnrichment || !apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(
-      'Le moteur IA avancé (Gemini) n’est pas configuré côté serveur. Aucun crédit prélevé : utilisez l’Optimiseur Interne Gratuit.'
-    );
-  }
-
-  const rewriteCacheHash =
-    'studio_rw_' +
-    createHash('sha256')
-      .update(
-        JSON.stringify({
-          p: cleanRaw,
-          b: params.brandName || '',
-          v: params.vertical || 'general',
-          c: params.channelScope || 'whatsapp_status',
-          pr: params.priceTag || '',
-          m: params.mode || 'prompt',
-          l: params.language || 'fr',
-        })
-      )
-      .digest('hex');
+  const rewriteCacheHash = buildPromptRewriteCacheHash(params);
 
   const db = getDb();
   const cachedRow = db
@@ -935,6 +968,19 @@ export async function rewriteStudioPromptWithAi(params: {
     } catch {
       // ignore corrupted cache row and re-fetch
     }
+  }
+
+  if (normalizeProviderRoutingMode(cfg.providerRoutingMode) === 'local_zero_cost') {
+    throw new Error(
+      'Le routage serveur actuel est en « 100% Moteur Studio Local ». Utilisez l’Optimiseur Interne Gratuit (0 cr.) ou activez le routage hybride.'
+    );
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!cfg.allowGeminiCopyEnrichment || !apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error(
+      'Le moteur IA avancé (Gemini) n’est pas configuré côté serveur. Aucun crédit prélevé : utilisez l’Optimiseur Interne Gratuit.'
+    );
   }
 
   try {
@@ -1212,34 +1258,28 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
     if (input.mode === 'catalog') {
       if (explicitRenderEngine === 'ai') {
         if (routingMode === 'local_zero_cost') {
-          throw new Error(
-            'Le routage serveur actuel est configuré en « 100% Moteur Studio Local ». Utilisez le rendu catalogue interne ou activez FLUX dans l’administration.'
-          );
+          routingProviderLabel = 'whatsads_local_catalog_forced';
+        } else {
+          const fluxCatalogRes = await tryGenerateFluxBackdropBuffer({
+            prompt: `${input.prompt || 'Boutique luxury product catalog display'}. Setting: ${backdropDirective}`,
+            width,
+            height,
+          });
+          aiBackdropBuffer = fluxCatalogRes.buffer;
+          if (fluxCatalogRes.error) providerErrors.push(fluxCatalogRes.error);
+          if (!aiBackdropBuffer) {
+            const detail = providerErrors.length > 0 ? ` Détail : ${providerErrors.join(' · ')}.` : '';
+            throw new Error(
+              `Le décor catalogue sur-mesure par FLUX nécessite une clé FAL_KEY active côté serveur.${detail} Aucun crédit n’a été prélevé : utilisez notre système interne local (0 FCFA API).`
+            );
+          }
+          routingProviderLabel = 'flux_catalog_hybrid';
         }
-        const fluxCatalogRes = await tryGenerateFluxBackdropBuffer({
-          prompt: `${input.prompt || 'Boutique luxury product catalog display'}. Setting: ${backdropDirective}`,
-          width,
-          height,
-        });
-        aiBackdropBuffer = fluxCatalogRes.buffer;
-        if (fluxCatalogRes.error) providerErrors.push(fluxCatalogRes.error);
-        if (!aiBackdropBuffer) {
-          const detail = providerErrors.length > 0 ? ` Détail : ${providerErrors.join(' · ')}.` : '';
-          throw new Error(
-            `Le décor catalogue sur-mesure par FLUX nécessite une clé FAL_KEY active côté serveur.${detail} Aucun crédit n’a été prélevé : utilisez notre système interne local (0 FCFA API).`
-          );
-        }
-        routingProviderLabel = 'flux_catalog_hybrid';
       }
     } else if (input.mode === 'mannequin') {
-      if (explicitRenderEngine === 'internal') {
+      if (explicitRenderEngine === 'internal' || routingMode === 'local_zero_cost') {
         routingProviderLabel = 'whatsads_internal_mannequin_studio';
       } else {
-        if (routingMode === 'local_zero_cost') {
-          throw new Error(
-            'Le routage serveur actuel est en « 100% Moteur Studio Local ». Basculez sur « Notre système interne » ou activez FLUX dans l’administration.'
-          );
-        }
         if (hasRealProductPhoto) {
           const fluxMannequinRes = await tryGenerateFluxEditBuffer({
             prompt: `${enrichedScenePrompt}. Editorial fashion/product lookbook with a realistic model wearing or holding the product naturally.`,
@@ -1261,8 +1301,12 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         routingProviderLabel === 'whatsads_local_studio'
           ? 'whatsads_local_enhance'
           : routingProviderLabel;
-    } else if (routingMode !== 'local_zero_cost') {
-      if (hasRealProductPhoto && (input.mode === 'studio_shot' || input.mode === 'prompt') && routingMode === 'flux_first') {
+    } else if (routingMode !== 'local_zero_cost' && explicitRenderEngine !== 'internal') {
+      if (
+        hasRealProductPhoto &&
+        (input.mode === 'studio_shot' || input.mode === 'prompt') &&
+        (routingMode === 'flux_first' || routingMode === 'hybrid_flux_local')
+      ) {
         const fluxEditRes = await tryGenerateFluxEditBuffer({
           prompt: enrichedScenePrompt,
           aspectRatio: ratio,
@@ -1293,7 +1337,12 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
 
     const providerDetail = providerErrors.length > 0 ? ` Détail : ${providerErrors.join(' · ')}.` : '';
 
-    if (input.mode === 'mannequin' && explicitRenderEngine !== 'internal' && !aiStagedFullImageBuffer) {
+    if (
+      input.mode === 'mannequin' &&
+      explicitRenderEngine !== 'internal' &&
+      routingMode !== 'local_zero_cost' &&
+      !aiStagedFullImageBuffer
+    ) {
       throw new Error(
         `Le mode « Mannequin IA (FLUX) » nécessite une clé FAL_KEY active côté serveur.${providerDetail} Aucun crédit n’a été prélevé. Vous pouvez basculer sur « Notre système interne » pour un détourage & décor HD immédiat sans API externe.`
       );
@@ -1361,6 +1410,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         brandName: brandClean,
         badgeText: input.badgeText,
         headline: direction.headline || (brandClean ? '' : 'Sélection Produits & Services'),
+        subtitle: input.subtitle,
         ctaLabel: direction.ctaLabel,
         hasQr,
         qrSize,
@@ -1459,6 +1509,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         const prodBuf = decodeBase64ImageBuffer(input.productImageBase64);
         const shouldRemoveBg =
           input.mode === 'enhance'
+            ? false
+            : input.removeBackground === false
             ? false
             : input.mode === 'bg_replace' ||
               input.mode === 'studio_shot' ||
@@ -1584,7 +1636,9 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           subtitleLines: [],
           priceTag: input.priceTag,
           ctaLabel: '',
-          isMannequinLocal: input.mode === 'mannequin' && explicitRenderEngine === 'internal',
+          isMannequinLocal:
+            input.mode === 'mannequin' &&
+            (explicitRenderEngine === 'internal' || routingMode === 'local_zero_cost'),
           sceneHintPrompt: input.prompt,
           hasProductPhoto,
           hideTextOverlay: true,
@@ -2332,9 +2386,13 @@ async function renderOverlayPngForDimensions(params: {
   evenH: number;
   workDir: string;
   outPngPath: string;
+  brandName?: string;
+  headline?: string;
+  subtitle?: string;
   badgeText?: string;
   priceTag?: string;
   ctaLabel?: string;
+  destinationUrl?: string;
   accentColor?: string;
   colorOverrides?: StudioColorOverrides;
   productCutoutBase64?: string;
@@ -2343,12 +2401,16 @@ async function renderOverlayPngForDimensions(params: {
   const accent = sanitizeHexColor(params.colorOverrides?.accentColor || params.accentColor, '#10b981');
   const cardBg = params.colorOverrides?.cardColor
     ? sanitizeHexColor(params.colorOverrides.cardColor, '#0f172a')
-    : 'rgba(15,23,42,0.88)';
+    : 'rgba(15,23,42,0.86)';
   const textCol = sanitizeHexColor(params.colorOverrides?.textColor, '#ffffff');
   const ctaBg = params.colorOverrides?.ctaBgColor
     ? sanitizeHexColor(params.colorOverrides.ctaBgColor, accent)
-    : 'rgba(15,23,42,0.82)';
+    : 'rgba(15,23,42,0.88)';
   const ctaTextCol = sanitizeHexColor(params.colorOverrides?.ctaTextColor, '#ffffff');
+
+  const brand = !params.hideTextOverlay && params.brandName?.trim()
+    ? escapeDrawText(params.brandName.trim().slice(0, 26))
+    : '';
   const badge = !params.hideTextOverlay && params.badgeText?.trim()
     ? escapeDrawText(params.badgeText.trim().slice(0, 26).toUpperCase())
     : '';
@@ -2358,31 +2420,86 @@ async function renderOverlayPngForDimensions(params: {
   const cta = !params.hideTextOverlay && params.ctaLabel?.trim()
     ? escapeDrawText(params.ctaLabel.trim().slice(0, 28))
     : '';
-  const hasOverlay = Boolean(badge || price || cta || params.productCutoutBase64);
-  if (!hasOverlay) return false;
 
   const { evenW, evenH } = params;
+  const maxCharsHeadline = evenW < 520 ? 22 : evenW >= 1000 ? 34 : 26;
+  const maxCharsSub = evenW < 520 ? 28 : evenW >= 1000 ? 44 : 34;
+  const headlineLines = !params.hideTextOverlay && params.headline?.trim()
+    ? wrapTextLines(params.headline.trim(), maxCharsHeadline, 2).map(escapeDrawText)
+    : [];
+  const subtitleLines = !params.hideTextOverlay && params.subtitle?.trim()
+    ? wrapTextLines(params.subtitle.trim(), maxCharsSub, 2).map(escapeDrawText)
+    : [];
+
+  const qrSize = evenW < 520 ? 50 : evenW >= 1000 ? 74 : 62;
+  const qrPath = path.join(params.workDir, 'vid_qr.png');
+  const hasQr =
+    !params.hideTextOverlay && Boolean(params.destinationUrl?.trim())
+      ? await generateQrPngFile(params.destinationUrl, qrPath, qrSize, '#0f172a', '#ffffff').catch(() => false)
+      : false;
+
+  const hasOverlay = Boolean(
+    brand || badge || price || cta || headlineLines.length > 0 || subtitleLines.length > 0 || hasQr || params.productCutoutBase64
+  );
+  if (!hasOverlay) return false;
+
+  const scale = Math.max(0.56, Math.min(1.35, evenW / 720));
+  const padX = Math.round(28 * scale);
+  const topY = Math.round(28 * scale);
   const ovArgs: string[] = ['-size', `${evenW}x${evenH}`, 'xc:none', '-gravity', 'NorthWest'];
+
+  let leftY = topY;
+  if (brand) {
+    const brandW = Math.min(Math.round(evenW * 0.56), Math.max(Math.round(130 * scale), Math.round(brand.length * 10.5 * scale + 28 * scale)));
+    const brandH = Math.round(32 * scale);
+    ovArgs.push(
+      '-fill',
+      'rgba(15,23,42,0.78)',
+      '-stroke',
+      'rgba(255,255,255,0.22)',
+      '-strokewidth',
+      '1',
+      '-draw',
+      `roundrectangle ${padX},${leftY} ${padX + brandW},${leftY + brandH} ${Math.round(10 * scale)},${Math.round(10 * scale)}`,
+      '-stroke',
+      'none',
+      '-font',
+      'DejaVu-Sans-Bold',
+      '-pointsize',
+      String(Math.round(14 * scale)),
+      '-fill',
+      textCol,
+      '-annotate',
+      `+${padX + Math.round(12 * scale)}+${leftY + Math.round(8 * scale)}`,
+      brand
+    );
+    leftY += brandH + Math.round(8 * scale);
+  }
+
   if (badge) {
-    const bw = Math.min(evenW - 80, Math.max(180, badge.length * 13 + 36));
+    const bw = Math.min(Math.round(evenW * 0.58), Math.max(Math.round(140 * scale), Math.round(badge.length * 11.5 * scale + 30 * scale)));
+    const bh = Math.round(34 * scale);
     ovArgs.push(
       '-fill',
       accent,
       '-draw',
-      `roundrectangle 32,36 ${32 + bw},76 12,12`,
+      `roundrectangle ${padX},${leftY} ${padX + bw},${leftY + bh} ${Math.round(10 * scale)},${Math.round(10 * scale)}`,
       '-font',
       'DejaVu-Sans-Bold',
       '-pointsize',
-      '15',
+      String(Math.round(14 * scale)),
       '-fill',
       '#ffffff',
       '-annotate',
-      '+48+48',
+      `+${padX + Math.round(14 * scale)}+${leftY + Math.round(9 * scale)}`,
       badge
     );
   }
+
   if (price) {
-    const px = Math.max(32, evenW - 210);
+    const pw = Math.min(Math.round(evenW * 0.36), Math.max(Math.round(128 * scale), Math.round(price.length * 12 * scale + 28 * scale)));
+    const px = Math.max(padX, evenW - padX - pw);
+    const ph = Math.round(38 * scale);
     ovArgs.push(
       '-fill',
       cardBg,
@@ -2391,25 +2508,100 @@ async function renderOverlayPngForDimensions(params: {
       '-strokewidth',
       '2',
       '-draw',
-      `roundrectangle ${px},36 ${evenW - 32},78 12,12`,
+      `roundrectangle ${px},${topY} ${evenW - padX},${topY + ph} ${Math.round(11 * scale)},${Math.round(11 * scale)}`,
       '-stroke',
       'none',
       '-font',
       'DejaVu-Sans-Bold',
       '-pointsize',
-      '17',
+      String(Math.round(16 * scale)),
       '-fill',
       textCol,
       '-annotate',
-      `+${px + 18}+47`,
+      `+${px + Math.round(14 * scale)}+${topY + Math.round(10 * scale)}`,
       price
     );
   }
-  if (cta) {
-    const cy = evenH - 104;
-    const cw = Math.min(440, evenW - 80);
-    const cx0 = Math.round((evenW - cw) / 2);
+
+  const bottomMargin = Math.round(44 * scale);
+  const ctaH = Math.round(46 * scale);
+  const ctaBottomY = evenH - bottomMargin;
+  const ctaTopY = ctaBottomY - ctaH;
+  const qrX = evenW - padX - qrSize;
+  const qrY = ctaBottomY - qrSize;
+  const contentRightLimit = hasQr ? qrX - Math.round(14 * scale) : evenW - padX;
+
+  if (headlineLines.length > 0 || subtitleLines.length > 0) {
+    const headPt = Math.round(22 * scale);
+    const subPt = Math.round(15 * scale);
+    const headLineH = Math.round(28 * scale);
+    const subLineH = Math.round(20 * scale);
+    const textBlockPadY = Math.round(12 * scale);
+    const cardH =
+      textBlockPadY * 2 +
+      headlineLines.length * headLineH +
+      (subtitleLines.length > 0 ? Math.round(4 * scale) + subtitleLines.length * subLineH : 0);
+    const anchorBottom = cta ? ctaTopY - Math.round(10 * scale) : ctaBottomY;
+    const cardTop = Math.max(leftY + Math.round(20 * scale), anchorBottom - cardH);
+    const cardLeft = padX;
+    const cardRight = Math.max(cardLeft + 120, contentRightLimit);
     ovArgs.push(
+      '-fill',
+      cardBg,
+      '-stroke',
+      'rgba(255,255,255,0.16)',
+      '-strokewidth',
+      '1',
+      '-draw',
+      `roundrectangle ${cardLeft},${cardTop} ${cardRight},${cardTop + cardH} ${Math.round(12 * scale)},${Math.round(12 * scale)}`,
+      '-stroke',
+      'none'
+    );
+    let cursorY = cardTop + textBlockPadY;
+    for (const line of headlineLines) {
+      ovArgs.push(
+        '-gravity',
+        'NorthWest',
+        '-font',
+        'DejaVu-Sans-Bold',
+        '-pointsize',
+        String(headPt),
+        '-fill',
+        textCol,
+        '-annotate',
+        `+${cardLeft + Math.round(14 * scale)}+${cursorY}`,
+        line
+      );
+      cursorY += headLineH;
+    }
+    if (subtitleLines.length > 0) {
+      cursorY += Math.round(4 * scale);
+      for (const sLine of subtitleLines) {
+        ovArgs.push(
+          '-gravity',
+          'NorthWest',
+          '-font',
+          'DejaVu-Sans',
+          '-pointsize',
+          String(subPt),
+          '-fill',
+          '#e2e8f0',
+          '-annotate',
+          `+${cardLeft + Math.round(14 * scale)}+${cursorY}`,
+          sLine
+        );
+        cursorY += subLineH;
+      }
+    }
+  }
+
+  if (cta) {
+    const availW = Math.max(140, contentRightLimit - padX);
+    const cw = Math.min(Math.round(420 * scale), availW);
+    const cx0 = hasQr ? padX : Math.round((evenW - cw) / 2);
+    ovArgs.push(
+      '-gravity',
+      'NorthWest',
       '-fill',
       ctaBg,
       '-stroke',
@@ -2417,19 +2609,17 @@ async function renderOverlayPngForDimensions(params: {
       '-strokewidth',
       '2',
       '-draw',
-      `roundrectangle ${cx0},${cy} ${cx0 + cw},${cy + 50} 14,14`,
+      `roundrectangle ${cx0},${ctaTopY} ${cx0 + cw},${ctaTopY + ctaH} ${Math.round(13 * scale)},${Math.round(13 * scale)}`,
       '-stroke',
       'none',
-      '-gravity',
-      'South',
       '-font',
       'DejaVu-Sans-Bold',
       '-pointsize',
-      '16',
+      String(Math.round(15 * scale)),
       '-fill',
       ctaTextCol,
       '-annotate',
-      `+0+${evenH - (cy + 34)}`,
+      `+${cx0 + Math.round(18 * scale)}+${ctaTopY + Math.round(14 * scale)}`,
       cta
     );
   }
@@ -2437,6 +2627,34 @@ async function renderOverlayPngForDimensions(params: {
   const baseOvPath = path.join(params.workDir, 'overlay_base_tmp.png');
   ovArgs.push(baseOvPath);
   await execFileAsync('convert', ovArgs, { timeout: 15_000 });
+
+  let currentBase = baseOvPath;
+  if (hasQr) {
+    const qrFramedPath = path.join(params.workDir, 'vid_qr_framed.png');
+    await execFileAsync(
+      'convert',
+      [
+        currentBase,
+        '(',
+        '-size',
+        `${qrSize + 8}x${qrSize + 8}`,
+        'xc:#ffffff',
+        '-fill',
+        'none',
+        qrPath,
+        '-gravity',
+        'Center',
+        '-composite',
+        ')',
+        '-geometry',
+        `+${qrX - 4}+${qrY - 4}`,
+        '-composite',
+        qrFramedPath,
+      ],
+      { timeout: 12_000 }
+    );
+    currentBase = qrFramedPath;
+  }
 
   if (params.productCutoutBase64) {
     const prodBuf = decodeBase64ImageBuffer(params.productCutoutBase64);
@@ -2447,15 +2665,15 @@ async function renderOverlayPngForDimensions(params: {
       removeBackground: true,
       enhanceLighting: true,
       maxWidth: Math.round(evenW * 0.68),
-      maxHeight: Math.round(evenH * 0.50),
+      maxHeight: Math.round(evenH * 0.46),
     });
     await execFileAsync(
       'convert',
-      [baseOvPath, cutoutPath, '-gravity', 'Center', '-composite', params.outPngPath],
+      [currentBase, cutoutPath, '-gravity', 'Center', '-composite', params.outPngPath],
       { timeout: 20_000 }
     );
   } else {
-    fs.copyFileSync(baseOvPath, params.outPngPath);
+    fs.copyFileSync(currentBase, params.outPngPath);
   }
   return true;
 }
@@ -2468,7 +2686,7 @@ function buildZoompanExpr(motion: StudioMotionPreset, evenW: number, evenH: numb
     return `zoompan=z='1.02+0.05*abs(sin(2*PI*on/42))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
   }
   if (motion === 'parallax_float') {
-    return `zoompan=z='1.07':x='iw/2-(iw/zoom/2)+18*sin(2*PI*on/96)':y='ih/2-(ih/zoom/2)+12*cos(2*PI*on/96)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
+    return `zoompan=z='1.07':x='iw/2-(iw/zoom/2)+18*sin(2*PI*on/96)':y='ih/2-(iw/zoom/2)+12*cos(2*PI*on/96)':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
   }
   if (motion === 'slide_reveal') {
     return `zoompan=z='1.10-0.08*on/${totalFrames}':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/${totalFrames})':d=${totalFrames}:s=${evenW}x${evenH}:fps=24`;
@@ -2487,9 +2705,13 @@ export async function compose25DCommercialVideo(params: {
   durationSec?: number;
   motionPreset?: StudioMotionPreset;
   transitionStyle?: StudioTransitionStyle;
+  brandName?: string;
+  headline?: string;
+  subtitle?: string;
   badgeText?: string;
   priceTag?: string;
   ctaLabel?: string;
+  destinationUrl?: string;
   accentColor?: string;
   colorOverrides?: StudioColorOverrides;
   productCutoutBase64?: string;
@@ -2550,9 +2772,13 @@ export async function compose25DCommercialVideo(params: {
         evenH,
         workDir,
         outPngPath: overlayPng,
+        brandName: params.brandName,
+        headline: params.headline,
+        subtitle: params.subtitle,
         badgeText: params.badgeText,
         priceTag: params.priceTag,
         ctaLabel: params.ctaLabel,
+        destinationUrl: params.destinationUrl,
         accentColor: params.accentColor,
         colorOverrides: params.colorOverrides,
         productCutoutBase64: params.productCutoutBase64,
@@ -2700,9 +2926,13 @@ export async function composeMultiSceneStoryboardVideo(params: {
   aspectRatio: StudioAspectRatio;
   durationSec?: number;
   transitionStyle?: StudioTransitionStyle;
+  brandName?: string;
+  headline?: string;
+  subtitle?: string;
   badgeText?: string;
   priceTag?: string;
   ctaLabel?: string;
+  destinationUrl?: string;
   accentColor?: string;
   colorOverrides?: StudioColorOverrides;
   hideTextOverlay?: boolean;
@@ -2724,7 +2954,7 @@ export async function composeMultiSceneStoryboardVideo(params: {
     const { width, height } = getDimensionsForAspect(params.aspectRatio);
     const evenW = width & ~1;
     const evenH = height & ~1;
-    const totalDur = Math.max(9, Math.min(18, Math.round(params.durationSec || 12)));
+    const totalDur = Math.max(8, Math.min(20, Math.round(params.durationSec || 12)));
     const fadeOverlap = 0.5;
 
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-story-'));
@@ -2811,9 +3041,13 @@ export async function composeMultiSceneStoryboardVideo(params: {
         evenH,
         workDir,
         outPngPath: overlayPng,
+        brandName: params.brandName,
+        headline: params.headline,
+        subtitle: params.subtitle,
         badgeText: params.badgeText,
         priceTag: params.priceTag,
         ctaLabel: params.ctaLabel,
+        destinationUrl: params.destinationUrl,
         accentColor: params.accentColor,
         colorOverrides: params.colorOverrides,
         hideTextOverlay: params.hideTextOverlay,
@@ -3190,12 +3424,17 @@ export async function remixStudioVideoAudioAndOverlay(params: {
   sourceVideoBuffer: Buffer;
   audioBuffer?: Buffer | null;
   voiceoverBuffer?: Buffer | null;
+  muteOriginalAudio?: boolean;
   width: number;
   height: number;
   durationSec: number;
+  brandName?: string;
+  headline?: string;
+  subtitle?: string;
   badgeText?: string;
   priceTag?: string;
   ctaLabel?: string;
+  destinationUrl?: string;
   accentColor?: string;
   colorOverrides?: StudioColorOverrides;
   hideTextOverlay?: boolean;
@@ -3226,9 +3465,13 @@ export async function remixStudioVideoAudioAndOverlay(params: {
         evenH,
         workDir,
         outPngPath: ovPng,
+        brandName: params.brandName,
+        headline: params.headline,
+        subtitle: params.subtitle,
         badgeText: params.badgeText,
         priceTag: params.priceTag,
         ctaLabel: params.ctaLabel,
+        destinationUrl: params.destinationUrl,
         accentColor: params.accentColor,
         colorOverrides: params.colorOverrides,
         hideTextOverlay: params.hideTextOverlay,
@@ -3270,7 +3513,7 @@ export async function remixStudioVideoAudioAndOverlay(params: {
       const filterParts: string[] = [];
       let vMap = '0:v';
       if (ovIdx !== null) {
-        filterParts.push(`[0:v]scale=${evenW}:${evenH}[vb];[${ovIdx}:v]format=rgba[fg];[vb][fg]overlay=0:0:shortest=1,format=yuv420p[vout]`);
+        filterParts.push(`[0:v]scale=${evenW}:${evenH}[vb];[${ovIdx}:v]format=rgba[fg];[vb][fg]overlay=0:'4*sin(t*1.8)':shortest=1,format=yuv420p[vout]`);
         vMap = '[vout]';
       }
 
@@ -3281,16 +3524,19 @@ export async function remixStudioVideoAudioAndOverlay(params: {
         );
         aMap = '[aout]';
       } else if (audIdx !== null) {
-        filterParts.push(`[${audIdx}:a]aresample=44100,volume=0.9[aout]`);
+        filterParts.push(`[${audIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.9[aout]`);
         aMap = '[aout]';
-      } else if (voIdx !== null && hasOrigAudio) {
+      } else if (voIdx !== null && hasOrigAudio && !params.muteOriginalAudio) {
         filterParts.push(
           `[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.55[mus];[${voIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.18,asplit=2[vo1][vo2];[mus][vo1]sidechaincompress=threshold=0.02:ratio=5:attack=45:release=350[ducked];[vo2]apad=whole_dur=${params.durationSec}[vopad];[ducked][vopad]amix=inputs=2:duration=first:normalize=0[aout]`
         );
         aMap = '[aout]';
       } else if (voIdx !== null) {
-        aMap = `${voIdx}:a`;
-      } else if (hasOrigAudio) {
+        filterParts.push(
+          `[${voIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=${params.durationSec}[aout]`
+        );
+        aMap = '[aout]';
+      } else if (hasOrigAudio && !params.muteOriginalAudio) {
         aMap = '0:a';
       }
 
@@ -3304,9 +3550,7 @@ export async function remixStudioVideoAudioAndOverlay(params: {
         ffmpegArgs.push('-an');
       }
 
-      if (ovIdx === null && filterParts.length === 0) {
-        ffmpegArgs.push('-c:v', 'copy');
-      } else if (ovIdx === null) {
+      if (ovIdx === null) {
         ffmpegArgs.push('-c:v', 'copy');
       } else {
         ffmpegArgs.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24');
@@ -3354,11 +3598,14 @@ export async function generatePureAiVideoWithWan21(params: {
   audioBuffer?: Buffer | null;
   voiceoverBuffer?: Buffer | null;
   brandName?: string;
+  headline?: string;
+  subtitle?: string;
   vertical?: StudioVertical;
   channelScope?: string;
   badgeText?: string;
   priceTag?: string;
   ctaLabel?: string;
+  destinationUrl?: string;
   accentColor?: string;
   colorOverrides?: StudioColorOverrides;
   hideTextOverlay?: boolean;
@@ -3418,7 +3665,36 @@ export async function generatePureAiVideoWithWan21(params: {
     num_frames: clampedDuration <= 3 ? 49 : 81,
   };
   if (isImageToVideo) {
-    reqBody.image_url = `data:image/png;base64,${params.imageBuffer!.toString('base64')}`;
+    let wanInputBuf = params.imageBuffer!;
+    const prepDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-wan-src-'));
+    try {
+      const rawSrcPath = path.join(prepDir, 'src_raw');
+      const croppedSrcPath = path.join(prepDir, 'src_wan.png');
+      fs.writeFileSync(rawSrcPath, wanInputBuf);
+      await execFileAsync(
+        'convert',
+        [
+          rawSrcPath,
+          '-auto-orient',
+          '-resize',
+          `${evenW}x${evenH}^`,
+          '-gravity',
+          'center',
+          '-extent',
+          `${evenW}x${evenH}`,
+          croppedSrcPath,
+        ],
+        { timeout: 15_000 }
+      );
+      if (fs.existsSync(croppedSrcPath)) {
+        wanInputBuf = fs.readFileSync(croppedSrcPath);
+      }
+    } catch {
+      // keep original imageBuffer if ImageMagick crop fails
+    } finally {
+      fs.rmSync(prepDir, { recursive: true, force: true });
+    }
+    reqBody.image_url = `data:image/png;base64,${wanInputBuf.toString('base64')}`;
   }
 
   let rawVideoBuf: Buffer | null = null;
@@ -3452,6 +3728,7 @@ export async function generatePureAiVideoWithWan21(params: {
 
     if (!videoUrl && (statusUrl || responseUrl)) {
       let attempts = 0;
+      let transientErrors = 0;
       while (!videoUrl && attempts < 90) {
         attempts += 1;
         const pct = Math.min(80, 15 + Math.round((attempts / 45) * 65));
@@ -3459,37 +3736,56 @@ export async function generatePureAiVideoWithWan21(params: {
         await new Promise((r) => setTimeout(r, 2500));
 
         const pollTarget = statusUrl || responseUrl!;
-        const pollResp = await fetch(pollTarget, {
-          headers: { Authorization: `Key ${falKey}` },
-          signal: AbortSignal.timeout(20_000),
-        });
-        if (!pollResp.ok) continue;
-
-        const pollJson = (await pollResp.json()) as {
-          status?: string;
-          video?: { url?: string };
-          video_url?: string;
-          error?: string;
-        };
-        if (pollJson.status === 'FAILED') {
-          throw new Error(`Rendu Wan 2.1 échoué côté fournisseur : ${pollJson.error || 'Erreur inconnue'}`);
-        }
-        if (pollJson.video?.url) {
-          videoUrl = pollJson.video.url;
-          break;
-        }
-        if (pollJson.video_url) {
-          videoUrl = pollJson.video_url;
-          break;
-        }
-        if (pollJson.status === 'COMPLETED' && responseUrl && pollTarget !== responseUrl) {
-          const finalResp = await fetch(responseUrl, {
+        try {
+          const pollResp = await fetch(pollTarget, {
             headers: { Authorization: `Key ${falKey}` },
             signal: AbortSignal.timeout(20_000),
           });
-          if (finalResp.ok) {
-            const finalJson = (await finalResp.json()) as { video?: { url?: string }; video_url?: string };
-            videoUrl = finalJson.video?.url || finalJson.video_url;
+          if (!pollResp.ok) {
+            if (pollResp.status >= 500 || pollResp.status === 429) {
+              transientErrors += 1;
+              if (transientErrors > 5) {
+                throw new Error(`Wan 2.1 indisponible temporairement (HTTP ${pollResp.status}).`);
+              }
+            }
+            continue;
+          }
+          transientErrors = 0;
+
+          const pollJson = (await pollResp.json()) as {
+            status?: string;
+            video?: { url?: string };
+            video_url?: string;
+            error?: string;
+          };
+          if (pollJson.status === 'FAILED') {
+            throw new Error(`Rendu Wan 2.1 échoué côté fournisseur : ${pollJson.error || 'Erreur inconnue'}`);
+          }
+          if (pollJson.video?.url) {
+            videoUrl = pollJson.video.url;
+            break;
+          }
+          if (pollJson.video_url) {
+            videoUrl = pollJson.video_url;
+            break;
+          }
+          if (pollJson.status === 'COMPLETED' && responseUrl && pollTarget !== responseUrl) {
+            const finalResp = await fetch(responseUrl, {
+              headers: { Authorization: `Key ${falKey}` },
+              signal: AbortSignal.timeout(20_000),
+            });
+            if (finalResp.ok) {
+              const finalJson = (await finalResp.json()) as { video?: { url?: string }; video_url?: string };
+              videoUrl = finalJson.video?.url || finalJson.video_url;
+            }
+          }
+        } catch (pollErr) {
+          if (pollErr instanceof Error && pollErr.message.includes('Rendu Wan 2.1 échoué')) {
+            throw pollErr;
+          }
+          transientErrors += 1;
+          if (transientErrors > 5) {
+            throw pollErr;
           }
         }
       }
@@ -3586,9 +3882,13 @@ export async function generatePureAiVideoWithWan21(params: {
         evenH,
         workDir,
         outPngPath: overlayPngPath,
+        brandName: params.brandName,
+        headline: params.headline,
+        subtitle: params.subtitle,
         badgeText: params.badgeText,
         priceTag: params.priceTag,
         ctaLabel: params.ctaLabel,
+        destinationUrl: params.destinationUrl,
         accentColor: params.accentColor,
         colorOverrides: params.colorOverrides,
         hideTextOverlay: params.hideTextOverlay,
@@ -3643,9 +3943,15 @@ export async function generatePureAiVideoWithWan21(params: {
         );
         audioMapArg = '[aout]';
       } else if (audioInputIdx !== null) {
-        audioMapArg = `${audioInputIdx}:a`;
+        filterParts.push(
+          `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.88[aout]`
+        );
+        audioMapArg = '[aout]';
       } else if (voInputIdx !== null) {
-        audioMapArg = `${voInputIdx}:a`;
+        filterParts.push(
+          `[${voInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=${clampedDuration}[aout]`
+        );
+        audioMapArg = '[aout]';
       }
 
       ffmpegArgs.push('-filter_complex', filterParts.join(';'), '-map', '[vout]');

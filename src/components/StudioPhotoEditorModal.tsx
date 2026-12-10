@@ -225,6 +225,7 @@ export function StudioPhotoEditorModal({
   const baseImgRef = useRef<HTMLImageElement | null>(null);
   const workingCutoutCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const framedSourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cutoutSourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const protectMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const eraseMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [renderTick, setRenderTick] = useState(0);
@@ -264,8 +265,15 @@ export function StudioPhotoEditorModal({
   const getCropDimensions = useCallback(
     (maxLongSide: number) => {
       let r = 1;
-      if (cropPreset === 'free' && baseImgRef.current && baseImgRef.current.width > 0 && baseImgRef.current.height > 0) {
-        r = baseImgRef.current.width / baseImgRef.current.height;
+      if (cropPreset === 'free') {
+        if (workingCutoutCanvasRef.current && cutoutSourceCanvasRef.current && cutoutSourceCanvasRef.current.width > 0) {
+          r = cutoutSourceCanvasRef.current.width / Math.max(1, cutoutSourceCanvasRef.current.height);
+        } else if (baseImgRef.current && baseImgRef.current.width > 0 && baseImgRef.current.height > 0) {
+          const rotatedQuarter = rotationDeg % 180 !== 0;
+          const bw = rotatedQuarter ? baseImgRef.current.height : baseImgRef.current.width;
+          const bh = rotatedQuarter ? baseImgRef.current.width : baseImgRef.current.height;
+          r = bw / Math.max(1, bh);
+        }
       } else {
         const ratioMeta = CROP_RATIOS.find((item) => item.id === cropPreset) || CROP_RATIOS[1];
         r = ratioMeta.ratio;
@@ -275,13 +283,11 @@ export function StudioPhotoEditorModal({
       }
       return { w: Math.round(maxLongSide * r), h: maxLongSide };
     },
-    [cropPreset]
+    [cropPreset, rotationDeg]
   );
 
-  const drawFramedSourceOnCanvas = useCallback(
-    (targetCanvas: HTMLCanvasElement, maxLongSide: number) => {
-      const baseImg = baseImgRef.current;
-      if (!baseImg) return;
+  const drawImageFramedOnCanvas = useCallback(
+    (sourceImg: HTMLImageElement | HTMLCanvasElement, targetCanvas: HTMLCanvasElement, maxLongSide: number) => {
       const { w, h } = getCropDimensions(maxLongSide);
       targetCanvas.width = w;
       targetCanvas.height = h;
@@ -290,8 +296,8 @@ export function StudioPhotoEditorModal({
 
       tCtx.clearRect(0, 0, w, h);
       const rotatedQuarter = rotationDeg % 180 !== 0;
-      const srcW = rotatedQuarter ? baseImg.height : baseImg.width;
-      const srcH = rotatedQuarter ? baseImg.width : baseImg.height;
+      const srcW = rotatedQuarter ? sourceImg.height : sourceImg.width;
+      const srcH = rotatedQuarter ? sourceImg.width : sourceImg.height;
       const baseScale = Math.max(w / Math.max(1, srcW), h / Math.max(1, srcH));
       const finalScale = baseScale * zoom;
 
@@ -299,7 +305,7 @@ export function StudioPhotoEditorModal({
       tCtx.translate(w / 2 + (panX / 100) * (w * 0.45), h / 2 + (panY / 100) * (h * 0.45));
       tCtx.rotate((rotationDeg * Math.PI) / 180);
       tCtx.scale((flipH ? -1 : 1) * finalScale, finalScale);
-      tCtx.drawImage(baseImg, -baseImg.width / 2, -baseImg.height / 2);
+      tCtx.drawImage(sourceImg, -sourceImg.width / 2, -sourceImg.height / 2);
       tCtx.restore();
     },
     [getCropDimensions, zoom, panX, panY, rotationDeg, flipH]
@@ -345,10 +351,15 @@ export function StudioPhotoEditorModal({
         }
         workingCutoutCanvasRef.current = wc;
 
-        // Also make sure framedSourceCanvasRef matches dimensions cleanly
-        const fsCanvas = framedSourceCanvasRef.current || document.createElement('canvas');
-        drawFramedSourceOnCanvas(fsCanvas, Math.max(img.width, img.height));
-        framedSourceCanvasRef.current = fsCanvas;
+        // Preserve exact pre-cutout framed source pixels for Protéger brush & Bokeh/Avant-Après
+        if (cutoutSourceCanvasRef.current && cutoutSourceCanvasRef.current.width > 0) {
+          framedSourceCanvasRef.current = cutoutSourceCanvasRef.current;
+        } else if (baseImgRef.current) {
+          const fsCanvas = framedSourceCanvasRef.current || document.createElement('canvas');
+          drawImageFramedOnCanvas(baseImgRef.current, fsCanvas, Math.max(img.width, img.height));
+          framedSourceCanvasRef.current = fsCanvas;
+          cutoutSourceCanvasRef.current = fsCanvas;
+        }
 
         if (!protectMaskCanvasRef.current) protectMaskCanvasRef.current = document.createElement('canvas');
         protectMaskCanvasRef.current.width = img.width;
@@ -362,7 +373,7 @@ export function StudioPhotoEditorModal({
       };
       img.src = dataUrl;
     },
-    [drawFramedSourceOnCanvas]
+    [drawImageFramedOnCanvas]
   );
 
   // Reset editor state cleanly when opening with a new image
@@ -401,6 +412,8 @@ export function StudioPhotoEditorModal({
     setCutoutError(null);
     setShowBeforeCompare(false);
     workingCutoutCanvasRef.current = null;
+    framedSourceCanvasRef.current = null;
+    cutoutSourceCanvasRef.current = null;
     protectMaskCanvasRef.current = null;
     eraseMaskCanvasRef.current = null;
 
@@ -457,8 +470,12 @@ export function StudioPhotoEditorModal({
         targetCtx.restore();
       };
 
+      const cutoutCanvas = workingCutoutCanvasRef.current;
+      const compareOrBokehSource =
+        cutoutCanvas && cutoutSourceCanvasRef.current ? cutoutSourceCanvasRef.current : baseImg;
+
       if (forceOriginal) {
-        drawFramed(baseImg, ctx, 'none');
+        drawFramed(compareOrBokehSource, ctx, 'none');
         return;
       }
 
@@ -470,12 +487,10 @@ export function StudioPhotoEditorModal({
       const grayCss = stylePreset?.grayscale ? ' grayscale(100%)' : '';
       const filterString = `brightness(${bVal}%) contrast(${cVal}%) saturate(${sVal}%)${grayCss}${blurPx}`;
 
-      const cutoutCanvas = workingCutoutCanvasRef.current;
-
       if (cutoutCanvas && cutoutCanvas.width > 0) {
         if (bgBokehBlur > 0) {
           drawFramed(
-            baseImg,
+            compareOrBokehSource,
             ctx,
             `brightness(${bVal}%) contrast(${cVal}%) saturate(${sVal}%)${grayCss} blur(${bgBokehBlur}px)`
           );
@@ -617,28 +632,60 @@ export function StudioPhotoEditorModal({
     setCutoutError(null);
     try {
       const targetSide = 960;
-      const fsCanvas = framedSourceCanvasRef.current || document.createElement('canvas');
-      drawFramedSourceOnCanvas(fsCanvas, targetSide);
-      framedSourceCanvasRef.current = fsCanvas;
-
-      const sourceDataUrl = fsCanvas.toDataURL('image/png');
       const useGuides = Boolean(opts?.useCurrentCutoutAsBase && workingCutoutCanvasRef.current);
+      const hasTransformAfterCutout =
+        zoom !== 1 || panX !== 0 || panY !== 0 || rotationDeg !== 0 || flipH;
 
+      const fsCanvas = document.createElement('canvas');
+      let baseCutoutBase64: string | undefined;
       let protectMaskBase64: string | undefined;
       let eraseMaskBase64: string | undefined;
-      let baseCutoutBase64: string | undefined;
 
       if (useGuides && workingCutoutCanvasRef.current) {
-        baseCutoutBase64 = workingCutoutCanvasRef.current.toDataURL('image/png');
-        if (hasPendingGuides) {
-          if (protectMaskCanvasRef.current) {
-            protectMaskBase64 = protectMaskCanvasRef.current.toDataURL('image/png');
+        const srcBase = cutoutSourceCanvasRef.current || baseImgRef.current;
+        if (hasTransformAfterCutout) {
+          drawImageFramedOnCanvas(srcBase, fsCanvas, targetSide);
+          const bakedCutout = document.createElement('canvas');
+          drawImageFramedOnCanvas(workingCutoutCanvasRef.current, bakedCutout, targetSide);
+          baseCutoutBase64 = bakedCutout.toDataURL('image/png');
+          if (hasPendingGuides && protectMaskCanvasRef.current) {
+            const bakedProtect = document.createElement('canvas');
+            drawImageFramedOnCanvas(protectMaskCanvasRef.current, bakedProtect, targetSide);
+            protectMaskBase64 = bakedProtect.toDataURL('image/png');
           }
-          if (eraseMaskCanvasRef.current) {
-            eraseMaskBase64 = eraseMaskCanvasRef.current.toDataURL('image/png');
+          if (hasPendingGuides && eraseMaskCanvasRef.current) {
+            const bakedErase = document.createElement('canvas');
+            drawImageFramedOnCanvas(eraseMaskCanvasRef.current, bakedErase, targetSide);
+            eraseMaskBase64 = bakedErase.toDataURL('image/png');
+          }
+        } else {
+          fsCanvas.width = cutoutSourceCanvasRef.current?.width || workingCutoutCanvasRef.current.width;
+          fsCanvas.height = cutoutSourceCanvasRef.current?.height || workingCutoutCanvasRef.current.height;
+          fsCanvas.getContext('2d')?.drawImage(srcBase, 0, 0, fsCanvas.width, fsCanvas.height);
+          baseCutoutBase64 = workingCutoutCanvasRef.current.toDataURL('image/png');
+          if (hasPendingGuides) {
+            if (protectMaskCanvasRef.current) {
+              protectMaskBase64 = protectMaskCanvasRef.current.toDataURL('image/png');
+            }
+            if (eraseMaskCanvasRef.current) {
+              eraseMaskBase64 = eraseMaskCanvasRef.current.toDataURL('image/png');
+            }
           }
         }
+      } else {
+        const srcForCutout = cutoutSourceCanvasRef.current || baseImgRef.current;
+        drawImageFramedOnCanvas(srcForCutout, fsCanvas, targetSide);
       }
+
+      // Persist an immutable snapshot of the exact framed source that produced this cutout
+      const immutableSource = document.createElement('canvas');
+      immutableSource.width = fsCanvas.width;
+      immutableSource.height = fsCanvas.height;
+      immutableSource.getContext('2d')?.drawImage(fsCanvas, 0, 0);
+      cutoutSourceCanvasRef.current = immutableSource;
+      framedSourceCanvasRef.current = immutableSource;
+
+      const sourceDataUrl = fsCanvas.toDataURL('image/png');
 
       const tightnessVal = opts?.overrideTightness ?? edgeTightness;
       const decontamVal = opts?.overrideDecontaminate ?? decontaminateColors;
@@ -665,6 +712,13 @@ export function StudioPhotoEditorModal({
         },
       });
 
+      // Reset crop transforms because framing is now baked 1:1 into cutoutSource & workingCutout
+      setZoom(1);
+      setPanX(0);
+      setPanY(0);
+      setRotationDeg(0);
+      setFlipH(false);
+
       ensureMaskCanvasesSized(res.width || fsCanvas.width, res.height || fsCanvas.height, true);
       setCutoutEngineStatus(res.aiSucceeded ? 'ai_ok' : 'fallback_warning');
       setBgBokehBlur(0);
@@ -687,18 +741,41 @@ export function StudioPhotoEditorModal({
     y1: number
   ) => {
     const wc = workingCutoutCanvasRef.current;
-    const fs = framedSourceCanvasRef.current;
+    const fs = cutoutSourceCanvasRef.current || framedSourceCanvasRef.current;
     const previewCanvas = canvasRef.current;
     if (!wc || !fs || !previewCanvas) return;
 
-    // Map normalized preview canvas coords to workingCutoutCanvas coords
-    const scaleX = wc.width / Math.max(1, previewCanvas.width);
-    const scaleY = wc.height / Math.max(1, previewCanvas.height);
-    const wx0 = x0 * scaleX;
-    const wy0 = y0 * scaleY;
-    const wx1 = x1 * scaleX;
-    const wy1 = y1 * scaleY;
-    const radius = Math.max(3, (brushSize / 2) * ((scaleX + scaleY) / 2));
+    // Invert drawFramed affine transform so brush maps 1:1 even if user panned/zoomed/rotated after cutout
+    const pw = Math.max(1, previewCanvas.width);
+    const ph = Math.max(1, previewCanvas.height);
+    const rotatedQuarter = rotationDeg % 180 !== 0;
+    const srcW = rotatedQuarter ? wc.height : wc.width;
+    const srcH = rotatedQuarter ? wc.width : wc.height;
+    const baseScale = Math.max(pw / Math.max(1, srcW), ph / Math.max(1, srcH));
+    const finalScale = Math.max(0.01, baseScale * zoom);
+    const rad = (-rotationDeg * Math.PI) / 180;
+    const cosR = Math.cos(rad);
+    const sinR = Math.sin(rad);
+    const tx = pw / 2 + (panX / 100) * (pw * 0.45);
+    const ty = ph / 2 + (panY / 100) * (ph * 0.45);
+    const mapPreviewPointToWorking = (px: number, py: number) => {
+      const dx = px - tx;
+      const dy = py - ty;
+      const rx = dx * cosR - dy * sinR;
+      const ry = dx * sinR + dy * cosR;
+      return {
+        x: rx / ((flipH ? -1 : 1) * finalScale) + wc.width / 2,
+        y: ry / finalScale + wc.height / 2,
+      };
+    };
+
+    const p0 = mapPreviewPointToWorking(x0, y0);
+    const p1 = mapPreviewPointToWorking(x1, y1);
+    const wx0 = p0.x;
+    const wy0 = p0.y;
+    const wx1 = p1.x;
+    const wy1 = p1.y;
+    const radius = Math.max(3, (brushSize / 2) / finalScale);
 
     const wcCtx = wc.getContext('2d');
     if (!wcCtx) return;
@@ -934,6 +1011,10 @@ export function StudioPhotoEditorModal({
     setCutoutEngineStatus('idle');
     setCutoutError(null);
     workingCutoutCanvasRef.current = null;
+    framedSourceCanvasRef.current = null;
+    cutoutSourceCanvasRef.current = null;
+    protectMaskCanvasRef.current = null;
+    eraseMaskCanvasRef.current = null;
   };
 
   const handleExportFinal = () => {
@@ -1272,6 +1353,8 @@ export function StudioPhotoEditorModal({
                       setCutoutHistory([]);
                       setHistoryIndex(-1);
                       workingCutoutCanvasRef.current = null;
+                      framedSourceCanvasRef.current = null;
+                      cutoutSourceCanvasRef.current = null;
                       setBgBokehBlur(0);
                       setContactShadow(0);
                       setHasPendingGuides(false);

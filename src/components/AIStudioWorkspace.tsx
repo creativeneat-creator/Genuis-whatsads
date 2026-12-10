@@ -1133,6 +1133,7 @@ export function AIStudioWorkspace({
   const [prompt, setPrompt] = useState(() => buildInitialPromptFromContext(campaignContext));
   const [brandName, setBrandName] = useState(() => campaignContext?.brandName || '');
   const [headline, setHeadline] = useState(() => campaignContext?.headline || '');
+  const [subtitle, setSubtitle] = useState(() => campaignContext?.description || '');
   const [priceTag, setPriceTag] = useState('');
   const [badgeText, setBadgeText] = useState('');
   const [primaryColor, setPrimaryColor] = useState('#041f18');
@@ -1169,6 +1170,7 @@ export function AIStudioWorkspace({
 
   // Video Studio Controls (2.5D, Low-Cost Storyboard, Async Wan 2.1)
   const [videoSourceMode, setVideoSourceMode] = useState<'image_or_asset' | 'prompt_two_step'>('image_or_asset');
+  const [videoImageAssetChoice, setVideoImageAssetChoice] = useState<'upload' | 'asset'>('upload');
   const [videoMode, setVideoMode] = useState<'25d' | 'storyboard' | 'pure_ai'>('25d');
   const [wanResolution, setWanResolution] = useState<'360p' | '480p' | '720p' | '1080p'>('720p');
   const [videoMotionPreset, setVideoMotionPreset] = useState<StudioMotionPreset>('parallax_float');
@@ -1180,7 +1182,9 @@ export function AIStudioWorkspace({
   const [videoJobProgress, setVideoJobProgress] = useState<number>(0);
   const [videoJobStage, setVideoJobStage] = useState<string>('');
   const [remixingVideo, setRemixingVideo] = useState<boolean>(false);
+  const [unlockingAudioAssetId, setUnlockingAudioAssetId] = useState<string | null>(null);
   const videoPollTimerRef = useRef<number | null>(null);
+  const pollTransientErrorsRef = useRef<number>(0);
 
   // Voix Off Studio (Micro gratuit 0 cr. + Gemini TTS)
   const [voiceoverSource, setVoiceoverSource] = useState<'mic' | 'tts'>('mic');
@@ -1266,6 +1270,7 @@ export function AIStudioWorkspace({
       }
       if (campaignContext.brandName && !brandName) setBrandName(campaignContext.brandName);
       if (campaignContext.headline && !headline) setHeadline(campaignContext.headline);
+      if (campaignContext.description && !subtitle) setSubtitle(campaignContext.description);
       if (campaignContext.channelType && campaignContext.channelType !== targetChannel) {
         setTargetChannel(campaignContext.channelType);
         const meta = STUDIO_CHANNELS.find((c) => c.id === campaignContext.channelType);
@@ -1450,6 +1455,7 @@ export function AIStudioWorkspace({
         providerUsed?: string;
         engineUsed?: 'internal' | 'ai';
         creditsSpent?: number;
+        cached?: boolean;
       }>('/api/v1/ai-studio/rewrite-prompt', {
         method: 'POST',
         body: {
@@ -1473,12 +1479,16 @@ export function AIStudioWorkspace({
       if (res.recommendedTransition) setVideoTransitionStyle(res.recommendedTransition);
       if (res.recommendedMood) setAudioMood(res.recommendedMood);
       if (engine === 'ai') {
-        setSuccessMsg(
-          res.creditsSpent && res.creditsSpent > 0
-            ? `Prompt réécrit par l'IA avancée (${res.creditsSpent} crédit${res.creditsSpent > 1 ? 's' : ''} prélevé${res.creditsSpent > 1 ? 's' : ''}) !`
-            : `Prompt réécrit et optimisé par l'IA avancée (${currentChannelMeta.label}) !`
-        );
-        await loadStudioState();
+        if (res.cached) {
+          setSuccessMsg('Prompt déjà optimisé en cache (0 crédit débité) !');
+        } else {
+          setSuccessMsg(
+            res.creditsSpent && res.creditsSpent > 0
+              ? `Prompt réécrit par l'IA avancée (${res.creditsSpent} crédit${res.creditsSpent > 1 ? 's' : ''} prélevé${res.creditsSpent > 1 ? 's' : ''}) !`
+              : `Prompt réécrit et optimisé par l'IA avancée (${currentChannelMeta.label}) !`
+          );
+          await loadStudioState();
+        }
       } else {
         setSuccessMsg(`Prompt optimisé par le moteur interne WhatsAds (${currentChannelMeta.label}) !`);
       }
@@ -1775,6 +1785,50 @@ export function AIStudioWorkspace({
     setPhotoEditorTarget(target);
   };
 
+  const handleUnlockLockedAudioAsset = async (asset: StudioAssetItem) => {
+    if (!hasCampaignBinding && !isAdminUser) {
+      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de débloquer cet audio.');
+      return;
+    }
+    setUnlockingAudioAssetId(asset.id);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiRequest<{
+        unlocked: boolean;
+        secureUrl: string;
+        creditsSpent?: number;
+      }>(`/api/v1/ai-studio/assets/${asset.id}/unlock`, {
+        method: 'POST',
+        body: {
+          campaignId: activeCampaignId || undefined,
+          draftId: activeDraftId || undefined,
+        },
+      });
+      if (asset.id === selectedAudioTrackId) {
+        setCachedSelectedTrack((prev) =>
+          prev && prev.id === asset.id
+            ? { ...prev, audioUrl: res.secureUrl || prev.audioUrl }
+            : prev
+        );
+      }
+      setSuccessMsg(`Piste « ${asset.title} » débloquée et prête pour vos montages vidéo !`);
+      await loadStudioState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Déblocage audio impossible.';
+      setErrorMsg(msg);
+      if (
+        (err instanceof ApiError && err.status === 402) ||
+        msg.toLowerCase().includes('crédit') ||
+        msg.toLowerCase().includes('essai')
+      ) {
+        setShowPurchaseModal(true);
+      }
+    } finally {
+      setUnlockingAudioAssetId(null);
+    }
+  };
+
   const handleGenerate = async () => {
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -1800,9 +1854,21 @@ export function AIStudioWorkspace({
             vertical,
           },
         });
+        setActiveAsset(res.asset);
         setSelectedAudioTrackId(res.asset.id);
+        setCachedSelectedTrack({
+          id: res.asset.id,
+          title: res.asset.title,
+          mood: audioMood,
+          trackType: customAudioTrackType,
+          durationSec: res.asset.durationSec || audioDuration,
+          isOfficial: false,
+          audioUrl: res.asset.unlockedUrl || res.asset.previewUrl,
+        });
         setSuccessMsg(
-          `${customAudioTrackType === 'musique' ? 'Musique' : 'Instru'} « ${res.asset.title} » ajoutée à votre campagne (écoutable et mixable dans vos vidéos).`
+          res.asset.status === 'unlocked'
+            ? `${customAudioTrackType === 'musique' ? 'Musique' : 'Instru'} « ${res.asset.title} » débloquée et ajoutée à votre campagne (écoutable et mixable dans vos vidéos).`
+            : `${customAudioTrackType === 'musique' ? 'Musique' : 'Instru'} « ${res.asset.title} » générée en aperçu (débloquez-la ci-dessous pour la mixer dans vos vidéos).`
         );
         await loadStudioState();
       } catch (err) {
@@ -1851,6 +1917,7 @@ export function AIStudioWorkspace({
           prompt: prompt.trim() || headline.trim() || 'Mise en valeur produit',
           brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
           headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
+          subtitle: hideTextOverlay ? undefined : (subtitle.trim() || undefined),
           priceTag: hideTextOverlay ? undefined : (priceTag.trim() || undefined),
           ctaLabel: hideTextOverlay ? undefined : (ctaLabel.trim() || undefined),
           badgeText: hideTextOverlay ? undefined : (badgeText.trim() || undefined),
@@ -2094,12 +2161,24 @@ export function AIStudioWorkspace({
     setActiveVideoJobId(null);
     setVideoJobProgress(0);
     setVideoJobStage('');
+    pollTransientErrorsRef.current = 0;
 
     try {
+      const preferReusableAsset =
+        !useActive &&
+        !isPromptFlow &&
+        Boolean(reusableImageAsset) &&
+        (!productImageBase64 || videoImageAssetChoice === 'asset');
+
       const payload: Record<string, unknown> = {
         audioTrackId: selectedAudioTrackId || undefined,
         voiceoverAssetId: selectedVoiceoverId || undefined,
-        aspectRatio: useActive && reusableImageAsset?.aspectRatio ? reusableImageAsset.aspectRatio : aspectRatio,
+        aspectRatio:
+          useActive && reusableImageAsset?.aspectRatio
+            ? reusableImageAsset.aspectRatio
+            : preferReusableAsset && reusableImageAsset?.aspectRatio
+            ? reusableImageAsset.aspectRatio
+            : aspectRatio,
         durationSec: videoDurationSec,
         campaignId: activeCampaignId || undefined,
         draftId: activeDraftId || undefined,
@@ -2111,6 +2190,8 @@ export function AIStudioWorkspace({
         ctaLabel: hideTextOverlay ? '' : (ctaLabel.trim() || undefined),
         brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
         headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
+        subtitle: hideTextOverlay ? undefined : (subtitle.trim() || undefined),
+        destinationUrl: hideTextOverlay ? undefined : (destinationUrl.trim() || undefined),
         hideTextOverlay,
         vertical,
         backdropStyle,
@@ -2124,6 +2205,8 @@ export function AIStudioWorkspace({
       };
 
       if (useActive && reusableImageAsset) {
+        payload.imageAssetId = reusableImageAsset.id;
+      } else if (preferReusableAsset && reusableImageAsset) {
         payload.imageAssetId = reusableImageAsset.id;
       } else if (!isPromptFlow && productImageBase64) {
         payload.productImageBase64 = productImageBase64;
@@ -2183,6 +2266,7 @@ export function AIStudioWorkspace({
               video?: Parameters<typeof applyComposedVideoResult>[0];
             }>(`/api/v1/ai-studio/jobs/${jobId}`);
 
+            pollTransientErrorsRef.current = 0;
             setVideoJobProgress(Number(job.progressPct || 0));
             if (job.stageLabel) setVideoJobStage(job.stageLabel);
 
@@ -2200,6 +2284,13 @@ export function AIStudioWorkspace({
             }
             videoPollTimerRef.current = window.setTimeout(pollJob, 2500);
           } catch (pollErr) {
+            const isFatalClientErr =
+              pollErr instanceof ApiError && pollErr.status >= 400 && pollErr.status < 500;
+            if (!isFatalClientErr && pollTransientErrorsRef.current < 3) {
+              pollTransientErrorsRef.current += 1;
+              videoPollTimerRef.current = window.setTimeout(pollJob, 3000);
+              return;
+            }
             setActiveVideoJobId(null);
             setComposingVideo(false);
             setErrorMsg(pollErr instanceof Error ? pollErr.message : 'Erreur suivi génération Wan 2.1.');
@@ -2245,6 +2336,10 @@ export function AIStudioWorkspace({
         body: {
           audioTrackId: selectedAudioTrackId || '',
           voiceoverAssetId: selectedVoiceoverId || '',
+          brandName: hideTextOverlay ? '' : brandName.trim(),
+          headline: hideTextOverlay ? '' : headline.trim(),
+          subtitle: hideTextOverlay ? '' : subtitle.trim(),
+          destinationUrl: hideTextOverlay ? '' : destinationUrl.trim(),
           badgeText: hideTextOverlay ? '' : badgeText.trim(),
           priceTag: hideTextOverlay ? '' : priceTag.trim(),
           ctaLabel: hideTextOverlay ? '' : ctaLabel.trim(),
@@ -2529,6 +2624,8 @@ export function AIStudioWorkspace({
             ctaLabel: hideTextOverlay ? '' : (ctaLabel.trim() || undefined),
             brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
             headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
+            subtitle: hideTextOverlay ? undefined : (subtitle.trim() || undefined),
+            destinationUrl: hideTextOverlay ? undefined : (destinationUrl.trim() || undefined),
             hideTextOverlay,
             vertical,
             backdropStyle,
@@ -2574,6 +2671,7 @@ export function AIStudioWorkspace({
         audioAssetId: selectedTrack?.id,
         compiledVideoUrl,
         studioAssetIds: usedAssetIds,
+        studioTextBaked: finalKind !== 'audio' ? !hideTextOverlay : undefined,
         suggestedHeadline: !hideTextOverlay
           ? activeAsset.artDirection?.headline || headline.trim() || undefined
           : undefined,
@@ -2746,6 +2844,25 @@ export function AIStudioWorkspace({
       : videoMode === 'storyboard'
       ? storyboardVideoRule?.effectiveCreditsCost ?? 2
       : videoComposeRule?.effectiveCreditsCost ?? 1;
+  const selectedVideoSourceIsExistingAsset =
+    videoSourceMode === 'image_or_asset' &&
+    Boolean(reusableImageAsset) &&
+    (!productImageBase64 || videoImageAssetChoice === 'asset');
+  const hasFreshUploadForVideo =
+    videoSourceMode === 'image_or_asset' &&
+    Boolean(productImageBase64) &&
+    (!reusableImageAsset || videoImageAssetChoice === 'upload');
+  const visualUnlockCostForVideo =
+    selectedVideoSourceIsExistingAsset && reusableImageAsset
+      ? reusableImageAsset.status === 'unlocked'
+        ? 0
+        : walletStatus?.usagePricing?.[reusableImageAsset.mode]?.effectiveCreditsCost ??
+          reusableImageAsset.unlockCostCredits ??
+          0
+      : videoMode !== 'pure_ai'
+      ? walletStatus?.usagePricing?.[hasFreshUploadForVideo ? 'studio_shot' : 'prompt']?.effectiveCreditsCost ?? 1
+      : 0;
+  const totalVideoCreditsRequired = isAdminUser ? 0 : visualUnlockCostForVideo + activeVideoCost;
   const combinedTotalCredits =
     w?.totalAvailableUnlocks ?? ((w?.monthlyRemaining ?? 0) + (w?.creditsBalance ?? 0));
   const selectedUserAudioLockedAsset = assets.find(
@@ -3442,7 +3559,41 @@ export function AIStudioWorkspace({
                     onChange={handleProductFileSelect}
                     className="hidden"
                   />
-                  {productImageBase64 ? (
+                  {productImageBase64 && reusableImageAsset && (
+                    <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVideoImageAssetChoice('upload');
+                          setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
+                        }}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-bold transition-colors ${
+                          videoImageAssetChoice === 'upload'
+                            ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Photo produit importée
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVideoImageAssetChoice('asset');
+                          setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
+                        }}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-bold transition-colors ${
+                          videoImageAssetChoice === 'asset'
+                            ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Visuel Studio mémorisé
+                      </button>
+                    </div>
+                  )}
+                  {productImageBase64 && (!reusableImageAsset || videoImageAssetChoice === 'upload') ? (
                     <div className="flex flex-wrap items-center gap-2.5 p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60">
                       <img
                         src={productImageBase64}
@@ -3568,8 +3719,7 @@ export function AIStudioWorkspace({
 
               {/* Décor Studio compact dans l'onglet Vidéo (masqué si visuel mémorisé déjà rendu avec décor/textes fixes) */}
               {!(
-                videoSourceMode === 'image_or_asset' &&
-                !productImageBase64 &&
+                selectedVideoSourceIsExistingAsset &&
                 reusableImageAsset &&
                 reusableImageAsset.hideTextOverlay !== true
               ) && (
@@ -3611,7 +3761,7 @@ export function AIStudioWorkspace({
               {videoMode === 'pure_ai' ? (
                 <div className="grid grid-cols-3 gap-2.5 items-end">
                   <div className="col-span-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
-                    Mouvement caméra piloté directement par le prompt Wan 2.1 IA.
+                    Mouvement caméra piloté par le prompt Wan 2.1. <span className="text-slate-500">360p = éco mobile · 8s–15s = boucle fluide depuis la séquence de base.</span>
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -3723,8 +3873,7 @@ export function AIStudioWorkspace({
 
               {/* Pure visual option + Custom Overlay Badge, Price, Colors */}
               {!(
-                videoSourceMode === 'image_or_asset' &&
-                !productImageBase64 &&
+                selectedVideoSourceIsExistingAsset &&
                 reusableImageAsset &&
                 reusableImageAsset.hideTextOverlay !== true
               ) && (
@@ -3832,11 +3981,20 @@ export function AIStudioWorkspace({
                     : activeUsageRule?.enabled === false
                     ? 'Mode désactivé par l’administrateur'
                     : videoMode === 'pure_ai'
-                    ? `Générer Vidéo IA Wan 2.1 (${wanResolution}, ${clampedWanDuration}s) · ${isAdminUser ? 'Admin' : `${dynamicPureAiCost} cr.`}`
+                    ? `Générer Vidéo IA Wan 2.1 (${wanResolution}, ${clampedWanDuration}s) · ${isAdminUser ? 'Admin' : `${totalVideoCreditsRequired} cr.`}`
                     : videoMode === 'storyboard'
-                    ? `Générer Storyboard 3 angles · ${formatCostPill(activeVideoCost, true, 'video_storyboard')}`
-                    : `Générer Vidéo 2.5D HD · ${formatCostPill(activeVideoCost, true, 'video_compose')}`}
+                    ? `Générer Storyboard 3 angles · ${isAdminUser ? 'Admin' : totalVideoCreditsRequired === 0 ? 'Inclus' : `${totalVideoCreditsRequired} cr.${visualUnlockCostForVideo > 0 ? ` (${visualUnlockCostForVideo}+${activeVideoCost})` : ''}`}`
+                    : `Générer Vidéo 2.5D HD · ${isAdminUser ? 'Admin' : totalVideoCreditsRequired === 0 ? 'Inclus' : `${totalVideoCreditsRequired} cr.${visualUnlockCostForVideo > 0 ? ` (${visualUnlockCostForVideo}+${activeVideoCost})` : ''}`}`}
                 </button>
+                {!isAdminUser && (w?.freeTrialRemaining ?? 0) > 0 && (
+                  <p className="text-[10px] text-slate-600 dark:text-slate-400 px-1 leading-snug">
+                    {videoMode === 'pure_ai'
+                      ? `L’essai gratuit ne couvre pas Wan 2.1 IA (requiert ${totalVideoCreditsRequired} crédit(s)).`
+                      : totalVideoCreditsRequired <= 1
+                      ? 'Éligible à votre essai gratuit disponible (1 crédit max).'
+                      : `Coût total ${totalVideoCreditsRequired} cr. (${visualUnlockCostForVideo} cr. visuel + ${activeVideoCost} cr. montage) : l’essai gratuit couvre au maximum 1 crédit.`}
+                  </p>
+                )}
 
                 {activeAsset?.assetKind === 'video' && !activeAsset.storagePurged && (
                   <button
@@ -4637,6 +4795,21 @@ export function AIStudioWorkspace({
                     </div>
                   )}
 
+                  {catalogItems.some((c) => Boolean(c.imageBase64)) && (
+                    <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={removeBackground}
+                        onChange={(e) => {
+                          setRemoveBackground(e.target.checked);
+                          setHasPendingVisualChanges(true);
+                        }}
+                        className="rounded border-slate-300 text-emerald-600 w-4 h-4"
+                      />
+                      Détourer automatiquement l’arrière-plan clair des photos articles lors de la génération (inclus)
+                    </label>
+                  )}
+
                   {/* Per-item Responsive Rows with Direct Photo Editor */}
                   <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                     {catalogItems.map((item, idx) => (
@@ -4794,7 +4967,11 @@ export function AIStudioWorkspace({
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all"
                 />
                 <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1">
-                  <span>Décrit la scène IA uniquement (jamais imprimé sur votre affiche finale).</span>
+                  <span>
+                    {isLocalZeroCostRouting
+                      ? 'Mode 100% Local actif : composition vectorielle & retouche photo locale (0 FCFA d’API externe).'
+                      : 'Décrit la scène IA uniquement (jamais imprimé sur votre affiche finale).'}
+                  </span>
                   {campaignContext && (
                     <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                       Synchronisé avec votre campagne
@@ -4999,6 +5176,17 @@ export function AIStudioWorkspace({
                       className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
                     />
                     <input
+                      type="text"
+                      value={subtitle}
+                      onChange={(e) => {
+                        setSubtitle(e.target.value);
+                        setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
+                      }}
+                      placeholder="Sous-titre / accroche secondaire (optionnel)"
+                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
+                    />
+                    <input
                       type="url"
                       value={destinationUrl}
                       onChange={(e) => {
@@ -5148,11 +5336,14 @@ export function AIStudioWorkspace({
                   colors={currentColorPalette}
                   brandName={brandName}
                   headline={headline}
+                  subtitle={subtitle}
                   priceTag={priceTag}
                   badgeText={badgeText}
                   ctaLabel={ctaLabel}
                   hideTextOverlay={hideTextOverlay}
-                  productImageBase64={productImageBase64}
+                  productImageBase64={
+                    activeTab === 'video' && selectedVideoSourceIsExistingAsset ? undefined : productImageBase64
+                  }
                   catalogLayout={catalogLayout}
                   catalogItems={catalogItems}
                   destinationUrl={destinationUrl}
@@ -5393,8 +5584,20 @@ export function AIStudioWorkspace({
                 </label>
               )}
               {selectedUserAudioLockedAsset && (
-                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
-                  La piste personnalisée « <strong>{selectedUserAudioLockedAsset.title}</strong> » n’est pas encore débloquée : ouvrez-la ou sélectionnez-la puis cliquez sur « Valider dans mon brouillon » pour la débloquer avant de la mixer dans une vidéo.
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    La piste « <strong>{selectedUserAudioLockedAsset.title}</strong> » doit être débloquée avant d’être mixée dans une vidéo.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={unlockingAudioAssetId === selectedUserAudioLockedAsset.id}
+                    onClick={() => void handleUnlockLockedAudioAsset(selectedUserAudioLockedAsset)}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[10px] font-bold shrink-0"
+                  >
+                    {unlockingAudioAssetId === selectedUserAudioLockedAsset.id
+                      ? 'Déblocage...'
+                      : `Débloquer l'audio (${isAdminUser ? 'Admin' : `${selectedUserAudioLockedAsset.unlockCostCredits} cr.`})`}
+                  </button>
                 </div>
               )}
             </div>

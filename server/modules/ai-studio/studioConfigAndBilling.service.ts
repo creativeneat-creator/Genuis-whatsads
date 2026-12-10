@@ -379,8 +379,20 @@ const ALL_USAGE_MODES: readonly AiStudioMode[] = [
 
 export function resolveVisualBillingMode(
   mode: string,
-  renderEngine?: 'internal' | 'ai'
+  renderEngine?: 'internal' | 'ai',
+  routingMode?: AiStudioProviderRoutingMode
 ): AiStudioMode {
+  if (routingMode === 'local_zero_cost' || renderEngine === 'internal') {
+    if (mode === 'catalog' || mode === 'catalog_ai') {
+      return 'catalog';
+    }
+    if (mode === 'enhance' || mode === 'cutout_zero_loss') {
+      return mode as AiStudioMode;
+    }
+    if (mode === 'mannequin' || mode === 'mannequin_local' || mode === 'prompt' || mode === 'studio_shot' || mode === 'bg_replace') {
+      return 'mannequin_local';
+    }
+  }
   if (mode === 'mannequin' && renderEngine === 'internal') {
     return 'mannequin_local';
   }
@@ -557,6 +569,39 @@ function normalizeUsageGroupsMap(
   return out;
 }
 
+function normalizePacksConfig(rawPacks: unknown, fallbackPacks: AiStudioPackConfig[]): AiStudioPackConfig[] {
+  if (!Array.isArray(rawPacks) || rawPacks.length === 0) return fallbackPacks;
+  return rawPacks.map((p: Partial<AiStudioPackConfig>, idx) => ({
+    id: String(p?.id || fallbackPacks[idx]?.id || `pack_${idx + 1}`).trim() || `pack_${idx + 1}`,
+    label: String(p?.label || fallbackPacks[idx]?.label || 'Pack Studio'),
+    credits: Math.max(1, Math.round(Number(p?.credits || 1))),
+    basePriceXofMinor: Math.max(25, Math.round(Number(p?.basePriceXofMinor || 150))),
+    badge: p?.badge ? String(p.badge) : undefined,
+    active: p?.active !== false,
+  }));
+}
+
+function normalizePlansConfig(rawPlans: unknown, fallbackPlans: AiStudioPlanConfig[]): AiStudioPlanConfig[] {
+  if (!Array.isArray(rawPlans) || rawPlans.length === 0) return fallbackPlans;
+  return rawPlans.map((p: Partial<AiStudioPlanConfig>, idx) => {
+    const rawId = String(p?.id || fallbackPlans[idx]?.id || `plan_${idx + 1}`)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_');
+    const safeId = rawId && rawId !== 'free' ? rawId : `plan_${idx + 1}`;
+    return {
+      id: safeId,
+      label: String(p?.label || fallbackPlans[idx]?.label || 'Abonnement Studio'),
+      monthlyCredits: Math.max(5, Math.round(Number(p?.monthlyCredits || 30))),
+      baseMonthlyPriceXofMinor: Math.max(100, Math.round(Number(p?.baseMonthlyPriceXofMinor || 2500))),
+      includesUnlimitedAudio: p?.includesUnlimitedAudio !== false,
+      includesUnlimitedVideoCompose: Boolean(p?.includesUnlimitedVideoCompose),
+      badge: p?.badge ? String(p.badge) : undefined,
+      active: p?.active !== false,
+    };
+  });
+}
+
 export function getAiStudioAdminConfig(): AiStudioAdminConfig {
   const db = getDb();
   const row = db
@@ -595,37 +640,8 @@ export function getAiStudioAdminConfig(): AiStudioAdminConfig {
       campaignCashbackCredits: Math.max(0, Math.min(50, Math.round(Number(parsed.campaignCashbackCredits ?? DEFAULT_AI_STUDIO_CONFIG.campaignCashbackCredits)))),
       usagePricing,
       usageGroups,
-      packs:
-        Array.isArray(parsed.packs) && parsed.packs.length > 0
-          ? parsed.packs.map((p, idx) => ({
-              id: String(p.id || DEFAULT_AI_STUDIO_CONFIG.packs[idx]?.id || `pack_${idx + 1}`).trim(),
-              label: String(p.label || DEFAULT_AI_STUDIO_CONFIG.packs[idx]?.label || 'Pack Studio'),
-              credits: Math.max(1, Math.round(Number(p.credits || 1))),
-              basePriceXofMinor: Math.max(25, Math.round(Number(p.basePriceXofMinor || 150))),
-              badge: p.badge ? String(p.badge) : undefined,
-              active: p.active !== false,
-            }))
-          : DEFAULT_AI_STUDIO_CONFIG.packs,
-      plans:
-        Array.isArray(parsed.plans) && parsed.plans.length > 0
-          ? parsed.plans.map((p, idx) => {
-              const rawId = String(p.id || DEFAULT_AI_STUDIO_CONFIG.plans[idx]?.id || `plan_${idx + 1}`)
-                .trim()
-                .toLowerCase()
-                .replace(/[^a-z0-9_-]/g, '_');
-              const safeId = rawId && rawId !== 'free' ? rawId : `plan_${idx + 1}`;
-              return {
-                id: safeId,
-                label: String(p.label || DEFAULT_AI_STUDIO_CONFIG.plans[idx]?.label || 'Abonnement Studio'),
-                monthlyCredits: Math.max(5, Math.round(Number(p.monthlyCredits || 30))),
-                baseMonthlyPriceXofMinor: Math.max(100, Math.round(Number(p.baseMonthlyPriceXofMinor || 2500))),
-                includesUnlimitedAudio: p.includesUnlimitedAudio !== false,
-                includesUnlimitedVideoCompose: Boolean(p.includesUnlimitedVideoCompose),
-                badge: p.badge ? String(p.badge) : undefined,
-                active: p.active !== false,
-              };
-            })
-          : DEFAULT_AI_STUDIO_CONFIG.plans,
+      packs: normalizePacksConfig(parsed.packs, DEFAULT_AI_STUDIO_CONFIG.packs),
+      plans: normalizePlansConfig(parsed.plans, DEFAULT_AI_STUDIO_CONFIG.plans),
       updatedAt: row.updated_at || parsed.updatedAt || new Date().toISOString(),
     };
   } catch {
@@ -728,8 +744,8 @@ export function updateAiStudioAdminConfig(updates: Partial<AiStudioAdminConfig>)
         : current.campaignCashbackCredits,
     usagePricing: mergedUsage,
     usageGroups: mergedGroups,
-    packs: Array.isArray(updates.packs) && updates.packs.length > 0 ? updates.packs : current.packs,
-    plans: Array.isArray(updates.plans) && updates.plans.length > 0 ? updates.plans : current.plans,
+    packs: Array.isArray(updates.packs) && updates.packs.length > 0 ? normalizePacksConfig(updates.packs, current.packs) : current.packs,
+    plans: Array.isArray(updates.plans) && updates.plans.length > 0 ? normalizePlansConfig(updates.plans, current.plans) : current.plans,
     updatedAt: now,
   };
 
@@ -1264,6 +1280,8 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
       formattedAvailable: formatSmartCurrencyAmount(Number(advWallet?.available_minor || 0), currency),
     },
     policies: {
+      freeTrialUnlocks: cfg.freeTrialUnlocks,
+      requireVerifiedAccountForFreeTrial: cfg.requireVerifiedAccountForFreeTrial,
       freeCatalogAndAudioEnabled: cfg.freeCatalogAndAudioEnabled,
       freeVideoComposeForSubscribers: cfg.freeVideoComposeForSubscribers,
       allowGeminiCopyEnrichment: cfg.allowGeminiCopyEnrichment,
@@ -1350,13 +1368,24 @@ export function computeUnlockCreditCost(params: {
   if (params.mode === 'voiceover_mic') return 0;
 
   const cfg = getAiStudioAdminConfig();
-  const modeKey = (ALL_USAGE_MODES.includes(params.mode as AiStudioMode)
+  const routingMode = normalizeProviderRoutingMode(cfg.providerRoutingMode);
+  const rawModeKey = (ALL_USAGE_MODES.includes(params.mode as AiStudioMode)
     ? params.mode
     : params.assetKind === 'audio'
     ? 'audio'
     : params.assetKind === 'video'
     ? 'video_compose'
     : 'prompt') as AiStudioMode;
+
+  if (rawModeKey === 'prompt_rewrite_ai' && routingMode === 'local_zero_cost') {
+    return 0;
+  }
+
+  const modeKey: AiStudioMode =
+    routingMode === 'local_zero_cost' &&
+    !['enhance', 'cutout_zero_loss', 'audio', 'voiceover_tts', 'video_compose', 'video_storyboard', 'video_pure_ai', 'prompt_rewrite_ai'].includes(rawModeKey)
+      ? resolveVisualBillingMode(rawModeKey, undefined, routingMode)
+      : rawModeKey;
 
   const rule = cfg.usagePricing[modeKey];
   if (!rule) return 1;
@@ -1759,6 +1788,52 @@ export function consumeComposedVideoBillingAtomic(params: {
     totalPermanentCreditsSpent: totalFromCredits,
     totalMonthlySpent: totalFromMonthly,
   };
+}
+
+/**
+ * Automatically refunds credits spent on an asynchronous video job (e.g., Wan 2.1) if it fails in the background.
+ */
+export function refundComposedVideoBilling(params: {
+  userId: string;
+  userRole?: string;
+  referenceId: string;
+  creditsToRefund: number;
+  monthlyToRefund?: number;
+  note?: string;
+}): void {
+  if (params.creditsToRefund <= 0 && (!params.monthlyToRefund || params.monthlyToRefund <= 0)) {
+    return;
+  }
+  const now = new Date().toISOString();
+  const userCurrency = getUserPrimaryCurrency(params.userId, 'XOF');
+  withTransaction((database) => {
+    database.prepare(`
+      UPDATE ai_studio_wallets
+      SET credits_balance = credits_balance + ?,
+          monthly_used = MAX(0, monthly_used - ?),
+          updated_at = ?
+      WHERE user_id = ?
+    `).run(
+      Math.max(0, params.creditsToRefund),
+      Math.max(0, params.monthlyToRefund || 0),
+      now,
+      params.userId
+    );
+    database.prepare(`
+      INSERT INTO ai_studio_transactions (
+        id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at
+      ) VALUES (?, ?, 'campaign_refund', 'pure_ai_video_refund', ?, 0, ?, ?, ?, ?)
+    `).run(
+      randomUUID(),
+      params.userId,
+      Math.max(0, params.creditsToRefund),
+      userCurrency,
+      params.referenceId,
+      params.note || 'Remboursement suite à échec de génération vidéo Wan 2.1',
+      now
+    );
+  });
+  schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
 }
 
 export function purchaseAiStudioWithWallet(params: {
@@ -2225,13 +2300,14 @@ export function assertCanAffordCutoutZeroLoss(params: {
   userId: string;
   userRole?: string;
   skipQuotaCheck?: boolean;
+  isRefinementStroke?: boolean;
 }): { cost: number; exempt: boolean } {
   const cfg = getAiStudioAdminConfig();
   const rule = cfg.usagePricing?.cutout_zero_loss;
   if (rule && rule.enabled === false) {
     throw new Error('La fonctionnalité de détourage est temporairement suspendue par l’administrateur.');
   }
-  if (!params.skipQuotaCheck) {
+  if (!params.skipQuotaCheck && !params.isRefinementStroke) {
     assertStudioFeatureQuotaAvailable({
       userId: params.userId,
       mode: 'cutout_zero_loss',
@@ -2239,7 +2315,7 @@ export function assertCanAffordCutoutZeroLoss(params: {
     });
   }
 
-  if (isStudioAdminRole(params.userRole)) {
+  if (isStudioAdminRole(params.userRole) || params.isRefinementStroke) {
     return { cost: 0, exempt: true };
   }
 
@@ -2633,8 +2709,13 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
 
   const checkActiveCampaignStmt = db.prepare(`
     SELECT id FROM campaigns
-    WHERE status IN ('active', 'pending_review', 'paused')
-      AND creative_json LIKE ?
+    WHERE status IN ('active', 'pending_review', 'paused', 'stopping', 'completed')
+      AND (creative_json LIKE ? OR variants_json LIKE ?)
+    LIMIT 1
+  `);
+  const checkDraftStmt = db.prepare(`
+    SELECT id FROM campaign_drafts
+    WHERE payload_json LIKE ?
     LIMIT 1
   `);
   const getMediaRowStmt = db.prepare(
@@ -2650,8 +2731,9 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
 
     if (row.unlocked_media_asset_id) {
       const pattern = `%${row.unlocked_media_asset_id}%`;
-      const usedInActiveCampaign = checkActiveCampaignStmt.get(pattern);
-      if (!usedInActiveCampaign) {
+      const usedInActiveCampaign = checkActiveCampaignStmt.get(pattern, pattern);
+      const usedInDraft = checkDraftStmt.get(pattern);
+      if (!usedInActiveCampaign && !usedInDraft) {
         const mediaRow = getMediaRowStmt.get(row.unlocked_media_asset_id) as
           | { id: string; provider: string; public_id: string }
           | undefined;
@@ -2685,7 +2767,6 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
           preview_data_base64 = NULL,
           r2_preview_key = NULL,
           r2_clean_key = NULL,
-          unlocked_media_asset_id = NULL,
           unlocked_url = NULL
       WHERE id = ?
     `);

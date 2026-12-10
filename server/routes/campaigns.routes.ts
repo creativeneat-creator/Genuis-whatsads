@@ -263,6 +263,16 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
     // - Standalone audio is NEVER downloadable or streamable cleanly as an attachment
     // - Clean image/video master is ONLY served to Admins or Publishers assigned to the approved campaign
     // - Advertiser / others only receive the watermarked preview until post-publication 1-time download
+    const isStudioPublicId = Boolean(
+      asset.public_id &&
+        (asset.public_id.includes('_ai_studio.') ||
+          asset.public_id.includes('_status_studio.') ||
+          asset.public_id.includes('_remix_studio.') ||
+          asset.public_id.includes('_voiceover.') ||
+          asset.public_id.includes('_studio_audio.') ||
+          asset.public_id.includes('/studio-temp/'))
+    );
+
     const studioRow = db
       .prepare(
         `SELECT id, user_id, campaign_id, asset_kind, mime_type, storage_purged, preview_data_base64, r2_preview_key, thumbnail_preview_base64
@@ -284,7 +294,7 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
         }
       | undefined;
 
-    if (studioRow) {
+    if (studioRow || isStudioPublicId) {
       const { token } = extractSessionTokenFromRequest(req);
       let viewer: { id: string; role: string } | undefined;
       if (token) {
@@ -296,9 +306,10 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
       }
 
       const isAdminViewer = Boolean(viewer && ADMIN_ROLES.includes(viewer.role as never));
+      const assetKind = studioRow?.asset_kind || (asset.resource_type === 'audio' ? 'audio' : asset.resource_type === 'video' ? 'video' : 'image');
 
-      if (studioRow.asset_kind === 'audio') {
-        if (req.query.download || req.query.attachment || !viewer || (viewer.id !== studioRow.user_id && !isAdminViewer)) {
+      if (assetKind === 'audio') {
+        if (req.query.download || req.query.attachment || !viewer || ((!studioRow || viewer.id !== studioRow.user_id) && !isAdminViewer)) {
           res.status(403).json({
             error:
               'Les pistes audio seules ne sont pas téléchargeables. Seule la vidéo finale mixée (vidéo + son) peut être téléchargée après publication.',
@@ -321,7 +332,7 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
                  AND (c.id = ? OR c.creative_json LIKE ? OR c.variants_json LIKE ?)
                LIMIT 1`
             )
-            .get(viewer.id, studioRow.campaign_id || '', mediaPattern, mediaPattern);
+            .get(viewer.id, studioRow?.campaign_id || '', mediaPattern, mediaPattern);
           isAuthorizedPublisher = Boolean(pubRes);
         }
 
@@ -332,12 +343,12 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Content-Disposition', 'inline');
 
-          if (!studioRow.storage_purged && studioRow.preview_data_base64) {
+          if (studioRow && !studioRow.storage_purged && studioRow.preview_data_base64) {
             res.setHeader('Content-Type', studioRow.mime_type || asset.mime_type);
             res.send(Buffer.from(studioRow.preview_data_base64, 'base64'));
             return;
           }
-          if (!studioRow.storage_purged && studioRow.r2_preview_key) {
+          if (studioRow && !studioRow.storage_purged && studioRow.r2_preview_key) {
             const remPrev = await fetchFromCloudflareR2(studioRow.r2_preview_key);
             if (remPrev) {
               res.setHeader('Content-Type', studioRow.mime_type || remPrev.contentType || asset.mime_type);
@@ -345,7 +356,7 @@ campaignsRouter.get('/media/asset/:id', async (req, res) => {
               return;
             }
           }
-          if (studioRow.thumbnail_preview_base64) {
+          if (studioRow?.thumbnail_preview_base64) {
             res.setHeader('Content-Type', 'image/jpeg');
             res.send(Buffer.from(studioRow.thumbnail_preview_base64, 'base64'));
             return;

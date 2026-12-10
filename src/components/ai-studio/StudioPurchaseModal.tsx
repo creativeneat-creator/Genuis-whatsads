@@ -10,6 +10,7 @@ export interface StudioPurchaseWalletPayload {
     monthlyRemaining: number;
     autoRenew?: boolean;
     subscriptionRenewsAt?: string | null;
+    freeTrialEligible?: boolean;
   };
   advertiserCashWallet: {
     currency: string;
@@ -17,6 +18,8 @@ export interface StudioPurchaseWalletPayload {
     formattedAvailable: string;
   };
   policies: {
+    freeTrialUnlocks?: number;
+    requireVerifiedAccountForFreeTrial?: boolean;
     campaignCashbackThresholdXofMinor: number;
     campaignCashbackCredits: number;
   };
@@ -88,10 +91,15 @@ export function StudioPurchaseModal({
   const gatewayMinMinor = computeGatewayMinimumMinor(displayCurrency);
   const formattedGatewayMin = formatSmartMoney(gatewayMinMinor, displayCurrency);
   const firstPack = walletStatus.pricing.packs[0];
-  const unitCreditMinor = firstPack ? Math.round(firstPack.priceMinor / Math.max(1, firstPack.credits)) : 150;
+  const unitCreditMinor =
+    firstPack && firstPack.credits > 0
+      ? Math.round(firstPack.priceMinor / Math.max(1, firstPack.credits))
+      : 0;
   const remainingAfterUnitMinor = Math.max(0, gatewayMinMinor - unitCreditMinor);
-  const cashbackXof = Number(walletStatus.policies?.campaignCashbackThresholdXofMinor || 25000);
-  const cashbackCredits = Number(walletStatus.policies?.campaignCashbackCredits || 2);
+  const cashbackXof = Number(walletStatus.policies?.campaignCashbackThresholdXofMinor ?? 25000);
+  const cashbackCredits = Number(walletStatus.policies?.campaignCashbackCredits ?? 0);
+  const freeTrialUnlocks = Number(walletStatus.policies?.freeTrialUnlocks ?? 1);
+  const requireVerified = walletStatus.policies?.requireVerifiedAccountForFreeTrial ?? true;
   const hasPaidPlan = Boolean(walletStatus.wallet.planCode && walletStatus.wallet.planCode !== 'free');
   const autoRenewEnabled = Boolean(walletStatus.wallet.autoRenew);
 
@@ -135,17 +143,26 @@ export function StudioPurchaseModal({
             <div className="font-bold flex items-center gap-1.5">
               <Wallet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               <span>
-                1 crédit = {firstPack?.formattedUnitPrice || '150 FCFA'} (portefeuille) · Dépôt passerelle min.{' '}
-                {formattedGatewayMin}
+                {firstPack
+                  ? `1 crédit = ${firstPack.formattedUnitPrice} (portefeuille) · Dépôt passerelle min. ${formattedGatewayMin}`
+                  : `Dépôt passerelle min. ${formattedGatewayMin} (portefeuille)`}
               </span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Déposez dès {formattedGatewayMin} via Mobile Money ou Carte : {firstPack?.formattedUnitPrice || '150 F'} sont
-              débités pour 1 crédit, et{' '}
-              <strong className="text-slate-700 dark:text-slate-200">
-                {formatSmartMoney(remainingAfterUnitMinor, displayCurrency)} restent disponibles
-              </strong>{' '}
-              dans votre portefeuille WhatsAds.
+              {firstPack ? (
+                <>
+                  Déposez dès {formattedGatewayMin} via Mobile Money ou Carte : {firstPack.formattedUnitPrice} sont
+                  débités pour 1 crédit, et{' '}
+                  <strong className="text-slate-700 dark:text-slate-200">
+                    {formatSmartMoney(remainingAfterUnitMinor, displayCurrency)} restent disponibles
+                  </strong>{' '}
+                  dans votre portefeuille WhatsAds.
+                </>
+              ) : (
+                <>
+                  Déposez dès {formattedGatewayMin} via Mobile Money ou Carte pour activer votre abonnement AI Studio.
+                </>
+              )}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -325,10 +342,17 @@ export function StudioPurchaseModal({
             <span>Règles d’essai gratuit, gratuités incluses &amp; Cashback</span>
           </div>
           <ul className="space-y-1.5 text-slate-600 dark:text-slate-300 text-[11px] list-disc list-inside">
-            <li>
-              <strong className="text-slate-900 dark:text-white">1 visuel HD offert :</strong> Tout compte annonceur
-              vérifié bénéficie automatiquement d’un déblocage HD gratuit pour tester la qualité studio.
-            </li>
+            {freeTrialUnlocks > 0 && (
+              <li>
+                <strong className="text-slate-900 dark:text-white">
+                  {freeTrialUnlocks} déblocage{freeTrialUnlocks > 1 ? 's' : ''} HD offert
+                  {freeTrialUnlocks > 1 ? 's' : ''} :
+                </strong>{' '}
+                {requireVerified ? 'Tout compte annonceur vérifié' : 'Tout compte annonceur'} bénéficie
+                automatiquement de {freeTrialUnlocks} déblocage{freeTrialUnlocks > 1 ? 's' : ''} HD gratuit
+                {freeTrialUnlocks > 1 ? 's' : ''} (1 cr./création) pour tester la qualité studio.
+              </li>
+            )}
             <li>
               <strong className="text-slate-900 dark:text-white">Reliquat &amp; report 50% préservé :</strong> En cas de
               changement anticipé, 100% de vos crédits mensuels restants passent en solde permanent. À l’expiration sans

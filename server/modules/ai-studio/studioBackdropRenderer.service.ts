@@ -1166,6 +1166,7 @@ export function renderEditorialCatalogSvgToPng(params: {
   brandName?: string;
   badgeText?: string;
   headline?: string;
+  subtitle?: string;
   ctaLabel?: string;
   hasQr: boolean;
   qrSize: number;
@@ -1195,8 +1196,9 @@ export function renderEditorialCatalogSvgToPng(params: {
   const brandClean = params.brandName?.trim() ? params.brandName.trim().toUpperCase().slice(0, 26) : '';
   const badgeClean = params.badgeText?.trim() ? params.badgeText.trim().toUpperCase().slice(0, 24) : '';
   const headlineClean = params.headline?.trim() ? params.headline.trim().slice(0, 36) : '';
-  const hasHeaderCopy = !params.hideTextOverlay && Boolean(brandClean || badgeClean || headlineClean);
-  const headerH = hasHeaderCopy ? (aspectRatio === '9:16' ? 96 : 78) : 14;
+  const subtitleClean = params.subtitle?.trim() ? params.subtitle.trim().slice(0, 60) : '';
+  const hasHeaderCopy = !params.hideTextOverlay && Boolean(brandClean || badgeClean || headlineClean || subtitleClean);
+  const headerH = hasHeaderCopy ? (aspectRatio === '9:16' ? (subtitleClean ? 112 : 96) : (subtitleClean ? 92 : 78)) : 14;
   const footerH = !params.hideTextOverlay ? (aspectRatio === '9:16' ? 90 : 78) : 16;
 
   const gridTop = safeTop + headerH;
@@ -1235,6 +1237,16 @@ export function renderEditorialCatalogSvgToPng(params: {
     if (headlineClean) {
       headerParts.push(`
         <text x="${padX}" y="${hy}" font-family="${headerFont}" font-weight="bold" font-size="27" fill="${theme.textPrimary}" filter="url(#waTextShadow)">${escapeXml(headlineClean)}</text>
+      `);
+      if (subtitleClean) {
+        hy += 20;
+        headerParts.push(`
+          <text x="${padX}" y="${hy}" font-family="Liberation Sans" font-weight="500" font-size="13" fill="${theme.textSecondary || '#cbd5e1'}" filter="url(#waTextShadow)">${escapeXml(subtitleClean)}</text>
+        `);
+      }
+    } else if (subtitleClean) {
+      headerParts.push(`
+        <text x="${padX}" y="${hy}" font-family="Liberation Sans" font-weight="500" font-size="14" fill="${theme.textSecondary || '#cbd5e1'}" filter="url(#waTextShadow)">${escapeXml(subtitleClean)}</text>
       `);
     }
   }

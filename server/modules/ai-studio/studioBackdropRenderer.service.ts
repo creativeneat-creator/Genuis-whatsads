@@ -777,6 +777,76 @@ function renderSvgDecorLayer(
   }
 }
 
+export function computeSceneQrPlacement(params: {
+  width: number;
+  height: number;
+  aspectRatio: StudioAspectRatio;
+  qrSize: number;
+  ctaLabel?: string;
+}): { qrX: number; qrY: number; ctaX: number; ctaY: number; ctaW: number } {
+  const { width, height, aspectRatio, qrSize } = params;
+  const isLandscape = aspectRatio === '16:9';
+  const safeBottom = aspectRatio === '9:16' ? Math.round(height * 0.74) : Math.round(height * 0.92);
+  const cx = Math.round(width / 2);
+  const ctaClean = params.ctaLabel?.trim() ? params.ctaLabel.trim().slice(0, 28) : '';
+
+  if (isLandscape) {
+    const textX = Math.round(width * 0.065);
+    const ctaY = height - 134;
+    const ctaW = ctaClean ? Math.min(300, Math.max(190, ctaClean.length * 11 + 52)) : 0;
+    const qrX = ctaW > 0 ? textX + ctaW + 14 : textX;
+    const qrY = ctaY + Math.round((54 - qrSize) / 2);
+    return { qrX, qrY, ctaX: textX, ctaY, ctaW };
+  }
+
+  const ctaY = safeBottom - 68;
+  const maxRowW = Math.min(460, width - 72);
+  const ctaW = ctaClean ? Math.max(180, maxRowW - qrSize - 16) : 0;
+  const totalRowW = ctaW > 0 ? ctaW + 16 + qrSize : qrSize;
+  const startX = cx - Math.round(totalRowW / 2);
+  const qrX = ctaW > 0 ? startX + ctaW + 16 : cx - Math.round(qrSize / 2);
+  const qrY = ctaY + Math.round((54 - qrSize) / 2);
+  return { qrX, qrY, ctaX: startX, ctaY, ctaW };
+}
+
+function buildInternalMannequinPromptLightingSvg(params: {
+  promptText?: string;
+  width: number;
+  height: number;
+  stageCenterX: number;
+  stageCenterY: number;
+  horizonY: number;
+  accentHex: string;
+}): string {
+  const low = String(params.promptText || '').toLowerCase();
+  let rimColor = params.accentHex;
+  let secondaryGlow = '#f8fafc';
+  if (/(nuit|night|neon|cyber|futur|club|violet|electro)/i.test(low)) {
+    rimColor = '#22d3ee';
+    secondaryGlow = '#a855f7';
+  } else if (/(soleil|dor[ée]|gold|sunset|chaud|warm|plage|été|ete)/i.test(low)) {
+    rimColor = '#f59e0b';
+    secondaryGlow = '#fb7185';
+  } else if (/(blanc|studio|minimal|épuré|epure|luxe|propre)/i.test(low)) {
+    rimColor = '#e2e8f0';
+    secondaryGlow = '#ffffff';
+  } else if (/(nature|vert|botan|frais|bio|jardin)/i.test(low)) {
+    rimColor = '#34d399';
+    secondaryGlow = '#bef264';
+  } else if (/(urbain|street|ville|chic|mode|paris|abidjan|dakar|lagos)/i.test(low)) {
+    rimColor = '#fbbf24';
+    secondaryGlow = '#38bdf8';
+  }
+
+  const archR = Math.round(Math.min(params.width, params.height) * 0.29);
+  const archTopY = Math.max(90, params.stageCenterY - Math.round(archR * 1.15));
+  return `
+    <ellipse cx="${params.stageCenterX}" cy="${params.stageCenterY - 24}" rx="${Math.round(archR * 1.18)}" ry="${Math.round(archR * 1.32)}" fill="${rimColor}" opacity="0.16" filter="url(#waSoftBlur)"/>
+    <ellipse cx="${Math.round(params.stageCenterX + archR * 0.35)}" cy="${Math.round(params.stageCenterY - archR * 0.45)}" rx="${Math.round(archR * 0.55)}" ry="${Math.round(archR * 0.55)}" fill="${secondaryGlow}" opacity="0.12" filter="url(#waSoftBlur)"/>
+    <path d="M ${params.stageCenterX - archR} ${params.horizonY} L ${params.stageCenterX - archR} ${archTopY + archR} A ${archR} ${archR} 0 0 1 ${params.stageCenterX + archR} ${archTopY + archR} L ${params.stageCenterX + archR} ${params.horizonY}" fill="none" stroke="${rimColor}" stroke-opacity="0.34" stroke-width="2"/>
+  `;
+}
+
 export function renderEditorialSceneSvgToPng(params: {
   width: number;
   height: number;
@@ -787,10 +857,15 @@ export function renderEditorialSceneSvgToPng(params: {
   customPrimary?: string;
   colorOverrides?: StudioColorOverrides;
   brandName?: string;
+  badgeText?: string;
   headlineLines: string[];
   subtitleLines: string[];
   priceTag?: string;
   ctaLabel?: string;
+  hasQr?: boolean;
+  qrSize?: number;
+  isMannequinLocal?: boolean;
+  sceneHintPrompt?: string;
   hasProductPhoto: boolean;
   hideTextOverlay?: boolean;
   showCenterEmblemWhenNoPhoto?: boolean;
@@ -829,6 +904,7 @@ export function renderEditorialSceneSvgToPng(params: {
   const titleFont = isLuxurySerif ? 'Liberation Serif' : 'Liberation Sans';
 
   const brandClean = params.brandName?.trim() ? params.brandName.trim().toUpperCase().slice(0, 28) : '';
+  const badgeClean = params.badgeText?.trim() ? params.badgeText.trim().toUpperCase().slice(0, 26) : '';
   const priceClean = params.priceTag?.trim() ? params.priceTag.trim().slice(0, 22) : '';
   const ctaClean = params.ctaLabel?.trim() ? params.ctaLabel.trim().slice(0, 28) : '';
 
@@ -840,7 +916,41 @@ export function renderEditorialSceneSvgToPng(params: {
   const badgeTextFill = isDarkColor(theme.cardFill) ? '#ffffff' : '#0f172a';
 
   if (!params.hideTextOverlay) {
-    if (brandClean) {
+    if (badgeClean && brandClean) {
+      const badgeW = Math.min(Math.round(width * 0.44), Math.max(120, badgeClean.length * 9.5 + 32));
+      const brandW = Math.min(Math.round(width * 0.44), Math.max(120, brandClean.length * 10 + 36));
+      if (isLandscape) {
+        overlayParts.push(`
+          <g filter="url(#waCardShadow)">
+            <rect x="${textX}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="1.8"/>
+            <text x="${textX + Math.round(badgeW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11.5" letter-spacing="1.4" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+            <rect x="${textX + badgeW + 10}" y="${cursorY - 18}" width="${brandW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.86" stroke="${theme.accent}" stroke-opacity="0.65" stroke-width="1.2"/>
+            <text x="${textX + badgeW + 10 + Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="2" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
+          </g>
+        `);
+      } else {
+        const padSide = 36;
+        overlayParts.push(`
+          <g filter="url(#waCardShadow)">
+            <rect x="${padSide}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="1.8"/>
+            <text x="${padSide + Math.round(badgeW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11" letter-spacing="1.4" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+            <rect x="${width - padSide - brandW}" y="${cursorY - 18}" width="${brandW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.86" stroke="${theme.accent}" stroke-opacity="0.65" stroke-width="1.2"/>
+            <text x="${width - padSide - Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="2" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
+          </g>
+        `);
+      }
+      cursorY += 44;
+    } else if (badgeClean) {
+      const badgeW = Math.min(width - 80, Math.max(130, badgeClean.length * 10 + 38));
+      const bx = isLandscape ? textX : cx - Math.round(badgeW / 2);
+      overlayParts.push(`
+        <g filter="url(#waCardShadow)">
+          <rect x="${bx}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="1.8"/>
+          <text x="${bx + Math.round(badgeW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11.5" letter-spacing="1.6" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+        </g>
+      `);
+      cursorY += 44;
+    } else if (brandClean) {
       const bw = Math.min(width - 80, brandClean.length * 11 + 44);
       const bx = isLandscape ? textX : cx - Math.round(bw / 2);
       overlayParts.push(`
@@ -890,7 +1000,33 @@ export function renderEditorialSceneSvgToPng(params: {
       `);
     }
 
-    if (ctaClean) {
+    const qrSize = params.qrSize || 58;
+    if (params.hasQr) {
+      const placement = computeSceneQrPlacement({
+        width,
+        height,
+        aspectRatio,
+        qrSize,
+        ctaLabel: ctaClean,
+      });
+      if (ctaClean) {
+        const isWhatsApp = /whatsapp|commander|chat|message/i.test(ctaClean) && !theme.hasCustomCtaBg;
+        const ctaFill = isWhatsApp ? 'url(#waCtaGrad)' : theme.ctaBg;
+        const ctaTextColor = isWhatsApp ? '#ffffff' : theme.ctaText;
+        overlayParts.push(`
+          <g filter="url(#waCardShadow)">
+            <rect x="${placement.ctaX}" y="${placement.ctaY}" width="${placement.ctaW}" height="54" rx="27" fill="${ctaFill}"/>
+            <rect x="${placement.ctaX + 1.5}" y="${placement.ctaY + 1.5}" width="${placement.ctaW - 3}" height="51" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.32" stroke-width="1.2"/>
+            <text x="${placement.ctaX + Math.round(placement.ctaW / 2)}" y="${placement.ctaY + 34}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="16" fill="${ctaTextColor}" filter="url(#waTextShadow)">${escapeXml(ctaClean)}</text>
+          </g>
+        `);
+      }
+      overlayParts.push(`
+        <g filter="url(#waCardShadow)">
+          <rect x="${placement.qrX - 4}" y="${placement.qrY - 4}" width="${qrSize + 8}" height="${qrSize + 8}" rx="10" fill="#ffffff"/>
+        </g>
+      `);
+    } else if (ctaClean) {
       const isWhatsApp = /whatsapp|commander|chat|message/i.test(ctaClean) && !theme.hasCustomCtaBg;
       const ctaW = isLandscape ? Math.min(360, Math.max(220, ctaClean.length * 12 + 64)) : Math.min(440, width - 96);
       const ctaX = isLandscape ? textX : cx - Math.round(ctaW / 2);
@@ -937,6 +1073,19 @@ export function renderEditorialSceneSvgToPng(params: {
         `
       : '';
 
+  const mannequinLookbookLayer =
+    params.isMannequinLocal && !params.skipBaseBackground
+      ? buildInternalMannequinPromptLightingSvg({
+          promptText: params.sceneHintPrompt,
+          width,
+          height,
+          stageCenterX,
+          stageCenterY,
+          horizonY,
+          accentHex: theme.accent,
+        })
+      : '';
+
   const baseLayer = params.skipBaseBackground
     ? params.applyScrims && !params.hideTextOverlay
       ? `
@@ -947,6 +1096,7 @@ export function renderEditorialSceneSvgToPng(params: {
     : `
       <rect x="0" y="0" width="${width}" height="${height}" fill="url(#waBgGrad)"/>
       ${renderSvgDecorLayer(params.backdrop, width, height, theme, stageCenterX, stageCenterY, horizonY)}
+      ${mannequinLookbookLayer}
       <ellipse cx="${stageCenterX}" cy="${podiumY + 26}" rx="${Math.round(podiumRx * 1.06)}" ry="${Math.round(podiumRy * 1.15)}" fill="#000000" fill-opacity="${theme.isLight ? '0.16' : '0.52'}" filter="url(#waSoftBlur)"/>
       <path d="M ${stageCenterX - podiumRx} ${podiumY} L ${stageCenterX - podiumRx} ${podiumY + 22} A ${podiumRx} ${podiumRy} 0 0 0 ${stageCenterX + podiumRx} ${podiumY + 22} L ${stageCenterX + podiumRx} ${podiumY} Z" fill="${theme.podiumSide}"/>
       <ellipse cx="${stageCenterX}" cy="${podiumY}" rx="${podiumRx}" ry="${podiumRy}" fill="${theme.podiumTop}" stroke="${theme.accent}" stroke-opacity="0.55" stroke-width="1.5"/>
@@ -1014,6 +1164,7 @@ export function renderEditorialCatalogSvgToPng(params: {
   colorOverrides?: StudioColorOverrides;
   catalogLayout?: CatalogLayoutStyle;
   brandName?: string;
+  badgeText?: string;
   headline?: string;
   ctaLabel?: string;
   hasQr: boolean;
@@ -1042,8 +1193,9 @@ export function renderEditorialCatalogSvgToPng(params: {
   const usableW = width - padX * 2;
 
   const brandClean = params.brandName?.trim() ? params.brandName.trim().toUpperCase().slice(0, 26) : '';
+  const badgeClean = params.badgeText?.trim() ? params.badgeText.trim().toUpperCase().slice(0, 24) : '';
   const headlineClean = params.headline?.trim() ? params.headline.trim().slice(0, 36) : '';
-  const hasHeaderCopy = !params.hideTextOverlay && Boolean(brandClean || headlineClean);
+  const hasHeaderCopy = !params.hideTextOverlay && Boolean(brandClean || badgeClean || headlineClean);
   const headerH = hasHeaderCopy ? (aspectRatio === '9:16' ? 96 : 78) : 14;
   const footerH = !params.hideTextOverlay ? (aspectRatio === '9:16' ? 90 : 78) : 16;
 
@@ -1068,6 +1220,16 @@ export function renderEditorialCatalogSvgToPng(params: {
       headerParts.push(`
         <text x="${padX}" y="${hy}" font-family="Liberation Sans" font-weight="bold" font-size="13" letter-spacing="2.4" fill="${theme.accent}">${escapeXml(brandClean)}</text>
       `);
+    }
+    if (badgeClean) {
+      const bw = Math.min(Math.round(usableW * 0.45), Math.max(108, badgeClean.length * 9 + 28));
+      const bx = width - padX - bw;
+      headerParts.push(`
+        <rect x="${bx}" y="${safeTop + 6}" width="${bw}" height="24" rx="12" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="1.4"/>
+        <text x="${bx + Math.round(bw / 2)}" y="${safeTop + 22}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="10.5" letter-spacing="1.2" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+      `);
+    }
+    if (brandClean || badgeClean) {
       hy += 30;
     }
     if (headlineClean) {

@@ -32,6 +32,11 @@ interface LiveStudioStagePreviewProps {
   productImageBase64?: string;
   catalogLayout?: CatalogLayoutStyle;
   catalogItems?: LiveCatalogPreviewItem[];
+  destinationUrl?: string;
+  isVideoTab?: boolean;
+  videoMode?: '25d' | 'storyboard' | 'pure_ai';
+  videoMotionPreset?: string;
+  videoDurationSec?: number;
   onGenerateHd?: () => void;
   generating?: boolean;
 }
@@ -50,6 +55,10 @@ export function LiveStudioStagePreview({
   productImageBase64,
   catalogLayout = 'grid_glass',
   catalogItems = [],
+  destinationUrl,
+  isVideoTab,
+  videoMode,
+  videoDurationSec,
   onGenerateHd,
   generating,
 }: LiveStudioStagePreviewProps) {
@@ -316,7 +325,23 @@ export function LiveStudioStagePreview({
             )}
 
             {/* Center Stage Product or Abstract Pedestal */}
-            <div className="flex-1 flex items-center justify-center min-h-0 py-1">
+            <div className="flex-1 flex flex-col items-center justify-center min-h-0 py-1 gap-1.5 relative">
+              {isVideoTab && (
+                <div
+                  className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wide border shadow-xs shrink-0"
+                  style={{
+                    backgroundColor: `${colors.cardColor}e6`,
+                    color: colors.accentColor,
+                    borderColor: `${colors.accentColor}66`,
+                  }}
+                >
+                  {videoMode === 'pure_ai'
+                    ? `Wan 2.1 IA · ${videoDurationSec || 5}s`
+                    : videoMode === 'storyboard'
+                    ? `Storyboard 3× · ${videoDurationSec || 12}s`
+                    : `Vidéo 2.5D · ${videoDurationSec || 12}s`}
+                </div>
+              )}
               {productImageBase64 ? (
                 <img
                   src={productImageBase64}
@@ -359,14 +384,24 @@ export function LiveStudioStagePreview({
                 >
                   {headline || 'Votre titre publicitaire ici'}
                 </div>
-                <div
-                  className="w-full py-2 px-3 rounded-xl text-[11px] font-extrabold shadow-md truncate"
-                  style={{
-                    backgroundColor: colors.ctaBgColor,
-                    color: colors.ctaTextColor,
-                  }}
-                >
-                  {ctaLabel || 'Commander sur WhatsApp'}
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className="flex-1 py-2 px-3 rounded-xl text-[11px] font-extrabold shadow-md truncate text-center"
+                    style={{
+                      backgroundColor: colors.ctaBgColor,
+                      color: colors.ctaTextColor,
+                    }}
+                  >
+                    {ctaLabel || 'Commander sur WhatsApp'}
+                  </div>
+                  {Boolean(destinationUrl?.trim()) && (
+                    <div
+                      className="w-8 h-8 rounded-lg bg-white text-slate-900 border border-white/60 flex items-center justify-center text-[8px] font-black shrink-0 shadow-md"
+                      title={`QR Code vers ${destinationUrl}`}
+                    >
+                      QR
+                    </div>
+                  )}
                 </div>
               </div>
             )}

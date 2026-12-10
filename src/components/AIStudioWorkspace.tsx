@@ -188,11 +188,13 @@ interface StudioAssetItem {
   purgedAt?: string | null;
   storagePurged?: boolean;
   communityTemplateId?: string | null;
+  hideTextOverlay?: boolean;
   downloadStatus?: StudioDownloadStatus | null;
   artDirection?: {
     headline?: string;
     subtitle?: string;
     ctaLabel?: string;
+    brandName?: string;
   };
   providerUsed?: string;
   createdAt: string;
@@ -263,11 +265,13 @@ interface StudioWalletPayload {
   policies: {
     freeCatalogAndAudioEnabled: boolean;
     freeVideoComposeForSubscribers: boolean;
+    allowGeminiCopyEnrichment?: boolean;
+    providerRoutingMode?: string;
     campaignCashbackThresholdXofMinor: number;
     campaignCashbackCredits: number;
     pureAiVideoEnabled?: boolean;
     pureAiVideoCredits?: number;
-    pureAiVideoPricingMatrix?: Record<'360p' | '720p', Record<number, number>>;
+    pureAiVideoPricingMatrix?: Record<'360p' | '480p' | '720p' | '1080p', Record<number, number>>;
   };
   usagePricing?: Record<
     string,
@@ -1149,6 +1153,8 @@ export function AIStudioWorkspace({
   const [destinationUrl, setDestinationUrl] = useState(() => campaignContext?.destinationUrl || '');
   const [productImageBase64, setProductImageBase64] = useState<string>('');
   const [removeBackground, setRemoveBackground] = useState(true);
+  const [mannequinEngine, setMannequinEngine] = useState<'internal' | 'ai'>('internal');
+  const [catalogEngine, setCatalogEngine] = useState<'internal' | 'ai'>('internal');
   const [rewritingPrompt, setRewritingPrompt] = useState<'internal' | 'ai' | null>(null);
   const [pendingAiRewriteConfirm, setPendingAiRewriteConfirm] = useState(false);
   const [previewingTemplate, setPreviewingTemplate] = useState<StudioTemplateItem | null>(null);
@@ -1381,8 +1387,17 @@ export function AIStudioWorkspace({
     setSuccessMsg(`Décor & mise en page catalogue « ${preset.label} » appliqués ! Personnalisez les couleurs ou articles.`);
   };
 
+  const studioRoutingMode = walletStatus?.policies?.providerRoutingMode || 'hybrid_flux_local';
+  const isLocalZeroCostRouting = studioRoutingMode === 'local_zero_cost';
   const aiRewriteRule = walletStatus?.usagePricing?.prompt_rewrite_ai;
-  const aiRewriteEnabled = aiRewriteRule?.enabled !== false;
+  const aiRewriteGrp = aiRewriteRule?.featureGroup
+    ? walletStatus?.usageGroups?.[aiRewriteRule.featureGroup]
+    : undefined;
+  const aiRewriteEnabled =
+    walletStatus?.policies?.allowGeminiCopyEnrichment !== false &&
+    !isLocalZeroCostRouting &&
+    aiRewriteRule?.enabled !== false &&
+    aiRewriteGrp?.enabled !== false;
   const aiRewriteCost = aiRewriteRule?.effectiveCreditsCost ?? 1;
 
   const handleCreateQuickDraft = async () => {
@@ -1852,6 +1867,12 @@ export function AIStudioWorkspace({
           removeBackground: effectiveRemoveBackground,
           preserveProductPixels: true,
           hideTextOverlay,
+          renderEngine:
+            modeToSend === 'mannequin'
+              ? mannequinEngine
+              : modeToSend === 'catalog'
+              ? catalogEngine
+              : undefined,
           productImageBase64: productImageBase64 || undefined,
           catalogItems:
             modeToSend === 'catalog'
@@ -2032,7 +2053,7 @@ export function AIStudioWorkspace({
       setPreviewRefreshKey((k) => k + 1);
       setSuccessMsg(
         resolvedMode === 'video_pure_ai'
-          ? `Vidéo IA Pure Veo (+ « ${video.audioTitle} » mixé) prête avec aperçu filigrané !`
+          ? `Vidéo IA Pure Wan 2.1 (+ « ${video.audioTitle} » mixé) prête avec aperçu filigrané !`
           : resolvedMode === 'video_storyboard'
           ? `Vidéo Storyboard Multi-Scènes (+ « ${video.audioTitle} ») générée !`
           : `Vidéo 2.5D (+ « ${video.audioTitle} » mixé) générée avec aperçu filigrané !`
@@ -2149,7 +2170,7 @@ export function AIStudioWorkspace({
         const jobId = res.jobId;
         setActiveVideoJobId(jobId);
         setVideoJobProgress(Number(res.progressPct ?? 5));
-        setVideoJobStage(res.stageLabel || 'Initialisation du moteur Veo...');
+        setVideoJobStage(res.stageLabel || 'Initialisation du moteur Wan 2.1...');
 
         const pollJob = async () => {
           try {
@@ -2174,14 +2195,14 @@ export function AIStudioWorkspace({
             if (job.status === 'failed') {
               setActiveVideoJobId(null);
               setComposingVideo(false);
-              setErrorMsg(job.errorMessage || 'Échec de la génération Veo (aucun crédit débité).');
+              setErrorMsg(job.errorMessage || 'Échec de la génération Wan 2.1 (aucun crédit débité).');
               return;
             }
             videoPollTimerRef.current = window.setTimeout(pollJob, 2500);
           } catch (pollErr) {
             setActiveVideoJobId(null);
             setComposingVideo(false);
-            setErrorMsg(pollErr instanceof Error ? pollErr.message : 'Erreur suivi génération Veo.');
+            setErrorMsg(pollErr instanceof Error ? pollErr.message : 'Erreur suivi génération Wan 2.1.');
           }
         };
 
@@ -2216,6 +2237,8 @@ export function AIStudioWorkspace({
       const res = await apiRequest<{
         remixed: boolean;
         creditsSpent: number;
+        textOverlayApplied?: boolean;
+        textOverlayLockedBecauseBaked?: boolean;
         video: Parameters<typeof applyComposedVideoResult>[0];
       }>(`/api/v1/ai-studio/videos/${activeAsset.id}/remix`, {
         method: 'POST',
@@ -2226,6 +2249,7 @@ export function AIStudioWorkspace({
           priceTag: hideTextOverlay ? '' : priceTag.trim(),
           ctaLabel: hideTextOverlay ? '' : ctaLabel.trim(),
           accentColor,
+          colorOverrides: currentColorPalette,
           hideTextOverlay,
         },
       });
@@ -2237,7 +2261,11 @@ export function AIStudioWorkspace({
           ? 'storyboard'
           : '25d'
       );
-      setSuccessMsg(`Vidéo remixée gratuitement (0 crédit) avec « ${res.video.audioTitle} » !`);
+      setSuccessMsg(
+        res.textOverlayLockedBecauseBaked
+          ? `Audio & voix off remixés gratuitement (0 cr.) avec « ${res.video.audioTitle} ». Les textes déjà incrustés sur cette vidéo source restent verrouillés.`
+          : `Vidéo remixée gratuitement (0 crédit) avec « ${res.video.audioTitle} » !`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Remix vidéo impossible.');
     } finally {
@@ -2492,8 +2520,26 @@ export function AIStudioWorkspace({
           body: {
             imageAssetId: activeAsset.id,
             audioTrackId: selectedAudioTrackId,
+            voiceoverAssetId: selectedVoiceoverId || undefined,
             aspectRatio: activeAsset.aspectRatio || aspectRatio,
-            durationSec: selectedTrack?.durationSec ? Math.min(18, selectedTrack.durationSec) : 12,
+            motionPreset: videoMotionPreset,
+            transitionStyle: videoTransitionStyle,
+            badgeText: hideTextOverlay ? '' : (badgeText.trim() || undefined),
+            priceTag: hideTextOverlay ? '' : (priceTag.trim() || undefined),
+            ctaLabel: hideTextOverlay ? '' : (ctaLabel.trim() || undefined),
+            brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
+            headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
+            hideTextOverlay,
+            vertical,
+            backdropStyle,
+            primaryColor,
+            accentColor,
+            colorOverrides: currentColorPalette,
+            templateId: selectedTemplateId || undefined,
+            channelScope: targetChannel,
+            durationSec:
+              videoDurationSec ||
+              (selectedTrack?.durationSec ? Math.min(18, selectedTrack.durationSec) : 12),
             campaignId: activeCampaignId || undefined,
             draftId: activeDraftId || undefined,
           },
@@ -2528,8 +2574,16 @@ export function AIStudioWorkspace({
         audioAssetId: selectedTrack?.id,
         compiledVideoUrl,
         studioAssetIds: usedAssetIds,
-        suggestedHeadline: activeAsset.artDirection?.headline || headline.trim() || undefined,
-        suggestedCtaText: activeAsset.artDirection?.ctaLabel || ctaLabel.trim() || undefined,
+        suggestedHeadline: !hideTextOverlay
+          ? activeAsset.artDirection?.headline || headline.trim() || undefined
+          : undefined,
+        suggestedCtaText: !hideTextOverlay
+          ? activeAsset.artDirection?.ctaLabel || ctaLabel.trim() || undefined
+          : undefined,
+        suggestedBrandName: !hideTextOverlay
+          ? activeAsset.artDirection?.brandName || brandName.trim() || undefined
+          : undefined,
+        suggestedDestinationUrl: destinationUrl.trim() || undefined,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Validation impossible.';
@@ -2619,21 +2673,55 @@ export function AIStudioWorkspace({
   const freeBadgeLabel = isAdminUser
     ? 'Mode Admin Illimité'
     : w?.freeTrialRemaining
-    ? `${w.freeTrialRemaining} essai gratuit`
+    ? `${w.freeTrialRemaining} essai gratuit${(w.creditsBalance ?? 0) > 0 ? ` (+${w.creditsBalance} cr.)` : ''}`
     : w?.planCode && w.planCode !== 'free'
-    ? `Plan ${w.planCode.toUpperCase()} (${w.monthlyRemaining} restants)`
+    ? `Plan ${w.planCode.toUpperCase()} (${w.monthlyRemaining} mens.${(w.creditsBalance ?? 0) > 0 ? ` + ${w.creditsBalance} cr.` : ''})`
     : `${w?.creditsBalance ?? 0} crédit(s)`;
+
+  const mannequinLocalRule = walletStatus?.usagePricing?.mannequin_local;
+  const mannequinAiRule = walletStatus?.usagePricing?.mannequin;
+  const catalogLocalRule = walletStatus?.usagePricing?.catalog;
+  const catalogAiRule = walletStatus?.usagePricing?.catalog_ai;
+  const cutoutRule = walletStatus?.usagePricing?.cutout_zero_loss;
+  const cutoutGrp = cutoutRule?.featureGroup ? walletStatus?.usageGroups?.[cutoutRule.featureGroup] : undefined;
+  const cutoutEnabled = cutoutRule?.enabled !== false && cutoutGrp?.enabled !== false;
+  const cutoutCreditsCost = cutoutRule?.effectiveCreditsCost ?? 0;
+  const mannequinAiBlockedByAdmin =
+    isLocalZeroCostRouting ||
+    mannequinAiRule?.enabled === false ||
+    Boolean(mannequinAiRule?.featureGroup && walletStatus?.usageGroups?.[mannequinAiRule.featureGroup]?.enabled === false);
+  const catalogAiBlockedByAdmin =
+    isLocalZeroCostRouting ||
+    catalogAiRule?.enabled === false ||
+    Boolean(catalogAiRule?.featureGroup && walletStatus?.usageGroups?.[catalogAiRule.featureGroup]?.enabled === false);
+
+  useEffect(() => {
+    if (mannequinAiBlockedByAdmin && mannequinEngine === 'ai') {
+      setMannequinEngine('internal');
+    }
+    if (catalogAiBlockedByAdmin && catalogEngine === 'ai') {
+      setCatalogEngine('internal');
+    }
+  }, [mannequinAiBlockedByAdmin, mannequinEngine, catalogAiBlockedByAdmin, catalogEngine]);
 
   const activeModeKey =
     activeTab === 'product'
       ? productSubMode
+      : activeTab === 'mannequin'
+      ? mannequinEngine === 'internal'
+        ? 'mannequin_local'
+        : 'mannequin'
+      : activeTab === 'catalog'
+      ? catalogEngine === 'ai'
+        ? 'catalog_ai'
+        : 'catalog'
       : activeTab === 'video'
       ? videoMode === 'pure_ai'
         ? 'video_pure_ai'
         : videoMode === 'storyboard'
         ? 'video_storyboard'
         : 'video_compose'
-      : activeTab === 'prompt' || activeTab === 'mannequin' || activeTab === 'catalog' || activeTab === 'audio'
+      : activeTab === 'prompt' || activeTab === 'audio'
       ? activeTab
       : 'prompt';
   const activeUsageRule = walletStatus?.usagePricing?.[activeModeKey];
@@ -2641,18 +2729,31 @@ export function AIStudioWorkspace({
   const storyboardVideoRule = walletStatus?.usagePricing?.video_storyboard;
   const pureAiVideoRule = walletStatus?.usagePricing?.video_pure_ai;
   const voiceoverTtsRule = walletStatus?.usagePricing?.voiceover_tts;
+  const voiceoverTtsGrp = voiceoverTtsRule?.featureGroup
+    ? walletStatus?.usageGroups?.[voiceoverTtsRule.featureGroup]
+    : undefined;
+  const voiceoverTtsEnabled = voiceoverTtsRule?.enabled !== false && voiceoverTtsGrp?.enabled !== false;
+  const voiceoverTtsCost = voiceoverTtsRule?.effectiveCreditsCost ?? 1;
   const clampedWanDuration = Math.min(15, Math.max(3, videoDurationSec));
-  const closestWanKey = ([3, 5, 8, 12, 15].find((d) => d === clampedWanDuration) ?? 5);
+  const closestWanKey = ([3, 5, 8, 10, 12, 15].find((d) => d === clampedWanDuration) ?? 5);
   const dynamicPureAiCost =
     (walletStatus?.policies?.pureAiVideoPricingMatrix as Record<string, Record<number, number>>)?.[wanResolution]?.[closestWanKey] ??
     pureAiVideoRule?.effectiveCreditsCost ??
-    10;
+    2;
   const activeVideoCost =
     videoMode === 'pure_ai'
       ? dynamicPureAiCost
       : videoMode === 'storyboard'
       ? storyboardVideoRule?.effectiveCreditsCost ?? 2
       : videoComposeRule?.effectiveCreditsCost ?? 1;
+  const combinedTotalCredits =
+    w?.totalAvailableUnlocks ?? ((w?.monthlyRemaining ?? 0) + (w?.creditsBalance ?? 0));
+  const selectedUserAudioLockedAsset = assets.find(
+    (a) =>
+      a.assetKind === 'audio' &&
+      a.status === 'preview_locked' &&
+      (a.id === selectedAudioTrackId || a.id === selectedVoiceoverId)
+  );
 
   const formatCostPill = (cost?: number, enabled = true, modeKey?: string) => {
     const rule = modeKey ? walletStatus?.usagePricing?.[modeKey] : undefined;
@@ -3179,7 +3280,7 @@ export function AIStudioWorkspace({
                   Studio Vidéo Commerciale
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Choisissez le moteur adapté à votre budget : Animation 2.5D, Storyboard 3 angles ou Vidéo IA Pure Veo.
+                  Choisissez le moteur adapté à votre budget : Animation 2.5D, Storyboard 3 angles ou Vidéo IA Pure Wan 2.1.
                 </p>
               </div>
 
@@ -3355,7 +3456,7 @@ export function AIStudioWorkspace({
                       <div className="flex items-center gap-1.5 w-full sm:w-auto">
                         <button
                           type="button"
-                          onClick={() => setPhotoEditorTarget({ kind: 'product' })}
+                          onClick={() => handleOpenPhotoEditor({ kind: 'product' })}
                           className="flex-1 sm:flex-initial px-2.5 py-2 min-h-[40px] rounded-lg bg-slate-900 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center gap-1"
                         >
                           <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -3368,20 +3469,37 @@ export function AIStudioWorkspace({
                         >
                           Changer
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProductImageBase64('');
+                            setHasPendingVisualChanges(true);
+                          }}
+                          className="px-2.5 py-2 min-h-[40px] rounded-lg bg-white border border-rose-200 text-rose-600 text-[11px] font-bold"
+                        >
+                          Retirer
+                        </button>
                       </div>
                     </div>
                   ) : reusableImageAsset ? (
-                    <div className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 flex items-center justify-between gap-2 text-[11px]">
-                      <span className="truncate">
-                        Visuel Studio mémorisé : <strong>{reusableImageAsset.title}</strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => productFileInputRef.current?.click()}
-                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-bold shrink-0"
-                      >
-                        Ou importer photo
-                      </button>
+                    <div className="space-y-2">
+                      <div className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/60 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate">
+                          Visuel Studio mémorisé : <strong>{reusableImageAsset.title}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => productFileInputRef.current?.click()}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-bold shrink-0"
+                        >
+                          Ou importer photo
+                        </button>
+                      </div>
+                      {reusableImageAsset.hideTextOverlay !== true && (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[10px] text-amber-950 leading-relaxed">
+                          Ce visuel mémorisé intègre déjà son décor et ses textes : la vidéo conservera ces éléments tels quels et animera la caméra + audio. Pour choisir un autre décor ou badge ici, importez une photo produit brute ou cochez « Sans texte incrusté ».
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <button
@@ -3394,11 +3512,15 @@ export function AIStudioWorkspace({
                     </button>
                   )}
                 </div>
-              ) : (
+              ) : null}
+
+              {(videoSourceMode === 'prompt_two_step' || videoMode === 'pure_ai') && (
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                      Prompt Vidéo Commerciale
+                      {videoSourceMode === 'image_or_asset' && videoMode === 'pure_ai'
+                        ? 'Prompt d’animation Wan 2.1 (Image → Vidéo)'
+                        : 'Prompt Vidéo Commerciale'}
                     </label>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -3417,7 +3539,7 @@ export function AIStudioWorkspace({
                           disabled={rewritingPrompt !== null}
                           onClick={() => handleRequestRewrite('ai')}
                           className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold flex items-center gap-1"
-                          title="Réécriture avancée par IA (crédit configuré par l'admin)"
+                          title="Réécriture avancée via Gemini 3.5 Flash Lite (crédit configuré par l'admin)"
                         >
                           <Sparkles className="w-3 h-3" />
                           {rewritingPrompt === 'ai'
@@ -3434,114 +3556,141 @@ export function AIStudioWorkspace({
                       setPrompt(e.target.value);
                       setHasPendingVisualChanges(true);
                     }}
-                    placeholder="Décrivez votre produit, le décor souhaité et l'ambiance commerciale..."
+                    placeholder={
+                      videoSourceMode === 'image_or_asset' && videoMode === 'pure_ai'
+                        ? 'Ex: travelling lent autour du produit, reflets lumière studio, ambiance dynamique...'
+                        : "Décrivez votre produit, le décor souhaité et l'ambiance commerciale..."
+                    }
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
                   />
                 </div>
               )}
 
-              {/* Décor Studio compact dans l'onglet Vidéo */}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                    Décor de la scène vidéo ({BACKDROP_OPTIONS.length})
-                  </label>
+              {/* Décor Studio compact dans l'onglet Vidéo (masqué si visuel mémorisé déjà rendu avec décor/textes fixes) */}
+              {!(
+                videoSourceMode === 'image_or_asset' &&
+                !productImageBase64 &&
+                reusableImageAsset &&
+                reusableImageAsset.hideTextOverlay !== true
+              ) && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Décor de la scène vidéo ({BACKDROP_OPTIONS.length})
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-1">
+                    {BACKDROP_OPTIONS.map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => handleSelectBackdrop(b.id)}
+                        className={`p-1.5 min-h-[36px] rounded-lg border text-[10px] font-semibold flex items-center gap-1.5 text-left ${
+                          backdropStyle === b.id
+                            ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {b.previewImg ? (
+                          <img
+                            src={b.previewImg}
+                            alt={b.label}
+                            className="w-5 h-5 rounded object-cover shrink-0 border border-white/40"
+                          />
+                        ) : (
+                          <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${b.swatch}`} />
+                        )}
+                        <span className="truncate">{b.label}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-1">
-                  {BACKDROP_OPTIONS.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => handleSelectBackdrop(b.id)}
-                      className={`p-1.5 min-h-[36px] rounded-lg border text-[10px] font-semibold flex items-center gap-1.5 text-left ${
-                        backdropStyle === b.id
-                          ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {b.previewImg ? (
-                        <img
-                          src={b.previewImg}
-                          alt={b.label}
-                          className="w-5 h-5 rounded object-cover shrink-0 border border-white/40"
-                        />
-                      ) : (
-                        <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${b.swatch}`} />
-                      )}
-                      <span className="truncate">{b.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+              )}
 
               {/* Motion, Transition, Duration */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Mouvement Caméra 2.5D
-                  </label>
-                  <select
-                    value={videoMotionPreset}
-                    onChange={(e) => {
-                      setVideoMotionPreset(e.target.value as StudioMotionPreset);
-                      setHasPendingVisualChanges(true);
-                    }}
-                    className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
-                  >
-                    {MOTION_PRESET_OPTIONS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Transition &amp; Durée
-                  </label>
-                  <div className="flex gap-1.5">
+              {videoMode === 'pure_ai' ? (
+                <div className="grid grid-cols-3 gap-2.5 items-end">
+                  <div className="col-span-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                    Mouvement caméra piloté directement par le prompt Wan 2.1 IA.
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Durée Wan 2.1
+                    </label>
                     <select
-                      value={videoTransitionStyle}
-                      onChange={(e) => {
-                        setVideoTransitionStyle(e.target.value as StudioTransitionStyle);
-                        setHasPendingVisualChanges(true);
-                      }}
-                      className="flex-1 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-semibold"
-                    >
-                      {TRANSITION_STYLE_OPTIONS.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.label}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={videoMode === 'pure_ai' ? clampedWanDuration : videoDurationSec}
+                      value={clampedWanDuration}
                       onChange={(e) => {
                         setVideoDurationSec(Number(e.target.value));
                         setHasPendingVisualChanges(true);
                       }}
-                      className="w-16 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-1.5 text-xs font-mono font-bold"
+                      className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-mono font-bold"
                     >
-                      {videoMode === 'pure_ai' ? (
-                        <>
-                          <option value={3}>3s</option>
-                          <option value={5}>5s</option>
-                          <option value={8}>8s</option>
-                          <option value={12}>12s</option>
-                          <option value={15}>15s</option>
-                        </>
-                      ) : (
-                        <>
-                          <option value={8}>8s</option>
-                          <option value={12}>12s</option>
-                          <option value={15}>15s</option>
-                          <option value={20}>20s</option>
-                        </>
-                      )}
+                      <option value={3}>3s</option>
+                      <option value={5}>5s</option>
+                      <option value={8}>8s</option>
+                      <option value={10}>10s</option>
+                      <option value={12}>12s</option>
+                      <option value={15}>15s</option>
                     </select>
                   </div>
                 </div>
-              </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Mouvement Caméra 2.5D
+                    </label>
+                    <select
+                      value={videoMotionPreset}
+                      onChange={(e) => {
+                        setVideoMotionPreset(e.target.value as StudioMotionPreset);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                    >
+                      {MOTION_PRESET_OPTIONS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Transition &amp; Durée
+                    </label>
+                    <div className="flex gap-1.5">
+                      <select
+                        value={videoTransitionStyle}
+                        onChange={(e) => {
+                          setVideoTransitionStyle(e.target.value as StudioTransitionStyle);
+                          setHasPendingVisualChanges(true);
+                        }}
+                        className="flex-1 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-semibold"
+                      >
+                        {TRANSITION_STYLE_OPTIONS.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={videoDurationSec}
+                        onChange={(e) => {
+                          setVideoDurationSec(Number(e.target.value));
+                          setHasPendingVisualChanges(true);
+                        }}
+                        className="w-16 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-1.5 text-xs font-mono font-bold"
+                      >
+                        <option value={8}>8s</option>
+                        <option value={12}>12s</option>
+                        <option value={15}>15s</option>
+                        <option value={20}>20s</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Voice-over Pairing Selector inside Video tab */}
               <div>
@@ -3573,42 +3722,51 @@ export function AIStudioWorkspace({
               </div>
 
               {/* Pure visual option + Custom Overlay Badge, Price, Colors */}
-              <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={hideTextOverlay}
-                  onChange={(e) => {
-                    setHideTextOverlay(e.target.checked);
-                    setHasPendingVisualChanges(true);
-                  }}
-                  className="rounded border-slate-300 text-emerald-600"
-                />
-                <span>Vidéo pure sans texte incrusté (scène &amp; produit uniquement)</span>
-              </label>
+              {!(
+                videoSourceMode === 'image_or_asset' &&
+                !productImageBase64 &&
+                reusableImageAsset &&
+                reusableImageAsset.hideTextOverlay !== true
+              ) && (
+                <>
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hideTextOverlay}
+                      onChange={(e) => {
+                        setHideTextOverlay(e.target.checked);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className="rounded border-slate-300 text-emerald-600"
+                    />
+                    <span>Vidéo pure sans texte incrusté (scène &amp; produit uniquement)</span>
+                  </label>
 
-              {!hideTextOverlay && (
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={badgeText}
-                    onChange={(e) => {
-                      setBadgeText(e.target.value);
-                      setHasPendingVisualChanges(true);
-                    }}
-                    placeholder="Badge (ex: LIVRAISON 24H)"
-                    className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
-                  />
-                  <input
-                    type="text"
-                    value={priceTag}
-                    onChange={(e) => {
-                      setPriceTag(e.target.value);
-                      setHasPendingVisualChanges(true);
-                    }}
-                    placeholder="Prix animé (ex: 15 000 F)"
-                    className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
-                  />
-                </div>
+                  {!hideTextOverlay && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={badgeText}
+                        onChange={(e) => {
+                          setBadgeText(e.target.value);
+                          setHasPendingVisualChanges(true);
+                        }}
+                        placeholder="Badge (ex: LIVRAISON 24H)"
+                        className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={priceTag}
+                        onChange={(e) => {
+                          setPriceTag(e.target.value);
+                          setHasPendingVisualChanges(true);
+                        }}
+                        placeholder="Prix animé (ex: 15 000 F)"
+                        className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
+                      />
+                    </div>
+                  )}
+                </>
               )}
 
               <StudioColorCustomizer
@@ -3645,7 +3803,7 @@ export function AIStudioWorkspace({
               {activeVideoJobId && (
                 <div className="rounded-xl border border-emerald-300 bg-emerald-50/90 p-3 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px] font-bold text-emerald-950">
-                    <span>{videoJobStage || 'Rendu Veo en cours...'}</span>
+                    <span>{videoJobStage || 'Rendu Wan 2.1 en cours...'}</span>
                     <span className="font-mono">{videoJobProgress}%</span>
                   </div>
                   <div className="w-full h-2 rounded-full bg-emerald-200 overflow-hidden">
@@ -3977,14 +4135,17 @@ export function AIStudioWorkspace({
                     </button>
                     <button
                       type="button"
+                      disabled={!voiceoverTtsEnabled && !isAdminUser}
                       onClick={() => setVoiceoverSource('tts')}
-                      className={`px-2 py-1 rounded-md ${
+                      className={`px-2 py-1 rounded-md disabled:opacity-45 ${
                         voiceoverSource === 'tts'
                           ? 'bg-white dark:bg-slate-900 text-indigo-700 shadow-2xs'
                           : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      Voix IA ({voiceoverTtsRule?.effectiveCreditsCost ?? 1} cr.)
+                      {voiceoverTtsEnabled || isAdminUser
+                        ? `Voix IA (${isAdminUser ? 'Admin' : voiceoverTtsCost === 0 ? 'Gratuit' : `${voiceoverTtsCost} cr.`})`
+                        : 'Voix IA (Désactivée)'}
                     </button>
                   </div>
                 </div>
@@ -4064,7 +4225,7 @@ export function AIStudioWorkspace({
                   />
                   <button
                     type="button"
-                    disabled={savingVoiceover || isRecordingVoice}
+                    disabled={savingVoiceover || isRecordingVoice || (voiceoverSource === 'tts' && !voiceoverTtsEnabled && !isAdminUser)}
                     onClick={handleSaveVoiceover}
                     className="px-3.5 h-9 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5"
                   >
@@ -4072,7 +4233,7 @@ export function AIStudioWorkspace({
                     {savingVoiceover
                       ? 'Traitement...'
                       : voiceoverSource === 'tts'
-                      ? `Créer Voix IA (${voiceoverTtsRule?.effectiveCreditsCost ?? 1} cr.)`
+                      ? `Créer Voix IA (${isAdminUser ? 'Admin' : voiceoverTtsCost === 0 ? '0 cr.' : `${voiceoverTtsCost} cr.`})`
                       : 'Sauver Voix (0 cr.)'}
                   </button>
                 </div>
@@ -4140,6 +4301,60 @@ export function AIStudioWorkspace({
                       {s.label}
                     </button>
                   ))}
+                </div>
+              )}
+
+              {/* Engine Choice for Mannequinat: Internal vs FLUX AI */}
+              {activeTab === 'mannequin' && (
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    Moteur de génération Mannequinat
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      disabled={mannequinLocalRule?.enabled === false}
+                      onClick={() => {
+                        setMannequinEngine('internal');
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-45 flex flex-col items-center justify-center gap-0.5 ${
+                        mannequinEngine === 'internal'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span>Notre système interne (Local)</span>
+                      <span className="text-[9px] font-mono opacity-80">
+                        {formatCostPill(mannequinLocalRule?.effectiveCreditsCost ?? 0, mannequinLocalRule?.enabled !== false, 'mannequin_local')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mannequinAiBlockedByAdmin}
+                      onClick={() => {
+                        setMannequinEngine('ai');
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-45 flex flex-col items-center justify-center gap-0.5 ${
+                        mannequinEngine === 'ai'
+                          ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <span>Utiliser l&apos;IA (FLUX)</span>
+                      <span className="text-[9px] font-mono opacity-80">
+                        {isLocalZeroCostRouting
+                          ? 'Mode 100% Local'
+                          : formatCostPill(mannequinAiRule?.effectiveCreditsCost ?? 1, mannequinAiRule?.enabled !== false, 'mannequin')}
+                      </span>
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    {mannequinEngine === 'internal'
+                      ? 'Détourage 100% fidèle + mise en scène studio instantanée (tarif local défini par l’admin).'
+                      : 'Génération photoréaliste avec mannequin sur-mesure via FLUX tout en conservant le produit.'}
+                  </p>
                 </div>
               )}
 
@@ -4237,7 +4452,7 @@ export function AIStudioWorkspace({
                           }}
                           className="rounded border-slate-300 text-emerald-600 w-4 h-4"
                         />
-                        Détourer automatiquement l’arrière-plan clair lors de la génération
+                        Détourer automatiquement l’arrière-plan clair lors de la génération (inclus · retouche manuelle gratuite)
                       </label>
                     )
                   )}
@@ -4247,6 +4462,60 @@ export function AIStudioWorkspace({
               {/* Cutting-Edge Multi-Sector Catalog Builder (Products & Services) */}
               {activeTab === 'catalog' && (
                 <div className="space-y-3.5">
+                  {/* Engine Choice for Catalogue: Internal vs FLUX AI */}
+                  <div className="space-y-1.5">
+                    <span className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Moteur de rendu Catalogue
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                      <button
+                        type="button"
+                        disabled={catalogLocalRule?.enabled === false}
+                        onClick={() => {
+                          setCatalogEngine('internal');
+                          setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
+                        }}
+                        className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-45 flex flex-col items-center justify-center gap-0.5 ${
+                          catalogEngine === 'internal'
+                            ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <span>Système interne (Local)</span>
+                        <span className="text-[9px] font-mono opacity-80">
+                          {formatCostPill(catalogLocalRule?.effectiveCreditsCost ?? 0, catalogLocalRule?.enabled !== false, 'catalog')}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={catalogAiBlockedByAdmin}
+                        onClick={() => {
+                          setCatalogEngine('ai');
+                          setHasPendingVisualChanges(true);
+                          setStageViewMode('live');
+                        }}
+                        className={`py-2 min-h-[42px] px-2 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-45 flex flex-col items-center justify-center gap-0.5 ${
+                          catalogEngine === 'ai'
+                            ? 'bg-white dark:bg-slate-900 text-emerald-700 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <span>Décor IA sur-mesure (FLUX)</span>
+                        <span className="text-[9px] font-mono opacity-80">
+                          {isLocalZeroCostRouting
+                            ? 'Mode 100% Local'
+                            : formatCostPill(catalogAiRule?.effectiveCreditsCost ?? 1, catalogAiRule?.enabled !== false, 'catalog_ai')}
+                        </span>
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {catalogEngine === 'internal'
+                        ? 'Mise en page HD vectorielle + QR Code + détourage local (tarif local défini par l’admin).'
+                        : 'Fond boutique personnalisé généré par FLUX avec vos cartes articles, prix et QR Code.'}
+                    </p>
+                  </div>
+
                   {/* Offer Type Toggle: Produits vs Services */}
                   <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
                     <button
@@ -4498,7 +4767,7 @@ export function AIStudioWorkspace({
                         disabled={rewritingPrompt !== null}
                         onClick={() => handleRequestRewrite('ai')}
                         className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1.5 transition-colors shadow-2xs"
-                        title="Réécriture publicitaire avancée via Gemini IA"
+                        title="Réécriture publicitaire avancée via Gemini 3.5 Flash Lite"
                       >
                         <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                         <span>
@@ -4698,14 +4967,14 @@ export function AIStudioWorkspace({
                     />
                     <input
                       type="text"
-                      value={headline}
+                      value={badgeText}
                       onChange={(e) => {
-                        setHeadline(e.target.value);
+                        setBadgeText(e.target.value);
                         setHasPendingVisualChanges(true);
                         setStageViewMode('live');
                       }}
-                      placeholder="Accroche principale sur le visuel"
-                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
+                      placeholder="Badge court (ex: PROMO / LIVRAISON 24H)"
+                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
                     />
                     <input
                       type="text"
@@ -4719,14 +4988,26 @@ export function AIStudioWorkspace({
                       className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
                     />
                     <input
+                      type="text"
+                      value={headline}
+                      onChange={(e) => {
+                        setHeadline(e.target.value);
+                        setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
+                      }}
+                      placeholder="Accroche principale sur le visuel"
+                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
+                    />
+                    <input
                       type="url"
                       value={destinationUrl}
                       onChange={(e) => {
                         setDestinationUrl(e.target.value);
                         setHasPendingVisualChanges(true);
+                        setStageViewMode('live');
                       }}
                       placeholder={`Lien / QR (${currentChannelMeta.urlPlaceholder})`}
-                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                      className="h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
                     />
                   </div>
                 )}
@@ -4744,8 +5025,8 @@ export function AIStudioWorkspace({
                   : activeUsageRule?.enabled === false
                   ? 'Mode désactivé par l’administrateur'
                   : hasPendingVisualChanges && activeAsset
-                  ? `Mettre à jour l’aperçu · ${formatCostPill(activeUsageRule?.effectiveCreditsCost)}`
-                  : `Générer l’aperçu · ${formatCostPill(activeUsageRule?.effectiveCreditsCost)}`}
+                  ? `Mettre à jour l’aperçu · ${formatCostPill(activeUsageRule?.effectiveCreditsCost, true, activeModeKey)}`
+                  : `Générer l’aperçu · ${formatCostPill(activeUsageRule?.effectiveCreditsCost, true, activeModeKey)}`}
               </button>
             </div>
           )}
@@ -4820,7 +5101,9 @@ export function AIStudioWorkspace({
                           ? 'Prêt campagne (filigrané)'
                           : activeAsset.unlockCostCredits === 0
                           ? 'Aperçu inclus'
-                          : `${activeAsset.unlockCostCredits} cr. ou essai`}
+                          : (w?.freeTrialRemaining ?? 0) > 0 && activeAsset.unlockCostCredits <= 1
+                          ? `${activeAsset.unlockCostCredits} cr. ou essai`
+                          : `${activeAsset.unlockCostCredits} cr.`}
                       </span>
                     )}
                   </>
@@ -4872,6 +5155,11 @@ export function AIStudioWorkspace({
                   productImageBase64={productImageBase64}
                   catalogLayout={catalogLayout}
                   catalogItems={catalogItems}
+                  destinationUrl={destinationUrl}
+                  isVideoTab={activeTab === 'video'}
+                  videoMode={videoMode}
+                  videoMotionPreset={videoMotionPreset}
+                  videoDurationSec={videoMode === 'pure_ai' ? clampedWanDuration : videoDurationSec}
                   generating={generating || composingVideo}
                   onGenerateHd={() => (activeTab === 'video' ? handleComposeVideo25D() : handleGenerate())}
                 />
@@ -5104,6 +5392,11 @@ export function AIStudioWorkspace({
                   Convertir automatiquement en vidéo ({currentChannelMeta.badge}) avec cette musique lors de la validation
                 </label>
               )}
+              {selectedUserAudioLockedAsset && (
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+                  La piste personnalisée « <strong>{selectedUserAudioLockedAsset.title}</strong> » n’est pas encore débloquée : ouvrez-la ou sélectionnez-la puis cliquez sur « Valider dans mon brouillon » pour la débloquer avant de la mixer dans une vidéo.
+                </div>
+              )}
             </div>
 
             {/* Desktop Validation Bar */}
@@ -5136,7 +5429,7 @@ export function AIStudioWorkspace({
           onClick={() => setShowPurchaseModal(true)}
           className="px-3 min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0"
         >
-          {w?.creditsBalance ?? 0} cr.
+          {isAdminUser ? 'Admin' : `${combinedTotalCredits} cr.`}
         </button>
         <button
           type="button"
@@ -5236,7 +5529,7 @@ export function AIStudioWorkspace({
               <p>
                 L’option <strong>Coach Prompt IA (Gemini)</strong> prélèvera{' '}
                 <strong>{aiRewriteCost} crédit{aiRewriteCost > 1 ? 's' : ''}</strong> de votre compte (solde actuel :{' '}
-                <strong className="font-mono">{w?.creditsBalance ?? 0} cr.</strong>) uniquement si l’IA réussit.
+                <strong className="font-mono">{combinedTotalCredits} cr.</strong>) uniquement si la génération réussit (0 cr. en cas d’échec ou si déjà en cache).
               </p>
               <p className="text-[11px] text-slate-500">
                 Vous pouvez aussi utiliser notre <strong>Optimiseur Interne WhatsAds</strong>.
@@ -5351,6 +5644,8 @@ export function AIStudioWorkspace({
         stagePreviewColor={currentColorPalette.primaryColor}
         campaignId={activeCampaignId}
         draftId={activeDraftId}
+        cutoutCreditsCost={isAdminUser ? 0 : cutoutCreditsCost}
+        cutoutEnabled={isAdminUser || cutoutEnabled}
         onClose={() => setPhotoEditorTarget(null)}
         onApply={(editedBase64) => {
           if (photoEditorTarget?.kind === 'catalog') {

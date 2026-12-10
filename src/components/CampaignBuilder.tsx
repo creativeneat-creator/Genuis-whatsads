@@ -653,8 +653,10 @@ export function CampaignBuilder({
         audioAssetId: pendingStudioReturn.audioAssetId ?? prev.audioAssetId,
         compiledVideoUrl: pendingStudioReturn.compiledVideoUrl ?? prev.compiledVideoUrl,
         studioAssetIds: mergedAssetIds,
-        headline: prev.headline.trim() ? prev.headline : pendingStudioReturn.suggestedHeadline || prev.headline,
-        ctaText: prev.ctaText.trim() ? prev.ctaText : pendingStudioReturn.suggestedCtaText || prev.ctaText,
+        headline: pendingStudioReturn.suggestedHeadline || prev.headline,
+        ctaText: pendingStudioReturn.suggestedCtaText || prev.ctaText,
+        brandName: pendingStudioReturn.suggestedBrandName || prev.brandName,
+        destinationUrl: pendingStudioReturn.suggestedDestinationUrl || prev.destinationUrl,
       };
     });
     setSuccessMsg('Création AI Studio débloquée et pré-sélectionnée dans votre campagne.');
@@ -3379,6 +3381,7 @@ export function CampaignBuilder({
                                     mediaType: item.assetKind === 'video' ? 'video' : 'image',
                                     mediaWidth: item.width ?? prev.mediaWidth,
                                     mediaHeight: item.height ?? prev.mediaHeight,
+                                    mediaDurationSec: item.durationSec ?? prev.mediaDurationSec,
                                     format:
                                       item.assetKind === 'video'
                                         ? 'video'

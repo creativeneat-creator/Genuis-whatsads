@@ -225,6 +225,8 @@ export interface AiStudioCampaignReturnPayload {
   studioAssetIds?: string[];
   suggestedHeadline?: string;
   suggestedCtaText?: string;
+  suggestedBrandName?: string;
+  suggestedDestinationUrl?: string;
 }
 
 export interface ForecastScenario {

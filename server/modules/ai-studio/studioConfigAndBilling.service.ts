@@ -51,10 +51,33 @@ export class StudioInsufficientWalletError extends Error {
   }
 }
 export type AiStudioProviderRoutingMode =
-  | 'hybrid_flux_gemini'
+  | 'hybrid_flux_local'
   | 'flux_first'
-  | 'gemini_first'
   | 'local_zero_cost';
+
+export function normalizeProviderRoutingMode(raw?: string | null): AiStudioProviderRoutingMode {
+  if (raw === 'flux_first' || raw === 'gemini_first') return 'flux_first';
+  if (raw === 'local_zero_cost') return 'local_zero_cost';
+  return 'hybrid_flux_local';
+}
+
+export const STUDIO_ADMIN_ROLES = new Set([
+  'admin',
+  'super_admin',
+  'ops_admin',
+  'finance_admin',
+  'financier',
+  'superviseur',
+  'moderator',
+  'support',
+  'analyst',
+  'compliance_officer',
+]);
+
+export function isStudioAdminRole(role?: string | null): boolean {
+  if (!role) return false;
+  return role.includes('admin') || STUDIO_ADMIN_ROLES.has(role);
+}
 
 export type AiStudioMode =
   | 'prompt'
@@ -63,7 +86,9 @@ export type AiStudioMode =
   | 'cutout_zero_loss'
   | 'studio_shot'
   | 'mannequin'
+  | 'mannequin_local'
   | 'catalog'
+  | 'catalog_ai'
   | 'audio'
   | 'voiceover_tts'
   | 'video_compose'
@@ -194,9 +219,9 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
   },
   enhance: {
     mode: 'enhance',
-    featureGroup: 'visual_ai',
-    label: 'Retouche HD produit réel',
-    description: 'Amélioration luminosité, contraste et netteté sans modifier le produit',
+    featureGroup: 'internal_retouch',
+    label: 'Retouche HD produit réel (Interne)',
+    description: 'Amélioration luminosité, contraste et netteté sans modifier le produit (moteur local)',
     isFree: false,
     creditsCost: 1,
     enabled: true,
@@ -215,8 +240,8 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
   cutout_zero_loss: {
     mode: 'cutout_zero_loss',
     featureGroup: 'internal_retouch',
-    label: 'Détourage Studio Zéro-Perte & Retouche Pro',
-    description: 'Suppression d’arrière-plan locale neuronale + pinceaux Protéger/Effacer (0 crédit par défaut, configurable par l’admin)',
+    label: 'Détourage Studio Zéro-Perte (Éditeur Photo)',
+    description: 'Passe initiale de détourage IA local dans l’Éditeur Photo (pinceaux Protéger/Effacer gratuits à 0 cr. ; détourage auto lors d’une génération inclus)',
     isFree: true,
     creditsCost: 0,
     enabled: true,
@@ -235,20 +260,40 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
   mannequin: {
     mode: 'mannequin',
     featureGroup: 'visual_ai',
-    label: 'Mise en scène mannequin / modèle',
-    description: 'Présentation avec mannequin réaliste portant ou utilisant le produit',
+    label: 'Mise en scène mannequin IA (FLUX)',
+    description: 'Présentation avec mannequin réaliste généré par FLUX portant ou utilisant le produit',
     isFree: false,
     creditsCost: 1,
+    enabled: true,
+    monthlyLimit: 0,
+  },
+  mannequin_local: {
+    mode: 'mannequin_local',
+    featureGroup: 'internal_retouch',
+    label: 'Mannequin / Décor HD (Système Interne)',
+    description: 'Détourage ONNX local et incrustation sur décor studio sans API externe (0 crédit par défaut)',
+    isFree: true,
+    creditsCost: 0,
     enabled: true,
     monthlyLimit: 0,
   },
   catalog: {
     mode: 'catalog',
     featureGroup: 'catalog_audio',
-    label: 'Planche catalogue (2 à 6 articles)',
-    description: 'Grille catalogue organisée avec QR code et tarifs',
+    label: 'Planche catalogue Interne (2 à 6 articles)',
+    description: 'Grille catalogue locale avec QR code et tarifs (0 crédit par défaut)',
     isFree: true,
     creditsCost: 0,
+    enabled: true,
+    monthlyLimit: 0,
+  },
+  catalog_ai: {
+    mode: 'catalog_ai',
+    featureGroup: 'visual_ai',
+    label: 'Planche catalogue IA (FLUX)',
+    description: 'Grille catalogue avec décor studio sur-mesure généré par FLUX IA',
+    isFree: false,
+    creditsCost: 1,
     enabled: true,
     monthlyLimit: 0,
   },
@@ -305,8 +350,8 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
   prompt_rewrite_ai: {
     mode: 'prompt_rewrite_ai',
     featureGroup: 'visual_ai',
-    label: 'Réécriture Prompt par IA (Coach Gemini)',
-    description: 'Reformulation publicitaire intelligente par IA (vs Optimiseur interne gratuit)',
+    label: 'Réécriture Prompt par IA (Gemini Flash Lite)',
+    description: 'Reformulation publicitaire économique par Gemini 3.5 Flash Lite (vs Optimiseur interne gratuit)',
     isFree: false,
     creditsCost: 1,
     enabled: true,
@@ -321,7 +366,9 @@ const ALL_USAGE_MODES: readonly AiStudioMode[] = [
   'cutout_zero_loss',
   'studio_shot',
   'mannequin',
+  'mannequin_local',
   'catalog',
+  'catalog_ai',
   'audio',
   'voiceover_tts',
   'video_compose',
@@ -329,6 +376,22 @@ const ALL_USAGE_MODES: readonly AiStudioMode[] = [
   'video_pure_ai',
   'prompt_rewrite_ai',
 ];
+
+export function resolveVisualBillingMode(
+  mode: string,
+  renderEngine?: 'internal' | 'ai'
+): AiStudioMode {
+  if (mode === 'mannequin' && renderEngine === 'internal') {
+    return 'mannequin_local';
+  }
+  if (mode === 'catalog' && renderEngine === 'ai') {
+    return 'catalog_ai';
+  }
+  if (ALL_USAGE_MODES.includes(mode as AiStudioMode)) {
+    return mode as AiStudioMode;
+  }
+  return 'prompt';
+}
 
 function cloneDefaultUsagePricing(): AiStudioUsagePricingMap {
   const out = {} as AiStudioUsagePricingMap;
@@ -353,10 +416,10 @@ export const DEFAULT_AI_STUDIO_CONFIG: AiStudioAdminConfig = {
   freeCatalogAndAudioEnabled: true,
   freeVideoComposeForSubscribers: true,
   allowGeminiCopyEnrichment: true,
-  providerRoutingMode: 'hybrid_flux_gemini',
+  providerRoutingMode: 'hybrid_flux_local',
   retentionDays: 30,
   pureAiVideoEnabled: true,
-  pureAiVideoCredits: 10,
+  pureAiVideoCredits: 2,
   autoPublishMutatedTemplates: true,
   maxMonthlyGenerationsPerUser: 400,
   campaignCashbackThresholdXofMinor: 25000,
@@ -455,7 +518,7 @@ function normalizeUsagePricingMap(
         monthlyLimit: rawLimit,
       };
     } else if (legacyFlags) {
-      if ((mode === 'catalog' || mode === 'audio' || mode === 'video_compose') && legacyFlags.freeCatalogAndAudioEnabled === false) {
+      if ((mode === 'catalog' || mode === 'audio') && legacyFlags.freeCatalogAndAudioEnabled === false) {
         out[mode].isFree = false;
         out[mode].creditsCost = 1;
       }
@@ -506,12 +569,7 @@ export function getAiStudioAdminConfig(): AiStudioAdminConfig {
 
   try {
     const parsed = JSON.parse(row.value) as Partial<AiStudioAdminConfig>;
-    const validRouting: AiStudioProviderRoutingMode =
-      parsed.providerRoutingMode === 'flux_first' ||
-      parsed.providerRoutingMode === 'gemini_first' ||
-      parsed.providerRoutingMode === 'local_zero_cost'
-        ? parsed.providerRoutingMode
-        : 'hybrid_flux_gemini';
+    const validRouting: AiStudioProviderRoutingMode = normalizeProviderRoutingMode(parsed.providerRoutingMode);
 
     const usagePricing = normalizeUsagePricingMap(parsed.usagePricing, {
       freeCatalogAndAudioEnabled: parsed.freeCatalogAndAudioEnabled,
@@ -524,7 +582,7 @@ export function getAiStudioAdminConfig(): AiStudioAdminConfig {
       enabled: parsed.enabled !== false,
       freeTrialUnlocks: Math.max(0, Math.min(20, Math.round(Number(parsed.freeTrialUnlocks ?? DEFAULT_AI_STUDIO_CONFIG.freeTrialUnlocks)))),
       requireVerifiedAccountForFreeTrial: parsed.requireVerifiedAccountForFreeTrial !== false,
-      freeCatalogAndAudioEnabled: parsed.freeCatalogAndAudioEnabled !== false,
+      freeCatalogAndAudioEnabled: Boolean(usagePricing.catalog.isFree && usagePricing.audio.isFree),
       freeVideoComposeForSubscribers: parsed.freeVideoComposeForSubscribers !== false,
       allowGeminiCopyEnrichment: parsed.allowGeminiCopyEnrichment !== false,
       providerRoutingMode: validRouting,
@@ -580,13 +638,9 @@ export function updateAiStudioAdminConfig(updates: Partial<AiStudioAdminConfig>)
   const current = getAiStudioAdminConfig();
   const now = new Date().toISOString();
 
-  const validRouting: AiStudioProviderRoutingMode =
-    updates.providerRoutingMode === 'flux_first' ||
-    updates.providerRoutingMode === 'gemini_first' ||
-    updates.providerRoutingMode === 'local_zero_cost' ||
-    updates.providerRoutingMode === 'hybrid_flux_gemini'
-      ? updates.providerRoutingMode
-      : current.providerRoutingMode;
+  const validRouting: AiStudioProviderRoutingMode = updates.providerRoutingMode
+    ? normalizeProviderRoutingMode(updates.providerRoutingMode)
+    : current.providerRoutingMode;
 
   let mergedUsage = normalizeUsagePricingMap(
     updates.usagePricing ? { ...current.usagePricing, ...updates.usagePricing } : current.usagePricing
@@ -596,7 +650,13 @@ export function updateAiStudioAdminConfig(updates: Partial<AiStudioAdminConfig>)
   );
 
   // Sync legacy shortcut fields bidirectionally with the granular matrix
-  if (updates.usagePricing?.video_pure_ai) {
+  const matrixPureChanged =
+    updates.usagePricing?.video_pure_ai !== undefined &&
+    (updates.usagePricing.video_pure_ai.enabled !== current.usagePricing.video_pure_ai.enabled ||
+      updates.usagePricing.video_pure_ai.creditsCost !== current.usagePricing.video_pure_ai.creditsCost ||
+      updates.usagePricing.video_pure_ai.isFree !== current.usagePricing.video_pure_ai.isFree);
+
+  if (matrixPureChanged) {
     mergedUsage.video_pure_ai = normalizeUsagePricingMap({ ...mergedUsage }).video_pure_ai;
   } else {
     if (updates.pureAiVideoEnabled !== undefined) {
@@ -609,7 +669,12 @@ export function updateAiStudioAdminConfig(updates: Partial<AiStudioAdminConfig>)
     }
   }
 
-  if (!updates.usagePricing && updates.freeCatalogAndAudioEnabled !== undefined) {
+  const matrixCatAudioChanged =
+    updates.usagePricing !== undefined &&
+    (updates.usagePricing.catalog?.isFree !== current.usagePricing.catalog.isFree ||
+      updates.usagePricing.audio?.isFree !== current.usagePricing.audio.isFree);
+
+  if (!matrixCatAudioChanged && updates.freeCatalogAndAudioEnabled !== undefined && updates.freeCatalogAndAudioEnabled !== current.freeCatalogAndAudioEnabled) {
     const isFreeFlag = Boolean(updates.freeCatalogAndAudioEnabled);
     mergedUsage.catalog.isFree = isFreeFlag;
     mergedUsage.catalog.creditsCost = isFreeFlag ? 0 : Math.max(1, mergedUsage.catalog.creditsCost || 1);
@@ -617,12 +682,7 @@ export function updateAiStudioAdminConfig(updates: Partial<AiStudioAdminConfig>)
     mergedUsage.audio.creditsCost = isFreeFlag ? 0 : Math.max(1, mergedUsage.audio.creditsCost || 1);
   }
 
-  const nextFreeCatAndAudio =
-    updates.usagePricing !== undefined
-      ? Boolean(mergedUsage.catalog.isFree && mergedUsage.audio.isFree)
-      : updates.freeCatalogAndAudioEnabled !== undefined
-      ? Boolean(updates.freeCatalogAndAudioEnabled)
-      : current.freeCatalogAndAudioEnabled;
+  const nextFreeCatAndAudio = Boolean(mergedUsage.catalog.isFree && mergedUsage.audio.isFree);
 
   const next: AiStudioAdminConfig = {
     enabled: updates.enabled !== undefined ? Boolean(updates.enabled) : current.enabled,
@@ -942,7 +1002,7 @@ export function checkFreeTrialEligibility(userId: string): {
   }
 
   if (cfg.requireVerifiedAccountForFreeTrial) {
-    const isAdmin = userRow.role?.includes('admin') || ['superviseur', 'moderator', 'support'].includes(userRow.role);
+    const isAdmin = isStudioAdminRole(userRow.role);
     if (!isAdmin && userRow.email_verified !== 1 && userRow.phone_verified !== 1) {
       return {
         eligible: false,
@@ -1012,7 +1072,7 @@ export function getUserMonthlyFeatureUsageCounts(userId: string): {
   }
 
   const jobRows = db
-    .prepare('SELECT mode, COUNT(*) as cnt FROM ai_studio_jobs WHERE user_id = ? AND created_at >= ? GROUP BY mode')
+    .prepare("SELECT mode, COUNT(*) as cnt FROM ai_studio_jobs WHERE user_id = ? AND created_at >= ? AND status != 'failed' GROUP BY mode")
     .all(userId, startOfMonth) as Array<{ mode: string; cnt: number }>;
 
   let totalJobs = 0;
@@ -1086,10 +1146,7 @@ export function assertStudioFeatureQuotaAvailable(params: {
   mode: AiStudioMode;
   userRole?: string;
 }): void {
-  const isAdmin = Boolean(
-    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
-  );
-  if (isAdmin) return;
+  if (isStudioAdminRole(params.userRole)) return;
 
   const cfg = getAiStudioAdminConfig();
   const rule = cfg.usagePricing[params.mode];
@@ -1209,6 +1266,7 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
     policies: {
       freeCatalogAndAudioEnabled: cfg.freeCatalogAndAudioEnabled,
       freeVideoComposeForSubscribers: cfg.freeVideoComposeForSubscribers,
+      allowGeminiCopyEnrichment: cfg.allowGeminiCopyEnrichment,
       campaignCashbackThresholdXofMinor: cfg.campaignCashbackThresholdXofMinor,
       campaignCashbackCredits: cfg.campaignCashbackCredits,
       retentionDays: cfg.retentionDays,
@@ -1289,6 +1347,8 @@ export function computeUnlockCreditCost(params: {
   assetKind: string;
   planCode: AiStudioPlanId;
 }): number {
+  if (params.mode === 'voiceover_mic') return 0;
+
   const cfg = getAiStudioAdminConfig();
   const modeKey = (ALL_USAGE_MODES.includes(params.mode as AiStudioMode)
     ? params.mode
@@ -1302,7 +1362,8 @@ export function computeUnlockCreditCost(params: {
   if (!rule) return 1;
   if (rule.isFree || rule.creditsCost <= 0) return 0;
 
-  if (modeKey === 'audio' || params.assetKind === 'audio') {
+  // Subscriber unlimited music/jingles only covers 'audio' (never paid 'voiceover_tts')
+  if (modeKey === 'audio') {
     const activePlan = cfg.plans.find((p) => p.id === params.planCode);
     if (activePlan?.includesUnlimitedAudio) return 0;
   }
@@ -1380,7 +1441,7 @@ export function deductCombinedStudioCredits(params: {
         randomUUID(),
         params.userId,
         params.txPackOrPlanCode,
-        fromCredits > 0 ? -fromCredits : -cost,
+        -fromCredits,
         userCurrency,
         params.referenceId,
         fullNote,
@@ -1406,14 +1467,12 @@ export function assertCanAffordCombinedStudioCost(params: {
   actionLabel?: string;
 }): { effectiveCost: number; isAdmin: boolean; coveredByTrial: boolean } {
   const cost = Math.max(0, Math.round(params.cost));
-  const isAdmin = Boolean(
-    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
-  );
+  const isAdmin = isStudioAdminRole(params.userRole);
   if (isAdmin || cost === 0) {
     return { effectiveCost: 0, isAdmin, coveredByTrial: false };
   }
 
-  if (params.allowFreeTrial) {
+  if (params.allowFreeTrial && cost <= 1) {
     const trial = checkFreeTrialEligibility(params.userId);
     if (trial.eligible && trial.remaining > 0) {
       return { effectiveCost: 0, isAdmin: false, coveredByTrial: true };
@@ -1438,13 +1497,10 @@ export function assertCanAffordCombinedStudioCost(params: {
 
 /**
  * Caps un-unlocked external AI image previews to 5/month for zero-balance accounts
- * so free-rider accounts cannot churn external FAL/Gemini image credits without unlocking.
+ * so free-rider accounts cannot churn external FAL / FLUX image credits without unlocking.
  */
 export function assertExternalAiPreviewAllowance(userId: string, userRole?: string): void {
-  const isAdmin = Boolean(
-    userRole && (userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(userRole))
-  );
-  if (isAdmin) return;
+  if (isStudioAdminRole(userRole)) return;
 
   const cfg = getAiStudioAdminConfig();
   if (cfg.providerRoutingMode === 'local_zero_cost') return;
@@ -1464,8 +1520,8 @@ export function assertExternalAiPreviewAllowance(userId: string, userRole?: stri
        WHERE user_id = ?
          AND created_at >= ?
          AND status = 'completed'
-         AND mode IN ('prompt', 'mannequin', 'bg_replace', 'studio_shot')
-         AND provider_used NOT IN ('whatsads_local_studio', 'whatsads_photo_editor', 'whatsads_cutout_local', 'whatsads_local_polyphonic')`
+         AND mode IN ('prompt', 'mannequin', 'bg_replace', 'studio_shot', 'catalog_ai', 'catalog')
+         AND provider_used LIKE 'flux%'`
     )
     .get(userId, startOfMonth) as { cnt: number } | undefined;
 
@@ -1501,10 +1557,7 @@ export function consumeStudioUnlockBalance(params: {
     return { usedSource: 'free_included', creditsCost: 0 };
   }
 
-  const isAdmin = Boolean(
-    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
-  );
-  if (isAdmin) {
+  if (isStudioAdminRole(params.userRole)) {
     return { usedSource: 'admin_exempt', creditsCost: 0 };
   }
 
@@ -1554,6 +1607,158 @@ export function consumeStudioUnlockBalance(params: {
       ? `Quota gratuit épuisé et solde AI Studio insuffisant (${totalAvailable} crédit pour ${cost} requis). Rechargez un pack à partir de ${formatSmartCurrencyAmount(minPackPrice, userCurrency)} ou activez un abonnement Studio.`
       : trial.reason || 'Crédits AI Studio insuffisants pour débloquer cette création.'
   );
+}
+
+/**
+ * Atomically deducts all required steps (e.g., pending visual unlock + video synthesis) inside ONE SQLite transaction.
+ * Prevents partial free-trial consumption or split-failure when composing videos from locked previews.
+ */
+export function consumeComposedVideoBillingAtomic(params: {
+  userId: string;
+  userRole?: string;
+  allowFreeTrial?: boolean;
+  steps: Array<{
+    mode: string;
+    assetId: string;
+    cost: number;
+    notePrefix: string;
+    txPackOrPlanCode?: string;
+    incrementTotalUnlocked?: boolean;
+  }>;
+}): {
+  usedSource: 'free_included' | 'admin_exempt' | 'free_trial' | 'subscription' | 'credits';
+  totalChargedUnits: number;
+  totalPermanentCreditsSpent: number;
+  totalMonthlySpent: number;
+} {
+  const paidSteps = params.steps
+    .map((s) => ({ ...s, cost: Math.max(0, Math.round(s.cost)) }))
+    .filter((s) => s.cost > 0);
+  const totalCost = paidSteps.reduce((acc, s) => acc + s.cost, 0);
+
+  if (totalCost === 0) {
+    return {
+      usedSource: 'free_included',
+      totalChargedUnits: 0,
+      totalPermanentCreditsSpent: 0,
+      totalMonthlySpent: 0,
+    };
+  }
+
+  if (isStudioAdminRole(params.userRole)) {
+    return {
+      usedSource: 'admin_exempt',
+      totalChargedUnits: 0,
+      totalPermanentCreditsSpent: 0,
+      totalMonthlySpent: 0,
+    };
+  }
+
+  const wallet = ensureAiStudioWallet(params.userId);
+  const userCurrency = getUserPrimaryCurrency(params.userId, 'XOF');
+  const now = new Date().toISOString();
+
+  if (params.allowFreeTrial && totalCost <= 1 && paidSteps.length === 1) {
+    const trial = checkFreeTrialEligibility(params.userId);
+    if (trial.eligible && trial.remaining > 0) {
+      withTransaction((database) => {
+        database
+          .prepare('UPDATE ai_studio_wallets SET free_trial_used = free_trial_used + 1, total_unlocked = total_unlocked + 1, updated_at = ? WHERE user_id = ?')
+          .run(now, params.userId);
+        database
+          .prepare(`
+            INSERT INTO ai_studio_transactions (id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at)
+            VALUES (?, ?, 'free_trial', 'trial_1', 0, 0, ?, ?, ?, ?)
+          `)
+          .run(randomUUID(), params.userId, userCurrency, paidSteps[0].assetId, '1ère création offerte AI Studio validée', now);
+      });
+      schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
+      return {
+        usedSource: 'free_trial',
+        totalChargedUnits: 0,
+        totalPermanentCreditsSpent: 0,
+        totalMonthlySpent: 0,
+      };
+    }
+  }
+
+  const monthlyRemaining = wallet.planCode !== 'free' ? Math.max(0, wallet.monthlyQuota - wallet.monthlyUsed) : 0;
+  const totalAvailable = monthlyRemaining + wallet.creditsBalance;
+
+  if (totalAvailable < totalCost) {
+    const cfg = getAiStudioAdminConfig();
+    const minPack = cfg.packs.filter((p) => p.active).sort((a, b) => a.basePriceXofMinor - b.basePriceXofMinor)[0];
+    const minPackPrice = convertCurrencyMinor(minPack?.basePriceXofMinor ?? 150, 'XOF', userCurrency, { minOneIfPositive: true });
+    throw new Error(
+      `Solde AI Studio insuffisant (${totalAvailable} crédit(s) disponible(s) pour ${totalCost} requis). Rechargez un pack dès ${formatSmartCurrencyAmount(minPackPrice, userCurrency)} ou activez un abonnement Studio.`
+    );
+  }
+
+  let remMonthly = monthlyRemaining;
+  let totalFromMonthly = 0;
+  let totalFromCredits = 0;
+  let totalUnlockInc = 0;
+  const stepAllocations = paidSteps.map((s) => {
+    const stepMonthly = Math.min(s.cost, remMonthly);
+    const stepCredits = s.cost - stepMonthly;
+    remMonthly -= stepMonthly;
+    totalFromMonthly += stepMonthly;
+    totalFromCredits += stepCredits;
+    if (s.incrementTotalUnlocked !== false) totalUnlockInc += 1;
+    const noteParts: string[] = [];
+    if (stepMonthly > 0) noteParts.push(`${stepMonthly} mensuel(s)`);
+    if (stepCredits > 0) noteParts.push(`${stepCredits} permanent(s)`);
+    return {
+      ...s,
+      stepMonthly,
+      stepCredits,
+      fullNote: `${s.notePrefix} (-${noteParts.join(' + ')})`,
+      packOrPlanCode: s.txPackOrPlanCode || (stepMonthly >= s.cost ? wallet.planCode : 'credits'),
+    };
+  });
+
+  withTransaction((database) => {
+    const updated = database
+      .prepare(
+        `UPDATE ai_studio_wallets
+         SET monthly_used = monthly_used + ?,
+             credits_balance = credits_balance - ?,
+             total_unlocked = total_unlocked + ?,
+             updated_at = ?
+         WHERE user_id = ? AND credits_balance >= ?`
+      )
+      .run(totalFromMonthly, totalFromCredits, totalUnlockInc, now, params.userId, totalFromCredits);
+
+    if (updated.changes === 0) {
+      throw new Error('Crédits AI Studio insuffisants lors du débit.');
+    }
+
+    const insertTx = database.prepare(`
+      INSERT INTO ai_studio_transactions (
+        id, user_id, tx_kind, pack_or_plan_code, credits_delta, amount_minor, currency, reference_id, note, created_at
+      ) VALUES (?, ?, 'unlock_consume', ?, ?, 0, ?, ?, ?, ?)
+    `);
+    for (const alloc of stepAllocations) {
+      insertTx.run(
+        randomUUID(),
+        params.userId,
+        alloc.packOrPlanCode,
+        -alloc.stepCredits,
+        userCurrency,
+        alloc.assetId,
+        alloc.fullNote,
+        now
+      );
+    }
+  });
+
+  schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
+  return {
+    usedSource: totalFromMonthly > 0 && totalFromCredits === 0 ? 'subscription' : 'credits',
+    totalChargedUnits: totalCost,
+    totalPermanentCreditsSpent: totalFromCredits,
+    totalMonthlySpent: totalFromMonthly,
+  };
 }
 
 export function purchaseAiStudioWithWallet(params: {
@@ -1851,10 +2056,7 @@ export function consumePureAiVideoCredits(params: {
     mode: 'video_pure_ai',
     userRole: params.userRole,
   });
-  const isAdmin = Boolean(
-    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
-  );
-  if (isAdmin) {
+  if (isStudioAdminRole(params.userRole)) {
     return { creditsCost: 0, usedSource: 'admin_exempt' };
   }
 
@@ -1875,7 +2077,7 @@ export function consumePureAiVideoCredits(params: {
     notePrefix: `Vidéo IA Pure Wan 2.1 (${params.durationSec ?? 5}s · ${params.resolution ?? '720p'})`,
     incrementTotalUnlocked: true,
   });
-  return { creditsCost: cost, usedSource: deducted.usedSource };
+  return { creditsCost: deducted.fromCredits, usedSource: deducted.usedSource };
 }
 
 export function assertCanAffordPromptRewriteAi(params: {
@@ -1894,10 +2096,7 @@ export function assertCanAffordPromptRewriteAi(params: {
     mode: 'prompt_rewrite_ai',
     userRole: params.userRole,
   });
-  const isAdmin = Boolean(
-    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
-  );
-  if (isAdmin) {
+  if (isStudioAdminRole(params.userRole)) {
     return { cost: 0, exempt: true };
   }
 
@@ -1929,13 +2128,14 @@ export function consumePromptRewriteAiCredits(params: {
   referenceId: string;
 }): {
   creditsSpent: number;
+  fromMonthly: number;
   usedSource: 'free_included' | 'admin_exempt' | 'subscription' | 'credits';
   remainingCredits: number;
 } {
   const wallet = ensureAiStudioWallet(params.userId);
   const check = assertCanAffordPromptRewriteAi({ userId: params.userId, userRole: params.userRole });
   if (check.exempt) {
-    return { creditsSpent: 0, usedSource: 'admin_exempt', remainingCredits: wallet.creditsBalance };
+    return { creditsSpent: 0, fromMonthly: 0, usedSource: 'admin_exempt', remainingCredits: wallet.creditsBalance };
   }
   if (check.cost === 0) {
     recordStudioFeatureUsage({
@@ -1944,7 +2144,7 @@ export function consumePromptRewriteAiCredits(params: {
       referenceId: params.referenceId,
       note: 'Réécriture Prompt par IA (0 crédit)',
     });
-    return { creditsSpent: 0, usedSource: 'free_included', remainingCredits: wallet.creditsBalance };
+    return { creditsSpent: 0, fromMonthly: 0, usedSource: 'free_included', remainingCredits: wallet.creditsBalance };
   }
 
   const deducted = deductCombinedStudioCredits({
@@ -1956,7 +2156,8 @@ export function consumePromptRewriteAiCredits(params: {
     incrementTotalUnlocked: false,
   });
   return {
-    creditsSpent: deducted.usedSource === 'subscription' ? 0 : check.cost,
+    creditsSpent: deducted.fromCredits,
+    fromMonthly: deducted.fromMonthly,
     usedSource: deducted.usedSource,
     remainingCredits: deducted.remainingCredits,
   };
@@ -1976,10 +2177,7 @@ export function assertCanAffordVoiceoverTts(params: {
     mode: 'voiceover_tts',
     userRole: params.userRole,
   });
-  const isAdmin = Boolean(
-    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
-  );
-  if (isAdmin) return { cost: 0, exempt: true };
+  if (isStudioAdminRole(params.userRole)) return { cost: 0, exempt: true };
 
   const wallet = ensureAiStudioWallet(params.userId);
   const cost = computeUnlockCreditCost({
@@ -2003,10 +2201,10 @@ export function consumeVoiceoverTtsCredits(params: {
   userId: string;
   userRole?: string;
   referenceId: string;
-}): { creditsSpent: number; usedSource: 'free_included' | 'admin_exempt' | 'subscription' | 'credits' } {
+}): { creditsSpent: number; fromMonthly: number; usedSource: 'free_included' | 'admin_exempt' | 'subscription' | 'credits' } {
   const check = assertCanAffordVoiceoverTts({ userId: params.userId, userRole: params.userRole });
-  if (check.exempt) return { creditsSpent: 0, usedSource: 'admin_exempt' };
-  if (check.cost === 0) return { creditsSpent: 0, usedSource: 'free_included' };
+  if (check.exempt) return { creditsSpent: 0, fromMonthly: 0, usedSource: 'admin_exempt' };
+  if (check.cost === 0) return { creditsSpent: 0, fromMonthly: 0, usedSource: 'free_included' };
 
   const deducted = deductCombinedStudioCredits({
     userId: params.userId,
@@ -2017,7 +2215,8 @@ export function consumeVoiceoverTtsCredits(params: {
     incrementTotalUnlocked: false,
   });
   return {
-    creditsSpent: deducted.usedSource === 'subscription' ? 0 : check.cost,
+    creditsSpent: deducted.fromCredits,
+    fromMonthly: deducted.fromMonthly,
     usedSource: deducted.usedSource,
   };
 }
@@ -2040,10 +2239,7 @@ export function assertCanAffordCutoutZeroLoss(params: {
     });
   }
 
-  const isAdmin = Boolean(
-    params.userRole && (params.userRole.includes('admin') || ['super_admin', 'ops_admin'].includes(params.userRole))
-  );
-  if (isAdmin) {
+  if (isStudioAdminRole(params.userRole)) {
     return { cost: 0, exempt: true };
   }
 
@@ -2071,6 +2267,7 @@ export function consumeCutoutZeroLossCredits(params: {
   isRefinementStroke?: boolean;
 }): {
   creditsSpent: number;
+  fromMonthly: number;
   usedSource: 'free_included' | 'admin_exempt' | 'subscription' | 'credits';
   remainingCredits: number;
 } {
@@ -2081,7 +2278,7 @@ export function consumeCutoutZeroLossCredits(params: {
     skipQuotaCheck: Boolean(params.isRefinementStroke),
   });
   if (check.exempt || params.isRefinementStroke) {
-    return { creditsSpent: 0, usedSource: check.exempt ? 'admin_exempt' : 'free_included', remainingCredits: wallet.creditsBalance };
+    return { creditsSpent: 0, fromMonthly: 0, usedSource: check.exempt ? 'admin_exempt' : 'free_included', remainingCredits: wallet.creditsBalance };
   }
   if (check.cost === 0) {
     recordStudioFeatureUsage({
@@ -2090,7 +2287,7 @@ export function consumeCutoutZeroLossCredits(params: {
       referenceId: params.referenceId,
       note: 'Détourage Studio Zéro-Perte (0 crédit)',
     });
-    return { creditsSpent: 0, usedSource: 'free_included', remainingCredits: wallet.creditsBalance };
+    return { creditsSpent: 0, fromMonthly: 0, usedSource: 'free_included', remainingCredits: wallet.creditsBalance };
   }
 
   const deducted = deductCombinedStudioCredits({
@@ -2103,7 +2300,8 @@ export function consumeCutoutZeroLossCredits(params: {
   });
 
   return {
-    creditsSpent: deducted.usedSource === 'subscription' ? 0 : check.cost,
+    creditsSpent: deducted.fromCredits,
+    fromMonthly: deducted.fromMonthly,
     usedSource: deducted.usedSource,
     remainingCredits: deducted.remainingCredits,
   };
@@ -2114,6 +2312,7 @@ let cachedBinaryHealth: { ffmpegReady: boolean; imageMagickReady: boolean; check
 export async function getProviderHealthStatus(): Promise<{
   geminiConfigured: boolean;
   fluxConfigured: boolean;
+  wanConfigured: boolean;
   cloudflareConfigured: boolean;
   ffmpegReady: boolean;
   imageMagickReady: boolean;
@@ -2142,24 +2341,13 @@ export async function getProviderHealthStatus(): Promise<{
   return {
     geminiConfigured: Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY'),
     fluxConfigured: Boolean(fluxKey),
+    wanConfigured: Boolean(fluxKey),
     cloudflareConfigured: cfStatus.configured,
     ffmpegReady: cachedBinaryHealth.ffmpegReady,
     imageMagickReady: cachedBinaryHealth.imageMagickReady,
     routingMode: cfg.providerRoutingMode,
   };
 }
-
-const STUDIO_ADMIN_ROLES = new Set([
-  'super_admin',
-  'ops_admin',
-  'finance_admin',
-  'financier',
-  'superviseur',
-  'moderator',
-  'support',
-  'analyst',
-  'compliance_officer',
-]);
 
 export function assertValidStudioCampaignBinding(params: {
   userId: string;
@@ -2170,7 +2358,7 @@ export function assertValidStudioCampaignBinding(params: {
   const db = getDb();
   const rawCampaignId = typeof params.campaignId === 'string' ? params.campaignId.trim().slice(0, 64) : '';
   const rawDraftId = typeof params.draftId === 'string' ? params.draftId.trim().slice(0, 64) : '';
-  const isAdmin = STUDIO_ADMIN_ROLES.has(params.userRole);
+  const isAdmin = isStudioAdminRole(params.userRole);
 
   let resolvedCampaignId: string | null = null;
   let resolvedDraftId: string | null = null;

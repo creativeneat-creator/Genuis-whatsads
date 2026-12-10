@@ -13,7 +13,11 @@ import {
 import { getDb } from '../../db/client.ts';
 import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import { detectImageFormat } from '../worth/pngForensics.ts';
-import { getAiStudioAdminConfig, type AiStudioMode } from './studioConfigAndBilling.service.ts';
+import {
+  getAiStudioAdminConfig,
+  normalizeProviderRoutingMode,
+  type AiStudioMode,
+} from './studioConfigAndBilling.service.ts';
 import {
   AUDIO_MOOD_METADATA,
   type AudioTrackSynthesisRecipe,
@@ -30,6 +34,7 @@ import {
   type TemplateCategory,
 } from './studioTemplates.service.ts';
 import {
+  computeSceneQrPlacement,
   getPhotorealisticBackdropPath,
   renderEditorialCatalogSvgToPng,
   renderEditorialSceneSvgToPng,
@@ -124,6 +129,7 @@ export interface StudioGenerateInput {
   language?: string;
   channelScope?: string;
   subtitle?: string;
+  renderEngine?: 'internal' | 'ai';
 }
 
 export interface GeneratedStudioMediaOutput {
@@ -322,7 +328,13 @@ async function resolveArtDirection(input: StudioGenerateInput): Promise<{
 
   const explicitSubtitle = typeof input.subtitle === 'string' ? input.subtitle.trim() : '';
 
-  if (!cfg.allowGeminiCopyEnrichment || !apiKey || apiKey === 'MY_GEMINI_API_KEY' || !input.prompt?.trim()) {
+  if (
+    !cfg.allowGeminiCopyEnrichment ||
+    normalizeProviderRoutingMode(cfg.providerRoutingMode) === 'local_zero_cost' ||
+    !apiKey ||
+    apiKey === 'MY_GEMINI_API_KEY' ||
+    !input.prompt?.trim()
+  ) {
     return {
       headline: explicitHeadline,
       subtitle: explicitSubtitle,
@@ -353,7 +365,7 @@ async function resolveArtDirection(input: StudioGenerateInput): Promise<{
 
     const ai = createGeminiClient(apiKey);
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       contents: `Directeur artistique publicitaire multi-canaux (WhatsApp, TikTok, Instagram, Facebook, YouTube).
 Langue : ${input.language || 'fr'}. Secteur : ${input.vertical || 'general'}. Canal : ${input.channelScope || 'whatsapp_status'}. Marque : ${input.brandName || 'Boutique'}.
 Brief utilisateur : "${input.prompt.trim().slice(0, 400)}"
@@ -928,7 +940,7 @@ export async function rewriteStudioPromptWithAi(params: {
   try {
     const ai = createGeminiClient(apiKey);
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       contents: `Tu es un directeur artistique et expert prompt engineering publicitaire (WhatsApp, TikTok, Instagram, Facebook, YouTube).
 Optimise ce brief pour obtenir un visuel ou une vidéo commerciale haute conversion tout en gardant le produit réel intact si fourni.
 Marque: ${params.brandName || 'Boutique'}. Secteur: ${params.vertical || 'general'}. Canal: ${params.channelScope || 'whatsapp_status'}. Prix: ${params.priceTag || 'Non précisé'}. Mode: ${params.mode || 'prompt'}. Langue: ${params.language || 'fr'}.
@@ -1058,61 +1070,79 @@ async function tryGenerateFluxBackdropBuffer(params: {
   }
 }
 
-async function tryGenerateGeminiImageBuffer(params: {
+async function tryGenerateFluxEditBuffer(params: {
   prompt: string;
   aspectRatio: StudioAspectRatio;
   productImageBase64?: string;
+  imageBuffer?: Buffer;
   mode: string;
   preserveProductPixels: boolean;
 }): Promise<ProviderBufferResult> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return { buffer: null, error: 'GEMINI_API_KEY non configurée' };
+  const fluxKey = process.env.FAL_KEY?.trim() || process.env.FLUX_API_KEY?.trim();
+  if (!fluxKey) {
+    return { buffer: null, error: 'FAL_KEY / FLUX_API_KEY non configurée' };
   }
 
+  let imageDataUri = '';
+  if (params.productImageBase64) {
+    const raw = params.productImageBase64.trim();
+    imageDataUri = raw.startsWith('data:image/')
+      ? raw
+      : `data:image/png;base64,${raw.includes(',') ? raw.split(',')[1] : raw}`;
+  } else if (params.imageBuffer && params.imageBuffer.byteLength > 0) {
+    imageDataUri = `data:image/png;base64,${params.imageBuffer.toString('base64')}`;
+  }
+
+  if (!imageDataUri) {
+    return { buffer: null, error: 'Image source manquante pour FLUX Edit' };
+  }
+
+  const endpoint =
+    process.env.FLUX_EDIT_ENDPOINT?.trim() || 'https://fal.run/fal-ai/flux-pro/kontext';
+  const fidelityClause = params.preserveProductPixels
+    ? 'STRICT FIDELITY: Keep the exact shape, brand logo, label text, colors, and packaging of the reference product 100% unaltered. '
+    : 'Integrate the attached product cleanly into a high-end commercial scene. ';
+  const fullPrompt = `${fidelityClause}Mode: ${params.mode}. Scene instruction: ${params.prompt}. Commercial photography, studio lighting, ultra clean composition, no overlaid text, no watermark.`;
+
   try {
-    const ai = createGeminiClient(apiKey);
-    const parts: Array<{ text?: string; inlineData?: { data: string; mimeType: string } }> = [];
-
-    if (params.productImageBase64) {
-      const cleanB64 = params.productImageBase64.includes(',')
-        ? params.productImageBase64.split(',')[1]
-        : params.productImageBase64;
-      const mimeMatch = params.productImageBase64.match(/^data:([^;]+);base64,/i);
-      const mimeType = mimeMatch?.[1] || 'image/png';
-      parts.push({ inlineData: { data: cleanB64, mimeType } });
-
-      const fidelityClause = params.preserveProductPixels
-        ? 'STRICT FIDELITY: Keep the exact shape, brand logo, text, colors, and packaging of the attached product 100% unaltered. Only place it harmoniously into the requested scene/lighting or mannequin lookbook.'
-        : 'Integrate the attached product cleanly into a commercial scene.';
-      parts.push({
-        text: `${fidelityClause}\nMode: ${params.mode}.\nScene instruction: ${params.prompt}\nDo not add any text banners or watermarks onto the image.`,
-      });
-    } else {
-      parts.push({
-        text: `Commercial product photography scene (${params.mode}): ${params.prompt}. High-end lighting, clean composition, no text or watermarks.`,
-      });
-    }
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite-image',
-      contents: { parts },
-      config: {
-        imageConfig: {
-          aspectRatio: params.aspectRatio,
-        },
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Key ${fluxKey}`,
+        'Content-Type': 'application/json',
       },
+      body: JSON.stringify({
+        prompt: fullPrompt,
+        image_url: imageDataUri,
+        aspect_ratio: params.aspectRatio,
+        guidance_scale: 3.5,
+        num_images: 1,
+      }),
+      signal: AbortSignal.timeout(35_000),
     });
 
-    for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-      if ((part as { thought?: boolean }).thought) continue;
-      if (part.inlineData?.data) {
-        return { buffer: Buffer.from(part.inlineData.data, 'base64') };
-      }
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      return {
+        buffer: null,
+        error: `FLUX Edit HTTP ${resp.status}${errText ? ` (${sanitizeProviderErrorMessage(errText)})` : ''}`,
+      };
     }
-    return { buffer: null, error: 'Gemini Image n’a retourné aucun visuel' };
+
+    const data = (await resp.json()) as {
+      images?: Array<{ url?: string }>;
+      image?: { url?: string };
+    };
+    const imageUrl = data?.images?.[0]?.url || data?.image?.url;
+    if (!imageUrl) return { buffer: null, error: 'FLUX Edit n’a renvoyé aucune image' };
+
+    const imgResp = await fetch(imageUrl, { signal: AbortSignal.timeout(20_000) });
+    if (!imgResp.ok) {
+      return { buffer: null, error: `Téléchargement image FLUX Edit HTTP ${imgResp.status}` };
+    }
+    return { buffer: Buffer.from(await imgResp.arrayBuffer()) };
   } catch (err) {
-    return { buffer: null, error: `Gemini Image : ${sanitizeProviderErrorMessage(err)}` };
+    return { buffer: null, error: `FLUX Edit : ${sanitizeProviderErrorMessage(err)}` };
   }
 }
 
@@ -1167,35 +1197,87 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
   try {
     const cleanOutputPath = path.join(workDir, 'final_clean.png');
 
-    // Hybrid AI visual routing (FLUX.2 Klein for economical scenes, Gemini Flash Image for real-product/mannequin scenes)
+    // Hybrid AI visual routing (FLUX for AI scenes, studio staging, mannequin & catalog AI backdrops; local ONNX + backdrops fallback)
     let aiBackdropBuffer: Buffer | null = null;
     let aiStagedFullImageBuffer: Buffer | null = null;
     let routingProviderLabel = direction.providerUsed;
     const providerErrors: string[] = [];
 
     const hasRealProductPhoto = Boolean(input.productImageBase64);
-    const routingMode = cfg.providerRoutingMode || 'hybrid_flux_gemini';
+    const routingMode = normalizeProviderRoutingMode(cfg.providerRoutingMode);
+    const explicitRenderEngine = input.renderEngine;
     const backdropDirective = BACKDROP_AI_DIRECTIVES[backdrop] || BACKDROP_AI_DIRECTIVES.emerald_brand;
     const enrichedScenePrompt = `${input.prompt}. Setting: ${backdropDirective}`;
 
-    if (input.mode !== 'catalog' && routingMode !== 'local_zero_cost') {
-      if (hasRealProductPhoto && (input.mode === 'mannequin' || input.mode === 'studio_shot' || input.mode === 'bg_replace' || routingMode === 'gemini_first')) {
-        const gemRes = await tryGenerateGeminiImageBuffer({
+    if (input.mode === 'catalog') {
+      if (explicitRenderEngine === 'ai') {
+        if (routingMode === 'local_zero_cost') {
+          throw new Error(
+            'Le routage serveur actuel est configuré en « 100% Moteur Studio Local ». Utilisez le rendu catalogue interne ou activez FLUX dans l’administration.'
+          );
+        }
+        const fluxCatalogRes = await tryGenerateFluxBackdropBuffer({
+          prompt: `${input.prompt || 'Boutique luxury product catalog display'}. Setting: ${backdropDirective}`,
+          width,
+          height,
+        });
+        aiBackdropBuffer = fluxCatalogRes.buffer;
+        if (fluxCatalogRes.error) providerErrors.push(fluxCatalogRes.error);
+        if (!aiBackdropBuffer) {
+          const detail = providerErrors.length > 0 ? ` Détail : ${providerErrors.join(' · ')}.` : '';
+          throw new Error(
+            `Le décor catalogue sur-mesure par FLUX nécessite une clé FAL_KEY active côté serveur.${detail} Aucun crédit n’a été prélevé : utilisez notre système interne local (0 FCFA API).`
+          );
+        }
+        routingProviderLabel = 'flux_catalog_hybrid';
+      }
+    } else if (input.mode === 'mannequin') {
+      if (explicitRenderEngine === 'internal') {
+        routingProviderLabel = 'whatsads_internal_mannequin_studio';
+      } else {
+        if (routingMode === 'local_zero_cost') {
+          throw new Error(
+            'Le routage serveur actuel est en « 100% Moteur Studio Local ». Basculez sur « Notre système interne » ou activez FLUX dans l’administration.'
+          );
+        }
+        if (hasRealProductPhoto) {
+          const fluxMannequinRes = await tryGenerateFluxEditBuffer({
+            prompt: `${enrichedScenePrompt}. Editorial fashion/product lookbook with a realistic model wearing or holding the product naturally.`,
+            aspectRatio: ratio,
+            productImageBase64: input.productImageBase64,
+            mode: 'mannequin',
+            preserveProductPixels: input.preserveProductPixels !== false,
+          });
+          aiStagedFullImageBuffer = fluxMannequinRes.buffer;
+          if (fluxMannequinRes.error) providerErrors.push(fluxMannequinRes.error);
+          if (aiStagedFullImageBuffer) {
+            routingProviderLabel = 'flux_kontext_mannequin';
+          }
+        }
+      }
+    } else if (input.mode === 'enhance') {
+      // Retouche HD conserve la photo originale complète sans régénérer l'arrière-plan par IA
+      routingProviderLabel =
+        routingProviderLabel === 'whatsads_local_studio'
+          ? 'whatsads_local_enhance'
+          : routingProviderLabel;
+    } else if (routingMode !== 'local_zero_cost') {
+      if (hasRealProductPhoto && (input.mode === 'studio_shot' || input.mode === 'prompt') && routingMode === 'flux_first') {
+        const fluxEditRes = await tryGenerateFluxEditBuffer({
           prompt: enrichedScenePrompt,
           aspectRatio: ratio,
           productImageBase64: input.productImageBase64,
           mode: input.mode,
           preserveProductPixels: input.preserveProductPixels !== false,
         });
-        aiStagedFullImageBuffer = gemRes.buffer;
-        if (gemRes.error) providerErrors.push(gemRes.error);
+        aiStagedFullImageBuffer = fluxEditRes.buffer;
+        if (fluxEditRes.error) providerErrors.push(fluxEditRes.error);
         if (aiStagedFullImageBuffer) {
-          routingProviderLabel = 'gemini_3.1_flash_image';
+          routingProviderLabel = input.mode === 'prompt' ? 'flux_kontext_prompt' : 'flux_kontext_studio';
         }
       }
 
-      // Ne pas appeler Flux inutilement pour mannequin (qui exige un rendu produit/mannequin complet)
-      if (!aiStagedFullImageBuffer && input.mode !== 'mannequin' && routingMode !== 'gemini_first') {
+      if (!aiStagedFullImageBuffer) {
         const fluxRes = await tryGenerateFluxBackdropBuffer({
           prompt: enrichedScenePrompt,
           width,
@@ -1207,33 +1289,26 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           routingProviderLabel = 'flux_2_klein_hybrid';
         }
       }
-
-      if (!aiStagedFullImageBuffer && !aiBackdropBuffer && input.mode === 'prompt') {
-        const gemPromptRes = await tryGenerateGeminiImageBuffer({
-          prompt: enrichedScenePrompt,
-          aspectRatio: ratio,
-          mode: input.mode,
-          preserveProductPixels: true,
-        });
-        aiBackdropBuffer = gemPromptRes.buffer;
-        if (gemPromptRes.error) providerErrors.push(gemPromptRes.error);
-        if (aiBackdropBuffer) {
-          routingProviderLabel = 'gemini_3.1_flash_image';
-        }
-      }
     }
 
     const providerDetail = providerErrors.length > 0 ? ` Détail : ${providerErrors.join(' · ')}.` : '';
 
-    if (input.mode === 'mannequin' && !aiStagedFullImageBuffer) {
+    if (input.mode === 'mannequin' && explicitRenderEngine !== 'internal' && !aiStagedFullImageBuffer) {
       throw new Error(
-        `Le mode « Mannequin & Lookbook » nécessite un moteur IA d’images actif (GEMINI_API_KEY).${providerDetail} Aucun crédit n’a été prélevé. Utilisez le mode « Shoot Studio Décor » avec nos décors haute définition embarqués ou vérifiez la configuration serveur.`
+        `Le mode « Mannequin IA (FLUX) » nécessite une clé FAL_KEY active côté serveur.${providerDetail} Aucun crédit n’a été prélevé. Vous pouvez basculer sur « Notre système interne » pour un détourage & décor HD immédiat sans API externe.`
       );
     }
 
-    if (input.mode === 'prompt' && !hasRealProductPhoto && !aiBackdropBuffer && !aiStagedFullImageBuffer) {
+    if (
+      input.mode === 'prompt' &&
+      !aiBackdropBuffer &&
+      !aiStagedFullImageBuffer &&
+      routingMode !== 'local_zero_cost'
+    ) {
       throw new Error(
-        `La génération 100% IA par prompt sans photo produit nécessite un moteur IA d’images actif (GEMINI_API_KEY ou FLUX).${providerDetail} Aucun crédit n’a été prélevé. Importez une photo de votre produit pour profiter immédiatement de nos décors studio HD embarqués.`
+        hasRealProductPhoto
+          ? `La génération de décor IA par prompt (FLUX) nécessite une clé FAL_KEY active côté serveur.${providerDetail} Aucun crédit n’a été prélevé. Utilisez « Retouche & Décor » (Détourage & Nouveau décor) pour un montage immédiat sur nos décors HD locaux.`
+          : `La génération 100% IA par prompt sans photo produit nécessite une clé FAL_KEY / FLUX active côté serveur.${providerDetail} Aucun crédit n’a été prélevé. Importez une photo dans « Retouche & Décor » pour profiter immédiatement de nos décors studio HD embarqués.`
       );
     }
 
@@ -1271,7 +1346,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         input.primaryColor,
         input.colorOverrides
       );
-      const usePhotoPlate = Boolean(photoBackdropPath);
+      const usePhotoPlate = Boolean(aiBackdropBuffer || photoBackdropPath);
 
       const catalogSvg = renderEditorialCatalogSvgToPng({
         width,
@@ -1284,6 +1359,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         colorOverrides: input.colorOverrides,
         catalogLayout: input.catalogLayout || (sectorMeta.offerType === 'service' ? 'service_menu' : 'grid_glass'),
         brandName: brandClean,
+        badgeText: input.badgeText,
         headline: direction.headline || (brandClean ? '' : 'Sélection Produits & Services'),
         ctaLabel: direction.ctaLabel,
         hasQr,
@@ -1299,10 +1375,16 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       });
 
       const basePngPath = path.join(workDir, 'catalog_base.png');
-      if (usePhotoPlate && photoBackdropPath) {
+      if (usePhotoPlate) {
+        const sourcePlatePath = aiBackdropBuffer
+          ? path.join(workDir, 'catalog_flux_raw.png')
+          : photoBackdropPath!;
+        if (aiBackdropBuffer) {
+          fs.writeFileSync(sourcePlatePath, aiBackdropBuffer);
+        }
         const photoSceneSized = path.join(workDir, 'catalog_photo_plate.png');
         const convertArgs = [
-          photoBackdropPath,
+          sourcePlatePath,
           '-auto-orient',
           '-resize',
           `${width}x${height}^`,
@@ -1311,7 +1393,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           '-extent',
           `${width}x${height}`,
         ];
-        if (themeSpec.photoTintHex) {
+        if (!aiBackdropBuffer && themeSpec.photoTintHex) {
           convertArgs.push('-fill', themeSpec.photoTintHex, '-colorize', '22%');
         }
         convertArgs.push(photoSceneSized);
@@ -1322,7 +1404,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         await execFileAsync('convert', [photoSceneSized, overlaySvgPath, '-composite', basePngPath], {
           timeout: 20_000,
         });
-        if (routingProviderLabel === 'whatsads_local_studio') {
+        if (!aiBackdropBuffer && routingProviderLabel === 'whatsads_local_studio') {
           routingProviderLabel = 'whatsads_photoreal_catalog_studio';
         }
       } else {
@@ -1372,7 +1454,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       const stageBoxW = isLandscape ? Math.round(width * 0.44) : Math.round(width * 0.70);
       const stageBoxH = ratio === '9:16' ? Math.round(safeHeight * 0.56) : Math.round(safeHeight * 0.62);
 
-      // Skip expensive local ONNX cutout when Gemini already generated the complete staged product photo
+      // Skip local ONNX cutout when FLUX Kontext already generated the complete staged product photo
       if (hasProductPhoto && input.productImageBase64 && !aiStagedFullImageBuffer) {
         const prodBuf = decodeBase64ImageBuffer(input.productImageBase64);
         const shouldRemoveBg =
@@ -1497,10 +1579,13 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           customPrimary: input.primaryColor,
           colorOverrides: input.colorOverrides,
           brandName: brandClean,
+          badgeText: undefined,
           headlineLines: [],
           subtitleLines: [],
           priceTag: input.priceTag,
           ctaLabel: '',
+          isMannequinLocal: input.mode === 'mannequin' && explicitRenderEngine === 'internal',
+          sceneHintPrompt: input.prompt,
           hasProductPhoto,
           hideTextOverlay: true,
           showCenterEmblemWhenNoPhoto: !hasProductPhoto,
@@ -1555,6 +1640,12 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       if (input.hideTextOverlay) {
         fs.copyFileSync(stagedWithProductPath, cleanOutputPath);
       } else {
+        const singleQrSize = ratio === '9:16' ? 60 : 54;
+        const singleQrPngPath = path.join(workDir, 'single_qr.png');
+        const hasSingleQr = Boolean(input.destinationUrl?.trim())
+          ? await generateQrPngFile(input.destinationUrl, singleQrPngPath, singleQrSize, '#0f172a', '#ffffff')
+          : false;
+
         const overlayPng = renderEditorialSceneSvgToPng({
           width,
           height,
@@ -1565,10 +1656,13 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           customPrimary: input.primaryColor,
           colorOverrides: input.colorOverrides,
           brandName: brandClean,
+          badgeText: input.badgeText,
           headlineLines,
           subtitleLines,
           priceTag: input.priceTag,
           ctaLabel: direction.ctaLabel,
+          hasQr: hasSingleQr,
+          qrSize: singleQrSize,
           hasProductPhoto,
           hideTextOverlay: false,
           showCenterEmblemWhenNoPhoto: false,
@@ -1578,11 +1672,25 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         const overlayPngPath = path.join(workDir, 'overlay_typo.png');
         fs.writeFileSync(overlayPngPath, overlayPng);
 
-        await execFileAsync(
-          'convert',
-          [stagedWithProductPath, overlayPngPath, '-composite', '-strip', cleanOutputPath],
-          { timeout: 20_000 }
-        );
+        const singleCompArgs: string[] = [stagedWithProductPath, overlayPngPath, '-composite'];
+        if (hasSingleQr) {
+          const qrPlace = computeSceneQrPlacement({
+            width,
+            height,
+            aspectRatio: ratio,
+            qrSize: singleQrSize,
+            ctaLabel: direction.ctaLabel,
+          });
+          singleCompArgs.push(
+            singleQrPngPath,
+            '-geometry',
+            `+${qrPlace.qrX}+${qrPlace.qrY}`,
+            '-composite'
+          );
+        }
+        singleCompArgs.push('-strip', cleanOutputPath);
+
+        await execFileAsync('convert', singleCompArgs, { timeout: 20_000 });
       }
     }
 
@@ -2228,10 +2336,19 @@ async function renderOverlayPngForDimensions(params: {
   priceTag?: string;
   ctaLabel?: string;
   accentColor?: string;
+  colorOverrides?: StudioColorOverrides;
   productCutoutBase64?: string;
   hideTextOverlay?: boolean;
 }): Promise<boolean> {
-  const accent = sanitizeHexColor(params.accentColor, '#10b981');
+  const accent = sanitizeHexColor(params.colorOverrides?.accentColor || params.accentColor, '#10b981');
+  const cardBg = params.colorOverrides?.cardColor
+    ? sanitizeHexColor(params.colorOverrides.cardColor, '#0f172a')
+    : 'rgba(15,23,42,0.88)';
+  const textCol = sanitizeHexColor(params.colorOverrides?.textColor, '#ffffff');
+  const ctaBg = params.colorOverrides?.ctaBgColor
+    ? sanitizeHexColor(params.colorOverrides.ctaBgColor, accent)
+    : 'rgba(15,23,42,0.82)';
+  const ctaTextCol = sanitizeHexColor(params.colorOverrides?.ctaTextColor, '#ffffff');
   const badge = !params.hideTextOverlay && params.badgeText?.trim()
     ? escapeDrawText(params.badgeText.trim().slice(0, 26).toUpperCase())
     : '';
@@ -2268,7 +2385,7 @@ async function renderOverlayPngForDimensions(params: {
     const px = Math.max(32, evenW - 210);
     ovArgs.push(
       '-fill',
-      'rgba(15,23,42,0.88)',
+      cardBg,
       '-stroke',
       accent,
       '-strokewidth',
@@ -2282,7 +2399,7 @@ async function renderOverlayPngForDimensions(params: {
       '-pointsize',
       '17',
       '-fill',
-      '#ffffff',
+      textCol,
       '-annotate',
       `+${px + 18}+47`,
       price
@@ -2294,7 +2411,7 @@ async function renderOverlayPngForDimensions(params: {
     const cx0 = Math.round((evenW - cw) / 2);
     ovArgs.push(
       '-fill',
-      'rgba(15,23,42,0.82)',
+      ctaBg,
       '-stroke',
       accent,
       '-strokewidth',
@@ -2310,7 +2427,7 @@ async function renderOverlayPngForDimensions(params: {
       '-pointsize',
       '16',
       '-fill',
-      '#ffffff',
+      ctaTextCol,
       '-annotate',
       `+0+${evenH - (cy + 34)}`,
       cta
@@ -2374,9 +2491,14 @@ export async function compose25DCommercialVideo(params: {
   priceTag?: string;
   ctaLabel?: string;
   accentColor?: string;
+  colorOverrides?: StudioColorOverrides;
   productCutoutBase64?: string;
+  hideTextOverlay?: boolean;
+  emitUnburnedCleanMaster?: boolean;
 }): Promise<{
   buffer: Buffer;
+  cleanBaseBuffer?: Buffer;
+  hasOverlayBaked: boolean;
   thumbnailBase64: string;
   mimeType: 'video/mp4';
   width: number;
@@ -2394,6 +2516,7 @@ export async function compose25DCommercialVideo(params: {
       const audPath = path.join(workDir, 'audio.mp3');
       const voPath = path.join(workDir, 'voiceover.mp3');
       const outPath = path.join(workDir, 'status.mp4');
+      const cleanMasterOutPath = path.join(workDir, 'status_clean_master.mp4');
       const thumbPath = path.join(workDir, 'thumb.jpg');
 
       fs.writeFileSync(imgRaw, params.imageBuffer);
@@ -2431,9 +2554,12 @@ export async function compose25DCommercialVideo(params: {
         priceTag: params.priceTag,
         ctaLabel: params.ctaLabel,
         accentColor: params.accentColor,
+        colorOverrides: params.colorOverrides,
         productCutoutBase64: params.productCutoutBase64,
+        hideTextOverlay: params.hideTextOverlay,
       });
 
+      const shouldEmitCleanMaster = Boolean(hasOverlayElements && params.emitUnburnedCleanMaster);
       const totalFrames = duration * 24;
       const zoompanExpr = buildZoompanExpr(params.motionPreset || 'ken_burns_zoom', evenW, evenH, totalFrames);
 
@@ -2472,9 +2598,12 @@ export async function compose25DCommercialVideo(params: {
         ffmpegArgs.push('-i', voPath);
       }
 
-      const videoChain = overlayIdx !== null
-        ? `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[bg];[${overlayIdx}:v]format=rgba[fg];[bg][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
-        : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter},format=yuv420p[v]`;
+      const videoChain =
+        overlayIdx !== null
+          ? shouldEmitCleanMaster
+            ? `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter},split=2[bgc][bgo];[bgc]format=yuv420p[vclean];[${overlayIdx}:v]format=rgba[fg];[bgo][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
+            : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[bg];[${overlayIdx}:v]format=rgba[fg];[bg][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
+          : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter},format=yuv420p[v]`;
 
       let audioChain = `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.88[aout]`;
       if (voInputIdx !== null) {
@@ -2506,7 +2635,26 @@ export async function compose25DCommercialVideo(params: {
         outPath
       );
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 60_000 });
+      if (shouldEmitCleanMaster) {
+        ffmpegArgs.push(
+          '-map',
+          '[vclean]',
+          '-an',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '25',
+          '-t',
+          String(duration),
+          '-movflags',
+          '+faststart',
+          cleanMasterOutPath
+        );
+      }
+
+      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 65_000 });
 
       let thumbnailBase64 = '';
       try {
@@ -2524,6 +2672,10 @@ export async function compose25DCommercialVideo(params: {
 
       return {
         buffer: fs.readFileSync(outPath),
+        cleanBaseBuffer: shouldEmitCleanMaster && fs.existsSync(cleanMasterOutPath)
+          ? fs.readFileSync(cleanMasterOutPath)
+          : undefined,
+        hasOverlayBaked: hasOverlayElements,
         thumbnailBase64,
         mimeType: 'video/mp4',
         width: evenW,
@@ -2538,7 +2690,7 @@ export async function compose25DCommercialVideo(params: {
 
 /**
  * Low-cost multi-scene storyboard commercial composer (3 dynamic camera/composition angles stitched with FFmpeg xfade).
- * Uses `gemini-3.1-flash-lite-image` when external Gemini key is set (if prompt mode without photo),
+ * Uses FLUX image-to-image variants when FAL_KEY is set,
  * or generates 3 genuinely varied local studio compositions/crops when offline / zero-API-key mode is active.
  */
 export async function composeMultiSceneStoryboardVideo(params: {
@@ -2552,9 +2704,13 @@ export async function composeMultiSceneStoryboardVideo(params: {
   priceTag?: string;
   ctaLabel?: string;
   accentColor?: string;
+  colorOverrides?: StudioColorOverrides;
   hideTextOverlay?: boolean;
+  emitUnburnedCleanMaster?: boolean;
 }): Promise<{
   buffer: Buffer;
+  cleanBaseBuffer?: Buffer;
+  hasOverlayBaked: boolean;
   thumbnailBase64: string;
   mimeType: 'video/mp4';
   width: number;
@@ -2659,12 +2815,14 @@ export async function composeMultiSceneStoryboardVideo(params: {
         priceTag: params.priceTag,
         ctaLabel: params.ctaLabel,
         accentColor: params.accentColor,
+        colorOverrides: params.colorOverrides,
         hideTextOverlay: params.hideTextOverlay,
       });
 
       const audPath = path.join(workDir, 'audio.mp3');
       const voPath = path.join(workDir, 'voiceover.mp3');
       const outPath = path.join(workDir, 'storyboard.mp4');
+      const cleanMasterOutPath = path.join(workDir, 'storyboard_clean_master.mp4');
       const thumbPath = path.join(workDir, 'thumb.jpg');
       fs.writeFileSync(audPath, params.audioBuffer);
 
@@ -2711,6 +2869,7 @@ export async function composeMultiSceneStoryboardVideo(params: {
       const m1 = buildZoompanExpr('luxury_drift', evenW, evenH, clipFrames);
       const m2 = buildZoompanExpr('slide_reveal', evenW, evenH, clipFrames);
 
+      const shouldEmitCleanMaster = Boolean(hasOverlay && params.emitUnburnedCleanMaster);
       const vFilters = [
         `[0:v]scale=${evenW * 2}:${evenH * 2},${m0},setpts=PTS-STARTPTS[s0]`,
         `[1:v]scale=${evenW * 2}:${evenH * 2},${m1},setpts=PTS-STARTPTS[s1]`,
@@ -2719,9 +2878,15 @@ export async function composeMultiSceneStoryboardVideo(params: {
         `[x01][s2]xfade=transition=${xfadeTransition}:duration=${fadeOverlap}:offset=${offset2}[xbase]`,
       ];
       if (overlayIdx !== null) {
-        vFilters.push(
-          `[${overlayIdx}:v]format=rgba[fg];[xbase][fg]overlay=0:'4*sin(t*1.8)':shortest=1,fade=t=out:st=${Math.max(1, totalDur - 0.5).toFixed(2)}:d=0.5,format=yuv420p[vout]`
-        );
+        if (shouldEmitCleanMaster) {
+          vFilters.push(
+            `[xbase]fade=t=out:st=${Math.max(1, totalDur - 0.5).toFixed(2)}:d=0.5,split=2[xc][xo];[xc]format=yuv420p[vclean];[${overlayIdx}:v]format=rgba[fg];[xo][fg]overlay=0:'4*sin(t*1.8)':shortest=1,format=yuv420p[vout]`
+          );
+        } else {
+          vFilters.push(
+            `[${overlayIdx}:v]format=rgba[fg];[xbase][fg]overlay=0:'4*sin(t*1.8)':shortest=1,fade=t=out:st=${Math.max(1, totalDur - 0.5).toFixed(2)}:d=0.5,format=yuv420p[vout]`
+          );
+        }
       } else {
         vFilters.push(
           `[xbase]fade=t=out:st=${Math.max(1, totalDur - 0.5).toFixed(2)}:d=0.5,format=yuv420p[vout]`
@@ -2757,7 +2922,26 @@ export async function composeMultiSceneStoryboardVideo(params: {
         outPath
       );
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 75_000 });
+      if (shouldEmitCleanMaster) {
+        ffmpegArgs.push(
+          '-map',
+          '[vclean]',
+          '-an',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '25',
+          '-t',
+          String(totalDur),
+          '-movflags',
+          '+faststart',
+          cleanMasterOutPath
+        );
+      }
+
+      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 80_000 });
 
       let thumbnailBase64 = '';
       try {
@@ -2775,6 +2959,10 @@ export async function composeMultiSceneStoryboardVideo(params: {
 
       return {
         buffer: fs.readFileSync(outPath),
+        cleanBaseBuffer: shouldEmitCleanMaster && fs.existsSync(cleanMasterOutPath)
+          ? fs.readFileSync(cleanMasterOutPath)
+          : undefined,
+        hasOverlayBaked: hasOverlay,
         thumbnailBase64,
         mimeType: 'video/mp4',
         width: evenW,
@@ -2792,13 +2980,13 @@ export async function composeStatusVideoFromImageAndAudio(params: {
   audioBuffer: Buffer;
   aspectRatio: StudioAspectRatio;
   durationSec?: number;
-}): Promise<{ buffer: Buffer; thumbnailBase64: string; mimeType: 'video/mp4'; width: number; height: number; durationSec: number }> {
+}): Promise<{ buffer: Buffer; cleanBaseBuffer?: Buffer; hasOverlayBaked: boolean; thumbnailBase64: string; mimeType: 'video/mp4'; width: number; height: number; durationSec: number }> {
   return compose25DCommercialVideo(params);
 }
 
 /**
- * Generates up to 2 complementary lightweight scenes via Gemini 3.1 Flash Lite Image when GEMINI_API_KEY is available
- * for Prompt -> Multi-Scene Storyboard mode (keeps cost tiny compared to Veo). Falls back seamlessly to empty array.
+ * Generates up to 2 complementary lightweight scenes via FLUX Edit when FAL_KEY / FLUX_API_KEY is available
+ * for Prompt -> Multi-Scene Storyboard mode (keeps cost tiny compared to Wan 2.1). Falls back seamlessly to empty array.
  */
 export async function generateStoryboardVariantScenes(params: {
   prompt: string;
@@ -2807,13 +2995,12 @@ export async function generateStoryboardVariantScenes(params: {
   vertical?: StudioVertical;
   baseSceneBuffer: Buffer;
 }): Promise<Buffer[]> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return [];
+  const fluxKey = process.env.FAL_KEY?.trim() || process.env.FLUX_API_KEY?.trim();
+  if (!fluxKey) return [];
 
   const cfg = getAiStudioAdminConfig();
-  if (cfg.providerRoutingMode === 'local_zero_cost') return [];
+  if (normalizeProviderRoutingMode(cfg.providerRoutingMode) === 'local_zero_cost') return [];
 
-  const ai = createGeminiClient(apiKey);
   const { width, height } = getDimensionsForAspect(params.aspectRatio);
   const prompts = [
     `Close-up macro commercial product angle of: ${params.prompt}. Dramatic studio rim lighting, clean background, zero text or logos.`,
@@ -2823,30 +3010,19 @@ export async function generateStoryboardVariantScenes(params: {
   const out: Buffer[] = [];
   for (const p of prompts) {
     try {
-      const resp = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite-image',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { inlineData: { mimeType: 'image/png', data: params.baseSceneBuffer.toString('base64') } },
-              { text: p },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['IMAGE'],
-          imageConfig: { aspectRatio: params.aspectRatio },
-        },
+      const fluxRes = await tryGenerateFluxEditBuffer({
+        prompt: p,
+        aspectRatio: params.aspectRatio,
+        imageBuffer: params.baseSceneBuffer,
+        mode: 'storyboard_variant',
+        preserveProductPixels: true,
       });
-      const b64 = resp.candidates?.[0]?.content?.parts?.find((pt) => pt.inlineData?.data)?.inlineData?.data;
-      if (b64) {
-        const buf = Buffer.from(b64, 'base64');
+      if (fluxRes.buffer) {
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-var-'));
         try {
           const inF = path.join(tmpDir, 'in.png');
           const outF = path.join(tmpDir, 'out.png');
-          fs.writeFileSync(inF, buf);
+          fs.writeFileSync(inF, fluxRes.buffer);
           await execFileAsync(
             'convert',
             [inF, '-resize', `${width}x${height}^`, '-gravity', 'Center', '-extent', `${width}x${height}`, outF],
@@ -3008,7 +3184,7 @@ export async function transcodeUploadedVoiceoverToMp3(params: {
 
 /**
  * Instant 0-credit video remix: replaces background music, voiceover ducking, or badge/price/CTA overlay
- * on an existing clean MP4 master WITHOUT re-running Veo or re-encoding raw frames from scratch.
+ * on an existing clean MP4 master WITHOUT re-running Wan 2.1 or re-encoding raw frames from scratch.
  */
 export async function remixStudioVideoAudioAndOverlay(params: {
   sourceVideoBuffer: Buffer;
@@ -3021,6 +3197,7 @@ export async function remixStudioVideoAudioAndOverlay(params: {
   priceTag?: string;
   ctaLabel?: string;
   accentColor?: string;
+  colorOverrides?: StudioColorOverrides;
   hideTextOverlay?: boolean;
 }): Promise<{
   buffer: Buffer;
@@ -3053,6 +3230,7 @@ export async function remixStudioVideoAudioAndOverlay(params: {
         priceTag: params.priceTag,
         ctaLabel: params.ctaLabel,
         accentColor: params.accentColor,
+        colorOverrides: params.colorOverrides,
         hideTextOverlay: params.hideTextOverlay,
       });
 
@@ -3182,10 +3360,14 @@ export async function generatePureAiVideoWithWan21(params: {
   priceTag?: string;
   ctaLabel?: string;
   accentColor?: string;
+  colorOverrides?: StudioColorOverrides;
   hideTextOverlay?: boolean;
+  emitUnburnedCleanMaster?: boolean;
   onProgress?: (pct: number, stage: string) => void;
 }): Promise<{
   buffer: Buffer;
+  cleanBaseBuffer?: Buffer;
+  hasOverlayBaked: boolean;
   thumbnailBase64: string;
   mimeType: 'video/mp4';
   width: number;
@@ -3233,6 +3415,7 @@ export async function generatePureAiVideoWithWan21(params: {
     prompt: fullWanPrompt,
     aspect_ratio: params.aspectRatio,
     resolution: falResolution,
+    num_frames: clampedDuration <= 3 ? 49 : 81,
   };
   if (isImageToVideo) {
     reqBody.image_url = `data:image/png;base64,${params.imageBuffer!.toString('base64')}`;
@@ -3334,19 +3517,69 @@ export async function generatePureAiVideoWithWan21(params: {
     );
   }
 
-  params.onProgress?.(88, 'Normalisation résolution, mixage audio & voix off...');
+  params.onProgress?.(88, 'Normalisation résolution, extension temporelle, mixage audio & voix off...');
 
   return withMediaWorkerSlot(async () => {
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-wan-'));
     try {
       const rawMp4Path = path.join(workDir, 'wan_raw.mp4');
+      const pingPongMp4Path = path.join(workDir, 'wan_pingpong.mp4');
       const overlayPngPath = path.join(workDir, 'overlay.png');
       const audPath = path.join(workDir, 'audio.mp3');
       const voPath = path.join(workDir, 'voiceover.mp3');
       const outPath = path.join(workDir, 'wan_final.mp4');
+      const cleanMasterOutPath = path.join(workDir, 'wan_clean_master.mp4');
       const thumbPath = path.join(workDir, 'thumb.jpg');
 
       fs.writeFileSync(rawMp4Path, rawVideoBuf);
+
+      const scaleCropFilter = `scale=${evenW}:${evenH}:force_original_aspect_ratio=increase,crop=${evenW}:${evenH},setsar=1`;
+
+      // Probe raw Wan 2.1 clip duration (~3-5s); if target is longer (8s–15s), build seamless ping-pong loop
+      let rawDurSec = 5;
+      try {
+        const { stdout: rawDurOut } = await execFileAsync(
+          'ffprobe',
+          ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', rawMp4Path],
+          { timeout: 8_000 }
+        );
+        const parsedRaw = Number(rawDurOut.trim());
+        if (Number.isFinite(parsedRaw) && parsedRaw > 0.3) rawDurSec = parsedRaw;
+      } catch {}
+
+      let videoSourcePath = rawMp4Path;
+      let useStreamLoop = false;
+      if (rawDurSec > 0.4 && rawDurSec < clampedDuration - 0.35) {
+        try {
+          await execFileAsync(
+            'ffmpeg',
+            [
+              '-y',
+              '-i',
+              rawMp4Path,
+              '-filter_complex',
+              `[0:v]${scaleCropFilter},split=2[vf][vr];[vr]reverse[vrev];[vf][vrev]concat=n=2:v=1:a=0,format=yuv420p[vp]`,
+              '-map',
+              '[vp]',
+              '-an',
+              '-c:v',
+              'libx264',
+              '-preset',
+              'veryfast',
+              '-crf',
+              '22',
+              pingPongMp4Path,
+            ],
+            { timeout: 45_000 }
+          );
+          if (fs.existsSync(pingPongMp4Path) && fs.statSync(pingPongMp4Path).size > 1024) {
+            videoSourcePath = pingPongMp4Path;
+            useStreamLoop = true;
+          }
+        } catch {
+          useStreamLoop = true;
+        }
+      }
 
       const hasOverlayElements = await renderOverlayPngForDimensions({
         evenW,
@@ -3357,23 +3590,26 @@ export async function generatePureAiVideoWithWan21(params: {
         priceTag: params.priceTag,
         ctaLabel: params.ctaLabel,
         accentColor: params.accentColor,
+        colorOverrides: params.colorOverrides,
         hideTextOverlay: params.hideTextOverlay,
       });
 
+      const shouldEmitCleanMaster = Boolean(hasOverlayElements && params.emitUnburnedCleanMaster);
       const hasExternalAudio = Boolean(params.audioBuffer && params.audioBuffer.byteLength > 256);
       const hasVoiceover = Boolean(params.voiceoverBuffer && params.voiceoverBuffer.byteLength > 256);
       if (hasExternalAudio && params.audioBuffer) fs.writeFileSync(audPath, params.audioBuffer);
       if (hasVoiceover && params.voiceoverBuffer) fs.writeFileSync(voPath, params.voiceoverBuffer);
 
-      const scaleCropFilter = `scale=${evenW}:${evenH}:force_original_aspect_ratio=increase,crop=${evenW}:${evenH},setsar=1`;
-      const ffmpegArgs: string[] = ['-y', '-i', rawMp4Path];
+      const ffmpegArgs: string[] = ['-y'];
+      if (useStreamLoop) ffmpegArgs.push('-stream_loop', '-1');
+      ffmpegArgs.push('-i', videoSourcePath);
       let nextInputIdx = 1;
       let overlayInputIdx: number | null = null;
       let audioInputIdx: number | null = null;
       let voInputIdx: number | null = null;
 
       if (hasOverlayElements) {
-        ffmpegArgs.push('-loop', '1', '-i', overlayPngPath);
+        ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', overlayPngPath);
         overlayInputIdx = nextInputIdx++;
       }
       if (hasExternalAudio) {
@@ -3387,9 +3623,15 @@ export async function generatePureAiVideoWithWan21(params: {
 
       const filterParts: string[] = [];
       if (overlayInputIdx !== null) {
-        filterParts.push(
-          `[0:v]${scaleCropFilter}[vbase];[${overlayInputIdx}:v]format=rgba[fg];[vbase][fg]overlay=0:0:shortest=1,format=yuv420p[vout]`
-        );
+        if (shouldEmitCleanMaster) {
+          filterParts.push(
+            `[0:v]${scaleCropFilter},split=2[vc][vo];[vc]format=yuv420p[vclean];[${overlayInputIdx}:v]format=rgba[fg];[vo][fg]overlay=0:0:shortest=1,format=yuv420p[vout]`
+          );
+        } else {
+          filterParts.push(
+            `[0:v]${scaleCropFilter}[vbase];[${overlayInputIdx}:v]format=rgba[fg];[vbase][fg]overlay=0:0:shortest=1,format=yuv420p[vout]`
+          );
+        }
       } else {
         filterParts.push(`[0:v]${scaleCropFilter},format=yuv420p[vout]`);
       }
@@ -3426,7 +3668,26 @@ export async function generatePureAiVideoWithWan21(params: {
         outPath
       );
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 60_000 });
+      if (shouldEmitCleanMaster) {
+        ffmpegArgs.push(
+          '-map',
+          '[vclean]',
+          '-an',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '24',
+          '-t',
+          String(clampedDuration),
+          '-movflags',
+          '+faststart',
+          cleanMasterOutPath
+        );
+      }
+
+      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 65_000 });
 
       let probedDuration = clampedDuration;
       try {
@@ -3457,6 +3718,10 @@ export async function generatePureAiVideoWithWan21(params: {
 
       return {
         buffer: fs.readFileSync(outPath),
+        cleanBaseBuffer: shouldEmitCleanMaster && fs.existsSync(cleanMasterOutPath)
+          ? fs.readFileSync(cleanMasterOutPath)
+          : undefined,
+        hasOverlayBaked: hasOverlayElements,
         thumbnailBase64,
         mimeType: 'video/mp4',
         width: evenW,
@@ -3469,7 +3734,5 @@ export async function generatePureAiVideoWithWan21(params: {
     }
   });
 }
-
-export const generatePureAiVideoWithVeo = generatePureAiVideoWithWan21;
 
 

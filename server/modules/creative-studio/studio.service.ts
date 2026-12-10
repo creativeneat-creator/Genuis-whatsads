@@ -91,7 +91,7 @@ Consignes strictes :
 - Réponds uniquement en JSON valide selon le schéma demandé.`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+    model: 'gemini-3.5-flash-lite',
     contents: prompt,
     config: {
       systemInstruction:

@@ -41,6 +41,8 @@ interface StudioPhotoEditorModalProps {
   stagePreviewColor?: string;
   campaignId?: string | null;
   draftId?: string | null;
+  cutoutCreditsCost?: number;
+  cutoutEnabled?: boolean;
   onClose: () => void;
   onApply: (editedImageBase64: string) => void;
 }
@@ -176,6 +178,8 @@ export function StudioPhotoEditorModal({
   stagePreviewColor,
   campaignId,
   draftId,
+  cutoutCreditsCost = 0,
+  cutoutEnabled = true,
   onClose,
   onApply,
 }: StudioPhotoEditorModalProps) {
@@ -1224,16 +1228,16 @@ export function StudioPhotoEditorModal({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={removingBg}
+                  disabled={removingBg || !cutoutEnabled}
                   onClick={() => void runServerCutout({ useCurrentCutoutAsBase: false })}
                   className="flex-1 min-h-[46px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 whitespace-nowrap"
                 >
                   <Eraser className="w-4 h-4 shrink-0" />
-                  {removingBg
+                  {!cutoutEnabled
+                    ? 'Détourage suspendu par l’admin'
+                    : removingBg
                     ? 'Détourage IA en cours...'
-                    : activeCutoutDataUrl
-                    ? 'Re-détourer par IA'
-                    : 'Supprimer l’arrière-plan'}
+                    : `${activeCutoutDataUrl ? 'Re-détourer par IA' : 'Supprimer l’arrière-plan'} (${cutoutCreditsCost > 0 ? `${cutoutCreditsCost} cr.` : 'Gratuit · 0 cr.'})`}
                 </button>
 
                 {cutoutHistory.length > 1 && (
@@ -1380,12 +1384,14 @@ export function StudioPhotoEditorModal({
                   {hasPendingGuides && (
                     <button
                       type="button"
-                      disabled={removingBg}
+                      disabled={removingBg || !cutoutEnabled}
                       onClick={() => void runServerCutout({ useCurrentCutoutAsBase: true })}
-                      className="w-full min-h-[42px] px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-extrabold flex items-center justify-center gap-2 whitespace-nowrap"
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 disabled:opacity-50 text-xs font-extrabold flex items-center justify-center gap-2 whitespace-nowrap"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      {removingBg ? 'Affinage IA...' : 'Affiner les contours autour des tracés'}
+                      {removingBg
+                        ? 'Affinage IA...'
+                        : `Affiner les contours autour des tracés (${cutoutCreditsCost > 0 ? `${cutoutCreditsCost} cr.` : '0 cr.'})`}
                     </button>
                   )}
                 </div>

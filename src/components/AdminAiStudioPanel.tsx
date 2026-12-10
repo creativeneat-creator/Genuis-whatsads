@@ -45,7 +45,9 @@ type AdminUsageMode =
   | 'cutout_zero_loss'
   | 'studio_shot'
   | 'mannequin'
+  | 'mannequin_local'
   | 'catalog'
+  | 'catalog_ai'
   | 'audio'
   | 'voiceover_tts'
   | 'video_compose'
@@ -85,7 +87,7 @@ interface AdminStudioConfig {
   freeCatalogAndAudioEnabled: boolean;
   freeVideoComposeForSubscribers: boolean;
   allowGeminiCopyEnrichment: boolean;
-  providerRoutingMode: 'hybrid_flux_gemini' | 'flux_first' | 'gemini_first' | 'local_zero_cost';
+  providerRoutingMode: 'hybrid_flux_local' | 'flux_first' | 'local_zero_cost' | 'hybrid_flux_gemini' | 'gemini_first';
   retentionDays: number;
   pureAiVideoEnabled: boolean;
   pureAiVideoCredits: number;
@@ -103,6 +105,7 @@ interface AdminStudioConfig {
 interface AdminProviderHealth {
   geminiConfigured: boolean;
   fluxConfigured: boolean;
+  wanConfigured?: boolean;
   cloudflareConfigured?: boolean;
   ffmpegReady: boolean;
   imageMagickReady: boolean;
@@ -467,7 +470,7 @@ export function AdminAiStudioPanel({
                 Moteurs IA Hybrides &amp; Capacités Serveur (Secrets `.env`)
               </h3>
               <p className="text-xs text-slate-500">
-                Pilotage économique multi-fournisseurs : scènes simples sur FLUX, produits réels &amp; mannequins sur Gemini Image, vidéo 2.5D &amp; audio sur moteur local 0 FCFA. Les clés secrètes restent exclusivement configurées côté serveur.
+                Pilotage économique multi-fournisseurs : images, shoots studio &amp; mannequins sur FLUX, vidéo IA pure sur Wan 2.1, texte &amp; voix TTS sur Gemini Flash Lite, vidéo 2.5D &amp; audio sur moteur local 0 FCFA. Les clés secrètes restent exclusivement configurées côté serveur.
               </p>
             </div>
             {templatesSummary && (
@@ -477,7 +480,7 @@ export function AdminAiStudioPanel({
             )}
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             {[
               {
                 label: 'Cloudflare R2 + Purge 30j',
@@ -486,15 +489,21 @@ export function AdminAiStudioPanel({
                 inactiveLabel: 'LOCAL UNIQUEMENT',
               },
               {
-                label: 'Gemini Flash / Image',
-                hint: 'GEMINI_API_KEY',
-                active: providerHealth.geminiConfigured,
+                label: 'FLUX · Images & Mannequinat',
+                hint: 'FAL_KEY / FLUX_API_KEY',
+                active: providerHealth.fluxConfigured,
                 inactiveLabel: 'SECOURS LOCAL',
               },
               {
-                label: 'FLUX.2 Klein / Fal',
-                hint: 'FAL_KEY / FLUX_API_KEY',
-                active: providerHealth.fluxConfigured,
+                label: 'Wan 2.1 · Vidéo IA Pure',
+                hint: 'FAL_KEY',
+                active: Boolean(providerHealth.wanConfigured ?? providerHealth.fluxConfigured),
+                inactiveLabel: 'INDISPONIBLE',
+              },
+              {
+                label: 'Gemini Flash Lite · Texte, Voix & Lyria',
+                hint: 'GEMINI_API_KEY',
+                active: providerHealth.geminiConfigured,
                 inactiveLabel: 'SECOURS LOCAL',
               },
               {
@@ -585,10 +594,10 @@ export function AdminAiStudioPanel({
           {[
             { key: 'enabled', label: 'Activer AI Studio pour les annonceurs' },
             { key: 'requireVerifiedAccountForFreeTrial', label: 'Exiger e-mail/téléphone vérifié pour l’essai gratuit' },
-            { key: 'freeCatalogAndAudioEnabled', label: 'Catalogue & Musiques/Instrus libres de droits à 0 crédit' },
+            { key: 'freeCatalogAndAudioEnabled', label: 'Catalogue local & Musiques/Instrus libres de droits à 0 cr. (hors Catalogue IA FLUX)' },
             { key: 'freeVideoComposeForSubscribers', label: 'Vidéo 2.5D HD incluse pour abonnés' },
-            { key: 'allowGeminiCopyEnrichment', label: 'Coach Réécriture Prompt par Gemini Flash' },
-            { key: 'pureAiVideoEnabled', label: 'Activer option payante « Vidéo IA Pure »' },
+            { key: 'allowGeminiCopyEnrichment', label: 'Coach Réécriture Prompt par Gemini 3.5 Flash Lite' },
+            { key: 'pureAiVideoEnabled', label: 'Activer option payante « Vidéo IA Pure (Wan 2.1) »' },
             { key: 'autoPublishMutatedTemplates', label: 'Auto-créer templates mutés anonymisés (sources d’idées)' },
           ].map((toggle) => (
             <label
@@ -598,9 +607,41 @@ export function AdminAiStudioPanel({
               <input
                 type="checkbox"
                 checked={Boolean(config[toggle.key as keyof AdminStudioConfig])}
-                onChange={(e) =>
-                  setConfig({ ...config, [toggle.key]: e.target.checked } as AdminStudioConfig)
-                }
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  const next: AdminStudioConfig = {
+                    ...config,
+                    [toggle.key]: checked,
+                  } as AdminStudioConfig;
+                  if (toggle.key === 'freeCatalogAndAudioEnabled' && config.usagePricing) {
+                    const nextPricing = { ...config.usagePricing };
+                    if (nextPricing.catalog) {
+                      nextPricing.catalog = {
+                        ...nextPricing.catalog,
+                        isFree: checked,
+                        creditsCost: checked ? 0 : Math.max(1, nextPricing.catalog.creditsCost || 1),
+                      };
+                    }
+                    if (nextPricing.audio) {
+                      nextPricing.audio = {
+                        ...nextPricing.audio,
+                        isFree: checked,
+                        creditsCost: checked ? 0 : Math.max(1, nextPricing.audio.creditsCost || 1),
+                      };
+                    }
+                    next.usagePricing = nextPricing;
+                  }
+                  if (toggle.key === 'pureAiVideoEnabled' && config.usagePricing?.video_pure_ai) {
+                    next.usagePricing = {
+                      ...config.usagePricing,
+                      video_pure_ai: {
+                        ...config.usagePricing.video_pure_ai,
+                        enabled: checked,
+                      },
+                    };
+                  }
+                  setConfig(next);
+                }}
                 className="rounded border-slate-300 text-emerald-600"
               />
               <span className="font-semibold text-slate-800">{toggle.label}</span>
@@ -612,7 +653,13 @@ export function AdminAiStudioPanel({
           <div className="sm:col-span-2">
             <label className="block font-bold text-slate-700 mb-1">Stratégie de routage IA (Coût &amp; Qualité)</label>
             <select
-              value={config.providerRoutingMode || 'hybrid_flux_gemini'}
+              value={
+                config.providerRoutingMode === 'hybrid_flux_gemini'
+                  ? 'hybrid_flux_local'
+                  : config.providerRoutingMode === 'gemini_first'
+                  ? 'flux_first'
+                  : config.providerRoutingMode || 'hybrid_flux_local'
+              }
               onChange={(e) =>
                 setConfig({
                   ...config,
@@ -621,11 +668,10 @@ export function AdminAiStudioPanel({
               }
               className="w-full h-10 rounded-xl border border-slate-300 px-3 font-semibold bg-white"
             >
-              <option value="hybrid_flux_gemini">
-                Hybride Optimal (FLUX scènes libres · Gemini produits réels/mannequins · Secours local)
+              <option value="hybrid_flux_local">
+                Hybride Optimal (FLUX scènes, produits &amp; mannequins · Secours studio local)
               </option>
-              <option value="flux_first">FLUX en priorité maximale (Coût ultra-réduit)</option>
-              <option value="gemini_first">Gemini Flash Image en priorité maximale</option>
+              <option value="flux_first">FLUX en priorité maximale (Coût ultra-réduit · Qualité HD)</option>
               <option value="local_zero_cost">100% Moteur Studio Local (0 FCFA API externe)</option>
             </select>
           </div>
@@ -647,12 +693,44 @@ export function AdminAiStudioPanel({
             </label>
             <input
               type="number"
-              min={2}
+              min={0}
               max={100}
-              value={config.pureAiVideoCredits ?? 10}
-              onChange={(e) => setConfig({ ...config, pureAiVideoCredits: Number(e.target.value) })}
+              value={config.pureAiVideoCredits ?? 2}
+              onChange={(e) => {
+                const nextCredits = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
+                setConfig({
+                  ...config,
+                  pureAiVideoCredits: nextCredits,
+                  ...(config.usagePricing?.video_pure_ai
+                    ? {
+                        usagePricing: {
+                          ...config.usagePricing,
+                          video_pure_ai: {
+                            ...config.usagePricing.video_pure_ai,
+                            creditsCost: nextCredits,
+                            isFree: nextCredits === 0,
+                          },
+                        },
+                      }
+                    : {}),
+                });
+              }}
               className="w-full h-10 rounded-xl border border-slate-300 px-3 font-mono font-bold"
             />
+            {(() => {
+              const base = Number(config.pureAiVideoCredits ?? 2);
+              const calc = (dur: number, res: '360p' | '720p' | '1080p') => {
+                if (base <= 0 || config.usagePricing?.video_pure_ai?.isFree) return 0;
+                const dScale = dur <= 3 ? 0.7 : dur <= 5 ? 1.0 : dur <= 8 ? 1.4 : dur <= 10 ? 1.8 : 2.2;
+                const rScale = res === '360p' ? 0.6 : res === '1080p' ? 1.6 : 1.0;
+                return Math.max(1, Math.round(Math.max(1, Math.round(base)) * dScale * rScale));
+              };
+              return (
+                <p className="mt-1 text-[10px] text-slate-500 font-mono leading-tight">
+                  Base 5s 720p = {calc(5, '720p')} cr. · 3s 360p ≈ {calc(3, '360p')} cr. · 15s 1080p ≈ {calc(15, '1080p')} cr.
+                </p>
+              );
+            })()}
           </div>
         </div>
 
@@ -778,12 +856,16 @@ export function AdminAiStudioPanel({
               if (patch.monthlyLimit !== undefined) {
                 merged.monthlyLimit = Math.max(0, Math.min(10000, Math.round(Number(patch.monthlyLimit))));
               }
+              const nextUsage = {
+                ...config.usagePricing!,
+                [mode]: merged,
+              };
+              const nextCatalogFree =
+                Boolean(nextUsage.catalog?.isFree) && Boolean(nextUsage.audio?.isFree);
               setConfig({
                 ...config,
-                usagePricing: {
-                  ...config.usagePricing!,
-                  [mode]: merged,
-                },
+                usagePricing: nextUsage,
+                freeCatalogAndAudioEnabled: nextCatalogFree,
                 ...(mode === 'video_pure_ai'
                   ? {
                       pureAiVideoEnabled: merged.enabled,
@@ -838,6 +920,8 @@ export function AdminAiStudioPanel({
               setConfig({
                 ...config,
                 usagePricing: nextUsage,
+                freeCatalogAndAudioEnabled:
+                  Boolean(nextUsage.catalog?.isFree) && Boolean(nextUsage.audio?.isFree),
                 pureAiVideoEnabled: nextUsage.video_pure_ai.enabled,
                 pureAiVideoCredits: nextUsage.video_pure_ai.isFree ? 0 : nextUsage.video_pure_ai.creditsCost,
               });
@@ -932,6 +1016,11 @@ export function AdminAiStudioPanel({
                       <div className="md:col-span-4 min-w-0">
                         <div className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
                           <span>{rule.label}</span>
+                          {rule.mode === 'video_pure_ai' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                              Base 5s · 720p (× durée/rés.)
+                            </span>
+                          )}
                           {rule.featureGroup && (
                             <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
                               {groupLabels[rule.featureGroup]}
@@ -1208,7 +1297,7 @@ export function AdminAiStudioPanel({
                     }
                     className="rounded border-slate-300 text-emerald-600"
                   />
-                  <span>Audio illimité</span>
+                  <span>Musiques &amp; jingles illimités (hors Voix Off TTS IA)</span>
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
@@ -1224,7 +1313,7 @@ export function AdminAiStudioPanel({
                     }
                     className="rounded border-slate-300 text-emerald-600"
                   />
-                  <span>Vidéo 2.5D illimitée</span>
+                  <span>Vidéo 2.5D illimitée (si option activée ci-dessus)</span>
                 </label>
                 <input
                   type="text"

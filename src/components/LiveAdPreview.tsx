@@ -39,6 +39,24 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
     /\.(mp3|wav|ogg|m4a)(\?|$)/i.test(creative.mediaUrl || '') ||
     /^data:audio\//i.test(creative.mediaUrl || '');
 
+  const hasStudioAsset = Boolean(
+    creative.studioAssetIds?.length || /^\/api\/v1\/campaigns\/media\/asset\//i.test(creative.mediaUrl || '')
+  );
+
+  const resolvedAspectClass = (() => {
+    const w = Number(creative.mediaWidth || 0);
+    const h = Number(creative.mediaHeight || 0);
+    if (w > 0 && h > 0) {
+      const ratio = w / h;
+      if (ratio < 0.8) return 'aspect-[9/16] max-h-[460px] mx-auto w-auto';
+      if (ratio <= 1.2) return 'aspect-square max-h-[380px] mx-auto w-full';
+      return 'aspect-video w-full';
+    }
+    return creative.format === 'story_status'
+      ? 'aspect-[9/16] max-h-[460px] mx-auto w-auto'
+      : 'aspect-[16/10] w-full';
+  })();
+
   // Real-time quality & compliance checks
   const blockingErrors: string[] = [];
   const recommendations: string[] = [];
@@ -133,8 +151,8 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
       <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex justify-center">
         {channelType === 'tiktok' ? (
           <div className="w-[300px] bg-slate-950 rounded-[26px] border-4 border-slate-800 overflow-hidden shadow-xl text-white relative">
-            {/* Top TikTok Nav */}
-            <div className="relative aspect-[9/15] bg-slate-900">
+            {/* Top TikTok Stage (9:16) */}
+            <div className="relative aspect-[9/16] bg-slate-950">
               {hasValidMedia ? (
                 isVideoMedia ? (
                   <StudioProtectedVideo
@@ -145,7 +163,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     controlsList="nodownload"
                     disablePictureInPicture
                     onContextMenu={(e) => e.preventDefault()}
-                    className="w-full h-full object-cover"
+                    className={`w-full h-full ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
                   />
                 ) : (
                   <StudioProtectedImage
@@ -154,7 +172,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     referrerPolicy="no-referrer"
                     draggable={false}
                     onContextMenu={(e) => e.preventDefault()}
-                    className="w-full h-full object-cover select-none"
+                    className={`w-full h-full select-none ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
                   />
                 )
               ) : creative.tiktokBriefMode === 'creator_ugc' &&
@@ -199,7 +217,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
               </div>
 
               {/* Right Side TikTok Action Rail */}
-              <div className="pointer-events-none absolute right-2.5 bottom-24 flex flex-col items-center gap-3 text-white">
+              <div className={`pointer-events-none absolute right-2.5 flex flex-col items-center gap-3 text-white ${hasStudioAsset ? 'bottom-6' : 'bottom-24'}`}>
                 <div className="w-9 h-9 rounded-full border-2 border-white bg-slate-800 flex items-center justify-center text-xs font-bold">
                   {(creative.brandName || 'W').slice(0, 1).toUpperCase()}
                 </div>
@@ -221,30 +239,70 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                 </div>
               </div>
 
-              {/* Bottom Overlay Caption + Bio Link CTA */}
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/75 to-transparent p-3.5 pr-14 space-y-2">
-                <div className="text-xs font-extrabold text-white truncate">
-                  @{((creative.brandName || 'votre_marque').toLowerCase().replace(/[^a-z0-9]+/g, '_'))}
+              {/* Bottom Overlay Caption for uploaded non-Studio videos/photos only (keep Studio bottom CTA/QR completely unobstructed) */}
+              {!hasStudioAsset && (
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/75 to-transparent p-3.5 pr-14 space-y-2">
+                  <div className="text-xs font-extrabold text-white truncate">
+                    @{((creative.brandName || 'votre_marque').toLowerCase().replace(/[^a-z0-9]+/g, '_'))}
+                  </div>
+                  <p className="text-xs font-semibold text-white leading-snug line-clamp-2">
+                    {creative.headline || 'Titre accrocheur de votre offre TikTok'}
+                  </p>
+                  <p className="text-[11px] text-slate-200 leading-snug line-clamp-2">
+                    {creative.bodyText || 'Description courte + appel à cliquer sur le lien en bio ou scanner le QR code.'}
+                  </p>
+                  <div className="flex items-center gap-1.5 text-[10px] text-cyan-300 font-medium truncate">
+                    <Music2 className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      {creative.audioTitle ? `${creative.audioTitle} · Lien direct en bio` : 'Son original · Lien direct en bio'}
+                    </span>
+                  </div>
+                  <div className="pt-1">
+                    <span className="inline-flex items-center justify-center w-full py-1.5 px-3 rounded-lg bg-gradient-to-r from-cyan-400 via-white to-rose-500 text-slate-950 text-xs font-extrabold shadow">
+                      {creative.ctaText || 'Découvrir (Lien en bio)'}
+                    </span>
+                  </div>
                 </div>
-                <p className="text-xs font-semibold text-white leading-snug line-clamp-2">
-                  {creative.headline || 'Titre accrocheur de votre offre TikTok'}
-                </p>
-                <p className="text-[11px] text-slate-200 leading-snug line-clamp-2">
-                  {creative.bodyText || 'Description courte + appel à cliquer sur le lien en bio ou scanner le QR code.'}
-                </p>
-                <div className="flex items-center gap-1.5 text-[10px] text-cyan-300 font-medium truncate">
-                  <Music2 className="w-3 h-3 shrink-0" />
-                  <span className="truncate">
-                    {creative.audioTitle ? `${creative.audioTitle} · Lien direct en bio` : 'Son original · Lien direct en bio'}
-                  </span>
-                </div>
-                <div className="pt-1">
-                  <span className="inline-flex items-center justify-center w-full py-1.5 px-3 rounded-lg bg-gradient-to-r from-cyan-400 via-white to-rose-500 text-slate-950 text-xs font-extrabold shadow">
-                    {creative.ctaText || 'Découvrir (Lien en bio)'}
-                  </span>
-                </div>
-              </div>
+              )}
             </div>
+
+            {/* Clean Caption + Audio Bar below 9:16 stage when displaying a Studio asset so baked CTA/QR are 100% legible */}
+            {hasStudioAsset && (
+              <div className="p-3 bg-slate-950 border-t border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-cyan-300 truncate">
+                    @{((creative.brandName || 'votre_marque').toLowerCase().replace(/[^a-z0-9]+/g, '_'))}
+                  </span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white text-slate-950 shrink-0">
+                    {creative.ctaText || 'Lien en bio'}
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-white leading-snug line-clamp-1">
+                  {creative.headline || 'Titre de votre offre TikTok'}
+                </p>
+                {creative.bodyText && (
+                  <p className="text-[11px] text-slate-300 leading-snug line-clamp-2">{creative.bodyText}</p>
+                )}
+              </div>
+            )}
+
+            {creative.audioUrl && isSafeMediaSrc(creative.audioUrl) && !isVideoMedia && !isAudioMedia && (
+              <div className="px-3 py-2 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Music2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span className="text-[10px] font-semibold text-cyan-100 truncate">
+                    {creative.audioTitle || 'Musique AI Studio'}
+                  </span>
+                </div>
+                <StudioProtectedAudio
+                  src={creative.audioUrl}
+                  controls
+                  controlsList="nodownload"
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="h-7 max-w-[140px] shrink-0"
+                />
+              </div>
+            )}
           </div>
         ) : channelType === 'youtube' ? (
           <div
@@ -252,7 +310,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
               deviceView === 'mobile' ? 'w-[320px]' : 'w-full max-w-[480px]'
             }`}
           >
-            <div className="relative aspect-video bg-slate-900">
+            <div className="relative aspect-video bg-slate-950">
               {hasValidMedia ? (
                 isVideoMedia ? (
                   <StudioProtectedVideo
@@ -263,7 +321,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     controlsList="nodownload"
                     disablePictureInPicture
                     onContextMenu={(e) => e.preventDefault()}
-                    className="w-full h-full object-cover"
+                    className={`w-full h-full ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
                   />
                 ) : (
                   <StudioProtectedImage
@@ -272,7 +330,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                     referrerPolicy="no-referrer"
                     draggable={false}
                     onContextMenu={(e) => e.preventDefault()}
-                    className="w-full h-full object-cover select-none"
+                    className={`w-full h-full select-none ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
                   />
                 )
               ) : (
@@ -300,6 +358,24 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                 <div className="h-full w-2/5 bg-red-600" />
               </div>
             </div>
+
+            {creative.audioUrl && isSafeMediaSrc(creative.audioUrl) && !isVideoMedia && !isAudioMedia && (
+              <div className="px-3.5 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Music2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="text-[11px] font-semibold text-emerald-200 truncate">
+                    {creative.audioTitle || 'Musique AI Studio associée'}
+                  </span>
+                </div>
+                <StudioProtectedAudio
+                  src={creative.audioUrl}
+                  controls
+                  controlsList="nodownload"
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="h-7 max-w-[165px] shrink-0"
+                />
+              </div>
+            )}
 
             <div className="p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -409,33 +485,37 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                   />
                 </div>
               ) : (
-                <div
-                  className={`relative bg-slate-900 select-none ${creative.format === 'story_status' ? 'aspect-[9/12]' : 'aspect-[16/10]'}`}
-                  onContextMenu={(e) => e.preventDefault()}
-                >
-                  {isVideoMedia ? (
-                    <StudioProtectedVideo
-                      src={creative.mediaUrl}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      controlsList="nodownload"
-                      disablePictureInPicture
-                      onContextMenu={(e) => e.preventDefault()}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <StudioProtectedImage
-                      src={creative.mediaUrl}
-                      alt={creative.headline || 'Aperçu créatif'}
-                      referrerPolicy="no-referrer"
-                      draggable={false}
-                      onContextMenu={(e) => e.preventDefault()}
-                      className="w-full h-full object-cover select-none"
-                    />
-                  )}
-                  {/* Safe zone guide overlay */}
-                  <div className="pointer-events-none absolute inset-3 border border-dashed border-white/35 rounded" />
+                <div className="bg-slate-950 flex justify-center">
+                  <div
+                    className={`relative bg-slate-950 select-none ${resolvedAspectClass}`}
+                    onContextMenu={(e) => e.preventDefault()}
+                  >
+                    {isVideoMedia ? (
+                      <StudioProtectedVideo
+                        src={creative.mediaUrl}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        controlsList="nodownload"
+                        disablePictureInPicture
+                        onContextMenu={(e) => e.preventDefault()}
+                        className={`w-full h-full ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
+                      />
+                    ) : (
+                      <StudioProtectedImage
+                        src={creative.mediaUrl}
+                        alt={creative.headline || 'Aperçu créatif'}
+                        referrerPolicy="no-referrer"
+                        draggable={false}
+                        onContextMenu={(e) => e.preventDefault()}
+                        className={`w-full h-full select-none ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
+                      />
+                    )}
+                    {/* Safe zone guide overlay for manually uploaded raw visuals only */}
+                    {!hasStudioAsset && (
+                      <div className="pointer-events-none absolute inset-3 border border-dashed border-white/35 rounded" />
+                    )}
+                  </div>
                 </div>
               )
             ) : (
@@ -447,7 +527,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
               </div>
             )}
 
-            {creative.audioUrl && isSafeMediaSrc(creative.audioUrl) && !isAudioMedia && (
+            {creative.audioUrl && isSafeMediaSrc(creative.audioUrl) && !isVideoMedia && !isAudioMedia && (
               <div className="px-3.5 py-2 bg-emerald-50/90 border-b border-emerald-100 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Music2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />

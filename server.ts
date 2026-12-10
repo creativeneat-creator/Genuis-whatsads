@@ -971,6 +971,68 @@ async function startServer() {
     res.status(404).json({ error: 'Route API introuvable.' });
   });
 
+  // 5b. Self-Hosted Browser AI Cutout Assets (/studio-ai-models/*) — Zero External API / CDN
+  const imglyModelsDistDir = path.resolve(
+    process.cwd(),
+    'node_modules/@imgly/background-removal-node/dist'
+  );
+  const ortWebDistDir = path.resolve(process.cwd(), 'node_modules/onnxruntime-web/dist');
+
+  app.get('/studio-ai-models/resources.json', (_req, res) => {
+    try {
+      const resourcesPath = path.join(imglyModelsDistDir, 'resources.json');
+      const baseMap = fs.existsSync(resourcesPath)
+        ? (JSON.parse(fs.readFileSync(resourcesPath, 'utf8')) as Record<string, unknown>)
+        : {};
+      const merged: Record<string, unknown> = { ...baseMap };
+      const wasmFiles = [
+        'ort-wasm-simd-threaded.wasm',
+        'ort-wasm-simd.wasm',
+        'ort-wasm-threaded.wasm',
+        'ort-wasm.wasm',
+      ];
+      for (const wasmName of wasmFiles) {
+        const wasmPath = path.join(ortWebDistDir, wasmName);
+        if (fs.existsSync(wasmPath)) {
+          const stat = fs.statSync(wasmPath);
+          merged[`/onnxruntime-web/${wasmName}`] = {
+            chunks: [{ hash: wasmName, offsets: [0, stat.size] }],
+            size: stat.size,
+            mime: 'application/wasm',
+          };
+        }
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.json(merged);
+    } catch {
+      res.status(500).json({ error: 'Impossible de charger la table des modèles locaux.' });
+    }
+  });
+
+  app.get('/studio-ai-models/:filename', (req, res) => {
+    const filename = String(req.params.filename || '').trim();
+    if (!/^[a-zA-Z0-9._-]+$/.test(filename)) {
+      res.status(400).end();
+      return;
+    }
+    const candidateWasm = path.join(ortWebDistDir, filename);
+    if (filename.endsWith('.wasm') && fs.existsSync(candidateWasm)) {
+      res.setHeader('Content-Type', 'application/wasm');
+      res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+      res.sendFile(candidateWasm);
+      return;
+    }
+    const candidateChunk = path.join(imglyModelsDistDir, filename);
+    if (fs.existsSync(candidateChunk) && fs.statSync(candidateChunk).isFile()) {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+      res.sendFile(candidateChunk);
+      return;
+    }
+    res.status(404).end();
+  });
+
   // 6. Vite Middleware in Dev / Static Serving in Production
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

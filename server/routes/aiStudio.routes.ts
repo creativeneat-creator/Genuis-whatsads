@@ -876,8 +876,11 @@ aiStudioRouter.post('/remove-background', authenticateSession, async (req: AuthR
       return;
     }
 
+    const clientCutoutPrecomputed = Boolean(body.clientCutoutPrecomputed);
     const isRefinementStroke = Boolean(
-      typeof body.baseCutoutBase64 === 'string' && body.baseCutoutBase64.trim().length > 0
+      !clientCutoutPrecomputed &&
+      typeof body.baseCutoutBase64 === 'string' &&
+      body.baseCutoutBase64.trim().length > 0
     );
     try {
       assertCanAffordCutoutZeroLoss({
@@ -2988,78 +2991,141 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       return;
     }
 
-    if (resolvedVideoMode === 'storyboard') {
-      const variants = await generateStoryboardVariantScenes({
-        prompt: String(prompt || sourceTitle || 'Présentation commerciale produit'),
-        aspectRatio: sourceRatio,
-        brandName: typeof brandName === 'string' ? brandName : undefined,
-        vertical: (typeof vertical === 'string' ? vertical : 'general') as StudioVertical,
-        baseSceneBuffer: imageBuffer!,
-      });
-      const sceneBuffers = [imageBuffer!, ...variants];
-      const composed = await composeMultiSceneStoryboardVideo({
-        sceneBuffers,
-        audioBuffer: audioBuffer!,
-        voiceoverBuffer,
-        aspectRatio: sourceRatio,
-        durationSec: clampedDuration,
-        transitionStyle: chosenTransition,
-        brandName: finalBrand || undefined,
-        headline: finalHeadline || undefined,
-        subtitle: finalSubtitle || undefined,
-        badgeText: finalBadge,
-        priceTag: finalPriceTag,
-        ctaLabel: finalCta,
-        destinationUrl: finalDestUrl || undefined,
-        accentColor: chosenAccent,
-        colorOverrides: safeColorOverrides,
-        productCutoutBase64: cutoutForParallax,
-        hideTextOverlay: isPureVisualVideo,
-        emitUnburnedCleanMaster: true,
-      });
-      const videoPayload = await finalizeComposedVideo({
-        videoAssetId,
-        videoJobId,
-        modeLabel: 'video_storyboard',
-        providerUsed: variants.length > 0 ? 'whatsads_storyboard_flux' : 'whatsads_storyboard_local',
-        composed,
-        insertJobRow: true,
-      });
-      res.status(201).json({ video: videoPayload });
-      return;
-    }
+    const asyncModeLabel: AiStudioMode =
+      resolvedVideoMode === 'storyboard' ? 'video_storyboard' : 'video_compose';
+    const initialStageLabel =
+      resolvedVideoMode === 'storyboard'
+        ? 'Génération des scènes Storyboard...'
+        : 'Rendu Vidéo 2.5D HD en cours...';
+    const createdAt = new Date().toISOString();
 
-    const composed = await compose25DCommercialVideo({
-      imageBuffer: imageBuffer!,
-      audioBuffer: audioBuffer!,
-      voiceoverBuffer,
-      aspectRatio: sourceRatio,
-      durationSec: clampedDuration,
-      motionPreset: chosenMotion,
-      transitionStyle: chosenTransition,
-      brandName: finalBrand || undefined,
-      headline: finalHeadline || undefined,
-      subtitle: finalSubtitle || undefined,
-      badgeText: finalBadge,
-      priceTag: finalPriceTag,
-      ctaLabel: finalCta,
-      destinationUrl: finalDestUrl || undefined,
-      accentColor: chosenAccent,
-      colorOverrides: safeColorOverrides,
-      productCutoutBase64: cutoutForParallax,
-      hideTextOverlay: isPureVisualVideo,
-      emitUnburnedCleanMaster: true,
-    });
-
-    const videoPayload = await finalizeComposedVideo({
-      videoAssetId,
+    db.prepare(`
+      INSERT INTO ai_studio_jobs (
+        id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+        prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial,
+        progress_pct, stage_label, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'processing', ?, ?, 0, 10, ?, ?)
+    `).run(
       videoJobId,
-      modeLabel: 'video_compose',
-      providerUsed: 'whatsads_ffmpeg_25d_video',
-      composed,
-      insertJobRow: true,
+      userId,
+      resolvedBinding.resolvedCampaignId,
+      resolvedBinding.resolvedDraftId,
+      asyncModeLabel,
+      typeof vertical === 'string' ? vertical : 'general',
+      sourceRatio,
+      `${sourceTitle} + ${audioTitle} (${asyncModeLabel})`,
+      resolvedVideoMode === 'storyboard' ? 'whatsads_storyboard_pending' : 'whatsads_ffmpeg_25d_pending',
+      totalRequiredCredits,
+      initialStageLabel,
+      createdAt
+    );
+    schedulePostgresTablesSync(['ai_studio_jobs'], 250);
+
+    void (async () => {
+      try {
+        if (resolvedVideoMode === 'storyboard') {
+          const variants = await generateStoryboardVariantScenes({
+            prompt: String(prompt || sourceTitle || 'Présentation commerciale produit'),
+            aspectRatio: sourceRatio,
+            brandName: typeof brandName === 'string' ? brandName : undefined,
+            vertical: (typeof vertical === 'string' ? vertical : 'general') as StudioVertical,
+            baseSceneBuffer: imageBuffer!,
+          });
+          try {
+            db.prepare('UPDATE ai_studio_jobs SET progress_pct = 55, stage_label = ? WHERE id = ?').run(
+              'Assemblage vidéo Storyboard Multi-Scènes...',
+              videoJobId
+            );
+          } catch {}
+          const sceneBuffers = [imageBuffer!, ...variants];
+          const composed = await composeMultiSceneStoryboardVideo({
+            sceneBuffers,
+            audioBuffer: audioBuffer!,
+            voiceoverBuffer,
+            aspectRatio: sourceRatio,
+            durationSec: clampedDuration,
+            transitionStyle: chosenTransition,
+            brandName: finalBrand || undefined,
+            headline: finalHeadline || undefined,
+            subtitle: finalSubtitle || undefined,
+            badgeText: finalBadge,
+            priceTag: finalPriceTag,
+            ctaLabel: finalCta,
+            destinationUrl: finalDestUrl || undefined,
+            accentColor: chosenAccent,
+            colorOverrides: safeColorOverrides,
+            productCutoutBase64: cutoutForParallax,
+            hideTextOverlay: isPureVisualVideo,
+            emitUnburnedCleanMaster: true,
+          });
+          await finalizeComposedVideo({
+            videoAssetId,
+            videoJobId,
+            modeLabel: 'video_storyboard',
+            providerUsed: variants.length > 0 ? 'whatsads_storyboard_flux' : 'whatsads_storyboard_local',
+            composed,
+            insertJobRow: false,
+          });
+          return;
+        }
+
+        try {
+          db.prepare('UPDATE ai_studio_jobs SET progress_pct = 45, stage_label = ? WHERE id = ?').run(
+            'Encodage MP4 2.5D + mixage audio...',
+            videoJobId
+          );
+        } catch {}
+
+        const composed = await compose25DCommercialVideo({
+          imageBuffer: imageBuffer!,
+          audioBuffer: audioBuffer!,
+          voiceoverBuffer,
+          aspectRatio: sourceRatio,
+          durationSec: clampedDuration,
+          motionPreset: chosenMotion,
+          transitionStyle: chosenTransition,
+          brandName: finalBrand || undefined,
+          headline: finalHeadline || undefined,
+          subtitle: finalSubtitle || undefined,
+          badgeText: finalBadge,
+          priceTag: finalPriceTag,
+          ctaLabel: finalCta,
+          destinationUrl: finalDestUrl || undefined,
+          accentColor: chosenAccent,
+          colorOverrides: safeColorOverrides,
+          productCutoutBase64: cutoutForParallax,
+          hideTextOverlay: isPureVisualVideo,
+          emitUnburnedCleanMaster: true,
+        });
+
+        await finalizeComposedVideo({
+          videoAssetId,
+          videoJobId,
+          modeLabel: 'video_compose',
+          providerUsed: 'whatsads_ffmpeg_25d_video',
+          composed,
+          insertJobRow: false,
+        });
+      } catch (bgErr) {
+        const errMsg = bgErr instanceof Error ? bgErr.message : 'Erreur montage vidéo MP4.';
+        try {
+          db.prepare(
+            `UPDATE ai_studio_jobs SET status = 'failed', progress_pct = 0, stage_label = 'Échec du montage vidéo', error_message = ?, completed_at = ? WHERE id = ?`
+          ).run(errMsg, new Date().toISOString(), videoJobId);
+          schedulePostgresTablesSync(['ai_studio_jobs'], 250);
+        } catch {}
+      }
+    })();
+
+    res.status(202).json({
+      async: true,
+      jobId: videoJobId,
+      status: 'processing',
+      progressPct: 10,
+      stageLabel: initialStageLabel,
+      estimatedCredits: totalRequiredCredits,
     });
-    res.status(201).json({ video: videoPayload });
+    return;
   } catch (err: unknown) {
     res.status(mapStudioErrorStatus(err)).json({ error: err instanceof Error ? err.message : 'Erreur montage vidéo MP4.' });
   }

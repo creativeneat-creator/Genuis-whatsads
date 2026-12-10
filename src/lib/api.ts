@@ -102,11 +102,17 @@ export async function apiRequest<T = unknown>(
   }
 
   const text = await res.text();
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const isHtmlResponse =
+    contentType.includes('text/html') || /^\s*(<!doctype\s+html|<html|<body|<head)/i.test(text);
+
   let data: unknown = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    data = { error: text };
+  if (!isHtmlResponse) {
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error: text };
+    }
   }
 
   if (!res.ok) {
@@ -127,11 +133,12 @@ export async function apiRequest<T = unknown>(
         : res.status === 429
         ? 'Trop de requêtes. Veuillez patienter quelques instants.'
         : res.status === 502 || res.status === 504
-        ? 'Le serveur WhatsAds se synchronise ou redémarre. Veuillez patienter un instant et réessayer.'
+        ? 'Le serveur WhatsAds est momentanément surchargé ou en redémarrage (HTTP 502). Veuillez patienter quelques secondes et réessayer.'
         : res.status >= 500
         ? 'Erreur interne du serveur WhatsAds.'
         : `Erreur de requête (HTTP ${res.status}).`;
-    const rawErr = typeof obj.error === 'string' && obj.error ? obj.error : statusFallback;
+    const rawErr =
+      !isHtmlResponse && typeof obj.error === 'string' && obj.error ? obj.error : statusFallback;
     const errMsg = toFrenchErrorMessage(rawErr, statusFallback);
     throw new ApiError(errMsg, res.status, obj);
   }

@@ -101,6 +101,7 @@ export default defineConfig(() => {
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
             /^\/api\//,
+            /^\/studio-ai-models\//,
             /^\/t\//,
             /^\/i\//,
             /^\/c\//,

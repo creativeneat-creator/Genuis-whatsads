@@ -123,6 +123,15 @@ export function toFrenchErrorMessage(
 
   const lower = raw.toLowerCase();
 
+  // Never leak raw HTML gateway pages (e.g. Render/Cloudflare 502/503 HTML containing typographic ’)
+  if (
+    /^\s*(<!doctype|<html|<head|<body|<style|<script)/i.test(raw) ||
+    /<\/?(html|head|body|style|script|div|section|main|header|footer|h1|p)\b[^>]*>/i.test(raw) ||
+    (raw.length > 700 && (lower.includes('<html') || lower.includes('<!doctype') || lower.includes('502 bad gateway')))
+  ) {
+    return fallback;
+  }
+
   // Browser WebAuthn patterns
   if (
     lower.includes('w3.org/tr/webauthn') ||

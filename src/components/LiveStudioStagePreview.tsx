@@ -43,6 +43,7 @@ interface LiveStudioStagePreviewProps {
   generateHdLabel?: string;
   onGenerateHd?: () => void;
   generating?: boolean;
+  generatingLabel?: string | null;
 }
 
 export function LiveStudioStagePreview({
@@ -69,6 +70,7 @@ export function LiveStudioStagePreview({
   generateHdLabel,
   onGenerateHd,
   generating,
+  generatingLabel,
 }: LiveStudioStagePreviewProps) {
   const authorizedProductSrc = useAuthorizedMediaSrc(productImageBase64);
   const motionHintLabel =
@@ -490,7 +492,7 @@ export function LiveStudioStagePreview({
         >
           <Sparkles className="w-3.5 h-3.5" />
           {generating
-            ? 'Rendu HD en cours...'
+            ? generatingLabel || 'Rendu HD en cours...'
             : generateHdLabel || 'Générer l’aperçu HD avec ces réglages'}
         </button>
       )}

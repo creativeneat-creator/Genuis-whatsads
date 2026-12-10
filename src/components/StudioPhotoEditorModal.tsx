@@ -19,6 +19,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api.ts';
+import { runBrowserNeuralCutout } from '../lib/clientCutout.ts';
 
 type EditorTab = 'crop' | 'cutout' | 'adjust' | 'style';
 type CropPreset = 'free' | '1:1' | '4:5' | '9:16' | '16:9';
@@ -234,6 +235,7 @@ export function StudioPhotoEditorModal({
   const [hasPendingGuides, setHasPendingGuides] = useState<boolean>(false);
   const [cutoutEngineStatus, setCutoutEngineStatus] = useState<'idle' | 'ai_ok' | 'fallback_warning'>('idle');
   const [removingBg, setRemovingBg] = useState<boolean>(false);
+  const [cutoutStageLabel, setCutoutStageLabel] = useState<string | null>(null);
   const [cutoutError, setCutoutError] = useState<string | null>(null);
   const [showBeforeCompare, setShowBeforeCompare] = useState<boolean>(false);
 
@@ -759,6 +761,42 @@ export function StudioPhotoEditorModal({
       const tightnessVal = opts?.overrideTightness ?? edgeTightness;
       const decontamVal = opts?.overrideDecontaminate ?? decontaminateColors;
 
+      let clientCutoutPrecomputed = false;
+      if (!useGuides) {
+        setCutoutStageLabel('Détourage local dans votre navigateur...');
+        const browserRes = await runBrowserNeuralCutout(sourceDataUrl, {
+          maxSide: targetSide,
+          focusBox: focusBox || null,
+          forceRun: true,
+          decontaminateColors: decontamVal,
+          onStage: (lbl) => setCutoutStageLabel(lbl),
+        });
+        if (browserRes) {
+          // If cutout is free (0 cr.) and tightness is 0, apply instantly without hitting the server
+          if (cutoutCreditsCost === 0 && tightnessVal === 0) {
+            cutoutAppliedCropRef.current = cropPreset;
+            setZoom(1);
+            setPanX(0);
+            setPanY(0);
+            setRotationDeg(0);
+            setFlipH(false);
+
+            ensureMaskCanvasesSized(browserRes.width || fsCanvas.width, browserRes.height || fsCanvas.height, true);
+            setCutoutEngineStatus('ai_ok');
+            setBgBokehBlur(0);
+            pushHistorySnapshot(browserRes.cutoutDataUrl, false);
+            if (cutoutTool === 'focus') {
+              setCutoutTool('pan');
+            }
+            return;
+          }
+          // Otherwise send pre-cut transparent PNG to server only for tightness/credit accounting (0 server ONNX)
+          baseCutoutBase64 = browserRes.cutoutDataUrl;
+          clientCutoutPrecomputed = true;
+        }
+      }
+
+      setCutoutStageLabel('Finalisation des contours...');
       const res = await apiRequest<{
         cutoutBase64: string;
         width: number;
@@ -776,6 +814,7 @@ export function StudioPhotoEditorModal({
           baseCutoutBase64,
           protectMaskBase64,
           eraseMaskBase64,
+          clientCutoutPrecomputed,
           smartExpand,
           edgeTightness: tightnessVal,
           decontaminateColors: decontamVal,
@@ -813,6 +852,7 @@ export function StudioPhotoEditorModal({
       }
     } finally {
       setRemovingBg(false);
+      setCutoutStageLabel(null);
     }
   };
 
@@ -1404,7 +1444,7 @@ export function StudioPhotoEditorModal({
                   {!cutoutEnabled
                     ? 'Détourage suspendu par l’admin'
                     : removingBg
-                    ? 'Détourage IA en cours...'
+                    ? cutoutStageLabel || 'Détourage IA en cours...'
                     : `${activeCutoutDataUrl ? 'Re-détourer par IA' : 'Supprimer l’arrière-plan'} (${cutoutCreditsCost > 0 ? `${cutoutCreditsCost} cr.` : 'Gratuit · 0 cr.'})`}
                 </button>
 

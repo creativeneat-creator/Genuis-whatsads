@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { GoogleGenAI, Type } from '@google/genai';
 import QRCode from 'qrcode';
+import sharp from 'sharp';
 import {
   runInternalStudioCutout,
   type FocusBoxNormalized,
@@ -42,7 +43,36 @@ import {
   type StudioColorOverrides,
 } from './studioBackdropRenderer.service.ts';
 
-const execFileAsync = promisify(execFile);
+const rawExecFileAsync = promisify(execFile);
+const CONVERT_BIN = process.env.IMAGEMAGICK_CONVERT_PATH?.trim() || 'convert';
+const FFMPEG_BIN = process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
+const FFPROBE_BIN = process.env.FFPROBE_PATH?.trim() || 'ffprobe';
+
+async function execMediaBin(
+  bin: string,
+  args: string[],
+  options: { timeout?: number } = {}
+): Promise<{ stdout: string; stderr: string }> {
+  try {
+    return await rawExecFileAsync(bin, args, options);
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+    if (code === 'ENOENT') {
+      const label =
+        bin === CONVERT_BIN
+          ? 'ImageMagick (convert)'
+          : bin === FFMPEG_BIN
+          ? 'FFmpeg'
+          : bin === FFPROBE_BIN
+          ? 'FFprobe'
+          : bin;
+      throw new Error(
+        `Outil média système introuvable (${label}). Vérifiez l’installation de FFmpeg et ImageMagick sur le serveur.`
+      );
+    }
+    throw err;
+  }
+}
 
 function createGeminiClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
@@ -419,51 +449,46 @@ async function prepareProductCutoutFile(params: {
   maxWidth: number;
   maxHeight: number;
 }): Promise<string> {
-  const rawPath = path.join(params.workDir, `${params.fileStem}_raw`);
   const pngPath = path.join(params.workDir, `${params.fileStem}.png`);
-  const cutoutPath = path.join(params.workDir, `${params.fileStem}_cutout.png`);
   const finalPath = path.join(params.workDir, `${params.fileStem}_ready.png`);
 
-  fs.writeFileSync(rawPath, params.sourceBuffer);
+  // Normalize orientation, resize & enhance cleanly with Sharp (zero subprocess overhead, preserves PNG alpha 100%)
+  let pipeline = sharp(params.sourceBuffer)
+    .rotate()
+    .resize(params.maxWidth, params.maxHeight, { fit: 'inside', withoutEnlargement: true })
+    .ensureAlpha();
 
-  // Convert input to standardized PNG with max dimension for crisp performance while preserving exact packaging/logos
-  const baseArgs = [rawPath, '-auto-orient', '-resize', `${params.maxWidth}x${params.maxHeight}>`];
   if (params.enhanceLighting) {
-    baseArgs.push('-modulate', '103,112,100', '-sigmoidal-contrast', '2.2x50%', '-unsharp', '0x0.9+0.6+0.02');
+    pipeline = pipeline.modulate({ brightness: 1.03, saturation: 1.1 });
   }
-  baseArgs.push('-strip', pngPath);
-  await execFileAsync('convert', baseArgs, { timeout: 20_000 });
 
-  const activePath = pngPath;
+  const normalizedBuf = await pipeline.png().toBuffer();
+  fs.writeFileSync(pngPath, normalizedBuf);
 
   if (params.removeBackground) {
     try {
-      const normalizedBuf = fs.readFileSync(pngPath);
       const res = await runInternalStudioCutout({
         imageBuffer: normalizedBuf,
         maxSide: Math.max(params.maxWidth, params.maxHeight),
         decontaminateColors: true,
         skipIfAlreadyTransparent: true,
       });
-      fs.writeFileSync(cutoutPath, res.pngBuffer);
-      await execFileAsync('convert', [cutoutPath, '-trim', '+repage', finalPath], { timeout: 15_000 });
+      try {
+        await sharp(res.pngBuffer)
+          .trim()
+          .resize(params.maxWidth, params.maxHeight, { fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toFile(finalPath);
+      } catch {
+        fs.writeFileSync(finalPath, res.pngBuffer);
+      }
       return finalPath;
     } catch (err) {
       console.error('[StudioMedia] prepareProductCutoutFile cutout error:', err instanceof Error ? err.message : err);
     }
   }
 
-  // Fallback or enhance mode: fit cleanly intact if not cutting out
-  await execFileAsync(
-    'convert',
-    [
-      activePath,
-      '-resize',
-      `${params.maxWidth}x${params.maxHeight}>`,
-      finalPath,
-    ],
-    { timeout: 15_000 }
-  );
+  fs.writeFileSync(finalPath, normalizedBuf);
   return finalPath;
 }
 
@@ -537,11 +562,12 @@ export async function generateWatermarkedPreviewPng(cleanPngBuffer: Buffer): Pro
     const previewPath = path.join(workDir, 'preview.png');
     fs.writeFileSync(cleanPath, cleanPngBuffer);
 
-    const { stdout: ident } = await execFileAsync('identify', ['-format', '%w %h', cleanPath], { timeout: 10_000 });
-    const [rawW, rawH] = ident.trim().split(/\s+/).map(Number);
-    const scaleFactor = Math.min(1, 640 / Math.max(rawW || 640, rawH || 640));
-    const pw = Math.max(240, Math.round((rawW || 640) * scaleFactor));
-    const ph = Math.max(240, Math.round((rawH || 640) * scaleFactor));
+    const meta = await sharp(cleanPngBuffer).metadata();
+    const rawW = meta.width || 640;
+    const rawH = meta.height || 640;
+    const scaleFactor = Math.min(1, 640 / Math.max(rawW, rawH));
+    const pw = Math.max(240, Math.round(rawW * scaleFactor));
+    const ph = Math.max(240, Math.round(rawH * scaleFactor));
 
     const args: string[] = [
       cleanPath,
@@ -587,7 +613,7 @@ export async function generateWatermarkedPreviewPng(cleanPngBuffer: Buffer): Pro
       previewPath
     );
 
-    await execFileAsync('convert', args, { timeout: 20_000 });
+    await execMediaBin(CONVERT_BIN, args, { timeout: 20_000 });
     return fs.readFileSync(previewPath);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
@@ -651,10 +677,10 @@ export async function generateWatermarkedPreviewVideo(
       'BROUILLON PROTEGE · TELECHARGEABLE 1 FOIS APRES PUBLICATION',
       wmOverlayPath
     );
-    await execFileAsync('convert', wmArgs, { timeout: 15_000 });
+    await execMediaBin(CONVERT_BIN, wmArgs, { timeout: 15_000 });
 
-    await execFileAsync(
-      'ffmpeg',
+    await execMediaBin(
+      FFMPEG_BIN,
       [
         '-y',
         '-i',
@@ -689,21 +715,14 @@ export async function generateWatermarkedPreviewVideo(
 }
 
 export async function generateThumbnailPreviewJpegBase64(imageBuffer: Buffer): Promise<string> {
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsads-thumb-'));
   try {
-    const inPath = path.join(workDir, 'in.png');
-    const outPath = path.join(workDir, 'thumb.jpg');
-    fs.writeFileSync(inPath, imageBuffer);
-    await execFileAsync(
-      'convert',
-      [inPath, '-resize', '280x280>', '-quality', '68', '-strip', outPath],
-      { timeout: 10_000 }
-    );
-    return fs.readFileSync(outPath).toString('base64');
+    const thumbBuf = await sharp(imageBuffer)
+      .resize(280, 280, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 68 })
+      .toBuffer();
+    return thumbBuf.toString('base64');
   } catch {
     return '';
-  } finally {
-    fs.rmSync(workDir, { recursive: true, force: true });
   }
 }
 
@@ -1525,11 +1544,11 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           convertArgs.push('-fill', themeSpec.photoTintHex, '-colorize', '22%');
         }
         convertArgs.push(photoSceneSized);
-        await execFileAsync('convert', convertArgs, { timeout: 20_000 });
+        await execMediaBin(CONVERT_BIN, convertArgs, { timeout: 20_000 });
 
         const overlaySvgPath = path.join(workDir, 'catalog_overlay.png');
         fs.writeFileSync(overlaySvgPath, catalogSvg.pngBuffer);
-        await execFileAsync('convert', [photoSceneSized, overlaySvgPath, '-composite', basePngPath], {
+        await execMediaBin(CONVERT_BIN, [photoSceneSized, overlaySvgPath, '-composite', basePngPath], {
           timeout: 20_000,
         });
         if (!aiBackdropBuffer && routingProviderLabel === 'whatsads_local_studio') {
@@ -1563,14 +1582,15 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           maxHeight: Math.max(80, rect.h),
         });
 
-        const { stdout: dimOut } = await execFileAsync('identify', ['-format', '%w %h', itemImgPath], { timeout: 8_000 });
-        const [iw, ih] = dimOut.trim().split(/\s+/).map(Number);
-        const offsetX = rect.x + Math.max(0, Math.round((rect.w - (iw || rect.w)) / 2));
-        const offsetY = rect.y + Math.max(0, Math.round((rect.h - (ih || rect.h)) / 2));
+        const itemMeta = await sharp(itemImgPath).metadata();
+        const iw = itemMeta.width || rect.w;
+        const ih = itemMeta.height || rect.h;
+        const offsetX = rect.x + Math.max(0, Math.round((rect.w - iw) / 2));
+        const offsetY = rect.y + Math.max(0, Math.round((rect.h - ih) / 2));
         compositeArgs.push(itemImgPath, '-geometry', `+${offsetX}+${offsetY}`, '-composite');
       }
       compositeArgs.push('-strip', cleanOutputPath);
-      await execFileAsync('convert', compositeArgs, { timeout: 30_000 });
+      await execMediaBin(CONVERT_BIN, compositeArgs, { timeout: 30_000 });
     } else {
       // Single visual or Real Product Staging (prompt / enhance / bg_replace / studio_shot / mannequin)
       const hasProductPhoto = Boolean(input.productImageBase64);
@@ -1608,12 +1628,9 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           maxHeight: stageBoxH,
         });
 
-        const { stdout: dimOut } = await execFileAsync('identify', ['-format', '%w %h', preparedProductPath], {
-          timeout: 8_000,
-        });
-        const parts = dimOut.trim().split(/\s+/).map(Number);
-        prodW = parts[0] || stageBoxW;
-        prodH = parts[1] || stageBoxH;
+        const prodMeta = await sharp(preparedProductPath).metadata();
+        prodW = prodMeta.width || stageBoxW;
+        prodH = prodMeta.height || stageBoxH;
       }
 
       const prodCenterX = isLandscape ? Math.round(width * 0.72) : cx;
@@ -1637,8 +1654,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         const bgSource = aiStagedFullImageBuffer || aiBackdropBuffer!;
         const rawBgPath = path.join(workDir, 'ai_bg_raw');
         fs.writeFileSync(rawBgPath, bgSource);
-        await execFileAsync(
-          'convert',
+        await execMediaBin(
+          CONVERT_BIN,
           [
             rawBgPath,
             '-auto-orient',
@@ -1668,7 +1685,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           convertArgs.push('-fill', themeSpec.photoTintHex, '-colorize', '22%');
         }
         convertArgs.push(photoSceneRaw);
-        await execFileAsync('convert', convertArgs, { timeout: 20_000 });
+        await execMediaBin(CONVERT_BIN, convertArgs, { timeout: 20_000 });
 
         if (!hasProductPhoto) {
           const emblemOverlay = renderEditorialSceneSvgToPng({
@@ -1692,7 +1709,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           });
           const emblemPath = path.join(workDir, 'emblem_overlay.png');
           fs.writeFileSync(emblemPath, emblemOverlay);
-          await execFileAsync('convert', [photoSceneRaw, emblemPath, '-composite', baseScenePath], {
+          await execMediaBin(CONVERT_BIN, [photoSceneRaw, emblemPath, '-composite', baseScenePath], {
             timeout: 20_000,
           });
         } else {
@@ -1734,8 +1751,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         const compX = Math.max(12, Math.round(prodCenterX - prodW / 2));
         const compY = Math.max(safeTop + 72, Math.round(prodCenterY - prodH / 2));
         const shadowedProductPath = path.join(workDir, 'product_shadowed.png');
-        await execFileAsync(
-          'convert',
+        await execMediaBin(
+          CONVERT_BIN,
           [
             preparedProductPath,
             '(',
@@ -1756,8 +1773,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           { timeout: 20_000 }
         );
 
-        await execFileAsync(
-          'convert',
+        await execMediaBin(
+          CONVERT_BIN,
           [
             baseScenePath,
             shadowedProductPath,
@@ -1825,7 +1842,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         }
         singleCompArgs.push('-strip', cleanOutputPath);
 
-        await execFileAsync('convert', singleCompArgs, { timeout: 20_000 });
+        await execMediaBin(CONVERT_BIN, singleCompArgs, { timeout: 20_000 });
       }
     }
 
@@ -2208,8 +2225,8 @@ export async function synthesizeStudioAudioBuffer(params: {
     const outPath = path.join(workDir, 'track.mp3');
     fs.writeFileSync(wavPath, encodeStereoWavBuffer(finalL, finalR, sampleRate));
 
-    await execFileAsync(
-      'ffmpeg',
+    await execMediaBin(
+      FFMPEG_BIN,
       ['-y', '-i', wavPath, '-af', 'alimiter=limit=0.92', '-c:a', 'libmp3lame', '-b:a', '128k', '-ac', '2', outPath],
       { timeout: 25_000 }
     );
@@ -2298,8 +2315,8 @@ export async function generateMusicTrackWithLyria(params: {
 
     const targetDur = Math.max(10, Math.min(180, Math.round(params.durationSec || 30)));
     const fadeStart = Math.max(2, targetDur - 1.2);
-    await execFileAsync(
-      'ffmpeg',
+    await execMediaBin(
+      FFMPEG_BIN,
       [
         '-y',
         '-i',
@@ -2321,8 +2338,8 @@ export async function generateMusicTrackWithLyria(params: {
 
     let probedDur = targetDur;
     try {
-      const { stdout } = await execFileAsync(
-        'ffprobe',
+      const { stdout } = await execMediaBin(
+        FFPROBE_BIN,
         ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', outPath],
         { timeout: 8_000 }
       );
@@ -2369,16 +2386,16 @@ export async function transcodeUploadedAudioToMp3(params: {
     const outPath = path.join(workDir, 'normalized.mp3');
     fs.writeFileSync(rawPath, params.rawBuffer);
 
-    await execFileAsync(
-      'ffmpeg',
+    await execMediaBin(
+      FFMPEG_BIN,
       ['-y', '-i', rawPath, '-vn', '-af', 'alimiter=limit=0.94', '-c:a', 'libmp3lame', '-b:a', '128k', '-ac', '2', outPath],
       { timeout: 45_000 }
     );
 
     let durationSec = 15;
     try {
-      const { stdout } = await execFileAsync(
-        'ffprobe',
+      const { stdout } = await execMediaBin(
+        FFPROBE_BIN,
         ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', outPath],
         { timeout: 8_000 }
       );
@@ -2707,13 +2724,13 @@ async function renderOverlayPngForDimensions(params: {
 
   const baseOvPath = path.join(params.workDir, 'overlay_base_tmp.png');
   ovArgs.push(baseOvPath);
-  await execFileAsync('convert', ovArgs, { timeout: 15_000 });
+  await execMediaBin(CONVERT_BIN, ovArgs, { timeout: 15_000 });
 
   let currentBase = baseOvPath;
   if (hasQr) {
     const qrFramedPath = path.join(params.workDir, 'vid_qr_framed.png');
-    await execFileAsync(
-      'convert',
+    await execMediaBin(
+      CONVERT_BIN,
       [
         currentBase,
         '(',
@@ -2748,8 +2765,8 @@ async function renderOverlayPngForDimensions(params: {
       maxWidth: Math.round(evenW * 0.68),
       maxHeight: Math.round(evenH * 0.46),
     });
-    await execFileAsync(
-      'convert',
+    await execMediaBin(
+      CONVERT_BIN,
       [currentBase, cutoutPath, '-gravity', 'Center', '-composite', params.outPngPath],
       { timeout: 20_000 }
     );
@@ -2777,8 +2794,8 @@ async function prepareVideoProductLayerPng(params: {
     maxWidth: Math.round(params.evenW * 0.68),
     maxHeight: Math.round(params.evenH * 0.46),
   });
-  await execFileAsync(
-    'convert',
+  await execMediaBin(
+    CONVERT_BIN,
     [
       '-size',
       `${params.evenW}x${params.evenH}`,
@@ -2867,8 +2884,8 @@ export async function compose25DCommercialVideo(params: {
 
       const evenW = width & ~1;
       const evenH = height & ~1;
-      await execFileAsync(
-        'convert',
+      await execMediaBin(
+        CONVERT_BIN,
         [
           imgRaw,
           '-auto-orient',
@@ -3014,12 +3031,12 @@ export async function compose25DCommercialVideo(params: {
         );
       }
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 65_000 });
+      await execMediaBin(FFMPEG_BIN, ffmpegArgs, { timeout: 65_000 });
 
       let thumbnailBase64 = '';
       try {
-        await execFileAsync(
-          'ffmpeg',
+        await execMediaBin(
+          FFMPEG_BIN,
           ['-y', '-ss', '1.0', '-i', outPath, '-vframes', '1', '-vf', 'scale=280:-1', '-q:v', '6', thumbPath],
           { timeout: 10_000 }
         );
@@ -3106,8 +3123,8 @@ export async function composeMultiSceneStoryboardVideo(params: {
           // Scene 2: Dynamic close-up crop + slight warm contrast boost
           const cropW = Math.round(evenW * 0.82);
           const cropH = Math.round(evenH * 0.82);
-          await execFileAsync(
-            'convert',
+          await execMediaBin(
+            CONVERT_BIN,
             [
               rawP,
               '-auto-orient',
@@ -3130,8 +3147,8 @@ export async function composeMultiSceneStoryboardVideo(params: {
           // Scene 3: Pan right detail crop + dramatic vignette
           const cropW = Math.round(evenW * 0.86);
           const cropH = Math.round(evenH * 0.86);
-          await execFileAsync(
-            'convert',
+          await execMediaBin(
+            CONVERT_BIN,
             [
               rawP,
               '-auto-orient',
@@ -3151,8 +3168,8 @@ export async function composeMultiSceneStoryboardVideo(params: {
             { timeout: 20_000 }
           );
         } else {
-          await execFileAsync(
-            'convert',
+          await execMediaBin(
+            CONVERT_BIN,
             [
               rawP,
               '-auto-orient',
@@ -3331,12 +3348,12 @@ export async function composeMultiSceneStoryboardVideo(params: {
         );
       }
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 80_000 });
+      await execMediaBin(FFMPEG_BIN, ffmpegArgs, { timeout: 80_000 });
 
       let thumbnailBase64 = '';
       try {
-        await execFileAsync(
-          'ffmpeg',
+        await execMediaBin(
+          FFMPEG_BIN,
           ['-y', '-ss', '1.2', '-i', outPath, '-vframes', '1', '-vf', 'scale=280:-1', '-q:v', '6', thumbPath],
           { timeout: 10_000 }
         );
@@ -3413,8 +3430,8 @@ export async function generateStoryboardVariantScenes(params: {
           const inF = path.join(tmpDir, 'in.png');
           const outF = path.join(tmpDir, 'out.png');
           fs.writeFileSync(inF, fluxRes.buffer);
-          await execFileAsync(
-            'convert',
+          await execMediaBin(
+            CONVERT_BIN,
             [inF, '-resize', `${width}x${height}^`, '-gravity', 'Center', '-extent', `${width}x${height}`, outF],
             { timeout: 15_000 }
           );
@@ -3486,15 +3503,15 @@ export async function generateVoiceoverWithGeminiTts(params: {
       const wavPath = path.join(workDir, 'tts.wav');
       const mp3Path = path.join(workDir, 'tts.mp3');
       fs.writeFileSync(wavPath, Buffer.from(wavBase64, 'base64'));
-      await execFileAsync(
-        'ffmpeg',
+      await execMediaBin(
+        FFMPEG_BIN,
         ['-y', '-i', wavPath, '-af', 'alimiter=limit=0.95', '-ar', '44100', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '128k', mp3Path],
         { timeout: 30_000 }
       );
       let durationSec = 8;
       try {
-        const { stdout } = await execFileAsync(
-          'ffprobe',
+        const { stdout } = await execMediaBin(
+          FFPROBE_BIN,
           ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', mp3Path],
           { timeout: 8_000 }
         );
@@ -3544,16 +3561,16 @@ export async function transcodeUploadedVoiceoverToMp3(params: {
       const outPath = path.join(workDir, 'voice_norm.mp3');
       fs.writeFileSync(rawPath, params.rawBuffer);
 
-      await execFileAsync(
-        'ffmpeg',
+      await execMediaBin(
+        FFMPEG_BIN,
         ['-y', '-i', rawPath, '-vn', '-af', 'highpass=f=80,alimiter=limit=0.95', '-ar', '44100', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '128k', outPath],
         { timeout: 30_000 }
       );
 
       let durationSec = 10;
       try {
-        const { stdout } = await execFileAsync(
-          'ffprobe',
+        const { stdout } = await execMediaBin(
+          FFPROBE_BIN,
           ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', outPath],
           { timeout: 8_000 }
         );
@@ -3641,8 +3658,8 @@ export async function remixStudioVideoAudioAndOverlay(params: {
 
       let hasOrigAudio = false;
       try {
-        const { stdout } = await execFileAsync(
-          'ffprobe',
+        const { stdout } = await execMediaBin(
+          FFPROBE_BIN,
           ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', inVid],
           { timeout: 6_000 }
         );
@@ -3714,12 +3731,12 @@ export async function remixStudioVideoAudioAndOverlay(params: {
       }
       ffmpegArgs.push('-t', String(params.durationSec), '-movflags', '+faststart', outPath);
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 45_000 });
+      await execMediaBin(FFMPEG_BIN, ffmpegArgs, { timeout: 45_000 });
 
       let thumbnailBase64 = '';
       try {
-        await execFileAsync(
-          'ffmpeg',
+        await execMediaBin(
+          FFMPEG_BIN,
           ['-y', '-ss', '0.8', '-i', outPath, '-vframes', '1', '-vf', 'scale=280:-1', '-q:v', '6', thumbPath],
           { timeout: 8_000 }
         );
@@ -3829,8 +3846,8 @@ export async function generatePureAiVideoWithWan21(params: {
       const rawSrcPath = path.join(prepDir, 'src_raw');
       const croppedSrcPath = path.join(prepDir, 'src_wan.png');
       fs.writeFileSync(rawSrcPath, wanInputBuf);
-      await execFileAsync(
-        'convert',
+      await execMediaBin(
+        CONVERT_BIN,
         [
           rawSrcPath,
           '-auto-orient',
@@ -3992,8 +4009,8 @@ export async function generatePureAiVideoWithWan21(params: {
       // Probe raw Wan 2.1 clip duration (~3-5s); if target is longer (8s–15s), build seamless ping-pong loop
       let rawDurSec = 5;
       try {
-        const { stdout: rawDurOut } = await execFileAsync(
-          'ffprobe',
+        const { stdout: rawDurOut } = await execMediaBin(
+          FFPROBE_BIN,
           ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', rawMp4Path],
           { timeout: 8_000 }
         );
@@ -4005,8 +4022,8 @@ export async function generatePureAiVideoWithWan21(params: {
       let useStreamLoop = false;
       if (rawDurSec > 0.4 && rawDurSec < clampedDuration - 0.35) {
         try {
-          await execFileAsync(
-            'ffmpeg',
+          await execMediaBin(
+            FFMPEG_BIN,
             [
               '-y',
               '-i',
@@ -4151,12 +4168,12 @@ export async function generatePureAiVideoWithWan21(params: {
         );
       }
 
-      await execFileAsync('ffmpeg', ffmpegArgs, { timeout: 65_000 });
+      await execMediaBin(FFMPEG_BIN, ffmpegArgs, { timeout: 65_000 });
 
       let probedDuration = clampedDuration;
       try {
-        const { stdout: durOut } = await execFileAsync(
-          'ffprobe',
+        const { stdout: durOut } = await execMediaBin(
+          FFPROBE_BIN,
           ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', outPath],
           { timeout: 8_000 }
         );
@@ -4166,8 +4183,8 @@ export async function generatePureAiVideoWithWan21(params: {
 
       let thumbnailBase64 = '';
       try {
-        await execFileAsync(
-          'ffmpeg',
+        await execMediaBin(
+          FFMPEG_BIN,
           ['-y', '-ss', '0.8', '-i', outPath, '-vframes', '1', '-vf', 'scale=280:-1', '-q:v', '6', thumbPath],
           { timeout: 10_000 }
         );

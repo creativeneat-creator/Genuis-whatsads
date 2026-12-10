@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest, getAuthToken } from '../lib/api.ts';
+import { runBrowserNeuralCutout } from '../lib/clientCutout.ts';
 import {
   SUPPORTED_CURRENCIES,
   formatStudioPriceLabel,
@@ -1567,6 +1568,7 @@ export function AIStudioWorkspace({
 
   // UI states
   const [generating, setGenerating] = useState(false);
+  const [generatingStageLabel, setGeneratingStageLabel] = useState<string | null>(null);
   const [validating, setValidating] = useState(false);
   const [composingVideo, setComposingVideo] = useState(false);
   const [buyingCode, setBuyingCode] = useState<string | null>(null);
@@ -1940,9 +1942,59 @@ export function AIStudioWorkspace({
     }
 
     const effectiveRemoveBackground = modeToSend === 'enhance' ? false : removeBackground;
+    const selectedRenderEngine =
+      modeToSend === 'mannequin'
+        ? mannequinEngine
+        : modeToSend === 'catalog'
+        ? catalogEngine
+        : modeToSend === 'prompt'
+        ? promptRenderEngine
+        : activeTab === 'product'
+        ? productRenderEngine
+        : undefined;
 
     setGenerating(true);
+    setGeneratingStageLabel(null);
     try {
+      let preparedProductImageBase64 = productImageBase64 || undefined;
+      if (effectiveRemoveBackground && selectedRenderEngine !== 'ai' && preparedProductImageBase64) {
+        setGeneratingStageLabel('Détourage intelligent local...');
+        const browserCut = await runBrowserNeuralCutout(preparedProductImageBase64, {
+          maxSide: 940,
+          onStage: (lbl) => setGeneratingStageLabel(lbl),
+        });
+        if (browserCut?.cutoutDataUrl) {
+          preparedProductImageBase64 = browserCut.cutoutDataUrl;
+        }
+      }
+
+      let preparedCatalogItems =
+        modeToSend === 'catalog'
+          ? catalogItems
+              .filter((c) => c.title.trim() || c.imageBase64)
+              .map((c) => ({
+                imageBase64: c.imageBase64 || undefined,
+                title: c.title.trim() || 'Offre',
+                priceLabel: c.priceLabel.trim()
+                  ? formatStudioPriceLabel(c.priceLabel, creativePriceCurrency)
+                  : undefined,
+                tagLabel: c.tagLabel.trim() || undefined,
+              }))
+          : undefined;
+
+      if (modeToSend === 'catalog' && effectiveRemoveBackground && selectedRenderEngine !== 'ai' && preparedCatalogItems) {
+        for (let idx = 0; idx < preparedCatalogItems.length; idx++) {
+          const itemImg = preparedCatalogItems[idx].imageBase64;
+          if (!itemImg) continue;
+          setGeneratingStageLabel(`Détourage article ${idx + 1}/${preparedCatalogItems.length}...`);
+          const cutItem = await runBrowserNeuralCutout(itemImg, { maxSide: 680 });
+          if (cutItem?.cutoutDataUrl) {
+            preparedCatalogItems[idx] = { ...preparedCatalogItems[idx], imageBase64: cutItem.cutoutDataUrl };
+          }
+        }
+      }
+
+      setGeneratingStageLabel('Composition studio HD en cours...');
       const res = await apiRequest<{ asset: StudioAssetItem }>('/api/v1/ai-studio/generate', {
         method: 'POST',
         body: {
@@ -1968,30 +2020,9 @@ export function AIStudioWorkspace({
           removeBackground: effectiveRemoveBackground,
           preserveProductPixels: true,
           hideTextOverlay,
-          renderEngine:
-            modeToSend === 'mannequin'
-              ? mannequinEngine
-              : modeToSend === 'catalog'
-              ? catalogEngine
-              : modeToSend === 'prompt'
-              ? promptRenderEngine
-              : activeTab === 'product'
-              ? productRenderEngine
-              : undefined,
-          productImageBase64: productImageBase64 || undefined,
-          catalogItems:
-            modeToSend === 'catalog'
-              ? catalogItems
-                  .filter((c) => c.title.trim() || c.imageBase64)
-                  .map((c) => ({
-                    imageBase64: c.imageBase64 || undefined,
-                    title: c.title.trim() || 'Offre',
-                    priceLabel: c.priceLabel.trim()
-                      ? formatStudioPriceLabel(c.priceLabel, creativePriceCurrency)
-                      : undefined,
-                    tagLabel: c.tagLabel.trim() || undefined,
-                  }))
-              : undefined,
+          renderEngine: selectedRenderEngine,
+          productImageBase64: preparedProductImageBase64,
+          catalogItems: preparedCatalogItems,
           campaignId: activeCampaignId || undefined,
           draftId: activeDraftId || undefined,
           language: campaignContext?.language || 'fr',
@@ -2023,6 +2054,7 @@ export function AIStudioWorkspace({
       }
     } finally {
       setGenerating(false);
+      setGeneratingStageLabel(null);
     }
   };
 
@@ -2286,7 +2318,18 @@ export function AIStudioWorkspace({
       } else if (preferReusableAsset && reusableImageAsset) {
         payload.imageAssetId = reusableImageAsset.id;
       } else if (!isPromptFlow && productImageBase64) {
-        payload.productImageBase64 = productImageBase64;
+        let preparedVideoProduct = productImageBase64;
+        if (removeBackground) {
+          setVideoJobStage('Détourage local du sujet...');
+          const browserCut = await runBrowserNeuralCutout(productImageBase64, {
+            maxSide: 900,
+            onStage: (lbl) => setVideoJobStage(lbl),
+          });
+          if (browserCut?.cutoutDataUrl) {
+            preparedVideoProduct = browserCut.cutoutDataUrl;
+          }
+        }
+        payload.productImageBase64 = preparedVideoProduct;
         payload.prompt = prompt.trim() || undefined;
       } else if (!isPromptFlow && reusableImageAsset) {
         payload.imageAssetId = reusableImageAsset.id;
@@ -2330,7 +2373,14 @@ export function AIStudioWorkspace({
         const jobId = res.jobId;
         setActiveVideoJobId(jobId);
         setVideoJobProgress(Number(res.progressPct ?? 5));
-        setVideoJobStage(res.stageLabel || 'Initialisation du moteur Wan 2.1...');
+        setVideoJobStage(
+          res.stageLabel ||
+            (effectiveVideoMode === 'pure_ai'
+              ? 'Initialisation du moteur Wan 2.1...'
+              : effectiveVideoMode === 'storyboard'
+              ? 'Préparation du Storyboard 3 scènes...'
+              : 'Rendu Vidéo 2.5D HD en cours...')
+        );
 
         const pollJob = async () => {
           try {
@@ -2350,31 +2400,31 @@ export function AIStudioWorkspace({
             if (job.status === 'completed' && job.video) {
               setActiveVideoJobId(null);
               setComposingVideo(false);
-              await applyComposedVideoResult(job.video, 'pure_ai');
+              await applyComposedVideoResult(job.video, effectiveVideoMode);
               return;
             }
             if (job.status === 'failed') {
               setActiveVideoJobId(null);
               setComposingVideo(false);
-              setErrorMsg(job.errorMessage || 'Échec de la génération Wan 2.1 (aucun crédit débité).');
+              setErrorMsg(job.errorMessage || 'Échec du rendu vidéo (aucun crédit débité).');
               return;
             }
-            videoPollTimerRef.current = window.setTimeout(pollJob, 2500);
+            videoPollTimerRef.current = window.setTimeout(pollJob, 2200);
           } catch (pollErr) {
             const isFatalClientErr =
               pollErr instanceof ApiError && pollErr.status >= 400 && pollErr.status < 500;
             if (!isFatalClientErr && pollTransientErrorsRef.current < 3) {
               pollTransientErrorsRef.current += 1;
-              videoPollTimerRef.current = window.setTimeout(pollJob, 3000);
+              videoPollTimerRef.current = window.setTimeout(pollJob, 2800);
               return;
             }
             setActiveVideoJobId(null);
             setComposingVideo(false);
-            setErrorMsg(pollErr instanceof Error ? pollErr.message : 'Erreur suivi génération Wan 2.1.');
+            setErrorMsg(pollErr instanceof Error ? pollErr.message : 'Erreur suivi génération vidéo.');
           }
         };
 
-        videoPollTimerRef.current = window.setTimeout(pollJob, 2200);
+        videoPollTimerRef.current = window.setTimeout(pollJob, 1800);
         return;
       }
 
@@ -5671,7 +5721,7 @@ export function AIStudioWorkspace({
               >
                 <Sparkles className="w-4 h-4" />
                 {generating
-                  ? 'Création Studio en cours...'
+                  ? generatingStageLabel || 'Création Studio en cours...'
                   : activeFeatureDisabled
                   ? 'Mode désactivé par l’administrateur'
                   : hasPendingVisualChanges && activeAsset
@@ -5844,6 +5894,7 @@ export function AIStudioWorkspace({
                         )}`
                   }
                   generating={generating || composingVideo}
+                  generatingLabel={generatingStageLabel || videoJobStage || null}
                   onGenerateHd={() => (activeTab === 'video' ? handleComposeVideo25D() : handleGenerate())}
                 />
               ) : activeAsset ? (
@@ -6093,6 +6144,19 @@ export function AIStudioWorkspace({
                 </div>
               )}
             </div>
+
+            {/* Contextual Error / Success Feedback right beside Generate & Validate */}
+            {errorMsg && (
+              <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 rounded-xl px-3.5 py-2.5 text-xs flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <span>{errorMsg}</span>
+                </span>
+                <button type="button" onClick={() => setErrorMsg(null)} className="p-1 shrink-0" aria-label="Fermer">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Desktop Validation Bar */}
             <div className="hidden lg:flex items-center justify-between gap-3 pt-1">

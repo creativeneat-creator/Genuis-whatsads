@@ -2528,12 +2528,14 @@ export async function getProviderHealthStatus(): Promise<{
   if (!cachedBinaryHealth || now - cachedBinaryHealth.checkedAt > 30_000) {
     let ffmpegReady = false;
     let imageMagickReady = false;
+    const ffmpegBin = process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
+    const convertBin = process.env.IMAGEMAGICK_CONVERT_PATH?.trim() || 'convert';
     try {
-      await execFileAsync('ffmpeg', ['-version'], { timeout: 3000 });
+      await execFileAsync(ffmpegBin, ['-version'], { timeout: 3000 });
       ffmpegReady = true;
     } catch {}
     try {
-      await execFileAsync('convert', ['-version'], { timeout: 3000 });
+      await execFileAsync(convertBin, ['-version'], { timeout: 3000 });
       imageMagickReady = true;
     } catch {}
     cachedBinaryHealth = { ffmpegReady, imageMagickReady, checkedAt: now };

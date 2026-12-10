@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { removeBackground as imglyRemoveBackground } from '@imgly/background-removal-node';
@@ -282,7 +283,7 @@ let activeCutoutWorkers = 0;
 const cutoutWorkerQueue: Array<() => void> = [];
 
 async function withCutoutWorkerSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (activeCutoutWorkers >= 2) {
+  if (activeCutoutWorkers >= 1) {
     await new Promise<void>((resolve) => cutoutWorkerQueue.push(resolve));
   }
   activeCutoutWorkers += 1;
@@ -295,12 +296,57 @@ async function withCutoutWorkerSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+function readCgroupMemoryLimitMb(): number | null {
+  const paths = [
+    '/sys/fs/cgroup/memory.max',
+    '/sys/fs/cgroup/memory/memory.limit_in_bytes',
+  ];
+  for (const p of paths) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const raw = fs.readFileSync(p, 'utf8').trim();
+      if (!raw || raw === 'max') continue;
+      const bytes = Number(raw);
+      if (Number.isFinite(bytes) && bytes > 0 && bytes < 1e14) {
+        return Math.round(bytes / (1024 * 1024));
+      }
+    } catch {
+      // ignore cgroup read failure on non-Linux hosts
+    }
+  }
+  return null;
+}
+
+function canRunServerOnnxSafely(): { allowed: boolean; reason: string } {
+  if (process.env.STUDIO_FORCE_SERVER_ONNX === 'true') {
+    return { allowed: true, reason: 'forced' };
+  }
+  if (process.env.STUDIO_SERVER_ONNX_CUTOUT === 'false') {
+    return { allowed: false, reason: 'disabled_by_env' };
+  }
+  const totalOsMb = Math.round(os.totalmem() / (1024 * 1024));
+  const cgroupLimitMb = readCgroupMemoryLimitMb();
+  const effectiveLimitMb = cgroupLimitMb ? Math.min(totalOsMb, cgroupLimitMb) : totalOsMb;
+  const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+  const headroomMb = effectiveLimitMb - rssMb;
+
+  // ONNX Runtime + small weights + Node buffers routinely spike +450–650 MB RSS; guard Render 512MB/1GB instances from SIGKILL 502
+  if (effectiveLimitMb <= 1450 || headroomMb < 520) {
+    return {
+      allowed: false,
+      reason: `constrained_ram_limit_${effectiveLimitMb}mb_headroom_${headroomMb}mb`,
+    };
+  }
+  return { allowed: true, reason: 'ok' };
+}
+
 async function runImglyOnPngBuffer(pngBuf: Buffer): Promise<Buffer> {
   return withCutoutWorkerSlot(async () => {
+    const serverModel = process.env.STUDIO_SERVER_ONNX_MODEL === 'medium' ? 'medium' : 'small';
     const blobInput = new Blob([new Uint8Array(pngBuf)], { type: 'image/png' });
     const resultBlob = await imglyRemoveBackground(blobInput, {
       ...(IMGLY_PUBLIC_PATH ? { publicPath: IMGLY_PUBLIC_PATH } : {}),
-      model: 'medium',
+      model: serverModel,
       output: {
         format: 'image/png',
         quality: 1,
@@ -311,7 +357,7 @@ async function runImglyOnPngBuffer(pngBuf: Buffer): Promise<Buffer> {
 }
 
 export async function runInternalStudioCutout(options: StudioCutoutOptions): Promise<StudioCutoutResult> {
-  const maxSide = options.maxSide ?? 1120;
+  const maxSide = options.maxSide ?? 960;
 
   // Normalize orientation & resize source cleanly while preserving exact 1:1 coordinate frame
   const normalizedBase = sharp(options.imageBuffer)
@@ -353,8 +399,8 @@ export async function runInternalStudioCutout(options: StudioCutoutOptions): Pro
   let engineUsed: StudioCutoutResult['engineUsed'] = 'imgly_ai';
   let aiSucceeded = false;
 
-  // Case A: User is refining an existing cutout with Protect/Erase brushes
-  if (options.baseCutoutBuffer && (options.protectMaskBuffer || options.eraseMaskBuffer || options.edgeTightness !== undefined)) {
+  // Case A: Pre-cut browser PNG or user refinement with Protect/Erase/Tightness (Zero server ONNX RAM)
+  if (options.baseCutoutBuffer) {
     const { data: baseCutData } = await sharp(options.baseCutoutBuffer)
       .resize(width, height, { fit: 'fill' })
       .ensureAlpha()
@@ -368,99 +414,123 @@ export async function runInternalStudioCutout(options: StudioCutoutOptions): Pro
     engineUsed = 'imgly_ai_guided';
     aiSucceeded = true;
   } else {
-    // Case B: Run neural segmentation (@imgly/background-removal-node)
-    try {
-      // Flatten any minor pre-existing alpha noise into solid RGB before feeding the neural model
-      const cleanRgbPng = await sharp(sourceRgba, { raw: { width, height, channels: 4 } })
-        .flatten({ background: { r: 245, g: 245, b: 245 } })
-        .png()
-        .toBuffer();
-
-      if (
-        options.focusBox &&
-        options.focusBox.w > 0.08 &&
-        options.focusBox.h > 0.08 &&
-        (options.focusBox.w < 0.94 || options.focusBox.h < 0.94)
-      ) {
-        const padRatio = 0.06;
-        const left = Math.max(0, Math.floor((options.focusBox.x - padRatio) * width));
-        const top = Math.max(0, Math.floor((options.focusBox.y - padRatio) * height));
-        const right = Math.min(width, Math.ceil((options.focusBox.x + options.focusBox.w + padRatio) * width));
-        const bottom = Math.min(height, Math.ceil((options.focusBox.y + options.focusBox.h + padRatio) * height));
-        const boxW = Math.max(32, right - left);
-        const boxH = Math.max(32, bottom - top);
-
-        const croppedPng = await sharp(cleanRgbPng)
-          .extract({ left, top, width: boxW, height: boxH })
+    // Case B: Run neural segmentation (@imgly/background-removal-node) ONLY if container has safe RAM headroom
+    const memGuard = canRunServerOnnxSafely();
+    if (!memGuard.allowed) {
+      console.info(`[StudioCutout] Skipping server ONNX (${memGuard.reason}), using memory-safe border cutout.`);
+    } else {
+      try {
+        const onnxSide = Math.min(800, maxSide);
+        const cleanRgbPng = await sharp(sourceRgba, { raw: { width, height, channels: 4 } })
+          .resize(onnxSide, onnxSide, { fit: 'inside', withoutEnlargement: true })
+          .flatten({ background: { r: 245, g: 245, b: 245 } })
           .png()
           .toBuffer();
 
-        const focusedCutBuf = await runImglyOnPngBuffer(croppedPng);
-        const { data: focusedRaw, info: fInfo } = await sharp(focusedCutBuf)
-          .resize(boxW, boxH, { fit: 'fill' })
-          .ensureAlpha()
-          .raw()
-          .toBuffer({ resolveWithObject: true });
+        if (
+          options.focusBox &&
+          options.focusBox.w > 0.08 &&
+          options.focusBox.h > 0.08 &&
+          (options.focusBox.w < 0.94 || options.focusBox.h < 0.94)
+        ) {
+          const padRatio = 0.06;
+          const left = Math.max(0, Math.floor((options.focusBox.x - padRatio) * width));
+          const top = Math.max(0, Math.floor((options.focusBox.y - padRatio) * height));
+          const right = Math.min(width, Math.ceil((options.focusBox.x + options.focusBox.w + padRatio) * width));
+          const bottom = Math.min(height, Math.ceil((options.focusBox.y + options.focusBox.h + padRatio) * height));
+          const boxW = Math.max(32, right - left);
+          const boxH = Math.max(32, bottom - top);
 
-        workingAlpha = new Uint8Array(totalPixels);
-        for (let fy = 0; fy < fInfo.height; fy++) {
-          const dstY = top + fy;
-          if (dstY >= height) continue;
-          for (let fx = 0; fx < fInfo.width; fx++) {
-            const dstX = left + fx;
-            if (dstX >= width) continue;
-            workingAlpha[dstY * width + dstX] = focusedRaw[(fy * fInfo.width + fx) * 4 + 3];
+          const croppedPng = await sharp(sourceRgba, { raw: { width, height, channels: 4 } })
+            .extract({ left, top, width: boxW, height: boxH })
+            .resize(onnxSide, onnxSide, { fit: 'inside', withoutEnlargement: true })
+            .flatten({ background: { r: 245, g: 245, b: 245 } })
+            .png()
+            .toBuffer();
+
+          const focusedCutBuf = await runImglyOnPngBuffer(croppedPng);
+          const { data: focusedRaw, info: fInfo } = await sharp(focusedCutBuf)
+            .resize(boxW, boxH, { fit: 'fill' })
+            .ensureAlpha()
+            .raw()
+            .toBuffer({ resolveWithObject: true });
+
+          workingAlpha = new Uint8Array(totalPixels);
+          for (let fy = 0; fy < fInfo.height; fy++) {
+            const dstY = top + fy;
+            if (dstY >= height) continue;
+            for (let fx = 0; fx < fInfo.width; fx++) {
+              const dstX = left + fx;
+              if (dstX >= width) continue;
+              workingAlpha[dstY * width + dstX] = focusedRaw[(fy * fInfo.width + fx) * 4 + 3];
+            }
           }
-        }
-        engineUsed = 'imgly_ai_focused';
-      } else {
-        const aiCutBuf = await runImglyOnPngBuffer(cleanRgbPng);
-        const { data: aiRaw } = await sharp(aiCutBuf)
-          .resize(width, height, { fit: 'fill' })
-          .ensureAlpha()
-          .raw()
-          .toBuffer({ resolveWithObject: true });
+          engineUsed = 'imgly_ai_focused';
+        } else {
+          const aiCutBuf = await runImglyOnPngBuffer(cleanRgbPng);
+          const { data: aiRaw } = await sharp(aiCutBuf)
+            .resize(width, height, { fit: 'fill' })
+            .ensureAlpha()
+            .raw()
+            .toBuffer({ resolveWithObject: true });
 
-        workingAlpha = new Uint8Array(totalPixels);
-        for (let i = 0; i < totalPixels; i++) {
-          workingAlpha[i] = aiRaw[i * 4 + 3];
+          workingAlpha = new Uint8Array(totalPixels);
+          for (let i = 0; i < totalPixels; i++) {
+            workingAlpha[i] = aiRaw[i * 4 + 3];
+          }
+          engineUsed = 'imgly_ai';
         }
-        engineUsed = 'imgly_ai';
-      }
 
-      // Check segmentation quality: must leave meaningful foreground and remove meaningful background
-      let alphaSum = 0;
-      for (let i = 0; i < totalPixels; i++) alphaSum += workingAlpha[i];
-      const fgRatio = alphaSum / (255 * Math.max(1, totalPixels));
-      if (fgRatio >= 0.02 && fgRatio <= 0.985) {
-        aiSucceeded = true;
-      } else {
-        console.warn(`[StudioCutout] AI segmentation alpha ratio out of bounds (${fgRatio.toFixed(3)}), retaining soft fallback.`);
+        // Check segmentation quality: must leave meaningful foreground and remove meaningful background
+        let alphaSum = 0;
+        for (let i = 0; i < totalPixels; i++) alphaSum += workingAlpha[i];
+        const fgRatio = alphaSum / (255 * Math.max(1, totalPixels));
+        if (fgRatio >= 0.02 && fgRatio <= 0.985) {
+          aiSucceeded = true;
+        } else {
+          console.warn(`[StudioCutout] AI segmentation alpha ratio out of bounds (${fgRatio.toFixed(3)}), retaining soft fallback.`);
+        }
+      } catch (err) {
+        console.error('[StudioCutout] Neural segmentation error:', err instanceof Error ? err.message : err);
       }
-    } catch (err) {
-      console.error('[StudioCutout] Neural segmentation error:', err instanceof Error ? err.message : err);
     }
   }
 
-  // Fallback only if neural segmentation completely crashed or failed
+  // Memory-safe multi-border floodfill fallback (never OOMs, handles studio/light/uniform backgrounds cleanly)
   if (!workingAlpha || !aiSucceeded) {
     engineUsed = 'floodfill_fallback';
     workingAlpha = new Uint8Array(totalPixels).fill(255);
-    // Corner-seeded tolerance flood on sourceRgba
-    const seeds = [0, width - 1, (height - 1) * width, height * width - 1];
     const visited = new Uint8Array(totalPixels);
     const queue = new Int32Array(totalPixels);
     let qHead = 0;
     let qTail = 0;
 
-    for (const s of seeds) {
+    // Seed from perimeter border pixels so non-uniform studio edges are captured smoothly
+    const borderStride = Math.max(1, Math.floor(Math.min(width, height) / 48));
+    const seedIndices: number[] = [0, width - 1, (height - 1) * width, height * width - 1];
+    for (let x = 0; x < width; x += borderStride) {
+      seedIndices.push(x, (height - 1) * width + x);
+    }
+    for (let y = 0; y < height; y += borderStride) {
+      seedIndices.push(y * width, y * width + (width - 1));
+    }
+
+    for (const s of seedIndices) {
       if (!visited[s]) {
         visited[s] = 1;
         queue[qTail++] = s;
       }
     }
 
-    const tolSq = 34 * 34;
+    const stepTolSq = 32 * 32;
+    const cornerAvgR =
+      (sourceRgba[0] + sourceRgba[(width - 1) * 4] + sourceRgba[((height - 1) * width) * 4] + sourceRgba[(height * width - 1) * 4]) / 4;
+    const cornerAvgG =
+      (sourceRgba[1] + sourceRgba[(width - 1) * 4 + 1] + sourceRgba[((height - 1) * width) * 4 + 1] + sourceRgba[(height * width - 1) * 4 + 1]) / 4;
+    const cornerAvgB =
+      (sourceRgba[2] + sourceRgba[(width - 1) * 4 + 2] + sourceRgba[((height - 1) * width) * 4 + 2] + sourceRgba[(height * width - 1) * 4 + 2]) / 4;
+    const maxCornerDriftSq = 68 * 68;
+
     while (qHead < qTail) {
       const idx = queue[qHead++];
       workingAlpha[idx] = 0;
@@ -482,14 +552,23 @@ export async function runInternalStudioCutout(options: StudioCutoutOptions): Pro
         if (nb < 0 || visited[nb]) continue;
         visited[nb] = 1;
         const nOff = nb * 4;
-        const dr = sourceRgba[nOff] - cr;
-        const dg = sourceRgba[nOff + 1] - cg;
-        const db = sourceRgba[nOff + 2] - cb;
-        if (dr * dr + dg * dg + db * db <= tolSq) {
+        const nr = sourceRgba[nOff];
+        const ng = sourceRgba[nOff + 1];
+        const nbCol = sourceRgba[nOff + 2];
+        const dr = nr - cr;
+        const dg = ng - cg;
+        const db = nbCol - cb;
+        const cDr = nr - cornerAvgR;
+        const cDg = ng - cornerAvgG;
+        const cDb = nbCol - cornerAvgB;
+        if (dr * dr + dg * dg + db * db <= stepTolSq && cDr * cDr + cDg * cDg + cDb * cDb <= maxCornerDriftSq) {
           queue[qTail++] = nb;
         }
       }
     }
+
+    // Gentle 1px boundary feather so fallback edges blend smoothly
+    workingAlpha = adjustAlphaTightness(workingAlpha, width, height, 0);
   }
 
   // Apply user Protect / Erase guides if present

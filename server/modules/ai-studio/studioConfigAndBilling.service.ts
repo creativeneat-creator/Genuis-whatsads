@@ -98,6 +98,7 @@ export type AiStudioMode =
   | 'video_compose'
   | 'video_storyboard'
   | 'video_pure_ai'
+  | 'video_editor'
   | 'prompt_rewrite_ai';
 
 export type AiStudioFeatureGroupId =
@@ -391,6 +392,16 @@ export const DEFAULT_USAGE_PRICING: AiStudioUsagePricingMap = {
     enabled: true,
     monthlyLimit: 0,
   },
+  video_editor: {
+    mode: 'video_editor',
+    featureGroup: 'video_motion',
+    label: 'Montage Vidéo Pro (Coupes, Filtres & Mixage)',
+    description: 'Découpe multi-segments, suppression auto des silences, recadrage, filtres cinéma et mixage audio sécurisé',
+    isFree: false,
+    creditsCost: 1,
+    enabled: true,
+    monthlyLimit: 0,
+  },
   prompt_rewrite_ai: {
     mode: 'prompt_rewrite_ai',
     featureGroup: 'visual_ai',
@@ -422,6 +433,7 @@ const ALL_USAGE_MODES: readonly AiStudioMode[] = [
   'video_compose',
   'video_storyboard',
   'video_pure_ai',
+  'video_editor',
   'prompt_rewrite_ai',
 ];
 
@@ -2958,6 +2970,48 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
     // Advance OFFSET only by skipped (still storage_purged = 0) rows so next batch scans remaining unpurged expired assets
     scanOffset += skippedCount;
     if (batchRows.length < 300) break;
+  }
+
+  // 4. Purge expired standalone campaign media_assets (whose 30-day retention or ephemeral window has elapsed)
+  const expiredMediaStmt = db.prepare(`
+    SELECT id, provider, public_id, storage_tier
+    FROM media_assets
+    WHERE COALESCE(storage_purged, 0) = 0
+      AND expires_at IS NOT NULL
+      AND expires_at <= ?
+    LIMIT 300
+  `);
+
+  const expiredMediaRows = expiredMediaStmt.all(nowIso) as Array<{
+    id: string;
+    provider: string;
+    public_id: string;
+    storage_tier: string;
+  }>;
+
+  if (expiredMediaRows.length > 0) {
+    for (const mRow of expiredMediaRows) {
+      if (mRow.provider === 'cloudflare_r2' && mRow.public_id) {
+        const deleted = await deleteFromCloudflareR2(mRow.public_id).catch(() => false);
+        if (deleted) purgedR2Objects += 1;
+      }
+    }
+
+    withTransaction((database) => {
+      const purgeMediaRowStmt = database.prepare(`
+        UPDATE media_assets
+        SET storage_purged = 1,
+            purged_at = ?,
+            data_base64 = NULL
+        WHERE id = ?
+      `);
+      for (const mRow of expiredMediaRows) {
+        purgeMediaRowStmt.run(nowIso, mRow.id);
+        purgedMediaBlobs += 1;
+      }
+    });
+
+    schedulePostgresTablesSync(['media_assets'], 500);
   }
 
   if (purgedAssets > 0) {

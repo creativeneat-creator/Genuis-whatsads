@@ -1,5 +1,6 @@
 import { useId, type ReactElement } from 'react';
 import { Eye, Film, Music2, Sparkles, Wand2 } from 'lucide-react';
+import type { StudioProMotionConfig } from '../lib/studioMotionCatalog.ts';
 
 export interface AnimatedTemplateItem {
   id: string;
@@ -27,6 +28,8 @@ export interface AnimatedTemplateItem {
   promptSkeleton: string;
   recommendedMood: string;
   isCommunityRemix: boolean;
+  isAdminCurated?: boolean;
+  motionConfig?: StudioProMotionConfig | null;
   remixCount: number;
 }
 
@@ -526,6 +529,11 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
             <Music2 className="w-3.5 h-3.5 text-emerald-400" />
             Son conseillé : {template.recommendedMood.replace(/_/g, ' ')}
           </span>
+          {template.isAdminCurated && (
+            <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 font-bold flex items-center gap-1">
+              <Sparkles className="w-3 h-3" /> Studio Admin Pro
+            </span>
+          )}
           {template.isCommunityRemix && (
             <span className="px-2.5 py-1 rounded-lg bg-violet-500/20 border border-violet-400/30 text-violet-200 font-bold flex items-center gap-1">
               <Sparkles className="w-3 h-3" /> Remix IA Muté
@@ -567,7 +575,11 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
             : 'Produit'}{' '}
           · {MOTION_LABELS[template.motionPreset] || 'Animation'}
         </span>
-        {template.isCommunityRemix ? (
+        {template.isAdminCurated ? (
+          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-extrabold shrink-0">
+            Studio Pro
+          </span>
+        ) : template.isCommunityRemix ? (
           <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 text-[9px] font-extrabold shrink-0">
             Remix IA
           </span>

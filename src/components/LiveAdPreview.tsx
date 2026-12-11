@@ -208,7 +208,7 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                 creative.tiktokUgcSourceAssets[0]?.url &&
                 isSafeMediaSrc(creative.tiktokUgcSourceAssets[0].url) ? (
                 <div className="relative w-full h-full">
-                  <img
+                  <StudioProtectedImage
                     src={creative.tiktokUgcSourceAssets[0].url}
                     alt={creative.headline || 'Photo Brief UGC TikTok'}
                     referrerPolicy="no-referrer"

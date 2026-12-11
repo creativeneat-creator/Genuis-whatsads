@@ -9,6 +9,13 @@ import {
   type TemplateBackdropKey,
   type TemplateCategory,
 } from './studioTemplates.service.ts';
+import {
+  clampStudioLayerPositions,
+  clampStudioTextStyle,
+  TEXT_FONT_OPTIONS,
+  type StudioLayerPositions,
+  type StudioTextStyleConfig,
+} from '../../../src/lib/studioMotionCatalog.ts';
 
 const FONT_FILES = [
   '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
@@ -871,20 +878,30 @@ export function computeSceneQrPlacement(params: {
   aspectRatio: StudioAspectRatio;
   qrSize: number;
   ctaLabel?: string;
+  overlayPositions?: Partial<StudioLayerPositions> | null;
 }): { qrX: number; qrY: number; ctaX: number; ctaY: number; ctaW: number } {
   const { width, height, aspectRatio, qrSize } = params;
   const isLandscape = aspectRatio === '16:9';
   const safeBottom = aspectRatio === '9:16' ? Math.round(height * 0.74) : Math.round(height * 0.92);
   const cx = Math.round(width / 2);
   const ctaClean = params.ctaLabel?.trim() ? params.ctaLabel.trim().slice(0, 28) : '';
+  const pos = clampStudioLayerPositions(params.overlayPositions);
+  const dx = Math.round((pos.ctaOffsetX / 100) * width);
+  const dy = Math.round((pos.ctaOffsetY / 100) * height);
 
   if (isLandscape) {
     const textX = Math.round(width * 0.065);
     const ctaY = height - 134;
     const ctaW = ctaClean ? Math.min(300, Math.max(190, ctaClean.length * 11 + 52)) : 0;
-    const qrX = ctaW > 0 ? textX + ctaW + 14 : textX;
-    const qrY = ctaY + Math.round((54 - qrSize) / 2);
-    return { qrX, qrY, ctaX: textX, ctaY, ctaW };
+    const baseQrX = ctaW > 0 ? textX + ctaW + 14 : textX;
+    const baseQrY = ctaY + Math.round((54 - qrSize) / 2);
+    return {
+      qrX: Math.max(4, Math.min(width - qrSize - 4, baseQrX + dx)),
+      qrY: Math.max(4, Math.min(height - qrSize - 4, baseQrY + dy)),
+      ctaX: textX,
+      ctaY,
+      ctaW,
+    };
   }
 
   const ctaY = safeBottom - 68;
@@ -892,9 +909,15 @@ export function computeSceneQrPlacement(params: {
   const ctaW = ctaClean ? Math.max(180, maxRowW - qrSize - 16) : 0;
   const totalRowW = ctaW > 0 ? ctaW + 16 + qrSize : qrSize;
   const startX = cx - Math.round(totalRowW / 2);
-  const qrX = ctaW > 0 ? startX + ctaW + 16 : cx - Math.round(qrSize / 2);
-  const qrY = ctaY + Math.round((54 - qrSize) / 2);
-  return { qrX, qrY, ctaX: startX, ctaY, ctaW };
+  const baseQrX = ctaW > 0 ? startX + ctaW + 16 : cx - Math.round(qrSize / 2);
+  const baseQrY = ctaY + Math.round((54 - qrSize) / 2);
+  return {
+    qrX: Math.max(4, Math.min(width - qrSize - 4, baseQrX + dx)),
+    qrY: Math.max(4, Math.min(height - qrSize - 4, baseQrY + dy)),
+    ctaX: startX,
+    ctaY,
+    ctaW,
+  };
 }
 
 function buildInternalMannequinPromptLightingSvg(params: {
@@ -944,6 +967,8 @@ export function renderEditorialSceneSvgToPng(params: {
   customAccent?: string;
   customPrimary?: string;
   colorOverrides?: StudioColorOverrides;
+  textStyle?: Partial<StudioTextStyleConfig> | null;
+  overlayPositions?: Partial<StudioLayerPositions> | null;
   brandName?: string;
   badgeText?: string;
   headlineLines: string[];
@@ -968,6 +993,11 @@ export function renderEditorialSceneSvgToPng(params: {
     params.customPrimary,
     params.colorOverrides
   );
+  const tStyle = clampStudioTextStyle(params.textStyle);
+  const pos = clampStudioLayerPositions(params.overlayPositions);
+  const hasExplicitFont = Boolean(params.textStyle?.fontFamily);
+  const explicitAlign = params.textStyle?.textAlign;
+
   const isLandscape = aspectRatio === '16:9';
   const safeTop = aspectRatio === '9:16' ? Math.round(height * 0.08) : Math.round(height * 0.07);
   const safeBottom = aspectRatio === '9:16' ? Math.round(height * 0.74) : Math.round(height * 0.92);
@@ -989,19 +1019,64 @@ export function renderEditorialSceneSvgToPng(params: {
     params.vertical === 'beaute' ||
     params.vertical === 'mode' ||
     params.vertical === 'bijoux_luxe';
-  const titleFont = isLuxurySerif ? 'Liberation Serif' : 'Liberation Sans';
+  const fontMeta = TEXT_FONT_OPTIONS.find((f) => f.id === tStyle.fontFamily);
+  const titleFont = hasExplicitFont && fontMeta
+    ? `${fontMeta.svgFont}, Liberation Sans, sans-serif`
+    : isLuxurySerif
+    ? 'Liberation Serif'
+    : 'Liberation Sans';
+  const uiFont = hasExplicitFont && fontMeta
+    ? `${fontMeta.svgFont}, Liberation Sans, sans-serif`
+    : 'Liberation Sans';
 
   const brandClean = params.brandName?.trim() ? params.brandName.trim().toUpperCase().slice(0, 28) : '';
   const badgeClean = params.badgeText?.trim() ? params.badgeText.trim().toUpperCase().slice(0, 26) : '';
   const priceClean = params.priceTag?.trim() ? params.priceTag.trim().slice(0, 22) : '';
   const ctaClean = params.ctaLabel?.trim() ? params.ctaLabel.trim().slice(0, 28) : '';
 
-  const textAnchor = isLandscape ? 'start' : 'middle';
-  const textX = isLandscape ? Math.round(width * 0.065) : cx;
+  const defaultAnchor = isLandscape ? 'start' : 'middle';
+  const textAnchor =
+    explicitAlign === 'left'
+      ? 'start'
+      : explicitAlign === 'right'
+      ? 'end'
+      : explicitAlign === 'center' && params.textStyle?.textAlign
+      ? isLandscape && !params.textStyle?.textAlign
+        ? 'start'
+        : 'middle'
+      : defaultAnchor;
+  const blockW = isLandscape ? Math.round(width * 0.44) : width - 96;
+  const blockLeft = isLandscape ? Math.round(width * 0.065) : 48;
+  const textX =
+    textAnchor === 'start'
+      ? blockLeft
+      : textAnchor === 'end'
+      ? blockLeft + blockW
+      : isLandscape
+      ? blockLeft + Math.round(blockW / 2)
+      : cx;
+
   let cursorY = safeTop + (isLandscape ? 54 : 26);
 
   const overlayParts: string[] = [];
-  const badgeTextFill = isDarkColor(theme.cardFill) ? '#ffffff' : '#0f172a';
+  const badgeBg = tStyle.badgeBgColor || theme.cardFill;
+  const badgeTextCol = tStyle.badgeTextColor || theme.accent;
+  const brandTextCol = tStyle.brandColor || (isDarkColor(theme.cardFill) ? '#ffffff' : '#0f172a');
+  const priceBg = tStyle.priceBgColor || theme.cardFill;
+  const priceTextCol = tStyle.priceTextColor || (isDarkColor(priceBg) ? '#ffffff' : '#0f172a');
+
+  const wrapLayer = (content: string, dxPct: number, dyPct: number, scl: number, anchorX: number, anchorY: number) => {
+    const dx = Math.round((dxPct / 100) * width);
+    const dy = Math.round((dyPct / 100) * height);
+    if (dx === 0 && dy === 0 && Math.abs(scl - 1) < 0.01) return content;
+    return `<g transform="translate(${dx} ${dy}) translate(${anchorX} ${anchorY}) scale(${scl.toFixed(2)}) translate(${-anchorX} ${-anchorY})">${content}</g>`;
+  };
+
+  const strokeAttr =
+    tStyle.strokeWidth > 0
+      ? `stroke="${tStyle.strokeColor}" stroke-width="${(tStyle.strokeWidth * 1.4).toFixed(1)}" paint-order="stroke fill" stroke-linejoin="round"`
+      : '';
+  const textShadowAttr = tStyle.shadowEnabled ? `filter="url(#waTextShadow)"` : '';
 
   if (!params.hideTextOverlay) {
     // Agency-grade architectural corner frame & subtle hairline inset on editorial posters
@@ -1020,94 +1095,134 @@ export function renderEditorialSceneSvgToPng(params: {
     if (badgeClean && brandClean) {
       const badgeW = Math.min(Math.round(width * 0.44), Math.max(126, badgeClean.length * 9.5 + 34));
       const brandW = Math.min(Math.round(width * 0.44), Math.max(120, brandClean.length * 10 + 36));
+      let hdrSvg = '';
       if (isLandscape) {
-        overlayParts.push(`
+        hdrSvg = `
           <g filter="url(#waCardShadow)">
-            <rect x="${textX}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.5"/>
-            <rect x="${textX}" y="${cursorY - 18}" width="5" height="30" rx="2" fill="${theme.accent}"/>
-            <text x="${textX + Math.round((badgeW + 4) / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11.5" letter-spacing="1.5" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
-            <rect x="${textX + badgeW + 10}" y="${cursorY - 18}" width="${brandW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.88" stroke="${theme.accent}" stroke-opacity="0.52" stroke-width="1.1"/>
-            <text x="${textX + badgeW + 10 + Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="2.2" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
+            <rect x="${blockLeft}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="6" fill="${badgeBg}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.5"/>
+            <rect x="${blockLeft}" y="${cursorY - 18}" width="5" height="30" rx="2" fill="${theme.accent}"/>
+            <text x="${blockLeft + Math.round((badgeW + 4) / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="${uiFont}" font-weight="bold" font-size="11.5" letter-spacing="1.5" fill="${badgeTextCol}">${escapeXml(badgeClean)}</text>
+            <rect x="${blockLeft + badgeW + 10}" y="${cursorY - 18}" width="${brandW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.88" stroke="${theme.accent}" stroke-opacity="0.52" stroke-width="1.1"/>
+            <text x="${blockLeft + badgeW + 10 + Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="${uiFont}" font-weight="bold" font-size="12" letter-spacing="2.2" fill="${brandTextCol}">${escapeXml(brandClean)}</text>
           </g>
-        `);
+        `;
       } else {
         const padSide = 36;
-        overlayParts.push(`
+        hdrSvg = `
           <g filter="url(#waCardShadow)">
-            <rect x="${padSide}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.5"/>
+            <rect x="${padSide}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="6" fill="${badgeBg}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.5"/>
             <rect x="${padSide}" y="${cursorY - 18}" width="5" height="30" rx="2" fill="${theme.accent}"/>
-            <text x="${padSide + Math.round((badgeW + 4) / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11" letter-spacing="1.4" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+            <text x="${padSide + Math.round((badgeW + 4) / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="${uiFont}" font-weight="bold" font-size="11" letter-spacing="1.4" fill="${badgeTextCol}">${escapeXml(badgeClean)}</text>
             <rect x="${width - padSide - brandW}" y="${cursorY - 18}" width="${brandW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.88" stroke="${theme.accent}" stroke-opacity="0.52" stroke-width="1.1"/>
-            <text x="${width - padSide - Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="2.2" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
+            <text x="${width - padSide - Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="${uiFont}" font-weight="bold" font-size="12" letter-spacing="2.2" fill="${brandTextCol}">${escapeXml(brandClean)}</text>
           </g>
-        `);
+        `;
       }
+      overlayParts.push(wrapLayer(hdrSvg, pos.headerOffsetX, pos.headerOffsetY, pos.headerScale, isLandscape ? blockLeft + 120 : cx, cursorY));
       cursorY += 46;
     } else if (badgeClean) {
       const badgeW = Math.min(width - 80, Math.max(134, badgeClean.length * 10 + 40));
-      const bx = isLandscape ? textX : cx - Math.round(badgeW / 2);
-      overlayParts.push(`
+      const bx = isLandscape ? blockLeft : cx - Math.round(badgeW / 2);
+      const hdrSvg = `
         <g filter="url(#waCardShadow)">
-          <rect x="${bx}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.5"/>
+          <rect x="${bx}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="6" fill="${badgeBg}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.5"/>
           <rect x="${bx}" y="${cursorY - 18}" width="5" height="30" rx="2" fill="${theme.accent}"/>
-          <text x="${bx + Math.round((badgeW + 4) / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11.5" letter-spacing="1.6" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+          <text x="${bx + Math.round((badgeW + 4) / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="${uiFont}" font-weight="bold" font-size="11.5" letter-spacing="1.6" fill="${badgeTextCol}">${escapeXml(badgeClean)}</text>
         </g>
-      `);
+      `;
+      overlayParts.push(wrapLayer(hdrSvg, pos.headerOffsetX, pos.headerOffsetY, pos.headerScale, bx + Math.round(badgeW / 2), cursorY));
       cursorY += 46;
     } else if (brandClean) {
       const bw = Math.min(width - 80, brandClean.length * 11 + 48);
-      const bx = isLandscape ? textX : cx - Math.round(bw / 2);
-      overlayParts.push(`
+      const bx = isLandscape ? blockLeft : cx - Math.round(bw / 2);
+      const hdrSvg = `
         <g filter="url(#waCardShadow)">
           <rect x="${bx}" y="${cursorY - 18}" width="${bw}" height="32" rx="6" fill="${theme.cardFill}" fill-opacity="0.88" stroke="${theme.accent}" stroke-opacity="0.72" stroke-width="1.2"/>
           <line x1="${bx + 12}" y1="${cursorY - 16}" x2="${bx + bw - 12}" y2="${cursorY - 16}" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1"/>
-          <text x="${isLandscape ? bx + 22 : cx}" y="${cursorY + 3}" text-anchor="${textAnchor}" font-family="Liberation Sans" font-weight="bold" font-size="13" letter-spacing="2.8" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
+          <text x="${bx + Math.round(bw / 2)}" y="${cursorY + 3}" text-anchor="middle" font-family="${uiFont}" font-weight="bold" font-size="13" letter-spacing="2.8" fill="${brandTextCol}">${escapeXml(brandClean)}</text>
         </g>
-      `);
+      `;
+      overlayParts.push(wrapLayer(hdrSvg, pos.headerOffsetX, pos.headerOffsetY, pos.headerScale, bx + Math.round(bw / 2), cursorY));
       cursorY += 48;
     }
 
-    if (params.headlineLines.length > 0) {
-      const fSize = isLandscape ? 39 : 35;
-      const lineStep = isLandscape ? 46 : 42;
+    if (params.headlineLines.length > 0 || params.subtitleLines.length > 0) {
+      const fSize = Math.round((isLandscape ? 39 : 35) * tStyle.titleSizeScale);
+      const lineStep = Math.round(fSize * 1.18);
+      const subSize = Math.round(15.5 * Math.max(0.85, Math.min(1.25, tStyle.titleSizeScale)));
+      const subStep = Math.round(subSize * 1.45);
       const headlineFill =
-        params.colorOverrides?.textColor
+        tStyle.headlineColor
+          ? tStyle.headlineColor
+          : params.colorOverrides?.textColor
           ? theme.textPrimary
           : params.skipBaseBackground && !theme.isLight
           ? '#ffffff'
           : theme.textPrimary;
-      params.headlineLines.forEach((line, idx) => {
-        overlayParts.push(`
-          <text x="${textX}" y="${cursorY + idx * lineStep}" text-anchor="${textAnchor}" font-family="${titleFont}" font-weight="bold" font-size="${fSize}" fill="${headlineFill}" filter="url(#waTextShadow)">${escapeXml(line)}</text>
-        `);
-      });
-      cursorY += params.headlineLines.length * lineStep + 6;
-    }
+      const subFill = tStyle.subtitleColor || theme.textMuted;
 
-    if (params.subtitleLines.length > 0) {
-      params.subtitleLines.forEach((line, idx) => {
-        overlayParts.push(`
-          <text x="${textX}" y="${cursorY + idx * 24}" text-anchor="${textAnchor}" font-family="Liberation Sans" font-size="15.5" fill="${theme.textMuted}" filter="url(#waTextShadow)">${escapeXml(line)}</text>
-        `);
-      });
-      cursorY += params.subtitleLines.length * 24 + 8;
+      const blockTop = cursorY - Math.round(fSize * 0.85) - 8;
+      const headlineBlockH =
+        params.headlineLines.length * lineStep +
+        (params.subtitleLines.length > 0 ? params.subtitleLines.length * subStep + 6 : 0) +
+        14;
+      const titleParts: string[] = [];
+
+      if (tStyle.titleBgOpacity > 0) {
+        titleParts.push(
+          `<rect x="${blockLeft - 14}" y="${blockTop}" width="${blockW + 28}" height="${headlineBlockH}" rx="14" fill="${tStyle.titleBgColor}" fill-opacity="${(tStyle.titleBgOpacity / 100).toFixed(2)}" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>`
+        );
+      }
+
+      if (params.headlineLines.length > 0) {
+        params.headlineLines.forEach((line, idx) => {
+          const formatted = tStyle.uppercaseHeadline ? line.toUpperCase() : line;
+          titleParts.push(`
+            <text x="${textX}" y="${cursorY + idx * lineStep}" text-anchor="${textAnchor}" font-family="${titleFont}" font-weight="bold" font-size="${fSize}" fill="${headlineFill}" ${strokeAttr} ${textShadowAttr}>${escapeXml(formatted)}</text>
+          `);
+        });
+        cursorY += params.headlineLines.length * lineStep + 6;
+      }
+
+      if (params.subtitleLines.length > 0) {
+        params.subtitleLines.forEach((line, idx) => {
+          titleParts.push(`
+            <text x="${textX}" y="${cursorY + idx * subStep}" text-anchor="${textAnchor}" font-family="${uiFont}" font-size="${subSize}" fill="${subFill}" ${strokeAttr} ${textShadowAttr}>${escapeXml(line)}</text>
+          `);
+        });
+        cursorY += params.subtitleLines.length * subStep + 8;
+      }
+
+      overlayParts.push(
+        wrapLayer(
+          titleParts.join(''),
+          pos.titleOffsetX,
+          pos.titleOffsetY,
+          pos.titleScale,
+          blockLeft + Math.round(blockW / 2),
+          blockTop + Math.round(headlineBlockH / 2)
+        )
+      );
     }
 
     if (priceClean) {
       const pw = Math.max(142, priceClean.length * 13 + 48);
-      const px = isLandscape ? textX : Math.min(width - pw - 28, stageCenterX + Math.round(podiumRx * 0.42));
+      const px = isLandscape ? blockLeft : Math.min(width - pw - 28, stageCenterX + Math.round(podiumRx * 0.42));
       const py = isLandscape ? Math.max(cursorY + 12, height - 208) : Math.max(safeTop + 145, stageCenterY - Math.round(safeHeight * 0.30));
-      overlayParts.push(`
+      const priceSvg = `
         <g filter="url(#waCardShadow)">
-          <rect x="${px}" y="${py}" width="${pw}" height="46" rx="10" fill="${theme.cardFill}" fill-opacity="0.95" stroke="${theme.accent}" stroke-width="1.8"/>
+          <rect x="${px}" y="${py}" width="${pw}" height="46" rx="10" fill="${priceBg}" fill-opacity="0.95" stroke="${theme.accent}" stroke-width="1.8"/>
           <rect x="${px}" y="${py}" width="7" height="46" rx="3" fill="${theme.accent}"/>
           <line x1="${px + 12}" y1="${py + 2}" x2="${px + pw - 10}" y2="${py + 2}" stroke="#ffffff" stroke-opacity="0.32" stroke-width="1"/>
-          <text x="${px + Math.round((pw + 6) / 2)}" y="${py + 29}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="18" fill="${badgeTextFill}">${escapeXml(priceClean)}</text>
+          <text x="${px + Math.round((pw + 6) / 2)}" y="${py + 29}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="18" fill="${priceTextCol}">${escapeXml(priceClean)}</text>
         </g>
-      `);
+      `;
+      overlayParts.push(wrapLayer(priceSvg, pos.priceOffsetX, pos.priceOffsetY, pos.priceScale, px + Math.round(pw / 2), py + 23));
     }
 
     const qrSize = params.qrSize || 58;
+    const ctaDx = Math.round((pos.ctaOffsetX / 100) * width);
+    const ctaDy = Math.round((pos.ctaOffsetY / 100) * height);
     if (params.hasQr) {
       const placement = computeSceneQrPlacement({
         width,
@@ -1115,18 +1230,22 @@ export function renderEditorialSceneSvgToPng(params: {
         aspectRatio,
         qrSize,
         ctaLabel: ctaClean,
+        overlayPositions: pos,
       });
       if (ctaClean) {
-        const isWhatsApp = /whatsapp|commander|chat|message/i.test(ctaClean) && !theme.hasCustomCtaBg;
-        const ctaFill = isWhatsApp ? 'url(#waCtaGrad)' : theme.ctaBg;
-        const ctaTextColor = isWhatsApp ? '#ffffff' : theme.ctaText;
-        overlayParts.push(`
+        const isWhatsApp = /whatsapp|commander|chat|message/i.test(ctaClean) && !theme.hasCustomCtaBg && !tStyle.ctaBgColor;
+        const ctaFill = tStyle.ctaBgColor || (isWhatsApp ? 'url(#waCtaGrad)' : theme.ctaBg);
+        const ctaTextColor = tStyle.ctaTextColor || (isWhatsApp ? '#ffffff' : theme.ctaText);
+        const ctaSvg = `
           <g filter="url(#waCardShadow)">
             <rect x="${placement.ctaX}" y="${placement.ctaY}" width="${placement.ctaW}" height="54" rx="14" fill="${ctaFill}"/>
             <rect x="${placement.ctaX + 1.5}" y="${placement.ctaY + 1.5}" width="${placement.ctaW - 3}" height="51" rx="12.5" fill="none" stroke="#ffffff" stroke-opacity="0.36" stroke-width="1.2"/>
-            <text x="${placement.ctaX + Math.round(placement.ctaW / 2)}" y="${placement.ctaY + 34}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="16" fill="${ctaTextColor}" filter="url(#waTextShadow)">${escapeXml(ctaClean)}</text>
+            <text x="${placement.ctaX + Math.round(placement.ctaW / 2)}" y="${placement.ctaY + 34}" text-anchor="middle" font-family="${uiFont}" font-weight="bold" font-size="16" fill="${ctaTextColor}" ${textShadowAttr}>${escapeXml(ctaClean)}</text>
           </g>
-        `);
+        `;
+        overlayParts.push(
+          wrapLayer(ctaSvg, pos.ctaOffsetX, pos.ctaOffsetY, pos.ctaScale, placement.ctaX + Math.round(placement.ctaW / 2), placement.ctaY + 27)
+        );
       }
       overlayParts.push(`
         <g filter="url(#waCardShadow)">
@@ -1134,19 +1253,24 @@ export function renderEditorialSceneSvgToPng(params: {
         </g>
       `);
     } else if (ctaClean) {
-      const isWhatsApp = /whatsapp|commander|chat|message/i.test(ctaClean) && !theme.hasCustomCtaBg;
+      const isWhatsApp = /whatsapp|commander|chat|message/i.test(ctaClean) && !theme.hasCustomCtaBg && !tStyle.ctaBgColor;
       const ctaW = isLandscape ? Math.min(360, Math.max(220, ctaClean.length * 12 + 64)) : Math.min(440, width - 96);
-      const ctaX = isLandscape ? textX : cx - Math.round(ctaW / 2);
+      const ctaX = isLandscape ? blockLeft : cx - Math.round(ctaW / 2);
       const ctaY = isLandscape ? height - 134 : safeBottom - 68;
-      const ctaFill = isWhatsApp ? 'url(#waCtaGrad)' : theme.ctaBg;
-      const ctaTextColor = isWhatsApp ? '#ffffff' : theme.ctaText;
-      overlayParts.push(`
+      const ctaFill = tStyle.ctaBgColor || (isWhatsApp ? 'url(#waCtaGrad)' : theme.ctaBg);
+      const ctaTextColor = tStyle.ctaTextColor || (isWhatsApp ? '#ffffff' : theme.ctaText);
+      const ctaSvg = `
         <g filter="url(#waCardShadow)">
           <rect x="${ctaX}" y="${ctaY}" width="${ctaW}" height="54" rx="14" fill="${ctaFill}"/>
           <rect x="${ctaX + 1.5}" y="${ctaY + 1.5}" width="${ctaW - 3}" height="51" rx="12.5" fill="none" stroke="#ffffff" stroke-opacity="0.36" stroke-width="1.2"/>
-          <text x="${ctaX + Math.round(ctaW / 2)}" y="${ctaY + 34}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="17" fill="${ctaTextColor}" filter="url(#waTextShadow)">${escapeXml(ctaClean)}</text>
+          <text x="${ctaX + Math.round(ctaW / 2)}" y="${ctaY + 34}" text-anchor="middle" font-family="${uiFont}" font-weight="bold" font-size="17" fill="${ctaTextColor}" ${textShadowAttr}>${escapeXml(ctaClean)}</text>
         </g>
-      `);
+      `;
+      if (ctaDx !== 0 || ctaDy !== 0 || Math.abs(pos.ctaScale - 1) > 0.01) {
+        overlayParts.push(wrapLayer(ctaSvg, pos.ctaOffsetX, pos.ctaOffsetY, pos.ctaScale, ctaX + Math.round(ctaW / 2), ctaY + 27));
+      } else {
+        overlayParts.push(ctaSvg);
+      }
     }
   }
 
@@ -1241,7 +1365,7 @@ export function renderEditorialSceneSvgToPng(params: {
           <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.32"/>
         </filter>
         <filter id="waTextShadow" x="-10%" y="-10%" width="120%" height="120%">
-          <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#000000" flood-opacity="${theme.isLight ? '0.08' : '0.45'}"/>
+          <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="${tStyle.shadowColor || '#000000'}" flood-opacity="${theme.isLight && !params.textStyle?.shadowEnabled ? '0.08' : '0.58'}"/>
         </filter>
       </defs>
       ${baseLayer}
@@ -1269,6 +1393,8 @@ export function renderEditorialCatalogSvgToPng(params: {
   customAccent?: string;
   customPrimary?: string;
   colorOverrides?: StudioColorOverrides;
+  textStyle?: Partial<StudioTextStyleConfig> | null;
+  overlayPositions?: Partial<StudioLayerPositions> | null;
   catalogLayout?: CatalogLayoutStyle;
   brandName?: string;
   badgeText?: string;
@@ -1294,6 +1420,11 @@ export function renderEditorialCatalogSvgToPng(params: {
     params.customPrimary,
     params.colorOverrides
   );
+  const tStyle = clampStudioTextStyle(params.textStyle);
+  const pos = clampStudioLayerPositions(params.overlayPositions);
+  const fontMeta = TEXT_FONT_OPTIONS.find((f) => f.id === tStyle.fontFamily);
+  const hasExplicitFont = Boolean(params.textStyle?.fontFamily);
+
   const safeTop = aspectRatio === '9:16' ? Math.round(height * 0.08) : Math.round(height * 0.065);
   const safeBottom = aspectRatio === '9:16' ? Math.round(height * 0.74) : Math.round(height * 0.93);
   const safeHeight = safeBottom - safeTop;
@@ -1302,7 +1433,8 @@ export function renderEditorialCatalogSvgToPng(params: {
 
   const brandClean = params.brandName?.trim() ? params.brandName.trim().toUpperCase().slice(0, 26) : '';
   const badgeClean = params.badgeText?.trim() ? params.badgeText.trim().toUpperCase().slice(0, 24) : '';
-  const headlineClean = params.headline?.trim() ? params.headline.trim().slice(0, 36) : '';
+  const rawHead = params.headline?.trim() ? params.headline.trim().slice(0, 36) : '';
+  const headlineClean = tStyle.uppercaseHeadline ? rawHead.toUpperCase() : rawHead;
   const subtitleClean = params.subtitle?.trim() ? params.subtitle.trim().slice(0, 60) : '';
   const hasHeaderCopy = !params.hideTextOverlay && Boolean(brandClean || badgeClean || headlineClean || subtitleClean);
   const headerH = hasHeaderCopy ? (aspectRatio === '9:16' ? (subtitleClean ? 112 : 96) : (subtitleClean ? 92 : 78)) : 14;
@@ -1318,43 +1450,57 @@ export function renderEditorialCatalogSvgToPng(params: {
     params.backdrop === 'marble_luxury' ||
     params.backdrop === 'catalog_obsidian' ||
     params.backdrop === 'catalog_travertine';
-  const headerFont = isLuxuryFont ? 'Liberation Serif' : 'Liberation Sans';
+  const headerFont = hasExplicitFont && fontMeta
+    ? `${fontMeta.svgFont}, Liberation Sans, sans-serif`
+    : isLuxuryFont
+    ? 'Liberation Serif'
+    : 'Liberation Sans';
   const cardTextFill = isDarkColor(theme.cardFill) ? '#f8fafc' : '#0f172a';
   const cardMutedFill = isDarkColor(theme.cardFill) ? '#cbd5e1' : '#475569';
+  const catStrokeAttr =
+    tStyle.strokeWidth > 0
+      ? `stroke="${tStyle.strokeColor}" stroke-width="${(tStyle.strokeWidth * 1.25).toFixed(1)}" paint-order="stroke fill" stroke-linejoin="round"`
+      : '';
+  const catShadowAttr = tStyle.shadowEnabled ? `filter="url(#waTextShadow)"` : '';
+  const catHeadColor = tStyle.headlineColor || theme.textPrimary;
+  const catSubColor = tStyle.subtitleColor || theme.textSecondary || '#cbd5e1';
 
   const headerParts: string[] = [];
   if (hasHeaderCopy) {
     let hy = safeTop + 22;
     if (brandClean) {
       headerParts.push(`
-        <text x="${padX}" y="${hy}" font-family="Liberation Sans" font-weight="bold" font-size="13" letter-spacing="2.4" fill="${theme.accent}">${escapeXml(brandClean)}</text>
+        <text x="${padX}" y="${hy}" font-family="${headerFont}" font-weight="bold" font-size="13" letter-spacing="2.4" fill="${tStyle.brandColor || theme.accent}">${escapeXml(brandClean)}</text>
       `);
     }
     if (badgeClean) {
       const bw = Math.min(Math.round(usableW * 0.45), Math.max(114, badgeClean.length * 9 + 32));
       const bx = width - padX - bw;
       headerParts.push(`
-        <rect x="${bx}" y="${safeTop + 6}" width="${bw}" height="24" rx="5" fill="${theme.cardFill}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.4"/>
+        <rect x="${bx}" y="${safeTop + 6}" width="${bw}" height="24" rx="5" fill="${tStyle.badgeBgColor || theme.cardFill}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.4"/>
         <rect x="${bx}" y="${safeTop + 6}" width="4" height="24" rx="1.5" fill="${theme.accent}"/>
-        <text x="${bx + Math.round((bw + 4) / 2)}" y="${safeTop + 22}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="10.5" letter-spacing="1.2" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+        <text x="${bx + Math.round((bw + 4) / 2)}" y="${safeTop + 22}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="10.5" letter-spacing="1.2" fill="${tStyle.badgeTextColor || theme.accent}">${escapeXml(badgeClean)}</text>
       `);
     }
     if (brandClean || badgeClean) {
       hy += 30;
     }
+    const catHeadX = tStyle.textAlign === 'center' ? Math.round(width / 2) : tStyle.textAlign === 'right' ? width - padX : padX;
+    const catAnchor = tStyle.textAlign === 'center' ? 'middle' : tStyle.textAlign === 'right' ? 'end' : 'start';
+    const catHeadSize = Math.round(27 * tStyle.titleSizeScale);
     if (headlineClean) {
       headerParts.push(`
-        <text x="${padX}" y="${hy}" font-family="${headerFont}" font-weight="bold" font-size="27" fill="${theme.textPrimary}" filter="url(#waTextShadow)">${escapeXml(headlineClean)}</text>
+        <text x="${catHeadX}" y="${hy}" text-anchor="${catAnchor}" font-family="${headerFont}" font-weight="bold" font-size="${catHeadSize}" fill="${catHeadColor}" ${catStrokeAttr} ${catShadowAttr}>${escapeXml(headlineClean)}</text>
       `);
       if (subtitleClean) {
         hy += 20;
         headerParts.push(`
-          <text x="${padX}" y="${hy}" font-family="Liberation Sans" font-weight="500" font-size="13" fill="${theme.textSecondary || '#cbd5e1'}" filter="url(#waTextShadow)">${escapeXml(subtitleClean)}</text>
+          <text x="${catHeadX}" y="${hy}" text-anchor="${catAnchor}" font-family="${headerFont}" font-weight="500" font-size="13" fill="${catSubColor}" ${catStrokeAttr} ${catShadowAttr}>${escapeXml(subtitleClean)}</text>
         `);
       }
     } else if (subtitleClean) {
       headerParts.push(`
-        <text x="${padX}" y="${hy}" font-family="Liberation Sans" font-weight="500" font-size="14" fill="${theme.textSecondary || '#cbd5e1'}" filter="url(#waTextShadow)">${escapeXml(subtitleClean)}</text>
+        <text x="${catHeadX}" y="${hy}" text-anchor="${catAnchor}" font-family="${headerFont}" font-weight="500" font-size="14" fill="${catSubColor}" ${catStrokeAttr} ${catShadowAttr}>${escapeXml(subtitleClean)}</text>
       `);
     }
   }
@@ -1557,21 +1703,25 @@ export function renderEditorialCatalogSvgToPng(params: {
     }
   });
 
+  const ctaDx = Math.round((pos.ctaOffsetX / 100) * width);
+  const ctaDy = Math.round((pos.ctaOffsetY / 100) * height);
   const qrRect = {
-    x: width - padX - params.qrSize - 4,
-    y: safeBottom - params.qrSize - 10,
+    x: Math.max(4, Math.min(width - params.qrSize - 4, width - padX - params.qrSize - 4 + ctaDx)),
+    y: Math.max(4, Math.min(height - params.qrSize - 4, safeBottom - params.qrSize - 10 + ctaDy)),
   };
 
   let footerSvg = '';
   if (!params.hideTextOverlay) {
     const ctaText = params.ctaLabel?.trim() ? escapeXml(params.ctaLabel.trim().slice(0, 28)) : '';
     const ctaW = params.hasQr ? width - padX * 2 - params.qrSize - 18 : width - padX * 2;
+    const catCtaBg = tStyle.ctaBgColor || theme.ctaBg;
+    const catCtaTextCol = tStyle.ctaTextColor || theme.ctaText;
     if (ctaText) {
       footerSvg += `
-        <g filter="url(#waCardShadow)">
-          <rect x="${padX}" y="${safeBottom - 68}" width="${ctaW}" height="52" rx="14" fill="${theme.ctaBg}"/>
+        <g transform="translate(${ctaDx} ${ctaDy})" filter="url(#waCardShadow)">
+          <rect x="${padX}" y="${safeBottom - 68}" width="${ctaW}" height="52" rx="14" fill="${catCtaBg}"/>
           <rect x="${padX + 1.5}" y="${safeBottom - 66.5}" width="${ctaW - 3}" height="49" rx="12.5" fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="1"/>
-          <text x="${padX + Math.round(ctaW / 2)}" y="${safeBottom - 36}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="16.5" fill="${theme.ctaText}">${ctaText}</text>
+          <text x="${padX + Math.round(ctaW / 2)}" y="${safeBottom - 36}" text-anchor="middle" font-family="${headerFont}" font-weight="bold" font-size="16.5" fill="${catCtaTextCol}">${ctaText}</text>
         </g>
       `;
     }

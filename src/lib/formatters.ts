@@ -269,6 +269,7 @@ export function isSafeMediaSrc(rawUrl: string): boolean {
     return true;
   }
   if (
+    /^vault:\/\/[a-zA-Z0-9_-]{8,64}$/.test(trimmed) ||
     trimmed.startsWith('blob:') ||
     /^data:(image\/(png|jpeg|jpg|webp|gif|svg\+xml)|video\/(mp4|webm|quicktime)|audio\/(mpeg|mp3|wav|ogg|aac|mp4|webm));base64,/i.test(
       trimmed

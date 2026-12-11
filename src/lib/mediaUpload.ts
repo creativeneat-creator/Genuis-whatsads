@@ -11,9 +11,18 @@ export interface UploadedMediaResult {
   savedPercent?: number;
   codec?: string;
   storedInCloudflare?: boolean;
+  expiresAt?: string | null;
+  storageTier?: string;
 }
 
-const MAX_PRE_COMPRESSION_BYTES = 50 * 1024 * 1024;
+export interface UploadMediaOptions {
+  commitMode?: 'campaign_launch' | 'ephemeral' | 'permanent';
+  retentionDays?: number;
+  sha256Hex?: string;
+  thumbnailDataUrl?: string;
+}
+
+const MAX_PRE_COMPRESSION_BYTES = 90 * 1024 * 1024;
 const MAX_UPLOAD_PAYLOAD_BYTES = 28 * 1024 * 1024;
 
 function readBlobAsDataUrl(blob: Blob): Promise<string> {
@@ -125,6 +134,42 @@ async function compressImageAuto(
     img.onerror = () => resolve({ mimeType: file.type || 'image/jpeg', dataUrl: rawDataUrl, compressed: false });
     img.src = rawDataUrl;
   });
+}
+
+function dataUrlToBlob(dataUrl: string, fallbackMime: string): Blob {
+  const parts = dataUrl.split(',');
+  const header = parts[0] || '';
+  const body = parts[1] || '';
+  const mimeMatch = /data:([^;]+);base64/i.exec(header);
+  const mime = mimeMatch ? mimeMatch[1] : fallbackMime;
+  const binStr = atob(body);
+  const len = binStr.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+export async function compressImageBlobForStaging(
+  file: File
+): Promise<{ blob: Blob; mimeType: string; compressed: boolean }> {
+  if (!file.type.startsWith('image/') || file.type === 'image/svg+xml' || file.type === 'image/gif') {
+    return { blob: file, mimeType: file.type || 'image/jpeg', compressed: false };
+  }
+  try {
+    const res = await compressImageAuto(file);
+    if (!res.compressed || !res.dataUrl.includes(',')) {
+      return { blob: file, mimeType: file.type || 'image/jpeg', compressed: false };
+    }
+    const blob = dataUrlToBlob(res.dataUrl, res.mimeType);
+    if (blob.size > 0 && blob.size < file.size) {
+      return { blob, mimeType: res.mimeType, compressed: true };
+    }
+    return { blob: file, mimeType: file.type || 'image/jpeg', compressed: false };
+  } catch {
+    return { blob: file, mimeType: file.type || 'image/jpeg', compressed: false };
+  }
 }
 
 function pickSupportedAudioRecorderMime(): string | null {
@@ -435,10 +480,11 @@ function inferResourceTypeFromFile(file: File): 'image' | 'video' | 'audio' {
 
 export async function uploadMediaFile(
   file: File,
-  folder: 'ads' | 'proofs' | 'users' = 'ads'
+  folder: 'ads' | 'proofs' | 'users' = 'ads',
+  options?: UploadMediaOptions
 ): Promise<UploadedMediaResult> {
   if (file.size > MAX_PRE_COMPRESSION_BYTES) {
-    throw new Error('Le fichier dépasse la limite maximale de 50 Mo avant compression.');
+    throw new Error('Le fichier dépasse la limite maximale de 90 Mo avant compression.');
   }
 
   const resourceType = inferResourceTypeFromFile(file);
@@ -455,6 +501,9 @@ export async function uploadMediaFile(
     throw new Error('Le fichier reste trop volumineux (> 28 Mo) pour être transmis à l’optimiseur serveur.');
   }
 
+  const defaultCommitMode =
+    options?.commitMode || (folder === 'ads' ? 'campaign_launch' : 'permanent');
+
   const uploaded = await apiRequest<UploadedMediaResult>('/api/v1/campaigns/media/upload', {
     method: 'POST',
     body: {
@@ -463,6 +512,10 @@ export async function uploadMediaFile(
       dataBase64: dataUrl,
       resourceType,
       folder,
+      commitMode: defaultCommitMode,
+      retentionDays: options?.retentionDays,
+      sha256Hex: options?.sha256Hex,
+      thumbnailDataUrl: options?.thumbnailDataUrl,
     },
   });
 

@@ -147,9 +147,10 @@ campaignsRouter.post('/media/validate', authenticateSession, (req, res) => {
 });
 
 // Direct file upload compressed natively (photos, audios/music, videos) before Cloudflare R2 (or local media_assets fallback)
+// Direct file upload compressed natively (photos, audios/music, videos) before Cloudflare R2 (or local media_assets fallback)
 campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthRequest, res) => {
   try {
-    const { fileName, mimeType, dataBase64, resourceType, folder } = req.body ?? {};
+    const { fileName, mimeType, dataBase64, resourceType, folder, commitMode, retentionDays, sha256Hex, thumbnailDataUrl } = req.body ?? {};
     if (!dataBase64 || typeof dataBase64 !== 'string') {
       res.status(400).json({ error: 'Fichier média manquant.' });
       return;
@@ -161,9 +162,72 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
     }
     const cleanBase64 = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
     const rawBuffer = Buffer.from(cleanBase64, 'base64');
-    if (rawBuffer.byteLength === 0 || rawBuffer.byteLength > 30 * 1024 * 1024) {
-      res.status(400).json({ error: 'Fichier invalide ou supérieur à 30 Mo avant compression serveur.' });
+    if (rawBuffer.byteLength === 0 || rawBuffer.byteLength > 90 * 1024 * 1024) {
+      res.status(400).json({ error: 'Fichier invalide ou supérieur à 90 Mo avant compression serveur.' });
       return;
+    }
+
+    const rawFolder = String(folder || 'ads').toLowerCase().trim();
+    const safeFolder = rawFolder === 'proofs' ? 'proofs' : rawFolder === 'ads' ? 'ads' : 'users';
+
+    let storageTier: 'committed_30d' | 'ephemeral_24h' | 'permanent' = 'permanent';
+    let expiresAt: string | null = null;
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    if (commitMode === 'campaign_launch' || safeFolder === 'ads') {
+      const days = Math.max(1, Math.min(90, Number(retentionDays) || 30));
+      storageTier = 'committed_30d';
+      expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
+    } else if (commitMode === 'ephemeral') {
+      storageTier = 'ephemeral_24h';
+      expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+    }
+
+    const safeSha256 =
+      typeof sha256Hex === 'string' && /^[a-fA-F0-9]{32,64}$/.test(sha256Hex.trim())
+        ? sha256Hex.trim().toLowerCase()
+        : null;
+
+    const db = getDb();
+    if (safeSha256) {
+      const existing = db
+        .prepare(
+          `SELECT id, secure_url, resource_type, mime_type, size_bytes, public_id, provider
+           FROM media_assets
+           WHERE owner_user_id = ? AND sha256_hash = ? AND COALESCE(storage_purged, 0) = 0
+           LIMIT 1`
+        )
+        .get(req.user!.id, safeSha256) as {
+          id: string;
+          secure_url: string;
+          resource_type: string;
+          mime_type: string;
+          size_bytes: number;
+          public_id: string;
+          provider: string;
+        } | undefined;
+
+      if (existing) {
+        db.prepare('UPDATE media_assets SET expires_at = ?, storage_tier = ? WHERE id = ?')
+          .run(expiresAt, storageTier, existing.id);
+        schedulePostgresTablesSync(['media_assets'], 200);
+
+        res.status(200).json({
+          id: existing.id,
+          provider: existing.provider,
+          storedInCloudflare: existing.provider === 'cloudflare_r2',
+          secureUrl: existing.secure_url,
+          resourceType: existing.resource_type,
+          mimeType: existing.mime_type,
+          sizeBytes: existing.size_bytes,
+          compressed: true,
+          savedPercent: 0,
+          expiresAt,
+          storageTier,
+        });
+        return;
+      }
     }
 
     const optimized = await optimizeMediaBufferBeforeCloudflare({
@@ -172,8 +236,8 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
       resourceType: typeof resourceType === 'string' ? resourceType : undefined,
     });
 
-    if (optimized.buffer.byteLength === 0 || optimized.buffer.byteLength > 15 * 1024 * 1024) {
-      res.status(400).json({ error: 'Fichier supérieur à 15 Mo même après compression automatique maximale.' });
+    if (optimized.buffer.byteLength === 0 || optimized.buffer.byteLength > 28 * 1024 * 1024) {
+      res.status(400).json({ error: 'Fichier supérieur à 28 Mo même après compression automatique maximale.' });
       return;
     }
 
@@ -181,8 +245,6 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
     const rawSafeName = String(fileName || 'media').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 72) || 'media';
     const baseStem = rawSafeName.replace(/\.[a-zA-Z0-9]{1,6}$/, '') || 'media';
     const finalFileName = `${baseStem}.${optimized.extension}`;
-    const rawFolder = String(folder || 'ads').toLowerCase().trim();
-    const safeFolder = rawFolder === 'proofs' ? 'proofs' : rawFolder === 'ads' ? 'ads' : 'users';
     const objectKey = `whatsads/${safeFolder}/${req.user!.id}/${assetId}_${finalFileName}`;
     const r2Upload = await uploadBufferToCloudflareR2({
       key: objectKey,
@@ -192,25 +254,33 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
     const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
     const secureUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
     const persistedBase64 = r2Upload.uploaded ? null : optimized.buffer.toString('base64');
-    const now = new Date().toISOString();
+    const safeThumbUrl =
+      typeof thumbnailDataUrl === 'string' && thumbnailDataUrl.startsWith('data:image/')
+        ? thumbnailDataUrl.slice(0, 150_000)
+        : optimized.resourceType === 'image'
+        ? secureUrl
+        : null;
 
-    const db = getDb();
     db.prepare(`
       INSERT INTO media_assets (
         id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
-        data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-      ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?)
+        data_base64, resource_type, mime_type, size_bytes, moderation_status,
+        expires_at, storage_tier, sha256_hash, storage_purged, created_at
+      ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, 0, ?)
     `).run(
       assetId,
       req.user!.id,
       objectKey,
       secureUrl,
-      optimized.resourceType === 'image' ? secureUrl : null,
+      safeThumbUrl,
       persistedBase64,
       optimized.resourceType,
       optimized.mimeType,
       optimized.compressedBytes,
-      now
+      expiresAt,
+      storageTier,
+      safeSha256,
+      nowIso
     );
 
     schedulePostgresTablesSync(['media_assets'], 200);
@@ -227,11 +297,70 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
       compressed: optimized.compressed,
       savedPercent: optimized.savedPercent,
       codec: optimized.codec,
+      expiresAt,
+      storageTier,
     });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur téléversement média.' });
   }
 });
+
+/**
+ * Promotes all linked media_assets and ai_studio_assets to an exact 30-day retention window
+ * starting from the campaign launch timestamp, ensuring zero premature purge during campaign lifetime.
+ */
+function promoteCampaignAssets30DayRetention(campaignId: string, creativeJson: string, variantsJson?: string | null): void {
+  try {
+    const db = getDb();
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    const mediaIdMatches = new Set<string>();
+    const assetIdMatches = new Set<string>();
+
+    const searchBlob = `${creativeJson} ${variantsJson || ''}`;
+    const mediaIdRegex = /\/api\/v1\/campaigns\/media\/asset\/([a-zA-Z0-9_-]{8,64})/g;
+    let m: RegExpExecArray | null;
+    while ((m = mediaIdRegex.exec(searchBlob)) !== null) {
+      if (m[1]) mediaIdMatches.add(m[1]);
+    }
+    const studioPreviewRegex = /\/api\/v1\/ai-studio\/preview\/([a-zA-Z0-9_-]{8,64})/g;
+    while ((m = studioPreviewRegex.exec(searchBlob)) !== null) {
+      if (m[1]) assetIdMatches.add(m[1]);
+    }
+
+    try {
+      const parsedCreative = JSON.parse(creativeJson || '{}');
+      if (Array.isArray(parsedCreative.studioAssetIds)) {
+        for (const id of parsedCreative.studioAssetIds) {
+          if (typeof id === 'string' && id.trim()) assetIdMatches.add(id.trim());
+        }
+      }
+      if (parsedCreative.audioAssetId) {
+        assetIdMatches.add(String(parsedCreative.audioAssetId));
+      }
+    } catch {}
+
+    for (const mediaId of mediaIdMatches) {
+      db.prepare(`
+        UPDATE media_assets
+        SET expires_at = ?, storage_tier = 'committed_30d', storage_purged = 0
+        WHERE id = ?
+      `).run(expiresAt, mediaId);
+    }
+
+    for (const assetId of assetIdMatches) {
+      db.prepare(`
+        UPDATE ai_studio_assets
+        SET expires_at = ?, campaign_id = COALESCE(campaign_id, ?), storage_purged = 0
+        WHERE id = ? OR unlocked_media_asset_id = ?
+      `).run(expiresAt, campaignId, assetId, assetId);
+    }
+
+    if (mediaIdMatches.size > 0 || assetIdMatches.size > 0) {
+      schedulePostgresTablesSync(['media_assets', 'ai_studio_assets'], 300);
+    }
+  } catch {}
+}
 
 // Public read stream for persisted media assets (streams from Cloudflare R2 or local fallback)
 campaignsRouter.get('/media/asset/:id', async (req, res) => {
@@ -1545,6 +1674,10 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
       details: { budgetTotalMinor, billingModel, channelType, isFlashBrief: Boolean(body.isFlashBrief) },
     });
 
+    if (launchNow) {
+      promoteCampaignAssets30DayRetention(campaignId, JSON.stringify(body.creative || {}), body.variants_json || null);
+    }
+
     schedulePostgresTablesSync(
       [
         'campaigns',
@@ -1850,6 +1983,12 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
       budgetTotalMinor: Number(camp.budget_total_minor || 0),
       currency: camp.currency || 'XOF',
     });
+    const cRow = db.prepare('SELECT creative_json, variants_json FROM campaigns WHERE id = ?').get(camp.id) as
+      | { creative_json: string; variants_json: string | null }
+      | undefined;
+    if (cRow) {
+      promoteCampaignAssets30DayRetention(camp.id, cRow.creative_json, cRow.variants_json);
+    }
   }
   schedulePostgresTablesSync(
     ['campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'ai_studio_wallets', 'ai_studio_transactions'],

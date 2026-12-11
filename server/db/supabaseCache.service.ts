@@ -181,6 +181,7 @@ const BOOLEAN_COLS_BY_TABLE: Record<string, Set<string>> = {
   community_certifications: new Set(['active']),
   community_user_certifications: new Set(['passed']),
   legal_forensic_incidents: new Set(['webrtc_leak']),
+  media_assets: new Set(['storage_purged']),
   ai_studio_wallets: new Set(['auto_renew']),
   ai_studio_jobs: new Set(['preserve_product_pixels', 'is_free_trial']),
   ai_studio_assets: new Set(['is_free_preview', 'storage_purged']),

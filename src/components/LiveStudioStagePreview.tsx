@@ -11,6 +11,16 @@ import {
 } from 'lucide-react';
 import type { StudioColorPalette } from './StudioColorCustomizer.tsx';
 import { useAuthorizedMediaSrc } from './ai-studio/StudioProtectedMedia.tsx';
+import {
+  buildTextContourShadow,
+  clampStudioLayerPositions,
+  DEFAULT_STUDIO_LAYER_POSITIONS,
+  DEFAULT_STUDIO_TEXT_STYLE,
+  getTextFontCss,
+  type MotionTextEffectId,
+  type StudioLayerPositions,
+  type StudioTextStyleConfig,
+} from '../lib/studioMotionCatalog.ts';
 
 export type CatalogLayoutStyle =
   | 'grid_glass'
@@ -71,7 +81,40 @@ interface LiveStudioStagePreviewProps {
   onGenerateHd?: () => void;
   generating?: boolean;
   generatingLabel?: string | null;
+  textStyle?: StudioTextStyleConfig;
+  layerPositions?: StudioLayerPositions;
+  onLayerPositionsChange?: (next: StudioLayerPositions) => void;
+  motionText?: MotionTextEffectId;
 }
+
+function hexWithOpacity(hex: string, opacityPct: number): string {
+  const clean = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#020617';
+  const r = parseInt(clean.slice(1, 3), 16);
+  const g = parseInt(clean.slice(3, 5), 16);
+  const b = parseInt(clean.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, opacityPct / 100)).toFixed(2)})`;
+}
+
+function getMotionTextPreviewClass(effect?: MotionTextEffectId): string {
+  switch (effect) {
+    case 'pop_elastic':
+    case 'price_punch':
+    case 'flash_promo':
+      return 'wa-txt-punch';
+    case 'cta_beacon':
+      return 'wa-txt-beacon';
+    case 'slide_mask':
+    case 'bottom_rise':
+      return 'wa-txt-slide';
+    case 'synchronized_fade':
+    case 'luxury_fade':
+    case 'stagger_pro':
+    default:
+      return effect ? 'wa-txt-stagger' : '';
+  }
+}
+
+type DraggableTextRole = 'header' | 'title' | 'price' | 'cta';
 
 export function LiveStudioStagePreview({
   mode,
@@ -101,16 +144,42 @@ export function LiveStudioStagePreview({
   onGenerateHd,
   generating,
   generatingLabel,
+  textStyle = DEFAULT_STUDIO_TEXT_STYLE,
+  layerPositions = DEFAULT_STUDIO_LAYER_POSITIONS,
+  onLayerPositionsChange,
+  motionText,
 }: LiveStudioStagePreviewProps) {
   const authorizedProductSrc = useAuthorizedMediaSrc(productImageBase64);
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const productBoxRef = useRef<HTMLDivElement | null>(null);
   const [isDraggingProduct, setIsDraggingProduct] = useState(false);
+  const [draggingLayer, setDraggingLayer] = useState<DraggableTextRole | null>(null);
+  const [stageDims, setStageDims] = useState<{ width: number; height: number }>({ width: 340, height: 340 });
 
   const transformRef = useRef<StudioProductTransform>(productTransform);
   transformRef.current = productTransform;
   const onTransformChangeRef = useRef(onProductTransformChange);
   onTransformChangeRef.current = onProductTransformChange;
+  const layerPosRef = useRef<StudioLayerPositions>(layerPositions);
+  layerPosRef.current = layerPositions;
+
+  useEffect(() => {
+    const el = stageBoxRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 40 && r.height > 40) {
+        setStageDims({ width: r.width, height: r.height });
+      }
+    };
+    syncSize();
+    if (typeof ResizeObserver !== 'undefined') {
+      const obs = new ResizeObserver(syncSize);
+      obs.observe(el);
+      return () => obs.disconnect();
+    }
+    return undefined;
+  }, [aspectRatio, mode]);
 
   const dragStateRef = useRef<{
     active: boolean;
@@ -125,6 +194,160 @@ export function LiveStudioStagePreview({
     origOffsetX: 0,
     origOffsetY: 0,
   });
+
+  const layerDragRef = useRef<{
+    role: DraggableTextRole | null;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  }>({
+    role: null,
+    startX: 0,
+    startY: 0,
+    origX: 0,
+    origY: 0,
+  });
+
+  const handleLayerPointerDown = (role: DraggableTextRole) => (e: React.PointerEvent<HTMLElement>) => {
+    if (!onLayerPositionsChange) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const cur = layerPosRef.current;
+    const origX =
+      role === 'header'
+        ? cur.headerOffsetX
+        : role === 'title'
+        ? cur.titleOffsetX
+        : role === 'price'
+        ? cur.priceOffsetX
+        : cur.ctaOffsetX;
+    const origY =
+      role === 'header'
+        ? cur.headerOffsetY
+        : role === 'title'
+        ? cur.titleOffsetY
+        : role === 'price'
+        ? cur.priceOffsetY
+        : cur.ctaOffsetY;
+    layerDragRef.current = {
+      role,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX,
+      origY,
+    };
+    setDraggingLayer(role);
+  };
+
+  const handleLayerPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const st = layerDragRef.current;
+    if (!st.role || !onLayerPositionsChange) return;
+    const rect = stageBoxRef.current?.getBoundingClientRect();
+    const stageW = Math.max(120, rect?.width || 340);
+    const stageH = Math.max(120, rect?.height || 340);
+    const dxPct = ((e.clientX - st.startX) / stageW) * 100;
+    const dyPct = ((e.clientY - st.startY) / stageH) * 100;
+    const nextX = st.origX + dxPct;
+    const nextY = st.origY + dyPct;
+    const cur = layerPosRef.current;
+    const patched: StudioLayerPositions =
+      st.role === 'header'
+        ? { ...cur, headerOffsetX: nextX, headerOffsetY: nextY }
+        : st.role === 'title'
+        ? { ...cur, titleOffsetX: nextX, titleOffsetY: nextY }
+        : st.role === 'price'
+        ? { ...cur, priceOffsetX: nextX, priceOffsetY: nextY }
+        : { ...cur, ctaOffsetX: nextX, ctaOffsetY: nextY };
+    onLayerPositionsChange(clampStudioLayerPositions(patched));
+  };
+
+  const handleLayerPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (!layerDragRef.current.role) return;
+    layerDragRef.current.role = null;
+    setDraggingLayer(null);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const getLayerTransformStyle = (role: DraggableTextRole): React.CSSProperties => {
+    const xPct =
+      role === 'header'
+        ? layerPositions.headerOffsetX
+        : role === 'title'
+        ? layerPositions.titleOffsetX
+        : role === 'price'
+        ? layerPositions.priceOffsetX
+        : layerPositions.ctaOffsetX;
+    const yPct =
+      role === 'header'
+        ? layerPositions.headerOffsetY
+        : role === 'title'
+        ? layerPositions.titleOffsetY
+        : role === 'price'
+        ? layerPositions.priceOffsetY
+        : layerPositions.ctaOffsetY;
+    const scl =
+      role === 'header'
+        ? layerPositions.headerScale
+        : role === 'title'
+        ? layerPositions.titleScale
+        : role === 'price'
+        ? layerPositions.priceScale
+        : layerPositions.ctaScale;
+    const dxPx = (xPct / 100) * stageDims.width;
+    const dyPx = (yPct / 100) * stageDims.height;
+    return {
+      transform: `translate3d(${dxPx.toFixed(1)}px, ${dyPx.toFixed(1)}px, 0) scale(${scl})`,
+      transformOrigin: 'center center',
+    };
+  };
+
+  const layerInteractiveClass = (role: DraggableTextRole) =>
+    onLayerPositionsChange
+      ? `pointer-events-auto touch-none select-none transition-shadow ${
+          draggingLayer === role
+            ? 'cursor-grabbing ring-1 ring-emerald-400/80 rounded-lg'
+            : 'cursor-grab hover:ring-1 hover:ring-dashed hover:ring-emerald-400/60 rounded-lg'
+        }`
+      : '';
+
+  const textFontCss = getTextFontCss(textStyle.fontFamily);
+  const textShadowCss = buildTextContourShadow(
+    textStyle.strokeColor,
+    textStyle.strokeWidth,
+    textStyle.shadowEnabled,
+    textStyle.shadowColor
+  );
+  const textAnimClass = getMotionTextPreviewClass(motionText);
+  const titleBackdropStyle: React.CSSProperties =
+    textStyle.titleBgOpacity > 0
+      ? {
+          backgroundColor: hexWithOpacity(textStyle.titleBgColor, textStyle.titleBgOpacity),
+          padding: '5px 8px',
+          borderRadius: '10px',
+          border: '1px solid rgba(255,255,255,0.14)',
+        }
+      : {};
+  const resolvedBadgeBg = textStyle.badgeBgColor || colors.cardColor;
+  const resolvedBadgeText = textStyle.badgeTextColor || colors.accentColor;
+  const resolvedBrandText = textStyle.brandColor || colors.textColor;
+  const resolvedHeadColor = textStyle.headlineColor || colors.textColor;
+  const resolvedSubColor = textStyle.subtitleColor || colors.textColor;
+  const resolvedPriceBg = textStyle.priceBgColor || colors.cardColor;
+  const resolvedPriceText = textStyle.priceTextColor || colors.accentColor;
+  const resolvedCtaBg = textStyle.ctaBgColor || colors.ctaBgColor;
+  const resolvedCtaText = textStyle.ctaTextColor || colors.ctaTextColor;
 
   const clampTransform = (t: StudioProductTransform): StudioProductTransform => ({
     offsetX: Math.max(-45, Math.min(45, Math.round(t.offsetX))),
@@ -346,19 +569,29 @@ export function LiveStudioStagePreview({
           <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between p-3 sm:p-3.5 gap-2 overflow-hidden">
             {/* Catalog Top Header */}
             {!hideTextOverlay && (
-              <div className="space-y-1 text-center shrink-0">
+              <div
+                onPointerDown={handleLayerPointerDown('header')}
+                onPointerMove={handleLayerPointerMove}
+                onPointerUp={handleLayerPointerUp}
+                onPointerCancel={handleLayerPointerUp}
+                style={{
+                  ...getLayerTransformStyle('header'),
+                  textAlign: textStyle.textAlign,
+                }}
+                className={`space-y-1 shrink-0 ${layerInteractiveClass('header')}`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   {brandName ? (
                     <span
                       className="text-[9px] font-black uppercase tracking-widest truncate"
-                      style={{ color: colors.accentColor }}
+                      style={{ color: textStyle.brandColor || colors.accentColor, fontFamily: textFontCss }}
                     >
                       {brandName}
                     </span>
                   ) : (
                     <span
                       className="text-[9px] font-black uppercase tracking-widest"
-                      style={{ color: colors.accentColor }}
+                      style={{ color: textStyle.brandColor || colors.accentColor, fontFamily: textFontCss }}
                     >
                       SÉLECTION CATALOGUE
                     </span>
@@ -366,8 +599,8 @@ export function LiveStudioStagePreview({
                   <span
                     className="px-1.5 py-0.5 rounded text-[8px] font-extrabold uppercase shrink-0"
                     style={{
-                      backgroundColor: colors.cardColor,
-                      color: colors.accentColor,
+                      backgroundColor: resolvedBadgeBg,
+                      color: resolvedBadgeText,
                       border: `1px solid ${colors.accentColor}66`,
                     }}
                   >
@@ -387,15 +620,21 @@ export function LiveStudioStagePreview({
                   </span>
                 </div>
                 <div
-                  className="text-xs sm:text-sm font-extrabold leading-tight line-clamp-1"
-                  style={{ color: colors.textColor }}
+                  className={`font-extrabold leading-tight line-clamp-1 ${textAnimClass}`}
+                  style={{
+                    color: resolvedHeadColor,
+                    fontFamily: textFontCss,
+                    fontSize: `${Math.round(13 * textStyle.titleSizeScale)}px`,
+                    textTransform: textStyle.uppercaseHeadline ? 'uppercase' : 'none',
+                    textShadow: textShadowCss,
+                  }}
                 >
                   {headline || 'Collection Produits & Services'}
                 </div>
                 {subtitle?.trim() && (
                   <div
-                    className="text-[10px] font-medium leading-tight line-clamp-1 opacity-85"
-                    style={{ color: colors.textColor }}
+                    className="text-[10px] font-medium leading-tight line-clamp-1 opacity-90"
+                    style={{ color: resolvedSubColor, fontFamily: textFontCss, textShadow: textShadowCss }}
                   >
                     {subtitle.trim()}
                   </div>
@@ -516,12 +755,22 @@ export function LiveStudioStagePreview({
 
             {/* Catalog Bottom CTA Bar */}
             {!hideTextOverlay && (
-              <div className="shrink-0 pt-1 pb-4 flex items-center justify-between gap-2">
+              <div
+                onPointerDown={handleLayerPointerDown('cta')}
+                onPointerMove={handleLayerPointerMove}
+                onPointerUp={handleLayerPointerUp}
+                onPointerCancel={handleLayerPointerUp}
+                style={getLayerTransformStyle('cta')}
+                className={`shrink-0 pt-1 pb-4 flex items-center justify-between gap-2 ${layerInteractiveClass('cta')}`}
+              >
                 <div
-                  className="flex-1 text-center py-2 px-3 rounded-xl text-[10px] font-extrabold shadow-md truncate"
+                  className={`flex-1 text-center py-2 px-3 rounded-xl text-[10px] font-extrabold shadow-md truncate ${
+                    motionText === 'cta_beacon' ? 'wa-txt-beacon' : ''
+                  }`}
                   style={{
-                    backgroundColor: colors.ctaBgColor,
-                    color: colors.ctaTextColor,
+                    backgroundColor: resolvedCtaBg,
+                    color: resolvedCtaText,
+                    fontFamily: textFontCss,
                   }}
                 >
                   {ctaLabel || 'Commander sur WhatsApp'}
@@ -643,14 +892,22 @@ export function LiveStudioStagePreview({
                 {!hideTextOverlay && (
                   <div className="w-[48%] h-full flex flex-col justify-between py-1">
                     <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div
+                        onPointerDown={handleLayerPointerDown('header')}
+                        onPointerMove={handleLayerPointerMove}
+                        onPointerUp={handleLayerPointerUp}
+                        onPointerCancel={handleLayerPointerUp}
+                        style={getLayerTransformStyle('header')}
+                        className={`flex flex-wrap items-center gap-1.5 ${layerInteractiveClass('header')}`}
+                      >
                         {badgeText && (
                           <span
                             className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider shadow-sm truncate max-w-full"
                             style={{
-                              backgroundColor: colors.cardColor,
-                              color: colors.accentColor,
+                              backgroundColor: resolvedBadgeBg,
+                              color: resolvedBadgeText,
                               border: `1.5px solid ${colors.accentColor}`,
+                              fontFamily: textFontCss,
                             }}
                           >
                             {badgeText}
@@ -661,8 +918,9 @@ export function LiveStudioStagePreview({
                             className="px-2 py-0.5 rounded-full text-[8px] font-extrabold uppercase tracking-wider truncate max-w-full"
                             style={{
                               backgroundColor: `${colors.cardColor}d9`,
-                              color: colors.textColor,
+                              color: resolvedBrandText,
                               border: `1px solid ${colors.accentColor}66`,
+                              fontFamily: textFontCss,
                             }}
                           >
                             {brandName}
@@ -670,40 +928,80 @@ export function LiveStudioStagePreview({
                         )}
                       </div>
                       <div
-                        className="text-sm font-extrabold leading-tight line-clamp-2 drop-shadow-xs"
-                        style={{ color: colors.textColor }}
+                        onPointerDown={handleLayerPointerDown('title')}
+                        onPointerMove={handleLayerPointerMove}
+                        onPointerUp={handleLayerPointerUp}
+                        onPointerCancel={handleLayerPointerUp}
+                        style={{
+                          ...getLayerTransformStyle('title'),
+                          ...titleBackdropStyle,
+                          textAlign: textStyle.textAlign,
+                        }}
+                        className={`space-y-1 ${layerInteractiveClass('title')}`}
                       >
-                        {headline || 'Votre titre publicitaire ici'}
-                      </div>
-                      {subtitle?.trim() && (
                         <div
-                          className="text-[10px] font-medium leading-tight line-clamp-2 opacity-85"
-                          style={{ color: colors.textColor }}
+                          className={`font-extrabold leading-tight line-clamp-2 ${textAnimClass}`}
+                          style={{
+                            color: resolvedHeadColor,
+                            fontFamily: textFontCss,
+                            fontSize: `${Math.round(14 * textStyle.titleSizeScale)}px`,
+                            textTransform: textStyle.uppercaseHeadline ? 'uppercase' : 'none',
+                            textShadow: textShadowCss,
+                          }}
                         >
-                          {subtitle.trim()}
+                          {headline || 'Votre titre publicitaire ici'}
                         </div>
-                      )}
+                        {subtitle?.trim() && (
+                          <div
+                            className="text-[10px] font-medium leading-tight line-clamp-2 opacity-90"
+                            style={{
+                              color: resolvedSubColor,
+                              fontFamily: textFontCss,
+                              textShadow: textShadowCss,
+                            }}
+                          >
+                            {subtitle.trim()}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     <div className="space-y-1.5">
                       {priceTag && (
                         <div
-                          className="inline-block px-2.5 py-0.5 rounded-xl font-mono font-black text-[11px] shadow-sm"
+                          onPointerDown={handleLayerPointerDown('price')}
+                          onPointerMove={handleLayerPointerMove}
+                          onPointerUp={handleLayerPointerUp}
+                          onPointerCancel={handleLayerPointerUp}
+                          className={`inline-block px-2.5 py-0.5 rounded-xl font-mono font-black text-[11px] shadow-sm ${
+                            motionText === 'price_punch' ? 'wa-txt-punch' : ''
+                          } ${layerInteractiveClass('price')}`}
                           style={{
-                            backgroundColor: colors.cardColor,
-                            color: colors.accentColor,
+                            ...getLayerTransformStyle('price'),
+                            backgroundColor: resolvedPriceBg,
+                            color: resolvedPriceText,
                             border: `1.5px solid ${colors.accentColor}`,
                           }}
                         >
                           {priceTag}
                         </div>
                       )}
-                      <div className="flex items-center gap-1.5">
+                      <div
+                        onPointerDown={handleLayerPointerDown('cta')}
+                        onPointerMove={handleLayerPointerMove}
+                        onPointerUp={handleLayerPointerUp}
+                        onPointerCancel={handleLayerPointerUp}
+                        style={getLayerTransformStyle('cta')}
+                        className={`flex items-center gap-1.5 ${layerInteractiveClass('cta')}`}
+                      >
                         <div
-                          className="flex-1 py-1.5 px-2.5 rounded-xl text-[10px] font-extrabold shadow-md truncate text-center"
+                          className={`flex-1 py-1.5 px-2.5 rounded-xl text-[10px] font-extrabold shadow-md truncate text-center ${
+                            motionText === 'cta_beacon' ? 'wa-txt-beacon' : ''
+                          }`}
                           style={{
-                            backgroundColor: colors.ctaBgColor,
-                            color: colors.ctaTextColor,
+                            backgroundColor: resolvedCtaBg,
+                            color: resolvedCtaText,
+                            fontFamily: textFontCss,
                           }}
                         >
                           {ctaLabel || 'Commander sur WhatsApp'}
@@ -725,14 +1023,22 @@ export function LiveStudioStagePreview({
               <div className="pointer-events-none relative z-20 h-full w-full flex flex-col justify-between px-4 pt-3.5 pb-6 gap-2">
                 <div>
                   {!hideTextOverlay && (
-                    <div className="flex items-center justify-between gap-2">
+                    <div
+                      onPointerDown={handleLayerPointerDown('header')}
+                      onPointerMove={handleLayerPointerMove}
+                      onPointerUp={handleLayerPointerUp}
+                      onPointerCancel={handleLayerPointerUp}
+                      style={getLayerTransformStyle('header')}
+                      className={`flex items-center justify-between gap-2 ${layerInteractiveClass('header')}`}
+                    >
                       {badgeText ? (
                         <span
                           className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider shadow-sm truncate"
                           style={{
-                            backgroundColor: colors.cardColor,
-                            color: colors.accentColor,
+                            backgroundColor: resolvedBadgeBg,
+                            color: resolvedBadgeText,
                             border: `1.5px solid ${colors.accentColor}`,
+                            fontFamily: textFontCss,
                           }}
                         >
                           {badgeText}
@@ -743,7 +1049,7 @@ export function LiveStudioStagePreview({
                       {brandName && (
                         <span
                           className="text-[10px] font-extrabold uppercase tracking-wider truncate"
-                          style={{ color: colors.textColor }}
+                          style={{ color: resolvedBrandText, fontFamily: textFontCss }}
                         >
                           {brandName}
                         </span>
@@ -771,39 +1077,81 @@ export function LiveStudioStagePreview({
                 </div>
 
                 {!hideTextOverlay && (
-                  <div className="space-y-1.5 text-center pb-0.5">
+                  <div className="space-y-1.5 pb-0.5">
                     {priceTag && (
-                      <div
-                        className="inline-block px-3 py-1 rounded-xl font-mono font-black text-xs shadow-sm"
-                        style={{
-                          backgroundColor: colors.cardColor,
-                          color: colors.accentColor,
-                          border: `1.5px solid ${colors.accentColor}`,
-                        }}
-                      >
-                        {priceTag}
+                      <div className="flex justify-center">
+                        <div
+                          onPointerDown={handleLayerPointerDown('price')}
+                          onPointerMove={handleLayerPointerMove}
+                          onPointerUp={handleLayerPointerUp}
+                          onPointerCancel={handleLayerPointerUp}
+                          className={`inline-block px-3 py-1 rounded-xl font-mono font-black text-xs shadow-sm ${
+                            motionText === 'price_punch' ? 'wa-txt-punch' : ''
+                          } ${layerInteractiveClass('price')}`}
+                          style={{
+                            ...getLayerTransformStyle('price'),
+                            backgroundColor: resolvedPriceBg,
+                            color: resolvedPriceText,
+                            border: `1.5px solid ${colors.accentColor}`,
+                          }}
+                        >
+                          {priceTag}
+                        </div>
                       </div>
                     )}
                     <div
-                      className="text-sm font-extrabold leading-tight line-clamp-2 drop-shadow-xs"
-                      style={{ color: colors.textColor }}
+                      onPointerDown={handleLayerPointerDown('title')}
+                      onPointerMove={handleLayerPointerMove}
+                      onPointerUp={handleLayerPointerUp}
+                      onPointerCancel={handleLayerPointerUp}
+                      style={{
+                        ...getLayerTransformStyle('title'),
+                        ...titleBackdropStyle,
+                        textAlign: textStyle.textAlign,
+                      }}
+                      className={`space-y-0.5 ${layerInteractiveClass('title')}`}
                     >
-                      {headline || 'Votre titre publicitaire ici'}
-                    </div>
-                    {subtitle?.trim() && (
                       <div
-                        className="text-[10px] font-medium leading-tight line-clamp-1 opacity-85"
-                        style={{ color: colors.textColor }}
-                      >
-                        {subtitle.trim()}
-                      </div>
-                    )}
-                    <div className="flex items-center justify-between gap-2">
-                      <div
-                        className="flex-1 py-2 px-3 rounded-xl text-[11px] font-extrabold shadow-md truncate text-center"
+                        className={`font-extrabold leading-tight line-clamp-2 ${textAnimClass}`}
                         style={{
-                          backgroundColor: colors.ctaBgColor,
-                          color: colors.ctaTextColor,
+                          color: resolvedHeadColor,
+                          fontFamily: textFontCss,
+                          fontSize: `${Math.round(14 * textStyle.titleSizeScale)}px`,
+                          textTransform: textStyle.uppercaseHeadline ? 'uppercase' : 'none',
+                          textShadow: textShadowCss,
+                        }}
+                      >
+                        {headline || 'Votre titre publicitaire ici'}
+                      </div>
+                      {subtitle?.trim() && (
+                        <div
+                          className="text-[10px] font-medium leading-tight line-clamp-1 opacity-90"
+                          style={{
+                            color: resolvedSubColor,
+                            fontFamily: textFontCss,
+                            textShadow: textShadowCss,
+                          }}
+                        >
+                          {subtitle.trim()}
+                        </div>
+                      )}
+                    </div>
+                    <div
+                      onPointerDown={handleLayerPointerDown('cta')}
+                      onPointerMove={handleLayerPointerMove}
+                      onPointerUp={handleLayerPointerUp}
+                      onPointerCancel={handleLayerPointerUp}
+                      style={getLayerTransformStyle('cta')}
+                      className={`flex items-center justify-between gap-2 ${layerInteractiveClass('cta')}`}
+                    >
+                      <div
+                        className={`flex-1 py-2 px-3 rounded-xl text-[11px] font-extrabold shadow-md truncate text-center ${
+                          motionText === 'cta_beacon' ? 'wa-txt-beacon' : ''
+                        }`}
+                        style={{
+                          backgroundColor: resolvedCtaBg,
+                          color: resolvedCtaText,
+                          fontFamily: textFontCss,
                         }}
                       >
                         {ctaLabel || 'Commander sur WhatsApp'}

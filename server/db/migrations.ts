@@ -228,6 +228,11 @@ export function runMigrations(): void {
       height INTEGER,
       duration_sec REAL,
       moderation_status TEXT NOT NULL DEFAULT 'approved',
+      expires_at TEXT,
+      purged_at TEXT,
+      storage_tier TEXT NOT NULL DEFAULT 'permanent',
+      sha256_hash TEXT,
+      storage_purged INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
 
@@ -1917,6 +1922,8 @@ export function runMigrations(): void {
       prompt_skeleton TEXT NOT NULL,
       recommended_mood TEXT NOT NULL DEFAULT 'afrobeats_upbeat',
       is_community_remix INTEGER NOT NULL DEFAULT 0,
+      is_admin_curated INTEGER NOT NULL DEFAULT 0,
+      motion_config_json TEXT,
       parent_mutation_seed TEXT,
       remix_count INTEGER NOT NULL DEFAULT 0,
       active INTEGER NOT NULL DEFAULT 1,
@@ -1927,6 +1934,7 @@ export function runMigrations(): void {
       id TEXT PRIMARY KEY,
       label TEXT NOT NULL,
       category TEXT NOT NULL DEFAULT 'studio',
+      catalog_layout TEXT,
       primary_color TEXT NOT NULL DEFAULT '#111827',
       secondary_color TEXT NOT NULL DEFAULT '#090d16',
       card_color TEXT NOT NULL DEFAULT '#181e2c',
@@ -1957,6 +1965,16 @@ export function runMigrations(): void {
   `);
 
   try {
+    const mediaCols = (db.prepare('PRAGMA table_info(media_assets)').all() as Array<{ name: string }>).map((c) => c.name);
+    const mediaColSet = new Set(mediaCols);
+    if (!mediaColSet.has('expires_at')) db.exec('ALTER TABLE media_assets ADD COLUMN expires_at TEXT');
+    if (!mediaColSet.has('purged_at')) db.exec('ALTER TABLE media_assets ADD COLUMN purged_at TEXT');
+    if (!mediaColSet.has('storage_tier')) db.exec("ALTER TABLE media_assets ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'permanent'");
+    if (!mediaColSet.has('sha256_hash')) db.exec('ALTER TABLE media_assets ADD COLUMN sha256_hash TEXT');
+    if (!mediaColSet.has('storage_purged')) db.exec('ALTER TABLE media_assets ADD COLUMN storage_purged INTEGER NOT NULL DEFAULT 0');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_media_assets_expires ON media_assets(storage_purged, expires_at)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_media_assets_hash ON media_assets(owner_user_id, sha256_hash)');
+
     const assetCols = (db.prepare('PRAGMA table_info(ai_studio_assets)').all() as Array<{ name: string }>).map((c) => c.name);
     const colSet = new Set(assetCols);
     if (!colSet.has('expires_at')) db.exec('ALTER TABLE ai_studio_assets ADD COLUMN expires_at TEXT');
@@ -1987,6 +2005,13 @@ export function runMigrations(): void {
     const tplColSet = new Set(tplCols);
     if (!tplColSet.has('offer_type')) db.exec("ALTER TABLE ai_studio_templates ADD COLUMN offer_type TEXT NOT NULL DEFAULT 'product'");
     if (!tplColSet.has('backdrop_style')) db.exec("ALTER TABLE ai_studio_templates ADD COLUMN backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand'");
+    if (!tplColSet.has('is_admin_curated')) db.exec('ALTER TABLE ai_studio_templates ADD COLUMN is_admin_curated INTEGER NOT NULL DEFAULT 0');
+    if (!tplColSet.has('motion_config_json')) db.exec('ALTER TABLE ai_studio_templates ADD COLUMN motion_config_json TEXT');
+
+    const backdropCols = (db.prepare('PRAGMA table_info(ai_studio_custom_backdrops)').all() as Array<{ name: string }>).map((c) => c.name);
+    if (!new Set(backdropCols).has('catalog_layout')) {
+      db.exec('ALTER TABLE ai_studio_custom_backdrops ADD COLUMN catalog_layout TEXT');
+    }
 
     const walletCols = (db.prepare('PRAGMA table_info(ai_studio_wallets)').all() as Array<{ name: string }>).map((c) => c.name);
     if (!new Set(walletCols).has('auto_renew')) {

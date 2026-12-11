@@ -228,6 +228,11 @@ CREATE TABLE IF NOT EXISTS media_assets (
   height INTEGER,
   duration_sec DOUBLE PRECISION,
   moderation_status TEXT NOT NULL DEFAULT 'approved',
+  expires_at TIMESTAMPTZ,
+  purged_at TIMESTAMPTZ,
+  storage_tier TEXT NOT NULL DEFAULT 'permanent',
+  sha256_hash TEXT,
+  storage_purged BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -1769,6 +1774,14 @@ CREATE TABLE IF NOT EXISTS ai_studio_assets (
   unlocked_at TIMESTAMPTZ
 );
 
+ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS purged_at TIMESTAMPTZ;
+ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS storage_tier TEXT NOT NULL DEFAULT 'permanent';
+ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS sha256_hash TEXT;
+ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS storage_purged BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS idx_media_assets_expires ON media_assets(storage_purged, expires_at);
+CREATE INDEX IF NOT EXISTS idx_media_assets_hash ON media_assets(owner_user_id, sha256_hash);
+
 ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS purged_at TIMESTAMPTZ;
 ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS storage_purged BOOLEAN NOT NULL DEFAULT FALSE;
@@ -1841,6 +1854,8 @@ CREATE TABLE IF NOT EXISTS ai_studio_templates (
   prompt_skeleton TEXT NOT NULL,
   recommended_mood TEXT NOT NULL DEFAULT 'afrobeats_upbeat',
   is_community_remix BOOLEAN NOT NULL DEFAULT FALSE,
+  is_admin_curated BOOLEAN NOT NULL DEFAULT FALSE,
+  motion_config_json TEXT,
   parent_mutation_seed TEXT,
   remix_count INTEGER NOT NULL DEFAULT 0,
   active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -1849,11 +1864,14 @@ CREATE TABLE IF NOT EXISTS ai_studio_templates (
 
 ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS offer_type TEXT NOT NULL DEFAULT 'product';
 ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand';
+ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS is_admin_curated BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS motion_config_json TEXT;
 
 CREATE TABLE IF NOT EXISTS ai_studio_custom_backdrops (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT 'studio',
+  catalog_layout TEXT,
   primary_color TEXT NOT NULL DEFAULT '#111827',
   secondary_color TEXT NOT NULL DEFAULT '#090d16',
   card_color TEXT NOT NULL DEFAULT '#181e2c',
@@ -1874,6 +1892,8 @@ CREATE TABLE IF NOT EXISTS ai_studio_custom_backdrops (
   created_by TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE ai_studio_custom_backdrops ADD COLUMN IF NOT EXISTS catalog_layout TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_ai_studio_jobs_user ON ai_studio_jobs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_user ON ai_studio_assets(user_id, status, created_at DESC);

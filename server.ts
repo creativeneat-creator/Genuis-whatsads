@@ -203,7 +203,7 @@ async function initializePersistenceAndSeeds() {
   void purgeExpiredAiStudioMediaFiles().catch(() => {});
   setInterval(() => {
     void purgeExpiredAiStudioMediaFiles().catch(() => {});
-  }, 6 * 60 * 60 * 1000).unref();
+  }, 30 * 60 * 1000).unref();
   setInterval(() => {
     try {
       runDailySeoAudit('daily_scheduler');

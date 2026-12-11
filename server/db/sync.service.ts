@@ -199,11 +199,12 @@ const BOOLEAN_COLUMNS: Record<string, Set<string>> = {
   community_certifications: new Set(['active']),
   community_user_certifications: new Set(['passed']),
   legal_forensic_incidents: new Set(['webrtc_leak']),
+  media_assets: new Set(['storage_purged']),
   ai_studio_wallets: new Set(['auto_renew']),
   ai_studio_jobs: new Set(['preserve_product_pixels', 'is_free_trial']),
   ai_studio_assets: new Set(['is_free_preview', 'storage_purged']),
   ai_studio_audio_tracks: new Set(['is_official', 'active']),
-  ai_studio_templates: new Set(['is_community_remix', 'active']),
+  ai_studio_templates: new Set(['is_community_remix', 'is_admin_curated', 'active']),
   ai_studio_custom_backdrops: new Set(['is_light', 'active']),
 };
 
@@ -601,6 +602,13 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     ALTER TABLE tracking_events ADD COLUMN IF NOT EXISTS device_sig_hash TEXT;
     CREATE INDEX IF NOT EXISTS idx_tracking_events_cgnat ON tracking_events(campaign_id, ip_hash, device_sig_hash, event_type, created_at);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS advisor_memory_json TEXT DEFAULT '{}';
+    ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+    ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS purged_at TIMESTAMPTZ;
+    ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS storage_tier TEXT NOT NULL DEFAULT 'permanent';
+    ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS sha256_hash TEXT;
+    ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS storage_purged BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE INDEX IF NOT EXISTS idx_media_assets_expires ON media_assets(storage_purged, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_media_assets_hash ON media_assets(owner_user_id, sha256_hash);
     ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
     ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS purged_at TIMESTAMPTZ;
     ALTER TABLE ai_studio_assets ADD COLUMN IF NOT EXISTS storage_purged BOOLEAN NOT NULL DEFAULT FALSE;

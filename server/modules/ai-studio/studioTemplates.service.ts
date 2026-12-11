@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
 import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import type { ExtendedStudioAudioMood } from './studioAudioCatalog.service.ts';
+import type { StudioProMotionConfig } from '../../../src/lib/studioMotionCatalog.ts';
 
 export type TemplateOfferType = 'product' | 'service' | 'both';
 
@@ -99,13 +100,14 @@ export interface StudioTemplateRecord {
   category: TemplateCategory;
   categoryLabel: string;
   offerType: TemplateOfferType;
-  backdropStyle: TemplateBackdropKey;
+  backdropStyle: TemplateBackdropKey | string;
   eventType: TemplateEventType;
   eventLabel: string;
   channelScope: string;
   aspectRatio: '9:16' | '1:1' | '16:9';
   motionPreset: StudioMotionPreset;
   transitionStyle: StudioTransitionStyle;
+  motionConfig?: StudioProMotionConfig | null;
   primaryColor: string;
   accentColor: string;
   badgeText: string;
@@ -113,6 +115,7 @@ export interface StudioTemplateRecord {
   promptSkeleton: string;
   recommendedMood: ExtendedStudioAudioMood;
   isCommunityRemix: boolean;
+  isAdminCurated?: boolean;
   remixCount: number;
   createdAt: string;
 }
@@ -759,25 +762,186 @@ export function mutateAndPublishCommunityTemplate(params: {
   }
 }
 
+function parseMotionConfigJson(raw: unknown): StudioProMotionConfig | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StudioProMotionConfig>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      motionIn: parsed.motionIn || 'slide_up_smooth',
+      motionLoop: parsed.motionLoop || 'float_gentle',
+      atmosphere: parsed.atmosphere || 'specular_sweep',
+      motionText: parsed.motionText || 'stagger_pro',
+      motionOut: parsed.motionOut || 'hold_cta',
+      cameraSpeed: typeof parsed.cameraSpeed === 'number' ? parsed.cameraSpeed : 1,
+      turbulenceIntensity: typeof parsed.turbulenceIntensity === 'number' ? parsed.turbulenceIntensity : 25,
+      recipeId: parsed.recipeId,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function mapDbRowToTemplateRecord(row: Record<string, unknown>): StudioTemplateRecord {
+  const cat = (TEMPLATE_CATEGORY_META[row.category as TemplateCategory] ? row.category : 'ecommerce') as TemplateCategory;
+  const evt = (TEMPLATE_EVENT_META[row.event_type as TemplateEventType] ? row.event_type : 'promo_flash') as TemplateEventType;
+  const catMeta = TEMPLATE_CATEGORY_META[cat];
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    category: cat,
+    categoryLabel: catMeta.label,
+    offerType: (row.offer_type as TemplateOfferType) || catMeta.offerType,
+    backdropStyle: String(row.backdrop_style || catMeta.defaultBackdrop),
+    eventType: evt,
+    eventLabel: TEMPLATE_EVENT_META[evt].label,
+    channelScope: String(row.channel_scope || 'all'),
+    aspectRatio: (row.aspect_ratio === '1:1' || row.aspect_ratio === '16:9' ? row.aspect_ratio : '9:16') as
+      | '9:16'
+      | '1:1'
+      | '16:9',
+    motionPreset: (row.motion_preset || 'ken_burns_zoom') as StudioMotionPreset,
+    transitionStyle: (row.transition_style || 'smooth_fade') as StudioTransitionStyle,
+    motionConfig: parseMotionConfigJson(row.motion_config_json),
+    primaryColor: String(row.primary_color || '#10b981'),
+    accentColor: String(row.accent_color || '#f59e0b'),
+    badgeText: String(row.badge_text || 'OFFRE SPÉCIALE'),
+    ctaLabel: String(row.cta_label || 'Commander'),
+    promptSkeleton: String(row.prompt_skeleton || ''),
+    recommendedMood: (row.recommended_mood || 'afrobeats_upbeat') as ExtendedStudioAudioMood,
+    isCommunityRemix: Boolean(row.is_community_remix),
+    isAdminCurated: Boolean(row.is_admin_curated),
+    remixCount: Number(row.remix_count || 0),
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+export function createAdminStudioTemplate(params: {
+  id?: string;
+  title: string;
+  category?: TemplateCategory;
+  eventType?: TemplateEventType;
+  backdropStyle: string;
+  aspectRatio?: '9:16' | '1:1' | '16:9';
+  motionPreset?: StudioMotionPreset;
+  transitionStyle?: StudioTransitionStyle;
+  motionConfig?: StudioProMotionConfig | null;
+  primaryColor?: string;
+  accentColor?: string;
+  badgeText?: string;
+  ctaLabel?: string;
+  promptSkeleton?: string;
+  recommendedMood?: ExtendedStudioAudioMood;
+}): StudioTemplateRecord {
+  const db = getDb();
+  const tplId = params.id || `wa_curated_${randomUUID().slice(0, 10)}`;
+  const category =
+    params.category && TEMPLATE_CATEGORY_META[params.category] ? params.category : 'ecommerce';
+  const catMeta = TEMPLATE_CATEGORY_META[category];
+  const eventType =
+    params.eventType && TEMPLATE_EVENT_META[params.eventType] ? params.eventType : 'nouveau_produit';
+  const ratio: '9:16' | '1:1' | '16:9' =
+    params.aspectRatio === '1:1' || params.aspectRatio === '16:9' ? params.aspectRatio : '9:16';
+  const channelScope = ratio === '16:9' ? 'youtube' : ratio === '1:1' ? 'instagram' : 'whatsapp_status';
+  const now = new Date().toISOString();
+
+  const title = String(params.title || 'Template Officiel Studio').trim().slice(0, 80);
+  const badgeText = String(params.badgeText || 'NOUVEAUTÉ STUDIO').trim().slice(0, 32);
+  const ctaLabel = String(params.ctaLabel || catMeta.serviceCtaHint || 'Commander').trim().slice(0, 32);
+  const primaryColor = /^#[0-9a-fA-F]{6}$/.test(String(params.primaryColor || ''))
+    ? String(params.primaryColor)
+    : catMeta.primaryColor;
+  const accentColor = /^#[0-9a-fA-F]{6}$/.test(String(params.accentColor || ''))
+    ? String(params.accentColor)
+    : catMeta.accentColor;
+
+  const motionConfigJson = params.motionConfig ? JSON.stringify(params.motionConfig) : null;
+
+  db.prepare(`
+    INSERT INTO ai_studio_templates (
+      id, title, category, offer_type, backdrop_style, event_type, channel_scope, aspect_ratio, motion_preset,
+      transition_style, motion_config_json, primary_color, accent_color, badge_text, cta_label,
+      prompt_skeleton, recommended_mood, is_community_remix, is_admin_curated, parent_mutation_seed, remix_count, active, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 'admin_factory', 0, 1, ?)
+  `).run(
+    tplId,
+    title,
+    category,
+    catMeta.offerType,
+    String(params.backdropStyle || catMeta.defaultBackdrop).slice(0, 80),
+    eventType,
+    channelScope,
+    ratio,
+    params.motionPreset || 'parallax_float',
+    params.transitionStyle || 'smooth_fade',
+    motionConfigJson,
+    primaryColor,
+    accentColor,
+    badgeText,
+    ctaLabel,
+    String(params.promptSkeleton || catMeta.subjectHint).slice(0, 260),
+    params.recommendedMood || catMeta.defaultMood,
+    now
+  );
+
+  schedulePostgresTablesSync(['ai_studio_templates'], 250);
+  return getStudioTemplateById(tplId)!;
+}
+
+export function listAdminCustomTemplates(): StudioTemplateRecord[] {
+  try {
+    const db = getDb();
+    const raw = db
+      .prepare('SELECT * FROM ai_studio_templates WHERE active = 1 AND is_admin_curated = 1 ORDER BY created_at DESC LIMIT 120')
+      .all() as Array<Record<string, unknown>>;
+    return raw.map(mapDbRowToTemplateRecord);
+  } catch {
+    return [];
+  }
+}
+
+export function deleteAdminStudioTemplate(templateId: string): boolean {
+  try {
+    const db = getDb();
+    const res = db
+      .prepare('DELETE FROM ai_studio_templates WHERE id = ? AND is_admin_curated = 1')
+      .run(templateId);
+    if (res.changes > 0) {
+      schedulePostgresTablesSync(['ai_studio_templates'], 250);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function getStudioTemplatesSummary(): {
   officialCount: number;
   communityRemixCount: number;
+  adminCuratedCount: number;
   totalCount: number;
   sectorCount: number;
 } {
   const officialCount = getOfficialTemplatesCount();
   let communityRemixCount = 0;
+  let adminCuratedCount = 0;
   try {
     const db = getDb();
     const row = db
       .prepare('SELECT COUNT(*) as cnt FROM ai_studio_templates WHERE active = 1 AND is_community_remix = 1')
       .get() as { cnt: number } | undefined;
     communityRemixCount = Number(row?.cnt || 0);
+    const curatedRow = db
+      .prepare('SELECT COUNT(*) as cnt FROM ai_studio_templates WHERE active = 1 AND is_admin_curated = 1')
+      .get() as { cnt: number } | undefined;
+    adminCuratedCount = Number(curatedRow?.cnt || 0);
   } catch {}
   return {
     officialCount,
     communityRemixCount,
-    totalCount: officialCount + communityRemixCount,
+    adminCuratedCount,
+    totalCount: officialCount + communityRemixCount + adminCuratedCount,
     sectorCount: Object.keys(TEMPLATE_CATEGORY_META).length,
   };
 }
@@ -791,32 +955,7 @@ export function getStudioTemplateById(templateId: string): StudioTemplateRecord 
       .prepare('SELECT * FROM ai_studio_templates WHERE id = ? AND active = 1')
       .get(templateId) as Record<string, unknown> | undefined;
     if (!row) return null;
-    const cat = (TEMPLATE_CATEGORY_META[row.category as TemplateCategory] ? row.category : 'ecommerce') as TemplateCategory;
-    const evt = (TEMPLATE_EVENT_META[row.event_type as TemplateEventType] ? row.event_type : 'promo_flash') as TemplateEventType;
-    const catMeta = TEMPLATE_CATEGORY_META[cat];
-    return {
-      id: String(row.id),
-      title: String(row.title),
-      category: cat,
-      categoryLabel: catMeta.label,
-      offerType: ((row.offer_type as TemplateOfferType) || catMeta.offerType),
-      backdropStyle: ((row.backdrop_style as TemplateBackdropKey) || catMeta.defaultBackdrop),
-      eventType: evt,
-      eventLabel: TEMPLATE_EVENT_META[evt].label,
-      channelScope: String(row.channel_scope || 'all'),
-      aspectRatio: (row.aspect_ratio === '1:1' || row.aspect_ratio === '16:9' ? row.aspect_ratio : '9:16') as '9:16' | '1:1' | '16:9',
-      motionPreset: (row.motion_preset || 'ken_burns_zoom') as StudioMotionPreset,
-      transitionStyle: (row.transition_style || 'smooth_fade') as StudioTransitionStyle,
-      primaryColor: String(row.primary_color || '#10b981'),
-      accentColor: String(row.accent_color || '#f59e0b'),
-      badgeText: String(row.badge_text || 'OFFRE SPÉCIALE'),
-      ctaLabel: String(row.cta_label || 'Commander'),
-      promptSkeleton: String(row.prompt_skeleton || ''),
-      recommendedMood: (row.recommended_mood || 'afrobeats_upbeat') as ExtendedStudioAudioMood,
-      isCommunityRemix: Boolean(row.is_community_remix),
-      remixCount: Number(row.remix_count || 0),
-      createdAt: String(row.created_at || new Date().toISOString()),
-    };
+    return mapDbRowToTemplateRecord(row);
   } catch {
     return null;
   }
@@ -836,49 +975,31 @@ export function searchStudioTemplates(params: {
   total: number;
   officialTotal: number;
   communityTotal: number;
+  adminCuratedTotal: number;
   page: number;
   totalPages: number;
   categories: Array<{ id: TemplateCategory; label: string; offerType: TemplateOfferType; defaultBackdrop: TemplateBackdropKey }>;
   events: Array<{ id: TemplateEventType; label: string }>;
 } {
   const db = getDb();
+  let adminCuratedRows: StudioTemplateRecord[] = [];
   let communityRows: StudioTemplateRecord[] = [];
   try {
+    const rawCurated = db
+      .prepare('SELECT * FROM ai_studio_templates WHERE active = 1 AND is_admin_curated = 1 ORDER BY created_at DESC LIMIT 120')
+      .all() as Array<Record<string, unknown>>;
+    adminCuratedRows = rawCurated.map(mapDbRowToTemplateRecord);
+
     const raw = db
       .prepare('SELECT * FROM ai_studio_templates WHERE active = 1 AND is_community_remix = 1 ORDER BY created_at DESC LIMIT 120')
       .all() as Array<Record<string, unknown>>;
-    communityRows = raw.map((row) => {
-      const cat = (TEMPLATE_CATEGORY_META[row.category as TemplateCategory] ? row.category : 'ecommerce') as TemplateCategory;
-      const evt = (TEMPLATE_EVENT_META[row.event_type as TemplateEventType] ? row.event_type : 'promo_flash') as TemplateEventType;
-      const catMeta = TEMPLATE_CATEGORY_META[cat];
-      return {
-        id: String(row.id),
-        title: String(row.title),
-        category: cat,
-        categoryLabel: catMeta.label,
-        offerType: ((row.offer_type as TemplateOfferType) || catMeta.offerType),
-        backdropStyle: ((row.backdrop_style as TemplateBackdropKey) || catMeta.defaultBackdrop),
-        eventType: evt,
-        eventLabel: TEMPLATE_EVENT_META[evt].label,
-        channelScope: String(row.channel_scope || 'all'),
-        aspectRatio: (row.aspect_ratio === '1:1' || row.aspect_ratio === '16:9' ? row.aspect_ratio : '9:16') as '9:16' | '1:1' | '16:9',
-        motionPreset: (row.motion_preset || 'ken_burns_zoom') as StudioMotionPreset,
-        transitionStyle: (row.transition_style || 'smooth_fade') as StudioTransitionStyle,
-        primaryColor: String(row.primary_color || '#10b981'),
-        accentColor: String(row.accent_color || '#f59e0b'),
-        badgeText: String(row.badge_text || 'REMIX IA'),
-        ctaLabel: String(row.cta_label || 'Commander'),
-        promptSkeleton: String(row.prompt_skeleton || ''),
-        recommendedMood: (row.recommended_mood || 'afrobeats_upbeat') as ExtendedStudioAudioMood,
-        isCommunityRemix: true,
-        remixCount: Number(row.remix_count || 0),
-        createdAt: String(row.created_at || new Date().toISOString()),
-      };
-    });
+    communityRows = raw.map(mapDbRowToTemplateRecord);
   } catch {}
 
   const official = buildOfficialTemplateCatalog();
-  const pool = params.onlyCommunity ? communityRows : [...communityRows, ...official];
+  const pool = params.onlyCommunity
+    ? communityRows
+    : [...adminCuratedRows, ...communityRows, ...official];
 
   const catFilter = String(params.category || '').trim();
   const offerFilter = String(params.offerType || '').trim();
@@ -912,6 +1033,7 @@ export function searchStudioTemplates(params: {
     total,
     officialTotal: official.length,
     communityTotal: communityRows.length,
+    adminCuratedTotal: adminCuratedRows.length,
     page,
     totalPages,
     categories: (Object.keys(TEMPLATE_CATEGORY_META) as TemplateCategory[]).map((id) => ({

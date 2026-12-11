@@ -12,10 +12,28 @@ import {
 
 export type CustomBackdropCategory = 'studio' | 'mannequin' | 'catalog' | 'lifestyle';
 
+export type CustomBackdropCatalogLayout =
+  | 'grid_glass'
+  | 'editorial_magazine'
+  | 'luxe_showcase'
+  | 'bento_modern'
+  | 'service_menu'
+  | 'promo_mosaic';
+
+const VALID_CATALOG_LAYOUTS = new Set<string>([
+  'grid_glass',
+  'editorial_magazine',
+  'luxe_showcase',
+  'bento_modern',
+  'service_menu',
+  'promo_mosaic',
+]);
+
 export interface CustomBackdropRecord {
   id: string;
   label: string;
   category: CustomBackdropCategory;
+  catalogLayout: CustomBackdropCatalogLayout | null;
   primaryColor: string;
   secondaryColor: string;
   cardColor: string;
@@ -40,6 +58,7 @@ interface CustomBackdropRow {
   id: string;
   label: string;
   category: string;
+  catalog_layout?: string | null;
   primary_color: string;
   secondary_color: string;
   card_color: string;
@@ -84,12 +103,17 @@ function isLightHex(hex: string): boolean {
 }
 
 function mapRowToRecord(row: CustomBackdropRow): CustomBackdropRecord {
+  const rawLayout = String(row.catalog_layout || '').trim();
+  const catalogLayout = VALID_CATALOG_LAYOUTS.has(rawLayout)
+    ? (rawLayout as CustomBackdropCatalogLayout)
+    : null;
   return {
     id: row.id,
     label: row.label,
     category: (['studio', 'mannequin', 'catalog', 'lifestyle'].includes(row.category)
       ? row.category
       : 'studio') as CustomBackdropCategory,
+    catalogLayout,
     primaryColor: row.primary_color,
     secondaryColor: row.secondary_color,
     cardColor: row.card_color,
@@ -180,6 +204,7 @@ export async function saveCustomBackdropAsset(params: {
   id: string;
   label: string;
   category?: CustomBackdropCategory;
+  catalogLayout?: string | null;
   rawImageBuffer: Buffer;
   primaryColor?: string;
   secondaryColor?: string;
@@ -232,6 +257,8 @@ export async function saveCustomBackdropAsset(params: {
     params.category && ['studio', 'mannequin', 'catalog', 'lifestyle'].includes(params.category)
       ? params.category
       : 'studio';
+  const rawLayout = String(params.catalogLayout || '').trim();
+  const catalogLayout = VALID_CATALOG_LAYOUTS.has(rawLayout) ? rawLayout : null;
   const anchorX = Math.max(-45, Math.min(45, Math.round(Number(params.anchorX ?? 0) || 0)));
   const anchorY = Math.max(-45, Math.min(45, Math.round(Number(params.anchorY ?? 0) || 0)));
   const defaultScale = Math.max(0.4, Math.min(2.0, Math.round((Number(params.defaultScale ?? 1) || 1) * 100) / 100));
@@ -239,15 +266,16 @@ export async function saveCustomBackdropAsset(params: {
   const db = getDb();
   db.prepare(`
     INSERT INTO ai_studio_custom_backdrops (
-      id, label, category, primary_color, secondary_color, card_color, accent_color,
+      id, label, category, catalog_layout, primary_color, secondary_color, card_color, accent_color,
       text_color, cta_bg_color, cta_text_color, is_light, anchor_x_pct, anchor_y_pct,
       default_scale, source_engine, prompt_used, r2_key, data_base64, mime_type,
       active, created_by, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image/jpeg', 1, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image/jpeg', 1, ?, ?)
   `).run(
     params.id,
     cleanLabel,
     category,
+    catalogLayout,
     primaryColor,
     secondaryColor,
     cardColor,

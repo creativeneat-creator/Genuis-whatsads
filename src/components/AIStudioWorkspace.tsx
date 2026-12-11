@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Crop,
   Download,
   Film,
   FolderOpen,
@@ -13,12 +14,15 @@ import {
   LayoutTemplate,
   Lock,
   Mic,
+  Move,
   Music2,
   Palette,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Scissors,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -35,12 +39,39 @@ import {
 } from 'lucide-react';
 import { ApiError, apiRequest, getAuthToken } from '../lib/api.ts';
 import { runBrowserNeuralCutout } from '../lib/clientCutout.ts';
+import { getVaultMediaRecord, stageMediaInLocalVault } from '../lib/draftMediaVault.ts';
 import {
   SUPPORTED_CURRENCIES,
   formatStudioPriceLabel,
   normalizeSupportedCurrency,
   type CurrencyCode,
 } from '../lib/formatters.ts';
+import {
+  DEFAULT_PRO_MOTION_CONFIG,
+  DEFAULT_STUDIO_LAYER_POSITIONS,
+  DEFAULT_STUDIO_TEXT_STYLE,
+  DEFAULT_VIDEO_EDITOR_TRANSFORM,
+  HOLLYWOOD_MOTION_RECIPES,
+  MOTION_ATMOSPHERE_EFFECTS,
+  MOTION_IN_EFFECTS,
+  MOTION_LOOP_EFFECTS,
+  MOTION_OUT_EFFECTS,
+  MOTION_TEXT_EFFECTS,
+  buildTextContourShadow,
+  clampStudioLayerPositions,
+  clampVideoEditorTransform,
+  getTextFontCss,
+  type MotionAtmosphereEffectId,
+  type MotionInEffectId,
+  type MotionLoopEffectId,
+  type MotionOutEffectId,
+  type MotionTextEffectId,
+  type StudioLayerPositions,
+  type StudioProMotionConfig,
+  type StudioTextStyleConfig,
+  type VideoEditorTransform,
+  type VideoFitMode,
+} from '../lib/studioMotionCatalog.ts';
 import type { AiStudioCampaignContext, AiStudioCampaignReturnPayload } from '../types/whatsads.ts';
 import { AnimatedTemplatePreview } from './AnimatedTemplatePreview.tsx';
 import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
@@ -56,6 +87,7 @@ import {
   StudioPurchaseModal,
   computeGatewayMinimumMinor,
 } from './ai-studio/StudioPurchaseModal.tsx';
+import { StudioTextAndMotionControls } from './ai-studio/StudioTextAndMotionControls.tsx';
 import backdropLuxuryMarble from '../assets/images/backdrop_luxury_marble_1796811644881.jpg';
 import backdropGourmetDining from '../assets/images/backdrop_gourmet_dining_1796811644847.jpg';
 import backdropTechCyber from '../assets/images/backdrop_tech_cyber_1796811645210.jpg';
@@ -75,7 +107,7 @@ import catalogTechGlassImg from '../assets/images/catalog_tech_glass_17968131244
 import catalogBotanicalLinenImg from '../assets/images/catalog_botanical_linen_1796813124355.jpg';
 import catalogExecutiveImg from '../assets/images/catalog_executive_lounge_1796813125969.jpg';
 
-type StudioTabMode = 'prompt' | 'product' | 'mannequin' | 'video' | 'catalog' | 'templates' | 'audio' | 'library';
+type StudioTabMode = 'prompt' | 'product' | 'mannequin' | 'video' | 'video_editor' | 'catalog' | 'templates' | 'audio' | 'library';
 type ProductSubMode = 'enhance' | 'bg_replace' | 'studio_shot';
 type StudioAspectRatio = '9:16' | '1:1' | '16:9';
 type StudioOfferType = 'product' | 'service' | 'both';
@@ -242,6 +274,8 @@ interface StudioTemplateItem {
   promptSkeleton: string;
   recommendedMood: StudioAudioMood;
   isCommunityRemix: boolean;
+  isAdminCurated?: boolean;
+  motionConfig?: StudioProMotionConfig | null;
   remixCount: number;
 }
 
@@ -1220,6 +1254,7 @@ export function AIStudioWorkspace({
   const [wanResolution, setWanResolution] = useState<'360p' | '480p' | '720p' | '1080p'>('720p');
   const [videoMotionPreset, setVideoMotionPreset] = useState<StudioMotionPreset>('parallax_float');
   const [videoTransitionStyle, setVideoTransitionStyle] = useState<StudioTransitionStyle>('smooth_fade');
+  const [motionConfig, setMotionConfig] = useState<StudioProMotionConfig>(DEFAULT_PRO_MOTION_CONFIG);
   const [videoDurationSec, setVideoDurationSec] = useState<number>(12);
   const [videoPureAiMode, setVideoPureAiMode] = useState<boolean>(false);
   const [selectedVoiceoverId, setSelectedVoiceoverId] = useState<string>('');
@@ -1234,6 +1269,106 @@ export function AIStudioWorkspace({
   const [unlockingAudioAssetId, setUnlockingAudioAssetId] = useState<string | null>(null);
   const videoPollTimerRef = useRef<number | null>(null);
   const pollTransientErrorsRef = useRef<number>(0);
+
+  // Montage Vidéo Pro (Editor légère côté client + FFmpeg sécurisé serveur)
+  const videoEditorInputRef = useRef<HTMLInputElement | null>(null);
+  const editorVideoRef = useRef<HTMLVideoElement | null>(null);
+  const editorBgVideoRef = useRef<HTMLVideoElement | null>(null);
+  const editorStageBoxRef = useRef<HTMLDivElement | null>(null);
+  const [editorStageDims, setEditorStageDims] = useState<{ width: number; height: number }>({
+    width: 320,
+    height: 320,
+  });
+  const [editorSourceId, setEditorSourceId] = useState<string | null>(null);
+  const [editorVaultId, setEditorVaultId] = useState<string | null>(null);
+  const [editorSourceAssetId, setEditorSourceAssetId] = useState<string | null>(null);
+  const [editorObjectUrl, setEditorObjectUrl] = useState<string | null>(null);
+  const [editorSourceName, setEditorSourceName] = useState<string>('');
+  const [editorMeta, setEditorMeta] = useState<{
+    durationSec: number;
+    width: number;
+    height: number;
+    hasAudio: boolean;
+  } | null>(null);
+  const [editorUploading, setEditorUploading] = useState<boolean>(false);
+  const [editorDetectingCuts, setEditorDetectingCuts] = useState<boolean>(false);
+  const [editorRendering, setEditorRendering] = useState<boolean>(false);
+  const [editorSegments, setEditorSegments] = useState<Array<{ startSec: number; endSec: number }>>([]);
+  const [editorPlayheadSec, setEditorPlayheadSec] = useState<number>(0);
+  const [editorIsPlaying, setEditorIsPlaying] = useState<boolean>(false);
+  const [editorRatio, setEditorRatio] = useState<StudioAspectRatio>('9:16');
+  const [editorVideoTransform, setEditorVideoTransform] = useState<VideoEditorTransform>(
+    DEFAULT_VIDEO_EDITOR_TRANSFORM
+  );
+  const [editorMotionConfig, setEditorMotionConfig] = useState<StudioProMotionConfig>({
+    ...DEFAULT_PRO_MOTION_CONFIG,
+    motionIn: 'none',
+    motionLoop: 'none',
+    atmosphere: 'none',
+    motionText: 'stagger_pro',
+    motionOut: 'hold_cta',
+  });
+  const [textStyle, setTextStyle] = useState<StudioTextStyleConfig>(DEFAULT_STUDIO_TEXT_STYLE);
+  const [layerPositions, setLayerPositions] = useState<StudioLayerPositions>(DEFAULT_STUDIO_LAYER_POSITIONS);
+  const [editorActiveDragLayer, setEditorActiveDragLayer] = useState<
+    'video' | 'header' | 'title' | 'price' | 'cta' | null
+  >(null);
+  const editorVideoTransformRef = useRef<VideoEditorTransform>(editorVideoTransform);
+  editorVideoTransformRef.current = editorVideoTransform;
+  const layerPositionsRef = useRef<StudioLayerPositions>(layerPositions);
+  layerPositionsRef.current = layerPositions;
+  const editorStageDragRef = useRef<{
+    layer: 'video' | 'header' | 'title' | 'price' | 'cta' | null;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  }>({
+    layer: null,
+    startX: 0,
+    startY: 0,
+    origX: 0,
+    origY: 0,
+  });
+  const [editorSpeed, setEditorSpeed] = useState<number>(1);
+  const [editorFilter, setEditorFilter] = useState<
+    'none' | 'cinema_warm' | 'vivid_punch' | 'bw_noir' | 'luxury_gold' | 'fresh_teal'
+  >('none');
+  const [editorOrigVol, setEditorOrigVol] = useState<number>(1);
+  const [editorMusVol, setEditorMusVol] = useState<number>(0.45);
+  const [editorVoVol, setEditorVoVol] = useState<number>(1.15);
+  const [editorAutoDuck, setEditorAutoDuck] = useState<boolean>(true);
+
+  useEffect(() => {
+    const el = editorStageBoxRef.current;
+    if (!el) return;
+    const syncDims = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 40 && r.height > 40) {
+        setEditorStageDims({ width: r.width, height: r.height });
+      }
+    };
+    syncDims();
+    if (typeof ResizeObserver !== 'undefined') {
+      const obs = new ResizeObserver(syncDims);
+      obs.observe(el);
+      return () => obs.disconnect();
+    }
+    return undefined;
+  }, [activeTab, editorRatio, editorObjectUrl, stageViewMode]);
+
+  useEffect(() => {
+    if (editorVideoRef.current) editorVideoRef.current.playbackRate = editorSpeed;
+    if (editorBgVideoRef.current) editorBgVideoRef.current.playbackRate = editorSpeed;
+  }, [editorSpeed, editorObjectUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (editorObjectUrl) {
+        URL.revokeObjectURL(editorObjectUrl);
+      }
+    };
+  }, [editorObjectUrl]);
 
   // Voix Off Studio (Micro gratuit 0 cr. + Gemini TTS)
   const [voiceoverSource, setVoiceoverSource] = useState<'mic' | 'tts'>('mic');
@@ -1354,6 +1489,7 @@ export function AIStudioWorkspace({
       id: string;
       label: string;
       category: string;
+      catalogLayout?: CatalogLayoutStyle | null;
       isLight: boolean;
       primaryColor: string;
       secondaryColor: string;
@@ -1428,6 +1564,9 @@ export function AIStudioWorkspace({
     setBackdropStyle(styleId);
     applyBackdropColorsOnly(styleId);
     const customMatch = customBackdrops.find((cb) => cb.id === styleId);
+    if (customMatch?.category === 'catalog' && customMatch.catalogLayout) {
+      setCatalogLayout(customMatch.catalogLayout);
+    }
     if (!hasManualProductTransformRef.current) {
       if (customMatch) {
         setProductTransform((prev) => ({
@@ -1788,6 +1927,7 @@ export function AIStudioWorkspace({
             id: string;
             label: string;
             category: string;
+            catalogLayout?: CatalogLayoutStyle | null;
             isLight: boolean;
             primaryColor: string;
             secondaryColor: string;
@@ -2154,6 +2294,8 @@ export function AIStudioWorkspace({
           primaryColor,
           accentColor,
           colorOverrides: currentColorPalette,
+          textStyle: hideTextOverlay ? undefined : textStyle,
+          overlayPositions: hideTextOverlay ? undefined : layerPositions,
           catalogLayout: modeToSend === 'catalog' ? catalogLayout : undefined,
           templateId: selectedTemplateId || undefined,
           channelScope: targetChannel,
@@ -2258,6 +2400,15 @@ export function AIStudioWorkspace({
         : backdropStyle;
     if (tpl.backdropStyle && allBackdropOptions.some((b) => b.id === tpl.backdropStyle)) {
       setBackdropStyle(tpl.backdropStyle);
+      const customMatch = customBackdrops.find((cb) => cb.id === tpl.backdropStyle);
+      if (customMatch && !hasManualProductTransformRef.current) {
+        setProductTransform((prev) => ({
+          ...prev,
+          scale: Math.max(0.4, Math.min(2.0, customMatch.defaultScale || 1)),
+          offsetX: Math.max(-45, Math.min(45, Math.round(customMatch.anchorX || 0))),
+          offsetY: Math.max(-45, Math.min(45, Math.round(customMatch.anchorY || 0))),
+        }));
+      }
     }
     const baseTheme = allBackdropOptions.find((b) => b.id === targetBackdrop);
     setPrimaryColor(tpl.primaryColor);
@@ -2270,6 +2421,7 @@ export function AIStudioWorkspace({
     setAspectRatio(tpl.aspectRatio);
     setVideoMotionPreset(tpl.motionPreset);
     setVideoTransitionStyle(tpl.transitionStyle);
+    setMotionConfig(tpl.motionConfig || DEFAULT_PRO_MOTION_CONFIG);
     setBadgeText(tpl.badgeText);
     setCtaLabel(tpl.ctaLabel);
     setAudioMood(tpl.recommendedMood);
@@ -2454,6 +2606,7 @@ export function AIStudioWorkspace({
         draftId: resolvedDraftIdForCall || undefined,
         motionPreset: videoMotionPreset,
         transitionStyle: videoTransitionStyle,
+        motionConfig: effectiveVideoMode !== 'pure_ai' ? motionConfig : undefined,
         templateId: selectedTemplateId || undefined,
         badgeText: hideTextOverlay ? '' : (badgeText.trim() || undefined),
         priceTag: hideTextOverlay ? '' : (formattedCreativePrice || undefined),
@@ -2469,6 +2622,8 @@ export function AIStudioWorkspace({
         primaryColor,
         accentColor,
         colorOverrides: currentColorPalette,
+        textStyle: hideTextOverlay ? undefined : textStyle,
+        overlayPositions: hideTextOverlay ? undefined : layerPositions,
         channelScope: targetChannel,
         videoMode: effectiveVideoMode,
         pureAiVideo: effectiveVideoMode === 'pure_ai',
@@ -2636,6 +2791,8 @@ export function AIStudioWorkspace({
           ctaLabel: hideTextOverlay ? '' : ctaLabel.trim(),
           accentColor,
           colorOverrides: currentColorPalette,
+          textStyle: hideTextOverlay ? undefined : textStyle,
+          overlayPositions: hideTextOverlay ? undefined : layerPositions,
           hideTextOverlay,
         },
       });
@@ -2656,6 +2813,304 @@ export function AIStudioWorkspace({
       setErrorMsg(err instanceof Error ? err.message : 'Remix vidéo impossible.');
     } finally {
       setRemixingVideo(false);
+    }
+  };
+
+  // === Montage Vidéo Pro Handlers (Zero-Server-Storage on Import) ===
+  const handleVideoEditorFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 90 * 1024 * 1024) {
+      setErrorMsg('Vidéo trop lourde (max 90 Mo pour le Montage Pro léger).');
+      return;
+    }
+
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setEditorUploading(true);
+    try {
+      const staged = await stageMediaInLocalVault(file, { maxVideoBytes: 90 * 1024 * 1024 });
+      const localUrl = URL.createObjectURL(file);
+
+      if (editorObjectUrl) URL.revokeObjectURL(editorObjectUrl);
+      setEditorObjectUrl(localUrl);
+      setEditorVaultId(staged.id);
+      setEditorSourceId(null);
+      setEditorSourceAssetId(null);
+      setEditorSourceName(file.name);
+      const dur = Number(staged.durationSec || 12);
+      setEditorMeta({
+        durationSec: dur,
+        width: Number(staged.width || 720),
+        height: Number(staged.height || 1280),
+        hasAudio: staged.hasAudio !== false,
+      });
+      setEditorSegments([{ startSec: 0, endSec: Math.min(60, Math.max(0.5, Number(dur.toFixed(2)))) }]);
+      setEditorVideoTransform(DEFAULT_VIDEO_EDITOR_TRANSFORM);
+      setEditorPlayheadSec(0);
+      setEditorIsPlaying(false);
+      setStageViewMode('live');
+      setSuccessMsg(
+        `Vidéo « ${file.name} » (${dur.toFixed(1)}s) chargée localement dans votre navigateur — 0 Mo stocké sur le serveur avant le lancement de la campagne.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur import vidéo locale.');
+    } finally {
+      setEditorUploading(false);
+    }
+  };
+
+  const ensureServerEditorSourceId = async (): Promise<string | undefined> => {
+    if (editorSourceId) return editorSourceId;
+    if (!editorVaultId) return undefined;
+
+    const record = await getVaultMediaRecord(editorVaultId);
+    if (!record) {
+      throw new Error('La vidéo locale n’est plus dans ce navigateur. Veuillez la ré-importer.');
+    }
+    const token = getAuthToken();
+    const headers: Record<string, string> = {
+      'Content-Type': record.mimeType || 'video/mp4',
+    };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const res = await fetch('/api/v1/ai-studio/video-editor/source', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: record.blob,
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.sourceId) {
+      throw new Error(json?.error || 'Impossible de préparer la vidéo pour le traitement FFmpeg.');
+    }
+    setEditorSourceId(json.sourceId);
+    return String(json.sourceId);
+  };
+
+  const handleLoadStudioVideoIntoEditor = async (item: StudioAssetItem) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setEditorUploading(true);
+    try {
+      const token = getAuthToken();
+      const headers: Record<string, string> = {};
+      if (token && item.previewUrl.startsWith('/api/')) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+      const res = await fetch(`${item.previewUrl}${item.previewUrl.includes('?') ? '&' : '?'}v=${Date.now()}`, {
+        credentials: 'include',
+        cache: 'no-store',
+        headers,
+      });
+      if (!res.ok) throw new Error('Aperçu vidéo inaccessible pour remontage.');
+      const blob = await res.blob();
+      const localUrl = URL.createObjectURL(blob);
+      if (editorObjectUrl) URL.revokeObjectURL(editorObjectUrl);
+      setEditorObjectUrl(localUrl);
+      setEditorSourceAssetId(item.id);
+      setEditorVaultId(null);
+      setEditorSourceId(null);
+      setEditorSourceName(item.title);
+      const dur = Number(item.durationSec || 12);
+      setEditorMeta({
+        durationSec: dur,
+        width: Number(item.width || 720),
+        height: Number(item.height || 1280),
+        hasAudio: true,
+      });
+      setEditorSegments([{ startSec: 0, endSec: Math.min(60, Math.max(0.5, Number(dur.toFixed(2)))) }]);
+      setEditorVideoTransform(DEFAULT_VIDEO_EDITOR_TRANSFORM);
+      setEditorPlayheadSec(0);
+      setEditorIsPlaying(false);
+      setStageViewMode('live');
+      setSuccessMsg(`Vidéo Studio « ${item.title} » chargée pour découpe et habillage Pro !`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Impossible de charger cette vidéo.');
+    } finally {
+      setEditorUploading(false);
+    }
+  };
+
+  const handleSplitAtPlayhead = () => {
+    if (!editorMeta) return;
+    const t = Number(editorPlayheadSec.toFixed(2));
+    const idx = editorSegments.findIndex((seg) => t > seg.startSec + 0.6 && t < seg.endSec - 0.6);
+    if (idx === -1) {
+      setErrorMsg('Placez la tête de lecture à au moins 0,6s des bords d’un segment pour le scinder.');
+      return;
+    }
+    const target = editorSegments[idx];
+    const next = [
+      ...editorSegments.slice(0, idx),
+      { startSec: target.startSec, endSec: t },
+      { startSec: t, endSec: target.endSec },
+      ...editorSegments.slice(idx + 1),
+    ];
+    setEditorSegments(next);
+    setSuccessMsg(`Segment scindé à ${t.toFixed(1)}s. Supprimez les passages inutiles puis lancez le montage !`);
+  };
+
+  const handleAutoDetectSilenceCuts = async () => {
+    if (!editorSourceId && !editorSourceAssetId && !editorVaultId) {
+      setErrorMsg('Importez d’abord une vidéo dans Montage Vidéo Pro.');
+      return;
+    }
+    setErrorMsg(null);
+    setEditorDetectingCuts(true);
+    try {
+      const resolvedSourceId = editorSourceAssetId ? undefined : await ensureServerEditorSourceId();
+      const res = await apiRequest<{
+        segments: Array<{ startSec: number; endSec: number }>;
+        silencesRemovedCount: number;
+        totalKeptSec: number;
+        sourceId?: string;
+      }>('/api/v1/ai-studio/video-editor/detect-cuts', {
+        method: 'POST',
+        body: {
+          sourceId: resolvedSourceId || undefined,
+          sourceAssetId: editorSourceAssetId || undefined,
+        },
+      });
+      if (res.sourceId) {
+        setEditorSourceId(res.sourceId);
+      }
+      if (Array.isArray(res.segments) && res.segments.length > 0) {
+        setEditorSegments(res.segments);
+        setSuccessMsg(
+          res.silencesRemovedCount > 0
+            ? `${res.silencesRemovedCount} temps mort(s) supprimé(s) · ${res.segments.length} séquence(s) dynamique(s) (${res.totalKeptSec.toFixed(1)}s).`
+            : `Audio déjà rythmé (${res.segments.length} séquence(s) sur ${res.totalKeptSec.toFixed(1)}s).`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur lors de la détection des silences.');
+    } finally {
+      setEditorDetectingCuts(false);
+    }
+  };
+
+  const handleRenderVideoEditor = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (!editorSourceId && !editorSourceAssetId && !editorVaultId) {
+      setErrorMsg('Importez une vidéo MP4/MOV/WebM ou sélectionnez une création Studio existante.');
+      return;
+    }
+    if (editorSegments.length === 0) {
+      setErrorMsg('Conservez au moins 1 segment vidéo pour le montage.');
+      return;
+    }
+
+    let resolvedDraftIdForCall = activeDraftId;
+    if (!hasCampaignBinding && !isAdminUser) {
+      const createdId = await createSilentQuickDraft();
+      if (createdId) {
+        resolvedDraftIdForCall = createdId;
+      } else {
+        setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de lancer le montage vidéo.');
+        return;
+      }
+    }
+
+    setEditorRendering(true);
+    try {
+      const resolvedSourceId = editorSourceAssetId ? undefined : await ensureServerEditorSourceId();
+      const res = await apiRequest<{
+        video: {
+          id: string;
+          mediaAssetId: string;
+          campaignId: string | null;
+          draftId: string | null;
+          previewUrl: string;
+          secureUrl: string;
+          title: string;
+          mode: string;
+          aspectRatio: StudioAspectRatio;
+          width: number;
+          height: number;
+          durationSec: number;
+          sizeBytes: number;
+          creditsSpent: number;
+          expiresAt?: string;
+          thumbnailPreviewDataUrl?: string | null;
+        };
+      }>('/api/v1/ai-studio/video-editor/render', {
+        method: 'POST',
+        body: {
+          sourceId: resolvedSourceId || undefined,
+          sourceAssetId: editorSourceAssetId || undefined,
+          campaignId: activeCampaignId || undefined,
+          draftId: resolvedDraftIdForCall || undefined,
+          deferPermanentStorage: !Boolean(activeCampaignId),
+          segments: editorSegments,
+          aspectRatio: editorRatio,
+          cropFocusX: editorVideoTransform.offsetX,
+          cropFocusY: editorVideoTransform.offsetY,
+          videoTransform: editorVideoTransform,
+          motionConfig: editorMotionConfig,
+          textStyle: hideTextOverlay ? undefined : textStyle,
+          overlayPositions: hideTextOverlay ? undefined : layerPositions,
+          speed: editorSpeed,
+          colorFilter: editorFilter,
+          originalVolume: editorOrigVol,
+          audioTrackId: selectedAudioTrackId || undefined,
+          musicVolume: editorMusVol,
+          voiceoverAssetId: selectedVoiceoverId || undefined,
+          voiceoverVolume: editorVoVol,
+          autoDucking: editorAutoDuck,
+          brandName: hideTextOverlay ? undefined : (brandName.trim() || undefined),
+          headline: hideTextOverlay ? undefined : (headline.trim() || undefined),
+          subtitle: hideTextOverlay ? undefined : (subtitle.trim() || undefined),
+          badgeText: hideTextOverlay ? undefined : (badgeText.trim() || undefined),
+          priceTag: hideTextOverlay ? undefined : (formattedCreativePrice || undefined),
+          ctaLabel: hideTextOverlay ? undefined : (ctaLabel.trim() || undefined),
+          destinationUrl: hideTextOverlay ? undefined : (destinationUrl.trim() || undefined),
+          accentColor,
+          hideTextOverlay,
+        },
+      });
+
+      const createdVideoAsset: StudioAssetItem = {
+        id: res.video.id,
+        campaignId: res.video.campaignId,
+        draftId: res.video.draftId,
+        assetKind: 'video',
+        title: res.video.title,
+        mode: 'video_editor',
+        aspectRatio: res.video.aspectRatio,
+        mimeType: 'video/mp4',
+        width: res.video.width,
+        height: res.video.height,
+        durationSec: res.video.durationSec,
+        sizeBytes: res.video.sizeBytes,
+        status: 'unlocked',
+        unlockCostCredits: res.video.creditsSpent ?? 0,
+        previewUrl: res.video.previewUrl,
+        thumbnailPreviewDataUrl: res.video.thumbnailPreviewDataUrl || null,
+        expiresAt: res.video.expiresAt || null,
+        storagePurged: false,
+        unlockedMediaAssetId: res.video.mediaAssetId,
+        unlockedUrl: res.video.secureUrl,
+        createdAt: new Date().toISOString(),
+      };
+      setActiveAsset(createdVideoAsset);
+      setStageViewMode('server');
+      setHasPendingVisualChanges(false);
+      setPreviewRefreshKey((k) => k + 1);
+      setSuccessMsg(
+        `Montage Pro (${res.video.durationSec}s · ${res.video.aspectRatio}) sécurisé ! Cliquez sur « Valider dans mon brouillon & Payer / Lancer » pour publier.`
+      );
+      await loadStudioState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erreur lors du rendu Montage Vidéo Pro.';
+      setErrorMsg(msg);
+      if (err instanceof ApiError && err.status === 402) {
+        setShowPurchaseModal(true);
+      }
+    } finally {
+      setEditorRendering(false);
     }
   };
 
@@ -2919,6 +3374,7 @@ export function AIStudioWorkspace({
             aspectRatio: activeAsset.aspectRatio || aspectRatio,
             motionPreset: videoMotionPreset,
             transitionStyle: videoTransitionStyle,
+            motionConfig,
             badgeText: hideTextOverlay ? '' : (badgeText.trim() || undefined),
             priceTag: hideTextOverlay ? '' : (formattedCreativePrice || undefined),
             priceCurrency: creativePriceCurrency,
@@ -2933,6 +3389,8 @@ export function AIStudioWorkspace({
             primaryColor,
             accentColor,
             colorOverrides: currentColorPalette,
+            textStyle: hideTextOverlay ? undefined : textStyle,
+            overlayPositions: hideTextOverlay ? undefined : layerPositions,
             templateId: selectedTemplateId || undefined,
             channelScope: targetChannel,
             durationSec: Math.max(
@@ -3188,6 +3646,8 @@ export function AIStudioWorkspace({
         : videoMode === 'storyboard'
         ? 'video_storyboard'
         : 'video_compose'
+      : activeTab === 'video_editor'
+      ? 'video_editor'
       : activeTab === 'prompt'
       ? promptRenderEngine === 'internal'
         ? 'prompt_local'
@@ -3202,6 +3662,7 @@ export function AIStudioWorkspace({
   const videoComposeDisabled = isModeDisabled('video_compose');
   const videoStoryboardDisabled = isModeDisabled('video_storyboard');
   const videoPureAiDisabled = isModeDisabled('video_pure_ai');
+  const videoEditorDisabled = isModeDisabled('video_editor');
   const mannequinLocalDisabled = isModeDisabled('mannequin_local');
   const catalogLocalDisabled = isModeDisabled('catalog');
   const audioCreateDisabled = isModeDisabled('audio');
@@ -3212,7 +3673,8 @@ export function AIStudioWorkspace({
     (activeTab === 'product' && productRenderEngine === 'ai' && productAiBlockedByAdmin) ||
     (activeTab === 'product' && productRenderEngine === 'internal' && productLocalDisabled) ||
     (activeTab === 'mannequin' && mannequinEngine === 'ai' && mannequinAiBlockedByAdmin) ||
-    (activeTab === 'catalog' && catalogEngine === 'ai' && catalogAiBlockedByAdmin);
+    (activeTab === 'catalog' && catalogEngine === 'ai' && catalogAiBlockedByAdmin) ||
+    (activeTab === 'video_editor' && videoEditorDisabled);
 
   useEffect(() => {
     if (videoMode === 'storyboard' && videoStoryboardDisabled && !videoComposeDisabled) {
@@ -3519,6 +3981,7 @@ export function AIStudioWorkspace({
           { id: 'product', label: 'Retouche & Décor', icon: ImageIcon },
           { id: 'mannequin', label: 'Mannequin / Scène', icon: UserCheck },
           { id: 'video', label: 'Vidéo & Anim 2.5D', icon: Video },
+          { id: 'video_editor', label: 'Montage Vidéo Pro', icon: Scissors },
           { id: 'catalog', label: 'Catalogue 2–6', icon: Layers },
           { id: 'templates', label: `Templates (${templatesTotal}+)`, icon: LayoutTemplate },
           { id: 'audio', label: `Musique & Instru (${audioCounts.all}+)`, icon: Music2 },
@@ -4228,58 +4691,256 @@ export function AIStudioWorkspace({
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Mouvement Caméra 2.5D
-                    </label>
-                    <select
-                      value={videoMotionPreset}
-                      onChange={(e) => {
-                        setVideoMotionPreset(e.target.value as StudioMotionPreset);
-                        setHasPendingVisualChanges(true);
-                      }}
-                      className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
-                    >
-                      {MOTION_PRESET_OPTIONS.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Transition &amp; Durée
-                    </label>
-                    <div className="flex gap-1.5">
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Mouvement Caméra 2.5D
+                      </label>
                       <select
-                        value={videoTransitionStyle}
+                        value={videoMotionPreset}
                         onChange={(e) => {
-                          setVideoTransitionStyle(e.target.value as StudioTransitionStyle);
+                          setVideoMotionPreset(e.target.value as StudioMotionPreset);
                           setHasPendingVisualChanges(true);
                         }}
-                        className="flex-1 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-semibold"
+                        className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
                       >
-                        {TRANSITION_STYLE_OPTIONS.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.label}
+                        {MOTION_PRESET_OPTIONS.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
                           </option>
                         ))}
                       </select>
-                      <select
-                        value={videoDurationSec < 8 ? 12 : videoDurationSec}
-                        onChange={(e) => {
-                          setVideoDurationSec(Number(e.target.value));
-                          setHasPendingVisualChanges(true);
-                        }}
-                        className="w-16 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-1.5 text-xs font-mono font-bold"
-                      >
-                        <option value={8}>8s</option>
-                        <option value={12}>12s</option>
-                        <option value={15}>15s</option>
-                        <option value={20}>20s</option>
-                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Transition &amp; Durée
+                      </label>
+                      <div className="flex gap-1.5">
+                        <select
+                          value={videoTransitionStyle}
+                          onChange={(e) => {
+                            setVideoTransitionStyle(e.target.value as StudioTransitionStyle);
+                            setHasPendingVisualChanges(true);
+                          }}
+                          className="flex-1 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-semibold"
+                        >
+                          {TRANSITION_STYLE_OPTIONS.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={videoDurationSec < 8 ? 12 : videoDurationSec}
+                          onChange={(e) => {
+                            setVideoDurationSec(Number(e.target.value));
+                            setHasPendingVisualChanges(true);
+                          }}
+                          className="w-16 h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-1.5 text-xs font-mono font-bold"
+                        >
+                          <option value={8}>8s</option>
+                          <option value={12}>12s</option>
+                          <option value={15}>15s</option>
+                          <option value={20}>20s</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Motion Studio Pro — Hollywood 0 FCFA Multi-Layer Effects */}
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                        Effets Cinéma &amp; Publicité TV (0 FCFA)
+                      </span>
+                      <span className="text-[9px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white">
+                        10 recettes · 55 effets
+                      </span>
+                    </div>
+
+                    {/* 1-Click Hollywood Recipes */}
+                    <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                      {HOLLYWOOD_MOTION_RECIPES.map((rec) => {
+                        const selected = motionConfig.recipeId === rec.id;
+                        return (
+                          <button
+                            key={rec.id}
+                            type="button"
+                            onClick={() => {
+                              setMotionConfig({ ...rec.config });
+                              setVideoMotionPreset(rec.motionPreset as StudioMotionPreset);
+                              setVideoTransitionStyle(rec.transitionStyle as StudioTransitionStyle);
+                              setHasPendingVisualChanges(true);
+                            }}
+                            title={rec.desc}
+                            className={`px-2.5 py-1.5 rounded-lg border text-left shrink-0 transition-all ${
+                              selected
+                                ? 'border-emerald-600 bg-white dark:bg-slate-900 shadow-2xs ring-1 ring-emerald-500/40'
+                                : 'border-emerald-200/80 dark:border-emerald-800/60 bg-white/70 dark:bg-slate-900/60 hover:bg-white'
+                            }`}
+                          >
+                            <div className="text-[8px] font-black tracking-wider uppercase text-emerald-700 dark:text-emerald-400">
+                              {rec.badge}
+                            </div>
+                            <div className="text-[10px] font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                              {rec.label}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* 5-Axis Mix & Match */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Entrée Produit (IN)
+                        </label>
+                        <select
+                          value={motionConfig.motionIn}
+                          onChange={(e) => {
+                            setMotionConfig((prev) => ({ ...prev, recipeId: undefined, motionIn: e.target.value as MotionInEffectId }));
+                            setHasPendingVisualChanges(true);
+                          }}
+                          className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                        >
+                          {MOTION_IN_EFFECTS.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              [{m.tag}] {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Atmosphère &amp; Matière
+                        </label>
+                        <select
+                          value={motionConfig.atmosphere}
+                          onChange={(e) => {
+                            setMotionConfig((prev) => ({
+                              ...prev,
+                              recipeId: undefined,
+                              atmosphere: e.target.value as MotionAtmosphereEffectId,
+                            }));
+                            setHasPendingVisualChanges(true);
+                          }}
+                          className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                        >
+                          {MOTION_ATMOSPHERE_EFFECTS.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              [{m.tag}] {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Mouvement Continu (Loop)
+                        </label>
+                        <select
+                          value={motionConfig.motionLoop}
+                          onChange={(e) => {
+                            setMotionConfig((prev) => ({
+                              ...prev,
+                              recipeId: undefined,
+                              motionLoop: e.target.value as MotionLoopEffectId,
+                            }));
+                            setHasPendingVisualChanges(true);
+                          }}
+                          className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                        >
+                          {MOTION_LOOP_EFFECTS.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Animation Textes, Prix &amp; CTA
+                        </label>
+                        <select
+                          value={motionConfig.motionText}
+                          onChange={(e) => {
+                            setMotionConfig((prev) => ({
+                              ...prev,
+                              recipeId: undefined,
+                              motionText: e.target.value as MotionTextEffectId,
+                            }));
+                            setHasPendingVisualChanges(true);
+                          }}
+                          className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                        >
+                          {MOTION_TEXT_EFFECTS.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                          Clôture / Sortie (OUT)
+                        </label>
+                        <select
+                          value={motionConfig.motionOut}
+                          onChange={(e) => {
+                            setMotionConfig((prev) => ({
+                              ...prev,
+                              recipeId: undefined,
+                              motionOut: e.target.value as MotionOutEffectId,
+                            }));
+                            setHasPendingVisualChanges(true);
+                          }}
+                          className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                        >
+                          {MOTION_OUT_EFFECTS.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 items-center">
+                        <div>
+                          <label className="flex justify-between text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                            <span>Rythme</span>
+                            <span className="font-mono">{(motionConfig.cameraSpeed ?? 1).toFixed(1)}x</span>
+                          </label>
+                          <input
+                            type="range"
+                            min={0.6}
+                            max={1.8}
+                            step={0.1}
+                            value={motionConfig.cameraSpeed ?? 1}
+                            onChange={(e) =>
+                              setMotionConfig((prev) => ({ ...prev, cameraSpeed: Number(e.target.value) }))
+                            }
+                            className="w-full accent-emerald-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="flex justify-between text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                            <span>Turbulence</span>
+                            <span className="font-mono">{motionConfig.turbulenceIntensity ?? 25}%</span>
+                          </label>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={motionConfig.turbulenceIntensity ?? 25}
+                            onChange={(e) =>
+                              setMotionConfig((prev) => ({ ...prev, turbulenceIntensity: Number(e.target.value) }))
+                            }
+                            className="w-full accent-emerald-600"
+                          />
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -4430,6 +5091,31 @@ export function AIStudioWorkspace({
                 contextLabel="Couleurs de la vidéo & incrustations"
               />
 
+              {!hideTextOverlay && (
+                <StudioTextAndMotionControls
+                  textStyle={textStyle}
+                  onChangeTextStyle={(next) => {
+                    setTextStyle(next);
+                    setHasPendingVisualChanges(true);
+                    setStageViewMode('live');
+                  }}
+                  layerPositions={layerPositions}
+                  onChangeLayerPositions={(next) => {
+                    setLayerPositions(next);
+                    setHasPendingVisualChanges(true);
+                    setStageViewMode('live');
+                  }}
+                  motionText={motionConfig.motionText}
+                  onChangeMotionText={(next) => {
+                    setMotionConfig((prev) => ({ ...prev, recipeId: undefined, motionText: next }));
+                    setHasPendingVisualChanges(true);
+                    setStageViewMode('live');
+                  }}
+                  showAnimationPicker={videoMode !== 'pure_ai'}
+                  contextLabel="Polices, contours, couleurs & position des textes"
+                />
+              )}
+
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Format Vidéo
@@ -4518,6 +5204,669 @@ export function AIStudioWorkspace({
                   </button>
                 )}
               </div>
+            </div>
+          ) : activeTab === 'video_editor' ? (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Scissors className="w-4 h-4 text-emerald-600" />
+                  Montage Vidéo Pro (Campagne WhatsAds)
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Découpez vos rushs longs, retirez les temps morts, recadrez en 9:16/1:1/16:9, ajoutez titres, prix, QR Code et musique — export direct et sécurisé vers votre campagne.
+                </p>
+              </div>
+
+              {/* Anti-leak security pledge */}
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-2.5 text-[11px] text-amber-950 dark:text-amber-200 flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Sécurité Anti-Fuite active :</strong> tout montage reste filigrané jusqu’à la publication de votre campagne WhatsAds (téléchargement unique débloqué après diffusion).
+                </span>
+              </div>
+
+              {/* Source Video Loader */}
+              <div className="space-y-2">
+                <input
+                  ref={videoEditorInputRef}
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime,video/*"
+                  onChange={handleVideoEditorFileUpload}
+                  className="hidden"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={editorUploading}
+                    onClick={() => videoEditorInputRef.current?.click()}
+                    className="flex-1 min-h-[44px] px-3 py-2 rounded-xl border-2 border-dashed border-emerald-400 dark:border-emerald-700 bg-emerald-50/50 dark:bg-emerald-950/20 hover:bg-emerald-50 text-xs font-extrabold text-emerald-800 dark:text-emerald-200 flex items-center justify-center gap-2"
+                  >
+                    <Upload className="w-4 h-4" />
+                    {editorUploading
+                      ? 'Analyse locale navigateur...'
+                      : editorMeta
+                      ? `Changer de vidéo (${editorSourceName || 'chargée'})`
+                      : 'Importer une vidéo (MP4 / MOV / WebM · max 90 Mo)'}
+                  </button>
+                </div>
+                {editorVaultId && !editorSourceId && (
+                  <div className="rounded-lg bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Zéro stockage serveur : votre vidéo reste uniquement dans ce navigateur tant que la campagne n’est pas lancée (conservation 30j après lancement).
+                    </span>
+                  </div>
+                )}
+
+                {assets.some((a) => a.assetKind === 'video' && !a.storagePurged) && (
+                  <div className="space-y-1">
+                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                      Ou remonter une vidéo de votre Bibliothèque Studio
+                    </label>
+                    <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                      {assets
+                        .filter((a) => a.assetKind === 'video' && !a.storagePurged)
+                        .slice(0, 8)
+                        .map((vid) => (
+                          <button
+                            key={vid.id}
+                            type="button"
+                            disabled={editorUploading}
+                            onClick={() => handleLoadStudioVideoIntoEditor(vid)}
+                            className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                              editorSourceAssetId === vid.id
+                                ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            <Film className="w-3 h-3 text-emerald-600" />
+                            <span className="max-w-[140px] truncate">{vid.title}</span>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Timeline Segments & Cuts */}
+              {editorMeta && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                      Découpe Timeline ({editorSegments.length} plan{editorSegments.length > 1 ? 's' : ''} ·{' '}
+                      <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                        {(
+                          editorSegments.reduce((s, seg) => s + Math.max(0.2, seg.endSec - seg.startSec), 0) /
+                          Math.max(0.5, editorSpeed)
+                        ).toFixed(1)}
+                        s finales
+                      </span>
+                      )
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleSplitAtPlayhead}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold flex items-center gap-1"
+                        title="Scinder le segment à la position actuelle du lecteur"
+                      >
+                        <Scissors className="w-3 h-3" />
+                        Scinder à {editorPlayheadSec.toFixed(1)}s
+                      </button>
+                      <button
+                        type="button"
+                        disabled={editorDetectingCuts}
+                        onClick={handleAutoDetectSilenceCuts}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-bold flex items-center gap-1"
+                        title="Détecter et retirer automatiquement les silences et pauses"
+                      >
+                        <Wand2 className="w-3 h-3" />
+                        {editorDetectingCuts ? 'Analyse...' : 'Coupe Auto Silences'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {editorSegments.map((seg, idx) => (
+                      <div
+                        key={`seg-${idx}`}
+                        className="flex flex-wrap items-center gap-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px]"
+                      >
+                        <span className="font-mono font-bold text-slate-500 w-7">#{idx + 1}</span>
+                        <label className="flex items-center gap-1 text-[10px]">
+                          Début
+                          <input
+                            type="number"
+                            min={0}
+                            max={Math.max(0, seg.endSec - 0.5)}
+                            step={0.1}
+                            value={seg.startSec}
+                            onChange={(e) => {
+                              const v = Math.max(0, Math.min(seg.endSec - 0.5, Number(e.target.value) || 0));
+                              setEditorSegments((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, startSec: Number(v.toFixed(2)) } : it))
+                              );
+                            }}
+                            className="w-16 h-7 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-1.5 font-mono text-[11px]"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1 text-[10px]">
+                          Fin
+                          <input
+                            type="number"
+                            min={seg.startSec + 0.5}
+                            max={editorMeta.durationSec}
+                            step={0.1}
+                            value={seg.endSec}
+                            onChange={(e) => {
+                              const v = Math.max(
+                                seg.startSec + 0.5,
+                                Math.min(editorMeta.durationSec, Number(e.target.value) || editorMeta.durationSec)
+                              );
+                              setEditorSegments((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, endSec: Number(v.toFixed(2)) } : it))
+                              );
+                            }}
+                            className="w-16 h-7 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-1.5 font-mono text-[11px]"
+                          />
+                        </label>
+                        <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
+                          ({(seg.endSec - seg.startSec).toFixed(1)}s)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editorVideoRef.current) {
+                              editorVideoRef.current.currentTime = seg.startSec;
+                              setEditorPlayheadSec(seg.startSec);
+                            }
+                          }}
+                          className="ml-auto px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold"
+                        >
+                          Aller
+                        </button>
+                        {editorSegments.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setEditorSegments((prev) => prev.filter((_, i) => i !== idx))}
+                            className="p-1 text-rose-500 hover:bg-rose-50 rounded"
+                            title="Retirer ce passage"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {editorSegments.length < 10 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const lastEnd = editorSegments[editorSegments.length - 1]?.endSec ?? 0;
+                        const s = Math.min(Math.max(0, editorMeta.durationSec - 1), lastEnd);
+                        const end = Math.min(editorMeta.durationSec, s + 4);
+                        setEditorSegments((prev) => [
+                          ...prev,
+                          { startSec: Number(s.toFixed(2)), endSec: Number(Math.max(s + 0.5, end).toFixed(2)) },
+                        ]);
+                      }}
+                      className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1 hover:underline"
+                    >
+                      <Plus className="w-3 h-3" /> Ajouter un segment manuel
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Format, Crop Focus, Speed, Color Grading */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Format Cible
+                  </label>
+                  <select
+                    value={editorRatio}
+                    onChange={(e) => setEditorRatio(e.target.value as StudioAspectRatio)}
+                    className="w-full h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-semibold"
+                  >
+                    <option value="9:16">9:16 Reels/Statut</option>
+                    <option value="1:1">1:1 Carré</option>
+                    <option value="16:9">16:9 Paysage</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Vitesse ({editorSpeed}x)
+                  </label>
+                  <select
+                    value={editorSpeed}
+                    onChange={(e) => setEditorSpeed(Number(e.target.value))}
+                    className="w-full h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-mono font-bold"
+                  >
+                    <option value={0.5}>0.5x Ralenti</option>
+                    <option value={0.75}>0.75x Doux</option>
+                    <option value={1}>1.0x Normal</option>
+                    <option value={1.25}>1.25x Rythmé</option>
+                    <option value={1.5}>1.5x Dynamique</option>
+                    <option value={2}>2.0x Turbo</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Étalonnage Cinéma
+                  </label>
+                  <select
+                    value={editorFilter}
+                    onChange={(e) =>
+                      setEditorFilter(
+                        e.target.value as
+                          | 'none'
+                          | 'cinema_warm'
+                          | 'vivid_punch'
+                          | 'bw_noir'
+                          | 'luxury_gold'
+                          | 'fresh_teal'
+                      )
+                    }
+                    className="w-full h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-semibold"
+                  >
+                    <option value="none">Couleur Originale</option>
+                    <option value="cinema_warm">Cinéma Chaud</option>
+                    <option value="vivid_punch">Impact Pub Vif</option>
+                    <option value="luxury_gold">Luxe Or Ambré</option>
+                    <option value="fresh_teal">Fraîcheur Teal</option>
+                    <option value="bw_noir">Noir &amp; Blanc Film</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Adaptation Automatique, Rogner Réel, Échelle & Effets Cinéma */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Crop className="w-3.5 h-3.5 text-emerald-600" />
+                    Adaptation Format, Rognage Réel &amp; Position
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditorVideoTransform(DEFAULT_VIDEO_EDITOR_TRANSFORM)}
+                    className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Réinitialiser cadrage
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    Adaptation automatique au format cible ({editorRatio})
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'auto_blur', label: 'Auto Fond Flou' },
+                        { id: 'contain', label: 'Entier Studio' },
+                        { id: 'cover', label: 'Plein Écran' },
+                      ] as Array<{ id: VideoFitMode; label: string }>
+                    ).map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() =>
+                          setEditorVideoTransform((prev) => clampVideoEditorTransform({ ...prev, fitMode: mode.id }))
+                        }
+                        className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold transition-colors ${
+                          editorVideoTransform.fitMode === mode.id
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="flex justify-between text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                      <span>Zoom Vidéo</span>
+                      <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                        {Math.round(editorVideoTransform.scale * 100)}%
+                      </span>
+                    </label>
+                    <input
+                      type="range"
+                      min={40}
+                      max={250}
+                      step={5}
+                      value={Math.round(editorVideoTransform.scale * 100)}
+                      onChange={(e) =>
+                        setEditorVideoTransform((prev) =>
+                          clampVideoEditorTransform({ ...prev, scale: Number(e.target.value) / 100 })
+                        )
+                      }
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="flex justify-between text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                      <span>Position X</span>
+                      <span className="font-mono">{editorVideoTransform.offsetX}%</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={-60}
+                      max={60}
+                      step={2}
+                      value={editorVideoTransform.offsetX}
+                      onChange={(e) =>
+                        setEditorVideoTransform((prev) =>
+                          clampVideoEditorTransform({ ...prev, offsetX: Number(e.target.value) })
+                        )
+                      }
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="flex justify-between text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                      <span>Position Y</span>
+                      <span className="font-mono">{editorVideoTransform.offsetY}%</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={-60}
+                      max={60}
+                      step={2}
+                      value={editorVideoTransform.offsetY}
+                      onChange={(e) =>
+                        setEditorVideoTransform((prev) =>
+                          clampVideoEditorTransform({ ...prev, offsetY: Number(e.target.value) })
+                        )
+                      }
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                {/* Real Edge Cropping */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-200/80 dark:border-slate-700/70">
+                  {(
+                    [
+                      { key: 'cropTopPct', label: 'Rogner Haut' },
+                      { key: 'cropBottomPct', label: 'Rogner Bas' },
+                      { key: 'cropLeftPct', label: 'Rogner Gauche' },
+                      { key: 'cropRightPct', label: 'Rogner Droite' },
+                    ] as const
+                  ).map((c) => (
+                    <div key={c.key}>
+                      <label className="flex justify-between text-[9px] font-bold text-slate-600 dark:text-slate-300">
+                        <span>{c.label}</span>
+                        <span className="font-mono">{editorVideoTransform[c.key]}%</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={0}
+                        max={40}
+                        step={1}
+                        value={editorVideoTransform[c.key]}
+                        onChange={(e) =>
+                          setEditorVideoTransform((prev) =>
+                            clampVideoEditorTransform({ ...prev, [c.key]: Number(e.target.value) })
+                          )
+                        }
+                        className="w-full accent-emerald-600"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {editorVideoTransform.fitMode === 'contain' && (
+                  <label className="flex items-center justify-between gap-2 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                    <span>Couleur de fond autour de la vidéo</span>
+                    <input
+                      type="color"
+                      value={editorVideoTransform.backdropColor || '#090d16'}
+                      onChange={(e) =>
+                        setEditorVideoTransform((prev) =>
+                          clampVideoEditorTransform({ ...prev, backdropColor: e.target.value })
+                        )
+                      }
+                      className="w-6 h-6 rounded border-0 bg-transparent p-0 cursor-pointer"
+                    />
+                  </label>
+                )}
+
+                {/* Motion & Atmospheric FX for Pro Editor */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-slate-200/80 dark:border-slate-700/70">
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                      Entrée / Transition IN
+                    </label>
+                    <select
+                      value={editorMotionConfig.motionIn}
+                      onChange={(e) =>
+                        setEditorMotionConfig((prev) => ({ ...prev, motionIn: e.target.value as MotionInEffectId }))
+                      }
+                      className="w-full h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[10px] font-semibold"
+                    >
+                      <option value="none">Direct (sans fondu)</option>
+                      <option value="fade_glow">Apparition Soyeuse</option>
+                      <option value="zoom_rise">Ouverture Révélation</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                      Effet Atmosphère / Matière
+                    </label>
+                    <select
+                      value={editorMotionConfig.atmosphere}
+                      onChange={(e) =>
+                        setEditorMotionConfig((prev) => ({
+                          ...prev,
+                          atmosphere: e.target.value as MotionAtmosphereEffectId,
+                        }))
+                      }
+                      className="w-full h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[10px] font-semibold"
+                    >
+                      {MOTION_ATMOSPHERE_EFFECTS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          [{m.tag}] {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-bold text-slate-600 dark:text-slate-300 mb-0.5">
+                      Clôture / Sortie OUT
+                    </label>
+                    <select
+                      value={editorMotionConfig.motionOut}
+                      onChange={(e) =>
+                        setEditorMotionConfig((prev) => ({ ...prev, motionOut: e.target.value as MotionOutEffectId }))
+                      }
+                      className="w-full h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[10px] font-semibold"
+                    >
+                      <option value="hold_cta">Maintien CTA Final</option>
+                      <option value="fade_black">Fondu au Noir</option>
+                      <option value="fade_white_flash">Flash Blanc Prestige</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Mixage Audio Multi-Pistes */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-600" />
+                    Console Audio (Original + Musique + Voix Off)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('audio')}
+                    className="text-[10px] font-bold text-emerald-600 hover:underline"
+                  >
+                    Choisir pistes
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="flex justify-between text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                      <span>Son Vidéo</span>
+                      <span className="font-mono">{Math.round(editorOrigVol * 100)}%</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={editorOrigVol}
+                      onChange={(e) => setEditorOrigVol(Number(e.target.value))}
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="flex justify-between text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                      <span>Musique</span>
+                      <span className="font-mono">{Math.round(editorMusVol * 100)}%</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={editorMusVol}
+                      onChange={(e) => setEditorMusVol(Number(e.target.value))}
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="flex justify-between text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                      <span>Voix Off</span>
+                      <span className="font-mono">{Math.round(editorVoVol * 100)}%</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={editorVoVol}
+                      onChange={(e) => setEditorVoVol(Number(e.target.value))}
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-[10px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editorAutoDuck}
+                    onChange={(e) => setEditorAutoDuck(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  Atténuation automatique de la musique pendant la voix off (Auto-Ducking)
+                </label>
+              </div>
+
+              {/* Titres, Prix & CTA Commercial */}
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hideTextOverlay}
+                    onChange={(e) => setHideTextOverlay(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>Montage pur sans textes incrustés</span>
+                </label>
+                {!hideTextOverlay && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={brandName}
+                      onChange={(e) => setBrandName(e.target.value)}
+                      placeholder="Nom marque / boutique"
+                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={priceTag}
+                      onChange={(e) => setPriceTag(e.target.value)}
+                      placeholder="Prix produit (ex: 15 000 F)"
+                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={badgeText}
+                      onChange={(e) => setBadgeText(e.target.value)}
+                      placeholder="Badge (ex: NOUVEAU)"
+                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={ctaLabel}
+                      onChange={(e) => setCtaLabel(e.target.value)}
+                      placeholder={`Bouton CTA (ex: ${currentChannelMeta.defaultCta})`}
+                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={headline}
+                      onChange={(e) => setHeadline(e.target.value)}
+                      placeholder="Titre accrocheur sur la vidéo"
+                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
+                    />
+                    <input
+                      type="text"
+                      value={subtitle}
+                      onChange={(e) => setSubtitle(e.target.value)}
+                      placeholder="Sous-titre / accroche secondaire (optionnel)"
+                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
+                    />
+                    <input
+                      type="url"
+                      value={destinationUrl}
+                      onChange={(e) => setDestinationUrl(e.target.value)}
+                      placeholder={`Lien / QR Code (${currentChannelMeta.urlPlaceholder})`}
+                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs sm:col-span-2"
+                    />
+                  </div>
+                )}
+                {!hideTextOverlay && (
+                  <StudioTextAndMotionControls
+                    textStyle={textStyle}
+                    onChangeTextStyle={setTextStyle}
+                    layerPositions={layerPositions}
+                    onChangeLayerPositions={setLayerPositions}
+                    motionText={editorMotionConfig.motionText}
+                    onChangeMotionText={(next) =>
+                      setEditorMotionConfig((prev) => ({ ...prev, motionText: next }))
+                    }
+                    defaultOpen
+                    showAnimationPicker
+                    contextLabel="Style des titres, contours, couleurs & animations"
+                  />
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={editorRendering || videoEditorDisabled || (!editorSourceId && !editorSourceAssetId && !editorVaultId)}
+                onClick={handleRenderVideoEditor}
+                className="w-full min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm"
+              >
+                <Scissors className="w-4 h-4" />
+                {editorRendering
+                  ? 'Encodage FFmpeg & Filigrane Sécurisé en cours...'
+                  : videoEditorDisabled
+                  ? 'Mode désactivé par l’administrateur'
+                  : `Lancer le Montage & Sécuriser pour la Campagne · ${formatCostPill(
+                      activeUsageRule?.effectiveCreditsCost,
+                      !videoEditorDisabled,
+                      'video_editor'
+                    )}`}
+              </button>
             </div>
           ) : activeTab === 'audio' ? (
             <div className="space-y-4">
@@ -5885,6 +7234,31 @@ export function AIStudioWorkspace({
                     />
                   </div>
                 )}
+
+                {!hideTextOverlay && (
+                  <StudioTextAndMotionControls
+                    textStyle={textStyle}
+                    onChangeTextStyle={(next) => {
+                      setTextStyle(next);
+                      setHasPendingVisualChanges(true);
+                      setStageViewMode('live');
+                    }}
+                    layerPositions={layerPositions}
+                    onChangeLayerPositions={(next) => {
+                      setLayerPositions(next);
+                      setHasPendingVisualChanges(true);
+                      setStageViewMode('live');
+                    }}
+                    motionText={motionConfig.motionText}
+                    onChangeMotionText={(next) => {
+                      setMotionConfig((prev) => ({ ...prev, recipeId: undefined, motionText: next }));
+                      setHasPendingVisualChanges(true);
+                      setStageViewMode('live');
+                    }}
+                    showAnimationPicker
+                    contextLabel="Style des titres, contours, couleurs & animations (Affiche & Vidéo)"
+                  />
+                )}
               </div>
 
               <button
@@ -5944,7 +7318,7 @@ export function AIStudioWorkspace({
                   </button>
                 ) : (
                   <>
-                    {activeAsset && ['prompt', 'product', 'mannequin', 'catalog', 'video'].includes(activeTab) && (
+                    {activeAsset && ['prompt', 'product', 'mannequin', 'catalog', 'video', 'video_editor'].includes(activeTab) && (
                       <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[10px] font-bold">
                         <button
                           type="button"
@@ -5955,7 +7329,7 @@ export function AIStudioWorkspace({
                               : 'text-slate-600 dark:text-slate-300'
                           }`}
                         >
-                          Maquette Live
+                          {activeTab === 'video_editor' ? 'Moniteur Banc' : 'Maquette Live'}
                         </button>
                         <button
                           type="button"
@@ -6008,7 +7382,7 @@ export function AIStudioWorkspace({
               activeAsset &&
               stageViewMode === 'server' &&
               !previewingTemplate &&
-              !['library', 'templates', 'audio'].includes(activeTab) && (
+              !['library', 'templates', 'audio', 'video_editor'].includes(activeTab) && (
                 <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-amber-900 dark:text-amber-200 font-semibold">
                     Paramètres modifiés — passez sur « Maquette Live » ou régénérez l’aperçu HD.
@@ -6031,6 +7405,533 @@ export function AIStudioWorkspace({
                   size="stage"
                   onCustomize={(tpl) => handleApplyTemplate(tpl)}
                 />
+              ) : activeTab === 'video_editor' && (stageViewMode === 'live' || !activeAsset || activeAsset.mode !== 'video_editor') ? (
+                editorObjectUrl && editorMeta ? (
+                  (() => {
+                    const srcW = Math.max(16, editorMeta.width || 720);
+                    const srcH = Math.max(16, editorMeta.height || 1280);
+                    const stageW = Math.max(120, editorStageDims.width);
+                    const stageH = Math.max(120, editorStageDims.height);
+                    const fitScale =
+                      editorVideoTransform.fitMode === 'cover'
+                        ? Math.max(stageW / srcW, stageH / srcH)
+                        : Math.min(stageW / srcW, stageH / srcH);
+                    const dispW = srcW * fitScale * editorVideoTransform.scale;
+                    const dispH = srcH * fitScale * editorVideoTransform.scale;
+                    const vidOffX = (editorVideoTransform.offsetX / 100) * stageW;
+                    const vidOffY = (editorVideoTransform.offsetY / 100) * stageH;
+                    const filterCss =
+                      editorFilter === 'cinema_warm'
+                        ? 'contrast(1.1) saturate(1.15) sepia(0.18)'
+                        : editorFilter === 'vivid_punch'
+                        ? 'contrast(1.18) saturate(1.38)'
+                        : editorFilter === 'bw_noir'
+                        ? 'grayscale(1) contrast(1.22)'
+                        : editorFilter === 'luxury_gold'
+                        ? 'contrast(1.12) sepia(0.28) brightness(0.98)'
+                        : editorFilter === 'fresh_teal'
+                        ? 'contrast(1.08) saturate(1.2) hue-rotate(-10deg)'
+                        : 'none';
+
+                    const startDragEditorLayer =
+                      (layer: 'video' | 'header' | 'title' | 'price' | 'cta') =>
+                      (e: React.PointerEvent<HTMLElement>) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        } catch {}
+                        const curV = editorVideoTransformRef.current;
+                        const curL = layerPositionsRef.current;
+                        const origX =
+                          layer === 'video'
+                            ? curV.offsetX
+                            : layer === 'header'
+                            ? curL.headerOffsetX
+                            : layer === 'title'
+                            ? curL.titleOffsetX
+                            : layer === 'price'
+                            ? curL.priceOffsetX
+                            : curL.ctaOffsetX;
+                        const origY =
+                          layer === 'video'
+                            ? curV.offsetY
+                            : layer === 'header'
+                            ? curL.headerOffsetY
+                            : layer === 'title'
+                            ? curL.titleOffsetY
+                            : layer === 'price'
+                            ? curL.priceOffsetY
+                            : curL.ctaOffsetY;
+                        editorStageDragRef.current = {
+                          layer,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          origX,
+                          origY,
+                        };
+                        setEditorActiveDragLayer(layer);
+                      };
+
+                    const moveDragEditorLayer = (e: React.PointerEvent<HTMLElement>) => {
+                      const st = editorStageDragRef.current;
+                      if (!st.layer) return;
+                      const rect = editorStageBoxRef.current?.getBoundingClientRect();
+                      const w = Math.max(120, rect?.width || 320);
+                      const h = Math.max(120, rect?.height || 320);
+                      const dxPct = ((e.clientX - st.startX) / w) * 100;
+                      const dyPct = ((e.clientY - st.startY) / h) * 100;
+                      const nextX = st.origX + dxPct;
+                      const nextY = st.origY + dyPct;
+                      if (st.layer === 'video') {
+                        setEditorVideoTransform((prev) =>
+                          clampVideoEditorTransform({ ...prev, offsetX: nextX, offsetY: nextY })
+                        );
+                      } else {
+                        const curL = layerPositionsRef.current;
+                        const patch: StudioLayerPositions =
+                          st.layer === 'header'
+                            ? { ...curL, headerOffsetX: nextX, headerOffsetY: nextY }
+                            : st.layer === 'title'
+                            ? { ...curL, titleOffsetX: nextX, titleOffsetY: nextY }
+                            : st.layer === 'price'
+                            ? { ...curL, priceOffsetX: nextX, priceOffsetY: nextY }
+                            : { ...curL, ctaOffsetX: nextX, ctaOffsetY: nextY };
+                        setLayerPositions(clampStudioLayerPositions(patch));
+                      }
+                    };
+
+                    const endDragEditorLayer = (e: React.PointerEvent<HTMLElement>) => {
+                      if (!editorStageDragRef.current.layer) return;
+                      editorStageDragRef.current.layer = null;
+                      setEditorActiveDragLayer(null);
+                      try {
+                        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                          e.currentTarget.releasePointerCapture(e.pointerId);
+                        }
+                      } catch {}
+                    };
+
+                    const editorLayerTransform = (role: 'header' | 'title' | 'price' | 'cta'): React.CSSProperties => {
+                      const xPct =
+                        role === 'header'
+                          ? layerPositions.headerOffsetX
+                          : role === 'title'
+                          ? layerPositions.titleOffsetX
+                          : role === 'price'
+                          ? layerPositions.priceOffsetX
+                          : layerPositions.ctaOffsetX;
+                      const yPct =
+                        role === 'header'
+                          ? layerPositions.headerOffsetY
+                          : role === 'title'
+                          ? layerPositions.titleOffsetY
+                          : role === 'price'
+                          ? layerPositions.priceOffsetY
+                          : layerPositions.ctaOffsetY;
+                      const scl =
+                        role === 'header'
+                          ? layerPositions.headerScale
+                          : role === 'title'
+                          ? layerPositions.titleScale
+                          : role === 'price'
+                          ? layerPositions.priceScale
+                          : layerPositions.ctaScale;
+                      return {
+                        transform: `translate3d(${((xPct / 100) * stageW).toFixed(1)}px, ${((yPct / 100) * stageH).toFixed(1)}px, 0) scale(${scl})`,
+                        transformOrigin: 'center center',
+                      };
+                    };
+
+                    const edFontCss = getTextFontCss(textStyle.fontFamily);
+                    const edShadowCss = buildTextContourShadow(
+                      textStyle.strokeColor,
+                      textStyle.strokeWidth,
+                      textStyle.shadowEnabled,
+                      textStyle.shadowColor
+                    );
+                    const edAnimClass =
+                      editorMotionConfig.motionText === 'pop_elastic' ||
+                      editorMotionConfig.motionText === 'price_punch' ||
+                      editorMotionConfig.motionText === 'flash_promo'
+                        ? 'wa-txt-punch'
+                        : editorMotionConfig.motionText === 'cta_beacon'
+                        ? 'wa-txt-beacon'
+                        : editorMotionConfig.motionText === 'slide_mask' ||
+                          editorMotionConfig.motionText === 'bottom_rise'
+                        ? 'wa-txt-slide'
+                        : 'wa-txt-stagger';
+                    const titleBgHex = /^#[0-9a-fA-F]{6}$/.test(textStyle.titleBgColor)
+                      ? textStyle.titleBgColor
+                      : '#020617';
+                    const titleBgRgba =
+                      textStyle.titleBgOpacity > 0
+                        ? `rgba(${parseInt(titleBgHex.slice(1, 3), 16)}, ${parseInt(titleBgHex.slice(3, 5), 16)}, ${parseInt(titleBgHex.slice(5, 7), 16)}, ${(textStyle.titleBgOpacity / 100).toFixed(2)})`
+                        : undefined;
+
+                    return (
+                      <div className="w-full flex flex-col items-center gap-3">
+                        <div className="flex flex-wrap items-center justify-center gap-1.5 text-[10px] font-bold text-slate-300">
+                          <Move className="w-3 h-3 text-emerald-400" />
+                          <span>Glissez la vidéo ou chaque texte directement sur l’écran pour positionner</span>
+                        </div>
+
+                        <div
+                          ref={editorStageBoxRef}
+                          className={`relative overflow-hidden rounded-2xl border border-white/15 select-none ${
+                            editorRatio === '1:1'
+                              ? 'aspect-square w-full max-w-[360px]'
+                              : editorRatio === '16:9'
+                              ? 'aspect-video w-full max-w-[500px]'
+                              : 'aspect-[9/16] h-[390px] w-auto'
+                          }`}
+                          style={{
+                            backgroundColor:
+                              editorVideoTransform.fitMode === 'contain'
+                                ? editorVideoTransform.backdropColor || '#090d16'
+                                : '#050811',
+                          }}
+                          onContextMenu={(e) => e.preventDefault()}
+                          onDragStart={(e) => e.preventDefault()}
+                        >
+                          {/* Auto-Blur Ambient Video Background when fitMode === 'auto_blur' */}
+                          {editorVideoTransform.fitMode === 'auto_blur' && (
+                            <video
+                              ref={editorBgVideoRef}
+                              src={editorObjectUrl}
+                              muted
+                              playsInline
+                              controlsList="nodownload noplaybackrate"
+                              disablePictureInPicture
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 w-full h-full object-cover blur-xl scale-115 brightness-50"
+                              style={{ filter: `blur(20px) brightness(0.5) ${filterCss === 'none' ? '' : filterCss}` }}
+                            />
+                          )}
+
+                          {/* Draggable, Scalable & Real Edge-Cropped Foreground Video */}
+                          <div
+                            role="presentation"
+                            onPointerDown={startDragEditorLayer('video')}
+                            onPointerMove={moveDragEditorLayer}
+                            onPointerUp={endDragEditorLayer}
+                            onPointerCancel={endDragEditorLayer}
+                            style={{
+                              width: `${Math.round(dispW)}px`,
+                              height: `${Math.round(dispH)}px`,
+                              left: '50%',
+                              top: '50%',
+                              transform: `translate3d(calc(-50% + ${vidOffX.toFixed(1)}px), calc(-50% + ${vidOffY.toFixed(1)}px), 0)`,
+                              clipPath: `inset(${editorVideoTransform.cropTopPct}% ${editorVideoTransform.cropRightPct}% ${editorVideoTransform.cropBottomPct}% ${editorVideoTransform.cropLeftPct}%)`,
+                            }}
+                            className={`absolute touch-none ${
+                              editorActiveDragLayer === 'video'
+                                ? 'cursor-grabbing ring-2 ring-emerald-400'
+                                : 'cursor-grab hover:ring-1 hover:ring-emerald-400/60'
+                            }`}
+                          >
+                            <video
+                              ref={editorVideoRef}
+                              src={editorObjectUrl}
+                              playsInline
+                              controlsList="nodownload noplaybackrate"
+                              disablePictureInPicture
+                              onContextMenu={(e) => e.preventDefault()}
+                              onTimeUpdate={(e) => {
+                                const t = e.currentTarget.currentTime || 0;
+                                setEditorPlayheadSec(t);
+                                if (editorBgVideoRef.current && Math.abs(editorBgVideoRef.current.currentTime - t) > 0.25) {
+                                  editorBgVideoRef.current.currentTime = t;
+                                }
+                              }}
+                              onPlay={() => {
+                                setEditorIsPlaying(true);
+                                if (editorBgVideoRef.current) {
+                                  editorBgVideoRef.current.playbackRate = editorSpeed;
+                                  void editorBgVideoRef.current.play().catch(() => {});
+                                }
+                              }}
+                              onPause={() => {
+                                setEditorIsPlaying(false);
+                                editorBgVideoRef.current?.pause();
+                              }}
+                              onSeeked={(e) => {
+                                if (editorBgVideoRef.current) {
+                                  editorBgVideoRef.current.currentTime = e.currentTarget.currentTime;
+                                }
+                              }}
+                              onLoadedMetadata={(e) => {
+                                e.currentTarget.playbackRate = editorSpeed;
+                                if (editorBgVideoRef.current) {
+                                  editorBgVideoRef.current.playbackRate = editorSpeed;
+                                }
+                              }}
+                              style={{ filter: filterCss }}
+                              className="w-full h-full object-fill pointer-events-none"
+                            />
+                          </div>
+
+                          {/* Subtle Atmosphere Tint Indicator */}
+                          {editorMotionConfig.atmosphere !== 'none' && (
+                            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-emerald-500/10 via-transparent to-cyan-400/10 mix-blend-screen" />
+                          )}
+
+                          {/* Draggable & Styled Commercial Overlay Preview */}
+                          {!hideTextOverlay && (
+                            <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-3 bg-gradient-to-t from-black/60 via-transparent to-black/35">
+                              {/* Header (Brand + Badge) */}
+                              <div
+                                role="presentation"
+                                onPointerDown={startDragEditorLayer('header')}
+                                onPointerMove={moveDragEditorLayer}
+                                onPointerUp={endDragEditorLayer}
+                                onPointerCancel={endDragEditorLayer}
+                                style={editorLayerTransform('header')}
+                                className={`pointer-events-auto touch-none flex items-start justify-between gap-2 rounded-lg ${
+                                  editorActiveDragLayer === 'header'
+                                    ? 'cursor-grabbing ring-1 ring-emerald-400'
+                                    : 'cursor-grab hover:ring-1 hover:ring-dashed hover:ring-emerald-400/60'
+                                }`}
+                              >
+                                {brandName ? (
+                                  <span
+                                    className="px-2 py-0.5 rounded bg-black/60 text-[10px] font-bold"
+                                    style={{
+                                      color: textStyle.brandColor || '#ffffff',
+                                      fontFamily: edFontCss,
+                                    }}
+                                  >
+                                    {brandName}
+                                  </span>
+                                ) : (
+                                  <span />
+                                )}
+                                {badgeText && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${edAnimClass}`}
+                                    style={{
+                                      backgroundColor: textStyle.badgeBgColor || accentColor,
+                                      color: textStyle.badgeTextColor || '#0f172a',
+                                      fontFamily: edFontCss,
+                                    }}
+                                  >
+                                    {badgeText}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="space-y-1.5">
+                                {/* Draggable Title + Subtitle */}
+                                {(headline || subtitle) && (
+                                  <div
+                                    role="presentation"
+                                    onPointerDown={startDragEditorLayer('title')}
+                                    onPointerMove={moveDragEditorLayer}
+                                    onPointerUp={endDragEditorLayer}
+                                    onPointerCancel={endDragEditorLayer}
+                                    style={{
+                                      ...editorLayerTransform('title'),
+                                      textAlign: textStyle.textAlign,
+                                      backgroundColor: titleBgRgba,
+                                    }}
+                                    className={`pointer-events-auto touch-none rounded-lg px-2 py-1 ${edAnimClass} ${
+                                      editorActiveDragLayer === 'title'
+                                        ? 'cursor-grabbing ring-1 ring-emerald-400'
+                                        : 'cursor-grab hover:ring-1 hover:ring-dashed hover:ring-emerald-400/60'
+                                    }`}
+                                  >
+                                    {headline && (
+                                      <div
+                                        className="font-extrabold leading-tight"
+                                        style={{
+                                          fontFamily: edFontCss,
+                                          fontSize: `${Math.round(13 * textStyle.titleSizeScale)}px`,
+                                          textTransform: textStyle.uppercaseHeadline ? 'uppercase' : 'none',
+                                          color: textStyle.headlineColor || '#ffffff',
+                                          textShadow: edShadowCss,
+                                        }}
+                                      >
+                                        {headline}
+                                      </div>
+                                    )}
+                                    {subtitle && (
+                                      <div
+                                        className="text-[10px] font-medium mt-0.5 leading-snug"
+                                        style={{
+                                          fontFamily: edFontCss,
+                                          color: textStyle.subtitleColor || '#e2e8f0',
+                                          textShadow: edShadowCss,
+                                        }}
+                                      >
+                                        {subtitle}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {/* Bottom Row: Draggable Price & Draggable CTA (+QR) */}
+                                <div className="flex items-center justify-between gap-2">
+                                  {formattedCreativePrice ? (
+                                    <span
+                                      role="presentation"
+                                      onPointerDown={startDragEditorLayer('price')}
+                                      onPointerMove={moveDragEditorLayer}
+                                      onPointerUp={endDragEditorLayer}
+                                      onPointerCancel={endDragEditorLayer}
+                                      style={{
+                                        ...editorLayerTransform('price'),
+                                        backgroundColor: textStyle.priceBgColor || accentColor,
+                                        color: textStyle.priceTextColor || '#0f172a',
+                                        fontFamily: edFontCss,
+                                      }}
+                                      className={`pointer-events-auto touch-none px-2 py-0.5 rounded text-[11px] font-black ${edAnimClass} ${
+                                        editorActiveDragLayer === 'price'
+                                          ? 'cursor-grabbing ring-1 ring-emerald-400'
+                                          : 'cursor-grab hover:ring-1 hover:ring-dashed hover:ring-emerald-400/60'
+                                      }`}
+                                    >
+                                      {formattedCreativePrice}
+                                    </span>
+                                  ) : (
+                                    <span />
+                                  )}
+                                  {(ctaLabel || destinationUrl.trim()) && (
+                                    <div
+                                      role="presentation"
+                                      onPointerDown={startDragEditorLayer('cta')}
+                                      onPointerMove={moveDragEditorLayer}
+                                      onPointerUp={endDragEditorLayer}
+                                      onPointerCancel={endDragEditorLayer}
+                                      style={editorLayerTransform('cta')}
+                                      className={`pointer-events-auto touch-none flex items-center gap-1 rounded-lg ${edAnimClass} ${
+                                        editorActiveDragLayer === 'cta'
+                                          ? 'cursor-grabbing ring-1 ring-emerald-400'
+                                          : 'cursor-grab hover:ring-1 hover:ring-dashed hover:ring-emerald-400/60'
+                                      }`}
+                                    >
+                                      {ctaLabel && (
+                                        <span
+                                          className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold shadow"
+                                          style={{
+                                            backgroundColor: textStyle.ctaBgColor || '#ffffff',
+                                            color: textStyle.ctaTextColor || '#0f172a',
+                                            fontFamily: edFontCss,
+                                          }}
+                                        >
+                                          {ctaLabel}
+                                        </span>
+                                      )}
+                                      {destinationUrl.trim() && (
+                                        <span className="px-1.5 py-1 rounded bg-white text-slate-900 text-[8px] font-black">
+                                          QR
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Permanent Anti-Leak Watermark Overlay */}
+                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden">
+                            <div className="-rotate-25 text-center opacity-35 select-none">
+                              <div className="text-[11px] font-black tracking-[0.22em] text-white whitespace-nowrap">
+                                WHATSADS STUDIO · APERÇU PROTÉGÉ
+                              </div>
+                              <div className="text-[9px] font-bold tracking-[0.18em] text-white/80 whitespace-nowrap mt-3">
+                                EXPORT CAMPAGNE UNIQUEMENT
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Quick Zoom & Recentrer Bar right under monitor */}
+                        <div className="flex flex-wrap items-center justify-center gap-2 text-[10px] text-slate-300">
+                          <span className="font-mono text-emerald-400 font-bold">
+                            {editorMeta.width}×{editorMeta.height} → {editorRatio} ({editorVideoTransform.fitMode === 'auto_blur' ? 'Auto Fond Flou' : editorVideoTransform.fitMode === 'contain' ? 'Entier' : 'Plein écran'})
+                          </span>
+                          {(editorVideoTransform.offsetX !== 0 ||
+                            editorVideoTransform.offsetY !== 0 ||
+                            editorVideoTransform.scale !== 1 ||
+                            editorVideoTransform.cropTopPct > 0 ||
+                            editorVideoTransform.cropBottomPct > 0 ||
+                            editorVideoTransform.cropLeftPct > 0 ||
+                            editorVideoTransform.cropRightPct > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => setEditorVideoTransform(DEFAULT_VIDEO_EDITOR_TRANSFORM)}
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
+                            >
+                              Reset vidéo
+                            </button>
+                          )}
+                          {(layerPositions.headerOffsetX !== 0 ||
+                            layerPositions.headerOffsetY !== 0 ||
+                            layerPositions.titleOffsetX !== 0 ||
+                            layerPositions.titleOffsetY !== 0 ||
+                            layerPositions.priceOffsetX !== 0 ||
+                            layerPositions.priceOffsetY !== 0 ||
+                            layerPositions.ctaOffsetX !== 0 ||
+                            layerPositions.ctaOffsetY !== 0) && (
+                            <button
+                              type="button"
+                              onClick={() => setLayerPositions(DEFAULT_STUDIO_LAYER_POSITIONS)}
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
+                            >
+                              Recentrer textes
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Transport & Scrubber */}
+                        <div className="w-full max-w-md space-y-1.5 text-white">
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const v = editorVideoRef.current;
+                                if (!v) return;
+                                v.playbackRate = editorSpeed;
+                                if (v.paused) void v.play();
+                                else v.pause();
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold flex items-center gap-1"
+                            >
+                              {editorIsPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                              {editorIsPlaying ? 'Pause' : 'Lire'}
+                            </button>
+                            <input
+                              type="range"
+                              min={0}
+                              max={editorMeta.durationSec || 1}
+                              step={0.05}
+                              value={editorPlayheadSec}
+                              onChange={(e) => {
+                                const nextT = Number(e.target.value);
+                                setEditorPlayheadSec(nextT);
+                                if (editorVideoRef.current) editorVideoRef.current.currentTime = nextT;
+                                if (editorBgVideoRef.current) editorBgVideoRef.current.currentTime = nextT;
+                              }}
+                              className="flex-1 accent-emerald-500"
+                            />
+                            <span className="text-[11px] font-mono text-slate-300 tabular-nums shrink-0">
+                              {editorPlayheadSec.toFixed(1)}s / {editorMeta.durationSec.toFixed(1)}s
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <div className="text-center max-w-xs space-y-2.5 text-slate-300 p-6">
+                    <Scissors className="w-9 h-9 mx-auto text-emerald-400" />
+                    <div className="text-xs font-extrabold text-white">Banc de Montage Vidéo Pro</div>
+                    <p className="text-[11px] text-slate-400">
+                      Importez votre vidéo à gauche (MP4, MOV, WebM jusqu’à 90 Mo) ou sélectionnez une vidéo de votre bibliothèque pour découper, ajuster les couleurs et mixer le son.
+                    </p>
+                  </div>
+                )
               ) : (stageViewMode === 'live' || !activeAsset) &&
                 ['prompt', 'product', 'mannequin', 'catalog', 'video'].includes(activeTab) ? (
                 <LiveStudioStagePreview
@@ -6046,6 +7947,13 @@ export function AIStudioWorkspace({
                   badgeText={badgeText}
                   ctaLabel={ctaLabel}
                   hideTextOverlay={hideTextOverlay}
+                  textStyle={textStyle}
+                  layerPositions={layerPositions}
+                  onLayerPositionsChange={(next) => {
+                    setLayerPositions(next);
+                    setHasPendingVisualChanges(true);
+                  }}
+                  motionText={motionConfig.motionText}
                   productImageBase64={
                     activeTab === 'video' && selectedVideoSourceIsExistingAsset && reusableImageAsset
                       ? reusableImageAsset.thumbnailPreviewDataUrl || reusableImageAsset.previewUrl || undefined
@@ -6119,14 +8027,18 @@ export function AIStudioWorkspace({
                 </div>
               )}
 
-              {(composingVideo || generating) && (
+              {(composingVideo || generating || editorRendering) && (
                 <div className="absolute inset-0 z-40 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
                   <div className="w-full max-w-xs rounded-2xl bg-slate-900/95 border border-emerald-500/40 p-4 shadow-2xl space-y-3 text-white">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <RefreshCw className="w-4 h-4 text-emerald-400 animate-spin shrink-0" />
                         <span className="text-xs font-extrabold truncate">
-                          {composingVideo ? 'Rendu vidéo en cours' : 'Génération HD en cours'}
+                          {editorRendering
+                            ? 'Montage Vidéo Pro en cours'
+                            : composingVideo
+                            ? 'Rendu vidéo en cours'
+                            : 'Génération HD en cours'}
                         </span>
                       </div>
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-[11px] font-mono font-bold text-emerald-300 tabular-nums shrink-0">
@@ -6137,7 +8049,9 @@ export function AIStudioWorkspace({
                     </div>
 
                     <p className="text-[11px] text-slate-300 leading-snug">
-                      {composingVideo
+                      {editorRendering
+                        ? 'Découpe multi-plans, étalonnage, mixage audio et protection filigrane...'
+                        : composingVideo
                         ? videoJobStage || 'Encodage vidéo 2.5D & mixage audio...'
                         : generatingStageLabel || 'Composition studio haute définition...'}
                     </p>
@@ -6479,7 +8393,17 @@ export function AIStudioWorkspace({
         >
           {isAdminUser ? 'Admin' : `${combinedTotalCredits} cr.`}
         </button>
-        {!activeAsset && ['prompt', 'product', 'mannequin', 'catalog', 'video'].includes(activeTab) ? (
+        {activeTab === 'video_editor' && activeAsset?.mode !== 'video_editor' ? (
+          <button
+            type="button"
+            disabled={editorRendering || videoEditorDisabled || (!editorSourceId && !editorSourceAssetId && !editorVaultId)}
+            onClick={handleRenderVideoEditor}
+            className="flex-1 min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
+          >
+            <Scissors className="w-4 h-4" />
+            {editorRendering ? 'Montage...' : '1. Monter & Sécuriser Vidéo'}
+          </button>
+        ) : !activeAsset && ['prompt', 'product', 'mannequin', 'catalog', 'video'].includes(activeTab) ? (
           <button
             type="button"
             disabled={generating || composingVideo || activeFeatureDisabled}
@@ -6784,6 +8708,90 @@ export function AIStudioWorkspace({
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">{m.hint}</div>
                     </button>
                   ))}
+                </div>
+              </div>
+
+              {/* Motion Studio Pro — Hollywood 0 FCFA Recipes & 5-Axis Mix */}
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                    Recettes Cinéma &amp; Effets Spéciaux (0 FCFA)
+                  </span>
+                </div>
+                <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                  {HOLLYWOOD_MOTION_RECIPES.map((rec) => (
+                    <button
+                      key={rec.id}
+                      type="button"
+                      onClick={() => {
+                        setMotionConfig({ ...rec.config });
+                        setVideoMotionPreset(rec.motionPreset as StudioMotionPreset);
+                        setVideoTransitionStyle(rec.transitionStyle as StudioTransitionStyle);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg border text-left shrink-0 ${
+                        motionConfig.recipeId === rec.id
+                          ? 'border-emerald-600 bg-white dark:bg-slate-900 shadow-2xs'
+                          : 'border-emerald-200/80 dark:border-emerald-800 bg-white/70 dark:bg-slate-900/60'
+                      }`}
+                    >
+                      <div className="text-[8px] font-black uppercase text-emerald-700 dark:text-emerald-400">{rec.badge}</div>
+                      <div className="text-[10px] font-bold text-slate-900 dark:text-white whitespace-nowrap">{rec.label}</div>
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    aria-label="Entrée Produit IN"
+                    value={motionConfig.motionIn}
+                    onChange={(e) => setMotionConfig((prev) => ({ ...prev, recipeId: undefined, motionIn: e.target.value as MotionInEffectId }))}
+                    className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                  >
+                    {MOTION_IN_EFFECTS.map((m) => (
+                      <option key={m.id} value={m.id}>IN · {m.label}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Atmosphère et matière"
+                    value={motionConfig.atmosphere}
+                    onChange={(e) => setMotionConfig((prev) => ({ ...prev, recipeId: undefined, atmosphere: e.target.value as MotionAtmosphereEffectId }))}
+                    className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                  >
+                    {MOTION_ATMOSPHERE_EFFECTS.map((m) => (
+                      <option key={m.id} value={m.id}>Matière · {m.label}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Boucle Continue"
+                    value={motionConfig.motionLoop}
+                    onChange={(e) => setMotionConfig((prev) => ({ ...prev, recipeId: undefined, motionLoop: e.target.value as MotionLoopEffectId }))}
+                    className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                  >
+                    {MOTION_LOOP_EFFECTS.map((m) => (
+                      <option key={m.id} value={m.id}>Loop · {m.label}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Animation Textes et Prix"
+                    value={motionConfig.motionText}
+                    onChange={(e) => setMotionConfig((prev) => ({ ...prev, recipeId: undefined, motionText: e.target.value as MotionTextEffectId }))}
+                    className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                  >
+                    {MOTION_TEXT_EFFECTS.map((m) => (
+                      <option key={m.id} value={m.id}>Texte · {m.label}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Sortie OUT"
+                    value={motionConfig.motionOut}
+                    onChange={(e) => setMotionConfig((prev) => ({ ...prev, recipeId: undefined, motionOut: e.target.value as MotionOutEffectId }))}
+                    className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold sm:col-span-2"
+                  >
+                    {MOTION_OUT_EFFECTS.map((m) => (
+                      <option key={m.id} value={m.id}>OUT · {m.label}</option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

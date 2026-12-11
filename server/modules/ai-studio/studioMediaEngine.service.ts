@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { GoogleGenAI, Type } from '@google/genai';
 import QRCode from 'qrcode';
-import sharp from 'sharp';
+import sharp, { type OverlayOptions } from 'sharp';
 import {
   runInternalStudioCutout,
   type FocusBoxNormalized,
@@ -46,6 +46,15 @@ import {
   getCustomBackdropRowSync,
   resolveCustomBackdropBuffer,
 } from './studioCustomBackdrops.service.ts';
+import type {
+  StudioLayerPositions,
+  StudioProMotionConfig,
+  StudioTextStyleConfig,
+} from '../../../src/lib/studioMotionCatalog.ts';
+import {
+  composeProMultiLayerVideo,
+  renderSplitTextOverlayPngs,
+} from './studioMotionRenderer.service.ts';
 
 const rawExecFileAsync = promisify(execFile);
 const CONVERT_BIN = process.env.IMAGEMAGICK_CONVERT_PATH?.trim() || 'convert';
@@ -167,6 +176,8 @@ export interface StudioGenerateInput {
   hideTextOverlay?: boolean;
   productImageBase64?: string;
   productTransform?: StudioProductTransform;
+  textStyle?: Partial<StudioTextStyleConfig> | null;
+  overlayPositions?: Partial<StudioLayerPositions> | null;
   catalogItems?: CatalogItemInput[];
   language?: string;
   channelScope?: string;
@@ -1619,6 +1630,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         customAccent: input.accentColor,
         customPrimary: input.primaryColor,
         colorOverrides: input.colorOverrides,
+        textStyle: input.textStyle,
+        overlayPositions: input.overlayPositions,
         catalogLayout: input.catalogLayout || (sectorMeta.offerType === 'service' ? 'service_menu' : 'grid_glass'),
         brandName: brandClean,
         badgeText: input.badgeText,
@@ -2021,6 +2034,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           customAccent: input.accentColor,
           customPrimary: input.primaryColor,
           colorOverrides: input.colorOverrides,
+          textStyle: input.textStyle,
+          overlayPositions: input.overlayPositions,
           brandName: brandClean,
           badgeText: input.badgeText,
           headlineLines,
@@ -2046,6 +2061,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
             aspectRatio: ratio,
             qrSize: singleQrSize,
             ctaLabel: direction.ctaLabel,
+            overlayPositions: input.overlayPositions,
           });
           singleCompArgs.push(
             singleQrPngPath,
@@ -2707,9 +2723,66 @@ async function renderOverlayPngForDimensions(params: {
   destinationUrl?: string;
   accentColor?: string;
   colorOverrides?: StudioColorOverrides;
+  textStyle?: Partial<StudioTextStyleConfig> | null;
+  overlayPositions?: Partial<StudioLayerPositions> | null;
   productCutoutBase64?: string;
   hideTextOverlay?: boolean;
 }): Promise<boolean> {
+  if (!params.hideTextOverlay && (params.textStyle || params.overlayPositions)) {
+    const split = await renderSplitTextOverlayPngs({
+      evenW: params.evenW,
+      evenH: params.evenH,
+      workDir: params.workDir,
+      brandName: params.brandName,
+      headline: params.headline,
+      subtitle: params.subtitle,
+      badgeText: params.badgeText,
+      priceTag: params.priceTag,
+      ctaLabel: params.ctaLabel,
+      destinationUrl: params.destinationUrl,
+      accentColor: params.accentColor,
+      colorOverrides: params.colorOverrides,
+      textStyle: params.textStyle,
+      overlayPositions: params.overlayPositions,
+      hideTextOverlay: false,
+    });
+    const layers = [split.headerPng, split.titlePng, split.pricePng, split.ctaPng].filter(
+      (p): p is string => Boolean(p)
+    );
+    if (layers.length > 0 || params.productCutoutBase64) {
+      const compInputs: OverlayOptions[] = [];
+      if (params.productCutoutBase64) {
+        const prodBuf = decodeBase64ImageBuffer(params.productCutoutBase64);
+        const cutoutPath = await prepareProductCutoutFile({
+          sourceBuffer: prodBuf,
+          workDir: params.workDir,
+          fileStem: 'vid_prod_styled',
+          removeBackground: true,
+          enhanceLighting: true,
+          maxWidth: Math.round(params.evenW * 0.68),
+          maxHeight: Math.round(params.evenH * 0.46),
+        });
+        compInputs.push({ input: fs.readFileSync(cutoutPath), gravity: 'centre' });
+      }
+      for (const lp of layers) {
+        compInputs.push({ input: fs.readFileSync(lp), top: 0, left: 0 });
+      }
+      await sharp({
+        create: {
+          width: params.evenW,
+          height: params.evenH,
+          channels: 4,
+          background: { r: 0, g: 0, b: 0, alpha: 0 },
+        },
+      })
+        .composite(compInputs)
+        .png()
+        .toFile(params.outPngPath);
+      return true;
+    }
+    return false;
+  }
+
   const accent = sanitizeHexColor(params.colorOverrides?.accentColor || params.accentColor, '#10b981');
   const cardBg = params.colorOverrides?.cardColor
     ? sanitizeHexColor(params.colorOverrides.cardColor, '#0f172a')
@@ -3064,6 +3137,9 @@ export async function compose25DCommercialVideo(params: {
   productCutoutBase64?: string;
   hideTextOverlay?: boolean;
   emitUnburnedCleanMaster?: boolean;
+  motionConfig?: StudioProMotionConfig | null;
+  textStyle?: Partial<StudioTextStyleConfig> | null;
+  overlayPositions?: Partial<StudioLayerPositions> | null;
 }): Promise<{
   buffer: Buffer;
   cleanBaseBuffer?: Buffer;
@@ -3123,129 +3199,164 @@ export async function compose25DCommercialVideo(params: {
         productCutoutBase64: params.productCutoutBase64,
       });
 
-      const hasOverlayElements = await renderOverlayPngForDimensions({
-        evenW,
-        evenH,
-        workDir,
-        outPngPath: overlayPng,
-        brandName: params.brandName,
-        headline: params.headline,
-        subtitle: params.subtitle,
-        badgeText: params.badgeText,
-        priceTag: params.priceTag,
-        ctaLabel: params.ctaLabel,
-        destinationUrl: params.destinationUrl,
-        accentColor: params.accentColor,
-        colorOverrides: params.colorOverrides,
-        hideTextOverlay: params.hideTextOverlay,
-      });
+      let hasOverlayElements = false;
+      if (params.motionConfig) {
+        const shouldEmitCleanMaster = Boolean(!params.hideTextOverlay && params.emitUnburnedCleanMaster);
+        const proRes = await composeProMultiLayerVideo({
+          imgPreparedPath: imgPrepared,
+          productLayerPngPath: hasProductLayer ? productLayerPng : null,
+          audPath,
+          voPath: hasVoiceover ? voPath : null,
+          outPath,
+          cleanMasterOutPath: shouldEmitCleanMaster ? cleanMasterOutPath : null,
+          workDir,
+          evenW,
+          evenH,
+          duration,
+          cameraSpeed: Number(params.motionConfig.cameraSpeed || 1),
+          motionConfig: params.motionConfig,
+          brandName: params.brandName,
+          headline: params.headline,
+          subtitle: params.subtitle,
+          badgeText: params.badgeText,
+          priceTag: params.priceTag,
+          ctaLabel: params.ctaLabel,
+          destinationUrl: params.destinationUrl,
+          accentColor: params.accentColor,
+          colorOverrides: params.colorOverrides,
+          textStyle: params.textStyle,
+          overlayPositions: params.overlayPositions,
+          hideTextOverlay: params.hideTextOverlay,
+        });
+        hasOverlayElements = proRes.hasOverlayBaked;
+      } else {
+        hasOverlayElements = await renderOverlayPngForDimensions({
+          evenW,
+          evenH,
+          workDir,
+          outPngPath: overlayPng,
+          brandName: params.brandName,
+          headline: params.headline,
+          subtitle: params.subtitle,
+          badgeText: params.badgeText,
+          priceTag: params.priceTag,
+          ctaLabel: params.ctaLabel,
+          destinationUrl: params.destinationUrl,
+          accentColor: params.accentColor,
+          colorOverrides: params.colorOverrides,
+          textStyle: params.textStyle,
+          overlayPositions: params.overlayPositions,
+          hideTextOverlay: params.hideTextOverlay,
+        });
 
-      const shouldEmitCleanMaster = Boolean(hasOverlayElements && params.emitUnburnedCleanMaster);
-      const totalFrames = duration * 24;
-      const zoompanExpr = buildZoompanExpr(params.motionPreset || 'ken_burns_zoom', evenW, evenH, totalFrames);
+        const shouldEmitCleanMaster = Boolean(hasOverlayElements && params.emitUnburnedCleanMaster);
+        const totalFrames = duration * 24;
+        const zoompanExpr = buildZoompanExpr(params.motionPreset || 'ken_burns_zoom', evenW, evenH, totalFrames);
 
-      const transition = params.transitionStyle || 'smooth_fade';
-      const fadeOutStart = Math.max(1, duration - 0.6);
-      let fadeFilter = `,fade=t=in:st=0:d=0.45,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.6`;
-      if (transition === 'flash_cut') {
-        fadeFilter = `,fade=t=in:st=0:d=0.15,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
-      } else if (transition === 'zoom_burst') {
-        fadeFilter = `,fade=t=in:st=0:d=0.20,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
-      } else if (transition === 'wipe_slide') {
-        fadeFilter = `,fade=t=in:st=0:d=0.35,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.5`;
-      }
+        const transition = params.transitionStyle || 'smooth_fade';
+        const fadeOutStart = Math.max(1, duration - 0.6);
+        let fadeFilter = `,fade=t=in:st=0:d=0.45,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.6`;
+        if (transition === 'flash_cut') {
+          fadeFilter = `,fade=t=in:st=0:d=0.15,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
+        } else if (transition === 'zoom_burst') {
+          fadeFilter = `,fade=t=in:st=0:d=0.20,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.45`;
+        } else if (transition === 'wipe_slide') {
+          fadeFilter = `,fade=t=in:st=0:d=0.35,fade=t=out:st=${fadeOutStart.toFixed(2)}:d=0.5`;
+        }
 
-      const ffmpegArgs: string[] = [
-        '-y',
-        '-loop',
-        '1',
-        '-framerate',
-        '24',
-        '-i',
-        imgPrepared,
-      ];
-      let nextIdx = 1;
-      let productIdx: number | null = null;
-      if (hasProductLayer) {
-        ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', productLayerPng);
-        productIdx = nextIdx++;
-      }
-      let overlayIdx: number | null = null;
-      if (hasOverlayElements) {
-        ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', overlayPng);
-        overlayIdx = nextIdx++;
-      }
-      const audioInputIdx = nextIdx++;
-      ffmpegArgs.push('-stream_loop', '-1', '-i', audPath);
+        const ffmpegArgs: string[] = [
+          '-y',
+          '-loop',
+          '1',
+          '-framerate',
+          '24',
+          '-i',
+          imgPrepared,
+        ];
+        let nextIdx = 1;
+        let productIdx: number | null = null;
+        if (hasProductLayer) {
+          ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', productLayerPng);
+          productIdx = nextIdx++;
+        }
+        let overlayIdx: number | null = null;
+        if (hasOverlayElements) {
+          ffmpegArgs.push('-loop', '1', '-framerate', '24', '-i', overlayPng);
+          overlayIdx = nextIdx++;
+        }
+        const audioInputIdx = nextIdx++;
+        ffmpegArgs.push('-stream_loop', '-1', '-i', audPath);
 
-      let voInputIdx: number | null = null;
-      if (hasVoiceover) {
-        voInputIdx = nextIdx++;
-        ffmpegArgs.push('-i', voPath);
-      }
+        let voInputIdx: number | null = null;
+        if (hasVoiceover) {
+          voInputIdx = nextIdx++;
+          ffmpegArgs.push('-i', voPath);
+        }
 
-      const stageFilter =
-        productIdx !== null
-          ? `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[bgraw];[${productIdx}:v]format=rgba[prod];[bgraw][prod]overlay=0:'6*sin(t*1.8)':shortest=1[stage]`
-          : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[stage]`;
+        const stageFilter =
+          productIdx !== null
+            ? `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[bgraw];[${productIdx}:v]format=rgba[prod];[bgraw][prod]overlay=0:'6*sin(t*1.8)':shortest=1[stage]`
+            : `[0:v]scale=${evenW * 2}:${evenH * 2},${zoompanExpr}${fadeFilter}[stage]`;
 
-      const videoChain =
-        overlayIdx !== null
-          ? shouldEmitCleanMaster
-            ? `${stageFilter};[stage]split=2[bgc][bgo];[bgc]format=yuv420p[vclean];[${overlayIdx}:v]format=rgba[fg];[bgo][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
-            : `${stageFilter};[${overlayIdx}:v]format=rgba[fg];[stage][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
-          : `${stageFilter};[stage]format=yuv420p[v]`;
+        const videoChain =
+          overlayIdx !== null
+            ? shouldEmitCleanMaster
+              ? `${stageFilter};[stage]split=2[bgc][bgo];[bgc]format=yuv420p[vclean];[${overlayIdx}:v]format=rgba[fg];[bgo][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
+              : `${stageFilter};[${overlayIdx}:v]format=rgba[fg];[stage][fg]overlay=0:'6*sin(t*1.8)':shortest=1,format=yuv420p[v]`
+            : `${stageFilter};[stage]format=yuv420p[v]`;
 
-      let audioChain = `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.88[aout]`;
-      if (voInputIdx !== null) {
-        // Sidechain ducking lowers music smoothly under active voiceover narration
-        audioChain = `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.65[mus];[${voInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.18,asplit=2[vo1][vo2];[mus][vo1]sidechaincompress=threshold=0.02:ratio=5:attack=45:release=350[ducked];[vo2]apad=whole_dur=${duration}[vopad];[ducked][vopad]amix=inputs=2:duration=first:normalize=0[aout]`;
-      }
+        let audioChain = `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.88[aout]`;
+        if (voInputIdx !== null) {
+          // Sidechain ducking lowers music smoothly under active voiceover narration
+          audioChain = `[${audioInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=0.65[mus];[${voInputIdx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=1.18,asplit=2[vo1][vo2];[mus][vo1]sidechaincompress=threshold=0.02:ratio=5:attack=45:release=350[ducked];[vo2]apad=whole_dur=${duration}[vopad];[ducked][vopad]amix=inputs=2:duration=first:normalize=0[aout]`;
+        }
 
-      ffmpegArgs.push(
-        '-filter_complex',
-        `${videoChain};${audioChain}`,
-        '-map',
-        '[v]',
-        '-map',
-        '[aout]',
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        '27',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '96k',
-        '-t',
-        String(duration),
-        '-movflags',
-        '+faststart',
-        outPath
-      );
-
-      if (shouldEmitCleanMaster) {
         ffmpegArgs.push(
+          '-filter_complex',
+          `${videoChain};${audioChain}`,
           '-map',
-          '[vclean]',
-          '-an',
+          '[v]',
+          '-map',
+          '[aout]',
           '-c:v',
           'libx264',
           '-preset',
           'veryfast',
           '-crf',
-          '25',
+          '27',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '96k',
           '-t',
           String(duration),
           '-movflags',
           '+faststart',
-          cleanMasterOutPath
+          outPath
         );
-      }
 
-      await execMediaBin(FFMPEG_BIN, ffmpegArgs, { timeout: 65_000 });
+        if (shouldEmitCleanMaster) {
+          ffmpegArgs.push(
+            '-map',
+            '[vclean]',
+            '-an',
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-crf',
+            '25',
+            '-t',
+            String(duration),
+            '-movflags',
+            '+faststart',
+            cleanMasterOutPath
+          );
+        }
+
+        await execMediaBin(FFMPEG_BIN, ffmpegArgs, { timeout: 65_000 });
+      }
+      const shouldEmitCleanMaster = Boolean(hasOverlayElements && params.emitUnburnedCleanMaster);
 
       let thumbnailBase64 = '';
       try {
@@ -3303,6 +3414,8 @@ export async function composeMultiSceneStoryboardVideo(params: {
   productCutoutBase64?: string;
   hideTextOverlay?: boolean;
   emitUnburnedCleanMaster?: boolean;
+  textStyle?: Partial<StudioTextStyleConfig> | null;
+  overlayPositions?: Partial<StudioLayerPositions> | null;
 }): Promise<{
   buffer: Buffer;
   cleanBaseBuffer?: Buffer;
@@ -3425,6 +3538,8 @@ export async function composeMultiSceneStoryboardVideo(params: {
         destinationUrl: params.destinationUrl,
         accentColor: params.accentColor,
         colorOverrides: params.colorOverrides,
+        textStyle: params.textStyle,
+        overlayPositions: params.overlayPositions,
         hideTextOverlay: params.hideTextOverlay,
       });
 
@@ -3824,6 +3939,8 @@ export async function remixStudioVideoAudioAndOverlay(params: {
   destinationUrl?: string;
   accentColor?: string;
   colorOverrides?: StudioColorOverrides;
+  textStyle?: Partial<StudioTextStyleConfig> | null;
+  overlayPositions?: Partial<StudioLayerPositions> | null;
   hideTextOverlay?: boolean;
 }): Promise<{
   buffer: Buffer;
@@ -3862,6 +3979,8 @@ export async function remixStudioVideoAudioAndOverlay(params: {
         destinationUrl: params.destinationUrl,
         accentColor: params.accentColor,
         colorOverrides: params.colorOverrides,
+        textStyle: params.textStyle,
+        overlayPositions: params.overlayPositions,
         hideTextOverlay: params.hideTextOverlay,
       });
 
@@ -3997,6 +4116,8 @@ export async function generatePureAiVideoWithWan21(params: {
   destinationUrl?: string;
   accentColor?: string;
   colorOverrides?: StudioColorOverrides;
+  textStyle?: Partial<StudioTextStyleConfig> | null;
+  overlayPositions?: Partial<StudioLayerPositions> | null;
   hideTextOverlay?: boolean;
   emitUnburnedCleanMaster?: boolean;
   onProgress?: (pct: number, stage: string) => void;
@@ -4280,6 +4401,8 @@ export async function generatePureAiVideoWithWan21(params: {
         destinationUrl: params.destinationUrl,
         accentColor: params.accentColor,
         colorOverrides: params.colorOverrides,
+        textStyle: params.textStyle,
+        overlayPositions: params.overlayPositions,
         hideTextOverlay: params.hideTextOverlay,
       });
 

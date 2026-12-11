@@ -3,6 +3,7 @@ import { Sparkles, Rocket, Save, AlertCircle, CheckCircle2, ShieldCheck, Users, 
 import { apiRequest } from '../lib/api.ts';
 import { formatMoney, formatSmartMoney, getDefaultCurrencyForCountry } from '../lib/formatters.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
+import { commitVaultUrlForCampaign, isVaultUrl, stageMediaInLocalVault } from '../lib/draftMediaVault.ts';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
 import { GeoCountryMultiSelector, GeoMultiCountryBar } from './GeoCountryMultiSelector.tsx';
 import { LanguageMultiSelector, LanguageChipsBar } from './LanguageMultiSelector.tsx';
@@ -863,39 +864,37 @@ export function CampaignBuilder({
     setError(null);
     setMediaUploading(true);
     try {
-      const uploaded = await uploadMediaFile(file);
+      const staged = await stageMediaInLocalVault(file);
       setCreative((prev) => ({
         ...prev,
-        mediaUrl: uploaded.secureUrl,
-        mediaType: uploaded.resourceType,
-        mediaWidth: undefined,
-        mediaHeight: undefined,
-        mediaSizeBytes: uploaded.sizeBytes,
-        mediaDurationSec: undefined,
+        mediaUrl: staged.vaultUrl,
+        mediaType: staged.resourceType,
+        mediaWidth: staged.width,
+        mediaHeight: staged.height,
+        mediaSizeBytes: staged.sizeBytes,
+        mediaDurationSec: staged.durationSec,
         compiledVideoUrl: undefined,
         studioAssetIds: undefined,
         studioTextBaked: undefined,
         format:
-          uploaded.resourceType === 'video'
+          staged.resourceType === 'video'
             ? 'video'
-            : uploaded.resourceType === 'audio'
+            : staged.resourceType === 'audio'
             ? 'audio'
             : prev.format,
       }));
-      const sizeKb = Math.max(1, Math.round(uploaded.sizeBytes / 1024));
-      const savingsNote =
-        uploaded.compressed && uploaded.savedPercent
-          ? ` — compressé automatiquement (-${uploaded.savedPercent}%, ${sizeKb} Ko)`
-          : ` (${sizeKb} Ko)`;
+      const sizeKb = Math.max(1, Math.round(staged.sizeBytes / 1024));
       const kindLabel =
-        uploaded.resourceType === 'video'
+        staged.resourceType === 'video'
           ? 'vidéo'
-          : uploaded.resourceType === 'audio'
+          : staged.resourceType === 'audio'
           ? 'audio / musique'
           : 'image';
-      setSuccessMsg(`Média ${kindLabel} optimisé et importé${savingsNote}.`);
+      setSuccessMsg(
+        `Média ${kindLabel} vérifié en local (${sizeKb} Ko) · Zéro stockage serveur : sera téléversé pour 30 jours au lancement de la campagne.`
+      );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Erreur lors du téléversement du média.');
+      setError(err instanceof Error ? err.message : 'Erreur lors du traitement du média.');
     } finally {
       setMediaUploading(false);
       e.target.value = '';
@@ -908,18 +907,18 @@ export function CampaignBuilder({
     setError(null);
     setMediaUploading(true);
     try {
-      const uploaded = await uploadMediaFile(file);
+      const staged = await stageMediaInLocalVault(file);
       setCreative((prev) => {
         const current = Array.isArray(prev.tiktokUgcSourceAssets) ? prev.tiktokUgcSourceAssets : [];
         return {
           ...prev,
           tiktokUgcSourceAssets: [
             ...current.slice(0, 3),
-            { url: uploaded.secureUrl, label: file.name.slice(0, 40) },
+            { url: staged.vaultUrl, label: file.name.slice(0, 40) },
           ],
         };
       });
-      setSuccessMsg('Photo / ressource ajoutée au brief créateur.');
+      setSuccessMsg('Photo produit enregistrée en local (stockage cloud 30 jours dès le lancement de la campagne).');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Impossible d’importer cette ressource.');
     } finally {
@@ -933,13 +932,60 @@ export function CampaignBuilder({
     setSuccessMsg(null);
     setSubmitting(true);
     try {
+      let finalCreative = { ...creative };
+      let committedAbVariants = abEnabled ? [...abVariants] : [];
+
+      if (launchNow) {
+        if (isVaultUrl(finalCreative.mediaUrl)) {
+          const committed = await commitVaultUrlForCampaign(finalCreative.mediaUrl, {
+            folder: 'ads',
+            retentionDays: 30,
+          });
+          finalCreative = {
+            ...finalCreative,
+            mediaUrl: committed.url,
+            mediaWidth: committed.width ?? finalCreative.mediaWidth,
+            mediaHeight: committed.height ?? finalCreative.mediaHeight,
+            mediaDurationSec: committed.durationSec ?? finalCreative.mediaDurationSec,
+          };
+        }
+
+        if (Array.isArray(finalCreative.tiktokUgcSourceAssets) && finalCreative.tiktokUgcSourceAssets.some((a) => isVaultUrl(a.url))) {
+          const committedAssets = await Promise.all(
+            finalCreative.tiktokUgcSourceAssets.map(async (asset) => {
+              if (isVaultUrl(asset.url)) {
+                const c = await commitVaultUrlForCampaign(asset.url, { folder: 'ads', retentionDays: 30 });
+                return { ...asset, url: c.url };
+              }
+              return asset;
+            })
+          );
+          finalCreative = { ...finalCreative, tiktokUgcSourceAssets: committedAssets };
+        }
+
+        if (committedAbVariants.length > 0 && committedAbVariants.some((v) => isVaultUrl(v.mediaUrl))) {
+          committedAbVariants = await Promise.all(
+            committedAbVariants.map(async (v) => {
+              if (isVaultUrl(v.mediaUrl)) {
+                const c = await commitVaultUrlForCampaign(v.mediaUrl, { folder: 'ads', retentionDays: 30 });
+                return { ...v, mediaUrl: c.url };
+              }
+              return v;
+            })
+          );
+        }
+
+        setCreative(finalCreative);
+        if (abEnabled) setAbVariants(committedAbVariants);
+      }
+
       const res = await apiRequest<{ campaignId: string; status: string; trackingLink: { shortUrl: string } }>(
         '/api/v1/campaigns',
         {
           method: 'POST',
           body: {
             draftId,
-            title: title || creative.headline || 'Campagne WhatsAds',
+            title: title || finalCreative.headline || 'Campagne WhatsAds',
             clientName: clientName || undefined,
             clientId: clientId || undefined,
             mode,
@@ -952,7 +998,7 @@ export function CampaignBuilder({
             budgetTotalMinor,
             unitPriceMinor,
             durationDays,
-            creative,
+            creative: finalCreative,
             targeting,
             selectedPublisherIds,
             isLocalBusiness,
@@ -988,12 +1034,12 @@ export function CampaignBuilder({
               ? [
                   {
                     variantLabel: 'A',
-                    headline: creative.headline || title || 'Variante A',
-                    bodyText: creative.bodyText,
-                    ctaText: creative.ctaText,
-                    mediaUrl: creative.mediaUrl,
+                    headline: finalCreative.headline || title || 'Variante A',
+                    bodyText: finalCreative.bodyText,
+                    ctaText: finalCreative.ctaText,
+                    mediaUrl: finalCreative.mediaUrl,
                   },
-                  ...abVariants.filter((v) => v.headline.trim().length > 0),
+                  ...committedAbVariants.filter((v) => v.headline.trim().length > 0),
                 ]
               : undefined,
             abAutoAllocate: abEnabled ? abAutoAllocate : undefined,
@@ -1002,7 +1048,7 @@ export function CampaignBuilder({
               ecomPlatform !== 'none'
                 ? {
                     platform: ecomPlatform,
-                    catalogOrStoreUrl: ecomStoreUrl.trim() || creative.destinationUrl,
+                    catalogOrStoreUrl: ecomStoreUrl.trim() || finalCreative.destinationUrl,
                     productReference: ecomProductRef.trim() || undefined,
                   }
                 : undefined,
@@ -1012,7 +1058,7 @@ export function CampaignBuilder({
       );
       apiRequest(`/api/v1/campaigns/drafts/${draftId}`, { method: 'DELETE' }).catch(() => {});
       setSuccessMsg(
-        `${launchNow ? 'Campagne lancée avec succès' : 'Brouillon campagne enregistré'} · Lien de suivi WhatsAds : ${res.trackingLink.shortUrl}`
+        `${launchNow ? 'Campagne lancée avec succès (médias sécurisés pour 30 jours)' : 'Brouillon campagne enregistré (zéro stockage serveur)'} · Lien de suivi WhatsAds : ${res.trackingLink.shortUrl}`
       );
       onCampaignCreated();
     } catch (err: unknown) {
@@ -2273,7 +2319,9 @@ export function CampaignBuilder({
                           />
                         )}
                         <span className="text-[11px] font-medium text-emerald-700 truncate">
-                          {creative.mediaType === 'video'
+                          {isVaultUrl(creative.mediaUrl)
+                            ? 'Brouillon local (0 Mo serveur) · Stockage Cloud 30j dès lancement'
+                            : creative.mediaType === 'video'
                             ? 'Vidéo prête pour diffusion'
                             : creative.mediaType === 'audio'
                             ? 'Audio / Musique (mixage vidéo)'

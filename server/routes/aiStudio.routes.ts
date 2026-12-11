@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { Router } from 'express';
+import fs from 'node:fs';
+import express, { Router } from 'express';
 import { getDb, withTransaction } from '../db/client.ts';
 import {
   ensureDynamicConfigFreshFromSupabase,
@@ -92,13 +93,18 @@ import {
   type AudioTrackType,
 } from '../modules/ai-studio/studioAudioCatalog.service.ts';
 import {
+  createAdminStudioTemplate,
+  deleteAdminStudioTemplate,
   getStudioTemplateById,
   getStudioTemplatesSummary,
+  listAdminCustomTemplates,
   mutateAndPublishCommunityTemplate,
   searchStudioTemplates,
   type CatalogLayoutStyle,
   type StudioMotionPreset,
   type StudioTransitionStyle,
+  type TemplateCategory,
+  type TemplateEventType,
 } from '../modules/ai-studio/studioTemplates.service.ts';
 import {
   SUPPORTED_CURRENCY_CODES,
@@ -107,8 +113,68 @@ import {
 } from '../modules/finance/currencyPricing.service.ts';
 import { getUserPrimaryCurrency } from '../modules/finance/ledger.service.ts';
 import { formatStudioPriceLabel } from '../../src/lib/formatters.ts';
+import {
+  clampStudioLayerPositions,
+  clampStudioTextStyle,
+  clampVideoEditorTransform,
+  DEFAULT_PRO_MOTION_CONFIG,
+  MOTION_ATMOSPHERE_EFFECTS,
+  MOTION_IN_EFFECTS,
+  MOTION_LOOP_EFFECTS,
+  MOTION_OUT_EFFECTS,
+  MOTION_TEXT_EFFECTS,
+  type StudioProMotionConfig,
+} from '../../src/lib/studioMotionCatalog.ts';
+import {
+  detectVideoCutSegments,
+  probeEditorVideoSource,
+  renderProEditedVideo,
+  resolveSafeEditorSourcePaths,
+  saveUploadedEditorSourceBuffer,
+  type VideoColorGradeId,
+  type VideoCutSegment,
+} from '../modules/ai-studio/studioMotionRenderer.service.ts';
 
 export const aiStudioRouter = Router();
+
+const VALID_MOTION_IN_SET = new Set<string>(MOTION_IN_EFFECTS.map((m) => m.id));
+const VALID_MOTION_LOOP_SET = new Set<string>(MOTION_LOOP_EFFECTS.map((m) => m.id));
+const VALID_MOTION_ATMO_SET = new Set<string>(MOTION_ATMOSPHERE_EFFECTS.map((m) => m.id));
+const VALID_MOTION_TEXT_SET = new Set<string>(MOTION_TEXT_EFFECTS.map((m) => m.id));
+const VALID_MOTION_OUT_SET = new Set<string>(MOTION_OUT_EFFECTS.map((m) => m.id));
+const VALID_VIDEO_GRADES = new Set<string>([
+  'none',
+  'cinema_warm',
+  'vivid_punch',
+  'bw_noir',
+  'luxury_gold',
+  'fresh_teal',
+]);
+
+function sanitizeStudioProMotionConfig(raw: unknown): StudioProMotionConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  return {
+    motionIn: (VALID_MOTION_IN_SET.has(String(obj.motionIn || ''))
+      ? String(obj.motionIn)
+      : DEFAULT_PRO_MOTION_CONFIG.motionIn) as StudioProMotionConfig['motionIn'],
+    motionLoop: (VALID_MOTION_LOOP_SET.has(String(obj.motionLoop || ''))
+      ? String(obj.motionLoop)
+      : DEFAULT_PRO_MOTION_CONFIG.motionLoop) as StudioProMotionConfig['motionLoop'],
+    atmosphere: (VALID_MOTION_ATMO_SET.has(String(obj.atmosphere || ''))
+      ? String(obj.atmosphere)
+      : DEFAULT_PRO_MOTION_CONFIG.atmosphere) as StudioProMotionConfig['atmosphere'],
+    motionText: (VALID_MOTION_TEXT_SET.has(String(obj.motionText || ''))
+      ? String(obj.motionText)
+      : DEFAULT_PRO_MOTION_CONFIG.motionText) as StudioProMotionConfig['motionText'],
+    motionOut: (VALID_MOTION_OUT_SET.has(String(obj.motionOut || ''))
+      ? String(obj.motionOut)
+      : DEFAULT_PRO_MOTION_CONFIG.motionOut) as StudioProMotionConfig['motionOut'],
+    cameraSpeed: Math.max(0.6, Math.min(1.8, Number(obj.cameraSpeed ?? 1) || 1)),
+    turbulenceIntensity: Math.max(0, Math.min(100, Math.round(Number(obj.turbulenceIntensity ?? 25) || 0))),
+    recipeId: typeof obj.recipeId === 'string' ? obj.recipeId.slice(0, 48) : undefined,
+  };
+}
 
 const ALLOWED_VISUAL_MODES = new Set([
   'prompt',
@@ -1326,6 +1392,15 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
           }
         : undefined;
 
+    const rawTextStyle =
+      body.textStyle && typeof body.textStyle === 'object'
+        ? clampStudioTextStyle(body.textStyle)
+        : undefined;
+    const rawOverlayPositions =
+      body.overlayPositions && typeof body.overlayPositions === 'object'
+        ? clampStudioLayerPositions(body.overlayPositions)
+        : undefined;
+
     const generated = await generateStudioVisualAsset({
       userId,
       mode: visualMode,
@@ -1351,6 +1426,8 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       renderEngine: requestedRenderEngine,
       productImageBase64: typeof body.productImageBase64 === 'string' ? body.productImageBase64 : undefined,
       productTransform: rawProductTransform,
+      textStyle: rawTextStyle,
+      overlayPositions: rawOverlayPositions,
       catalogItems: formattedCatalogItems,
       language: typeof body.language === 'string' ? body.language.slice(0, 12) : 'fr',
       channelScope: typeof body.channelScope === 'string' ? body.channelScope.slice(0, 32) : undefined,
@@ -2024,6 +2101,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       wanResolution,
       resolution,
       renderEngine: rawRenderEngine,
+      motionConfig: rawMotionConfig,
     } = body;
 
     const freshVisualRenderEngine: 'internal' | 'ai' | undefined =
@@ -2035,6 +2113,13 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
 
     const safeColorOverrides: StudioColorOverrides | undefined =
       colorOverrides && typeof colorOverrides === 'object' ? colorOverrides : undefined;
+    const requestedMotionConfig = sanitizeStudioProMotionConfig(rawMotionConfig);
+    const composeTextStyle =
+      body.textStyle && typeof body.textStyle === 'object' ? clampStudioTextStyle(body.textStyle) : undefined;
+    const composeOverlayPositions =
+      body.overlayPositions && typeof body.overlayPositions === 'object'
+        ? clampStudioLayerPositions(body.overlayPositions)
+        : undefined;
 
     const resolvedVideoMode: '25d' | 'storyboard' | 'pure_ai' =
       rawVideoMode === 'pure_ai' || Boolean(pureAiVideo)
@@ -2260,6 +2345,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
     }
 
     const appliedTemplate = typeof templateId === 'string' && templateId ? getStudioTemplateById(templateId) : null;
+    const resolvedMotionConfig = requestedMotionConfig || appliedTemplate?.motionConfig || null;
     const autoAnalysis = analyzeCampaignObjectiveForMotion({
       prompt: typeof prompt === 'string' ? prompt : undefined,
       vertical: typeof vertical === 'string' ? vertical : appliedTemplate?.category,
@@ -2838,6 +2924,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
               audioMixedInVideo: true,
               motionPreset: chosenMotion,
               transitionStyle: chosenTransition,
+              motionConfig: resolvedMotionConfig,
               badgeText: finalBadge,
               priceTag: finalPriceTag || null,
               ctaLabel: finalCta,
@@ -2957,6 +3044,8 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
             destinationUrl: finalDestUrl || undefined,
             accentColor: chosenAccent,
             colorOverrides: safeColorOverrides,
+            textStyle: composeTextStyle,
+            overlayPositions: composeOverlayPositions,
             hideTextOverlay: isPureVisualVideo,
             emitUnburnedCleanMaster: true,
             onProgress: (pct, stage) => {
@@ -3073,6 +3162,8 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
             destinationUrl: finalDestUrl || undefined,
             accentColor: chosenAccent,
             colorOverrides: safeColorOverrides,
+            textStyle: composeTextStyle,
+            overlayPositions: composeOverlayPositions,
             productCutoutBase64: cutoutForParallax,
             hideTextOverlay: isPureVisualVideo,
             emitUnburnedCleanMaster: true,
@@ -3112,9 +3203,12 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
           destinationUrl: finalDestUrl || undefined,
           accentColor: chosenAccent,
           colorOverrides: safeColorOverrides,
+          textStyle: composeTextStyle,
+          overlayPositions: composeOverlayPositions,
           productCutoutBase64: cutoutForParallax,
           hideTextOverlay: isPureVisualVideo,
           emitUnburnedCleanMaster: true,
+          motionConfig: resolvedMotionConfig,
         });
 
         await finalizeComposedVideo({
@@ -3373,6 +3467,8 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
       destinationUrl: body.destinationUrl !== undefined ? String(body.destinationUrl || '') : undefined,
       accentColor: typeof body.accentColor === 'string' ? body.accentColor : undefined,
       colorOverrides: remixColorOverrides,
+      textStyle: body.textStyle && typeof body.textStyle === 'object' ? clampStudioTextStyle(body.textStyle) : undefined,
+      overlayPositions: body.overlayPositions && typeof body.overlayPositions === 'object' ? clampStudioLayerPositions(body.overlayPositions) : undefined,
       hideTextOverlay: suppressRedundantTextOverlay,
     });
 
@@ -4089,6 +4185,7 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
     const templatesSummary = {
       officialTotal: templatesRawSummary.officialCount,
       communityTotal: templatesRawSummary.communityRemixCount,
+      adminCuratedTotal: templatesRawSummary.adminCuratedCount,
       total: templatesRawSummary.totalCount,
       sectorCount: templatesRawSummary.sectorCount,
     };
@@ -4153,6 +4250,7 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
     }));
 
     const customBackdrops = listCustomBackdrops({ includeInactive: true });
+    const adminTemplates = listAdminCustomTemplates();
 
     res.json({
       config,
@@ -4178,6 +4276,7 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
       },
       officialTracks,
       customBackdrops,
+      adminTemplates,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur admin AI Studio.' });
@@ -4543,7 +4642,9 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
     const {
       dataBase64,
       label,
+      destination,
       category,
+      catalogLayout,
       primaryColor,
       secondaryColor,
       cardColor,
@@ -4554,6 +4655,13 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
       anchorX,
       anchorY,
       defaultScale,
+      templateCategory,
+      eventType,
+      aspectRatio,
+      badgeText,
+      ctaLabel,
+      motionConfig,
+      promptSkeleton,
     } = req.body ?? {};
 
     if (!dataBase64 || typeof dataBase64 !== 'string') {
@@ -4567,11 +4675,25 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
       return;
     }
 
+    const destMode =
+      destination === 'mannequin' || destination === 'catalog' || destination === 'template' || destination === 'backdrop'
+        ? destination
+        : null;
+    const resolvedBackdropCat: CustomBackdropCategory =
+      destMode === 'mannequin'
+        ? 'mannequin'
+        : destMode === 'catalog'
+        ? 'catalog'
+        : destMode === 'template'
+        ? 'studio'
+        : ((category as CustomBackdropCategory) || 'studio');
+
     const id = `custom_${randomUUID().slice(0, 10)}`;
     const saved = await saveCustomBackdropAsset({
       id,
       label: typeof label === 'string' && label.trim() ? label.trim() : 'Nouveau Décor Studio',
-      category: category as CustomBackdropCategory,
+      category: resolvedBackdropCat,
+      catalogLayout: destMode === 'catalog' && typeof catalogLayout === 'string' ? catalogLayout : null,
       rawImageBuffer: rawBuffer,
       primaryColor,
       secondaryColor,
@@ -4587,16 +4709,40 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
       createdBy: req.user!.id,
     });
 
+    let createdTemplate = null;
+    if (destMode === 'template') {
+      const sanitizedMotion = sanitizeStudioProMotionConfig(motionConfig) || DEFAULT_PRO_MOTION_CONFIG;
+      createdTemplate = createAdminStudioTemplate({
+        title: saved.record.label,
+        category: typeof templateCategory === 'string' ? (templateCategory as TemplateCategory) : 'ecommerce',
+        eventType: typeof eventType === 'string' ? (eventType as TemplateEventType) : 'nouveau_produit',
+        backdropStyle: id,
+        aspectRatio: aspectRatio === '1:1' || aspectRatio === '16:9' ? aspectRatio : '9:16',
+        motionConfig: sanitizedMotion,
+        primaryColor: saved.record.primaryColor,
+        accentColor: saved.record.accentColor,
+        badgeText: typeof badgeText === 'string' && badgeText.trim() ? badgeText.trim() : 'NOUVEAUTÉ STUDIO',
+        ctaLabel: typeof ctaLabel === 'string' && ctaLabel.trim() ? ctaLabel.trim() : 'Commander',
+        promptSkeleton: typeof promptSkeleton === 'string' ? promptSkeleton : '',
+      });
+    }
+
     logAudit({
       actorUserId: req.user!.id,
       actorRole: req.user!.role,
       action: 'AI_STUDIO_CUSTOM_BACKDROP_UPLOADED',
       targetType: 'ai_studio_custom_backdrops',
       targetId: id,
-      details: { label: saved.record.label, category: saved.record.category, storedInR2: saved.storedInR2 },
+      details: {
+        label: saved.record.label,
+        category: saved.record.category,
+        destination: destMode || resolvedBackdropCat,
+        templateId: createdTemplate?.id || null,
+        storedInR2: saved.storedInR2,
+      },
     });
 
-    res.status(201).json({ backdrop: saved.record, storedInR2: saved.storedInR2 });
+    res.status(201).json({ backdrop: saved.record, template: createdTemplate, storedInR2: saved.storedInR2 });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur import décor.' });
   }
@@ -4606,7 +4752,9 @@ aiStudioRouter.post('/admin/backdrops/generate', authenticateSession, requireRol
   try {
     const {
       label,
+      destination,
       category,
+      catalogLayout,
       prompt,
       primaryColor,
       secondaryColor,
@@ -4618,6 +4766,13 @@ aiStudioRouter.post('/admin/backdrops/generate', authenticateSession, requireRol
       anchorX,
       anchorY,
       defaultScale,
+      templateCategory,
+      eventType,
+      aspectRatio,
+      badgeText,
+      ctaLabel,
+      motionConfig,
+      promptSkeleton,
     } = req.body ?? {};
 
     const cleanPrompt = String(prompt || '').trim();
@@ -4626,8 +4781,28 @@ aiStudioRouter.post('/admin/backdrops/generate', authenticateSession, requireRol
       return;
     }
 
+    const destMode =
+      destination === 'mannequin' || destination === 'catalog' || destination === 'template' || destination === 'backdrop'
+        ? destination
+        : null;
+    const resolvedBackdropCat: CustomBackdropCategory =
+      destMode === 'mannequin'
+        ? 'mannequin'
+        : destMode === 'catalog'
+        ? 'catalog'
+        : destMode === 'template'
+        ? 'studio'
+        : ((category as CustomBackdropCategory) || 'studio');
+
+    const promptGuide =
+      destMode === 'mannequin'
+        ? 'editorial fashion lookbook scene, natural studio pose area, stylish boutique interior, clean empty display zone in foreground'
+        : destMode === 'catalog'
+        ? 'minimalist architectural e-commerce catalog backdrop, subtle smooth surface gradient with clean negative space margins for product cards'
+        : 'professional commercial advertising studio plate, high-end editorial decor, clean podium space in center';
+
     const fluxRes = await tryGenerateFluxBackdropBuffer({
-      prompt: `${cleanPrompt}, professional commercial advertising studio plate, high-end editorial decor, clean composition, zero watermark, zero logos, sharp focus, 8k wallpaper`,
+      prompt: `${cleanPrompt}, ${promptGuide}, zero watermark, zero logos, sharp focus, 8k commercial photography`,
       width: 1024,
       height: 1024,
     });
@@ -4643,7 +4818,8 @@ aiStudioRouter.post('/admin/backdrops/generate', authenticateSession, requireRol
     const saved = await saveCustomBackdropAsset({
       id,
       label: typeof label === 'string' && label.trim() ? label.trim() : 'Décor IA Généré',
-      category: category as CustomBackdropCategory,
+      category: resolvedBackdropCat,
+      catalogLayout: destMode === 'catalog' && typeof catalogLayout === 'string' ? catalogLayout : null,
       rawImageBuffer: fluxRes.buffer,
       primaryColor,
       secondaryColor,
@@ -4660,16 +4836,41 @@ aiStudioRouter.post('/admin/backdrops/generate', authenticateSession, requireRol
       createdBy: req.user!.id,
     });
 
+    let createdTemplate = null;
+    if (destMode === 'template') {
+      const sanitizedMotion = sanitizeStudioProMotionConfig(motionConfig) || DEFAULT_PRO_MOTION_CONFIG;
+      createdTemplate = createAdminStudioTemplate({
+        title: saved.record.label,
+        category: typeof templateCategory === 'string' ? (templateCategory as TemplateCategory) : 'ecommerce',
+        eventType: typeof eventType === 'string' ? (eventType as TemplateEventType) : 'nouveau_produit',
+        backdropStyle: id,
+        aspectRatio: aspectRatio === '1:1' || aspectRatio === '16:9' ? aspectRatio : '9:16',
+        motionConfig: sanitizedMotion,
+        primaryColor: saved.record.primaryColor,
+        accentColor: saved.record.accentColor,
+        badgeText: typeof badgeText === 'string' && badgeText.trim() ? badgeText.trim() : 'NOUVEAUTÉ STUDIO',
+        ctaLabel: typeof ctaLabel === 'string' && ctaLabel.trim() ? ctaLabel.trim() : 'Commander',
+        promptSkeleton: typeof promptSkeleton === 'string' && promptSkeleton.trim() ? promptSkeleton : cleanPrompt,
+      });
+    }
+
     logAudit({
       actorUserId: req.user!.id,
       actorRole: req.user!.role,
       action: 'AI_STUDIO_CUSTOM_BACKDROP_GENERATED',
       targetType: 'ai_studio_custom_backdrops',
       targetId: id,
-      details: { prompt: cleanPrompt, label: saved.record.label, category: saved.record.category, storedInR2: saved.storedInR2 },
+      details: {
+        prompt: cleanPrompt,
+        label: saved.record.label,
+        category: saved.record.category,
+        destination: destMode || resolvedBackdropCat,
+        templateId: createdTemplate?.id || null,
+        storedInR2: saved.storedInR2,
+      },
     });
 
-    res.status(201).json({ backdrop: saved.record, storedInR2: saved.storedInR2 });
+    res.status(201).json({ backdrop: saved.record, template: createdTemplate, storedInR2: saved.storedInR2 });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur génération décor IA.' });
   }
@@ -4683,5 +4884,526 @@ aiStudioRouter.delete('/admin/backdrops/:id', authenticateSession, requireRoles(
     res.json({ deleted: true });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression décor.' });
+  }
+});
+
+aiStudioRouter.delete('/admin/templates/:id', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const deleted = deleteAdminStudioTemplate(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Template personnalisé introuvable.' });
+      return;
+    }
+    await deleteRemotePostgresRow('ai_studio_templates', req.params.id);
+    res.json({ deleted: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression template.' });
+  }
+});
+
+// ============================================================================
+// 11. Montage Vidéo Pro (Lightweight Server FFmpeg Editor + Anti-Leak Lock)
+// ============================================================================
+aiStudioRouter.post(
+  '/video-editor/source',
+  authenticateSession,
+  express.raw({ limit: '90mb', type: ['video/*', 'application/octet-stream'] }),
+  async (req: AuthRequest, res) => {
+    try {
+      const cfg = getAiStudioAdminConfig();
+      if (!cfg.enabled) {
+        res.status(503).json({ error: 'AI Studio est temporairement en maintenance.' });
+        return;
+      }
+      const rawBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const mimeType = String(req.headers['content-type'] || 'video/mp4').split(';')[0].trim();
+      const meta = await saveUploadedEditorSourceBuffer({
+        userId: req.user!.id,
+        rawBuffer,
+        mimeType,
+      });
+      res.status(201).json({
+        sourceId: meta.sourceId,
+        durationSec: meta.durationSec,
+        width: meta.width,
+        height: meta.height,
+        hasAudio: meta.hasAudio,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de charger la vidéo source.' });
+    }
+  }
+);
+
+aiStudioRouter.post('/video-editor/detect-cuts', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const { sourceId, sourceAssetId, noiseDb, minSilenceSec } = req.body ?? {};
+    const userId = req.user!.id;
+
+    if (typeof sourceId === 'string' && sourceId.trim()) {
+      const resolved = resolveSafeEditorSourcePaths(sourceId.trim(), userId);
+      const cuts = await detectVideoCutSegments({
+        videoPath: resolved.videoPath,
+        durationSec: resolved.meta.durationSec,
+        hasAudio: resolved.meta.hasAudio,
+        noiseDb: typeof noiseDb === 'number' ? noiseDb : undefined,
+        minSilenceSec: typeof minSilenceSec === 'number' ? minSilenceSec : undefined,
+      });
+      res.json(cuts);
+      return;
+    }
+
+    if (typeof sourceAssetId === 'string' && sourceAssetId.trim()) {
+      const db = getDb();
+      const asset = db
+        .prepare('SELECT id, user_id, asset_kind, duration_sec, unlocked_media_asset_id, clean_data_base64, r2_clean_key, preview_data_base64, r2_preview_key FROM ai_studio_assets WHERE id = ? AND user_id = ?')
+        .get(sourceAssetId.trim(), userId) as Record<string, unknown> | undefined;
+      if (!asset || asset.asset_kind !== 'video') {
+        res.status(404).json({ error: 'Vidéo AI Studio source introuvable.' });
+        return;
+      }
+      let vidBuf: Buffer | null = null;
+      if (asset.unlocked_media_asset_id) {
+        const m = db
+          .prepare('SELECT data_base64, provider, public_id FROM media_assets WHERE id = ?')
+          .get(String(asset.unlocked_media_asset_id)) as { data_base64: string | null; provider: string; public_id: string } | undefined;
+        if (m?.data_base64) vidBuf = Buffer.from(m.data_base64, 'base64');
+        else if (m?.provider === 'cloudflare_r2' && m.public_id) {
+          const remote = await fetchFromCloudflareR2(m.public_id).catch(() => null);
+          if (remote) vidBuf = remote.buffer;
+        }
+      }
+      if (!vidBuf && asset.r2_preview_key) {
+        const remotePrev = await fetchFromCloudflareR2(String(asset.r2_preview_key)).catch(() => null);
+        if (remotePrev) vidBuf = remotePrev.buffer;
+      }
+      if (!vidBuf && typeof asset.preview_data_base64 === 'string') {
+        vidBuf = Buffer.from(asset.preview_data_base64, 'base64');
+      }
+      if (!vidBuf) {
+        res.status(400).json({ error: 'Flux vidéo source introuvable pour analyse.' });
+        return;
+      }
+      const tmpMeta = await saveUploadedEditorSourceBuffer({ userId, rawBuffer: vidBuf, mimeType: 'video/mp4' });
+      const resolved = resolveSafeEditorSourcePaths(tmpMeta.sourceId, userId);
+      const cuts = await detectVideoCutSegments({
+        videoPath: resolved.videoPath,
+        durationSec: resolved.meta.durationSec,
+        hasAudio: resolved.meta.hasAudio,
+        noiseDb: typeof noiseDb === 'number' ? noiseDb : undefined,
+        minSilenceSec: typeof minSilenceSec === 'number' ? minSilenceSec : undefined,
+      });
+      res.json({ ...cuts, sourceId: tmpMeta.sourceId });
+      return;
+    }
+
+    res.status(400).json({ error: 'Identifiant vidéo source requis.' });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur détection automatique des coupes.' });
+  }
+});
+
+aiStudioRouter.post('/video-editor/render', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const cfg = getAiStudioAdminConfig();
+    if (!cfg.enabled) {
+      res.status(503).json({ error: 'AI Studio est temporairement en maintenance.' });
+      return;
+    }
+
+    const userId = req.user!.id;
+    const userRole = req.user!.role;
+    const body = req.body ?? {};
+    const {
+      sourceId,
+      sourceAssetId,
+      campaignId,
+      draftId,
+      segments,
+      aspectRatio,
+      cropFocusX,
+      cropFocusY,
+      videoTransform: rawVideoTransform,
+      motionConfig: rawEditorMotionConfig,
+      textStyle: rawEditorTextStyle,
+      overlayPositions: rawEditorOverlayPositions,
+      speed,
+      colorFilter,
+      originalVolume,
+      audioTrackId,
+      musicVolume,
+      voiceoverAssetId,
+      voiceoverVolume,
+      autoDucking,
+      brandName,
+      headline,
+      subtitle,
+      badgeText,
+      priceTag,
+      ctaLabel,
+      destinationUrl,
+      accentColor,
+      hideTextOverlay,
+      deferPermanentStorage,
+    } = body;
+
+    let resolvedBinding: { resolvedCampaignId: string | null; resolvedDraftId: string | null };
+    try {
+      resolvedBinding = assertValidStudioCampaignBinding({
+        userId,
+        userRole,
+        campaignId: typeof campaignId === 'string' ? campaignId : null,
+        draftId: typeof draftId === 'string' ? draftId : null,
+      });
+    } catch (bindErr) {
+      res.status(400).json({
+        error: bindErr instanceof Error ? bindErr.message : 'Chaque montage vidéo doit être lié à une campagne ou un brouillon.',
+        campaignBindingRequired: true,
+      });
+      return;
+    }
+
+    try {
+      assertStudioFeatureQuotaAvailable({
+        userId,
+        mode: 'video_editor',
+        userRole,
+      });
+    } catch (quotaErr) {
+      const msg = quotaErr instanceof Error ? quotaErr.message : 'Limite mensuelle atteinte pour Montage Vidéo Pro.';
+      res.status(msg.includes('désactiv') || msg.includes('suspendu') ? 403 : 429).json({ error: msg });
+      return;
+    }
+
+    const wallet = ensureAiStudioWallet(userId);
+    const editorCreditCost = computeUnlockCreditCost({
+      mode: 'video_editor',
+      assetKind: 'video',
+      planCode: wallet.planCode,
+    });
+
+    try {
+      assertCanAffordCombinedStudioCost({
+        userId,
+        userRole,
+        cost: editorCreditCost,
+        allowFreeTrial: editorCreditCost === 1,
+        actionLabel: 'Montage Vidéo Pro',
+      });
+    } catch (creditErr) {
+      res.status(402).json({
+        error: creditErr instanceof Error ? creditErr.message : 'Crédits AI Studio insuffisants.',
+      });
+      return;
+    }
+
+    let sourceVideoPath = '';
+    let sourceDuration = 0;
+    let sourceHasAudio = true;
+    const db = getDb();
+
+    if (typeof sourceId === 'string' && sourceId.trim()) {
+      const resolved = resolveSafeEditorSourcePaths(sourceId.trim(), userId);
+      sourceVideoPath = resolved.videoPath;
+      sourceDuration = resolved.meta.durationSec;
+      sourceHasAudio = resolved.meta.hasAudio;
+    } else if (typeof sourceAssetId === 'string' && sourceAssetId.trim()) {
+      const asset = db
+        .prepare('SELECT id, user_id, asset_kind, unlocked_media_asset_id, r2_clean_key, clean_data_base64 FROM ai_studio_assets WHERE id = ? AND user_id = ?')
+        .get(sourceAssetId.trim(), userId) as Record<string, unknown> | undefined;
+      if (!asset || asset.asset_kind !== 'video') {
+        res.status(404).json({ error: 'Vidéo AI Studio source introuvable.' });
+        return;
+      }
+      let vidBuf: Buffer | null = null;
+      if (asset.unlocked_media_asset_id) {
+        const m = db
+          .prepare('SELECT data_base64, provider, public_id FROM media_assets WHERE id = ?')
+          .get(String(asset.unlocked_media_asset_id)) as { data_base64: string | null; provider: string; public_id: string } | undefined;
+        if (m?.data_base64) vidBuf = Buffer.from(m.data_base64, 'base64');
+        else if (m?.provider === 'cloudflare_r2' && m.public_id) {
+          const remote = await fetchFromCloudflareR2(m.public_id).catch(() => null);
+          if (remote) vidBuf = remote.buffer;
+        }
+      }
+      if (!vidBuf) {
+        res.status(400).json({ error: 'Fichier maître introuvable pour le remontage.' });
+        return;
+      }
+      const savedMeta = await saveUploadedEditorSourceBuffer({ userId, rawBuffer: vidBuf, mimeType: 'video/mp4' });
+      const resolved = resolveSafeEditorSourcePaths(savedMeta.sourceId, userId);
+      sourceVideoPath = resolved.videoPath;
+      sourceDuration = resolved.meta.durationSec;
+      sourceHasAudio = resolved.meta.hasAudio;
+    } else {
+      res.status(400).json({ error: 'Importez une vidéo ou sélectionnez un montage existant.' });
+      return;
+    }
+
+    // Resolve optional music & voiceover
+    const targetRatio: StudioAspectRatio =
+      aspectRatio === '1:1' || aspectRatio === '16:9' ? aspectRatio : '9:16';
+
+    let musicBuffer: Buffer | null = null;
+    if (typeof audioTrackId === 'string' && audioTrackId.trim()) {
+      const trRes = await resolveStudioAudioTrackBuffer({
+        userId,
+        trackId: audioTrackId.trim(),
+        durationSec: Math.min(90, Math.max(5, Math.ceil(sourceDuration))),
+      });
+      musicBuffer = trRes.buffer;
+    }
+
+    let voiceoverBuffer: Buffer | null = null;
+    if (typeof voiceoverAssetId === 'string' && voiceoverAssetId.trim()) {
+      const voRes = await resolveStudioAudioTrackBuffer({
+        userId,
+        trackId: voiceoverAssetId.trim(),
+        durationSec: Math.min(90, Math.max(5, Math.ceil(sourceDuration))),
+        allowVoiceoverOnly: true,
+      });
+      voiceoverBuffer = voRes.buffer;
+    }
+
+    const parsedSegments: VideoCutSegment[] = Array.isArray(segments)
+      ? segments.map((s: Record<string, unknown>) => ({
+          startSec: Number(s?.startSec ?? 0),
+          endSec: Number(s?.endSec ?? sourceDuration),
+        }))
+      : [{ startSec: 0, endSec: Math.min(sourceDuration, 60) }];
+
+    const chosenPrice =
+      !hideTextOverlay && typeof priceTag === 'string' && priceTag.trim()
+        ? formatStudioPriceLabel(priceTag, getUserPrimaryCurrency(userId, 'XOF')).slice(0, 36)
+        : undefined;
+
+    const parsedVideoTransform =
+      rawVideoTransform && typeof rawVideoTransform === 'object'
+        ? clampVideoEditorTransform(rawVideoTransform)
+        : clampVideoEditorTransform({
+            fitMode: 'auto_blur',
+            offsetX: typeof cropFocusX === 'number' ? cropFocusX : 0,
+            offsetY: typeof cropFocusY === 'number' ? cropFocusY : 0,
+          });
+    const parsedEditorMotion = sanitizeStudioProMotionConfig(rawEditorMotionConfig);
+    const parsedEditorTextStyle =
+      rawEditorTextStyle && typeof rawEditorTextStyle === 'object'
+        ? clampStudioTextStyle(rawEditorTextStyle)
+        : undefined;
+    const parsedEditorPositions =
+      rawEditorOverlayPositions && typeof rawEditorOverlayPositions === 'object'
+        ? clampStudioLayerPositions(rawEditorOverlayPositions)
+        : undefined;
+
+    const rendered = await renderProEditedVideo({
+      inputVideoPath: sourceVideoPath,
+      sourceHasAudio,
+      sourceDurationSec: sourceDuration,
+      segments: parsedSegments,
+      aspectRatio: targetRatio,
+      cropFocusX: typeof cropFocusX === 'number' ? cropFocusX : 0,
+      cropFocusY: typeof cropFocusY === 'number' ? cropFocusY : 0,
+      videoTransform: parsedVideoTransform,
+      motionConfig: parsedEditorMotion,
+      textStyle: parsedEditorTextStyle,
+      overlayPositions: parsedEditorPositions,
+      speed: typeof speed === 'number' ? speed : 1,
+      colorFilter: VALID_VIDEO_GRADES.has(String(colorFilter || ''))
+        ? (String(colorFilter) as VideoColorGradeId)
+        : 'none',
+      originalVolume: typeof originalVolume === 'number' ? originalVolume : 1,
+      musicBuffer,
+      musicVolume: typeof musicVolume === 'number' ? musicVolume : 0.45,
+      voiceoverBuffer,
+      voiceoverVolume: typeof voiceoverVolume === 'number' ? voiceoverVolume : 1.15,
+      autoDucking: Boolean(autoDucking),
+      brandName: typeof brandName === 'string' ? brandName.trim().slice(0, 48) : undefined,
+      headline: typeof headline === 'string' ? headline.trim().slice(0, 80) : undefined,
+      subtitle: typeof subtitle === 'string' ? subtitle.trim().slice(0, 140) : undefined,
+      badgeText: typeof badgeText === 'string' ? badgeText.trim().slice(0, 28) : undefined,
+      priceTag: chosenPrice,
+      ctaLabel: typeof ctaLabel === 'string' ? ctaLabel.trim().slice(0, 32) : undefined,
+      destinationUrl: typeof destinationUrl === 'string' ? destinationUrl.trim().slice(0, 260) : undefined,
+      accentColor: typeof accentColor === 'string' ? accentColor : '#10b981',
+      hideTextOverlay: Boolean(hideTextOverlay),
+    });
+
+    // Strict anti-leak: generate heavy watermarked preview stream; ONLY watermarked preview is accessible to advertiser until campaign publication!
+    const previewBuffer = await generateWatermarkedPreviewVideo(rendered.buffer, rendered.width, rendered.height);
+
+    const videoAssetId = randomUUID();
+    const videoJobId = randomUUID();
+    const videoMediaId = randomUUID();
+    const objectKey = `whatsads/ads/${userId}/${videoMediaId}_status_studio.mp4`;
+    const previewVideoKey = `whatsads/studio-temp/${userId}/${videoAssetId}_preview.mp4`;
+
+    const [r2, r2Preview] = await Promise.all([
+      uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }).catch(() => ({
+        uploaded: false,
+        key: objectKey,
+        publicUrl: null,
+      })),
+      uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }).catch(() => ({
+        uploaded: false,
+        key: previewVideoKey,
+        publicUrl: null,
+      })),
+    ]);
+
+    const guardedVideoUrl = `/api/v1/campaigns/media/asset/${videoMediaId}`;
+    const persistedBase64 = r2.uploaded ? null : rendered.buffer.toString('base64');
+    const persistedPreviewBase64 = r2Preview.uploaded ? null : previewBuffer.toString('base64');
+    const now = new Date().toISOString();
+    const isDraftDefer = Boolean(deferPermanentStorage || !resolvedBinding.resolvedCampaignId);
+    const retentionDays = isDraftDefer ? 1 : Math.max(7, cfg.retentionDays || 30);
+    const storageTier = isDraftDefer ? 'ephemeral_24h' : 'committed_30d';
+    const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString();
+    const cleanTitle = `${typeof brandName === 'string' && brandName.trim() ? brandName.trim() : 'Montage Vidéo Pro'} (${targetRatio} · ${rendered.durationSec}s)`;
+
+    let payloadResult: {
+      id: string;
+      mediaAssetId: string;
+      campaignId: string | null;
+      draftId: string | null;
+      previewUrl: string;
+      secureUrl: string;
+      title: string;
+      mode: AiStudioMode;
+      aspectRatio: StudioAspectRatio;
+      width: number;
+      height: number;
+      durationSec: number;
+      sizeBytes: number;
+      creditsSpent: number;
+      monthlyQuotaSpent: number;
+      expiresAt: string;
+      thumbnailPreviewDataUrl: string | null;
+    };
+
+    try {
+      payloadResult = withTransaction((txDb) => {
+        const billingRes = consumeComposedVideoBillingAtomic({
+          userId,
+          userRole,
+          allowFreeTrial: editorCreditCost === 1,
+          steps:
+            editorCreditCost > 0
+              ? [
+                  {
+                    mode: 'video_editor',
+                    assetId: videoAssetId,
+                    cost: editorCreditCost,
+                    notePrefix: `Montage Vidéo Pro (${rendered.durationSec}s · ${targetRatio})`,
+                    incrementTotalUnlocked: true,
+                  },
+                ]
+              : [],
+        });
+
+        txDb.prepare(`
+          INSERT INTO media_assets (
+            id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+            data_base64, resource_type, mime_type, size_bytes, moderation_status,
+            expires_at, storage_tier, storage_purged, created_at
+          ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'video', 'video/mp4', ?, 'approved', ?, ?, 0, ?)
+        `).run(videoMediaId, userId, objectKey, guardedVideoUrl, persistedBase64, rendered.buffer.byteLength, expiresAt, storageTier, now);
+
+        const outPayload = {
+          id: videoAssetId,
+          mediaAssetId: videoMediaId,
+          campaignId: resolvedBinding.resolvedCampaignId,
+          draftId: resolvedBinding.resolvedDraftId,
+          previewUrl: `/api/v1/ai-studio/preview/${videoAssetId}`,
+          secureUrl: guardedVideoUrl,
+          title: cleanTitle,
+          mode: 'video_editor' as AiStudioMode,
+          aspectRatio: targetRatio,
+          width: rendered.width,
+          height: rendered.height,
+          durationSec: rendered.durationSec,
+          sizeBytes: rendered.buffer.byteLength,
+          creditsSpent: billingRes.totalPermanentCreditsSpent,
+          monthlyQuotaSpent: billingRes.totalMonthlySpent,
+          expiresAt,
+          thumbnailPreviewDataUrl: rendered.thumbnailBase64 ? `data:image/jpeg;base64,${rendered.thumbnailBase64}` : null,
+        };
+
+        txDb.prepare(`
+          INSERT INTO ai_studio_jobs (
+            id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+            prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial,
+            progress_pct, stage_label, result_json, created_at, completed_at
+          ) VALUES (?, ?, ?, ?, 'video_editor', 'general', ?, ?, 1, 'completed', 'whatsads_ffmpeg_editor', ?, 0, 100, 'Montage terminé !', ?, ?, ?)
+        `).run(
+          videoJobId,
+          userId,
+          resolvedBinding.resolvedCampaignId,
+          resolvedBinding.resolvedDraftId,
+          targetRatio,
+          cleanTitle,
+          billingRes.totalChargedUnits,
+          JSON.stringify({ video: outPayload }),
+          now,
+          now
+        );
+
+        txDb.prepare(`
+          INSERT INTO ai_studio_assets (
+            id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
+            mime_type, width, height, duration_sec, size_bytes, status, is_free_preview, watermark_tag,
+            preview_data_base64, clean_data_base64, r2_preview_key, r2_clean_key,
+            unlocked_media_asset_id, unlocked_url, linked_audio_asset_id,
+            thumbnail_preview_base64, template_id, motion_preset, expires_at, storage_purged,
+            metadata_json, created_at, unlocked_at
+          ) VALUES (?, ?, ?, ?, ?, 'video', ?, 'video_editor', ?, 'video/mp4', ?, ?, ?, ?, 'unlocked', 0, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, NULL, 'ken_burns_zoom', ?, 0, ?, ?, ?)
+        `).run(
+          videoAssetId,
+          videoJobId,
+          userId,
+          resolvedBinding.resolvedCampaignId,
+          resolvedBinding.resolvedDraftId,
+          cleanTitle,
+          targetRatio,
+          rendered.width,
+          rendered.height,
+          rendered.durationSec,
+          rendered.buffer.byteLength,
+          `WA_EDIT_PREV_${videoAssetId.slice(0, 8).toUpperCase()}`,
+          persistedPreviewBase64,
+          r2Preview.uploaded ? previewVideoKey : null,
+          videoMediaId,
+          guardedVideoUrl,
+          typeof audioTrackId === 'string' && audioTrackId ? audioTrackId : null,
+          rendered.thumbnailBase64 || null,
+          expiresAt,
+          JSON.stringify({
+            videoEditorPro: true,
+            segmentsCount: parsedSegments.length,
+            colorFilter: colorFilter || 'none',
+            speed: speed || 1,
+            hideTextOverlay: Boolean(hideTextOverlay),
+          }),
+          now,
+          now
+        );
+
+        txDb.prepare('UPDATE ai_studio_wallets SET total_generations = total_generations + 1, updated_at = ? WHERE user_id = ?').run(
+          now,
+          userId
+        );
+
+        return outPayload;
+      });
+    } catch (txErr) {
+      if (r2.uploaded) await deleteFromCloudflareR2(objectKey).catch(() => {});
+      if (r2Preview.uploaded) await deleteFromCloudflareR2(previewVideoKey).catch(() => {});
+      throw txErr;
+    }
+
+    schedulePostgresTablesSync(['media_assets', 'ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets'], 250);
+    res.status(201).json({ video: payloadResult });
+  } catch (err: unknown) {
+    res.status(mapStudioErrorStatus(err)).json({ error: err instanceof Error ? err.message : 'Erreur rendu Montage Vidéo Pro.' });
   }
 });

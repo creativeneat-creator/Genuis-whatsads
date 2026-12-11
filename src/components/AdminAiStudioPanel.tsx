@@ -18,6 +18,16 @@ import {
   Wand2,
 } from 'lucide-react';
 import { apiRequest, getAuthToken } from '../lib/api.ts';
+import {
+  DEFAULT_PRO_MOTION_CONFIG,
+  HOLLYWOOD_MOTION_RECIPES,
+  MOTION_ATMOSPHERE_EFFECTS,
+  MOTION_IN_EFFECTS,
+  MOTION_LOOP_EFFECTS,
+  MOTION_OUT_EFFECTS,
+  MOTION_TEXT_EFFECTS,
+  type StudioProMotionConfig,
+} from '../lib/studioMotionCatalog.ts';
 
 interface AdminStudioPack {
   id: string;
@@ -58,6 +68,7 @@ type AdminUsageMode =
   | 'video_compose'
   | 'video_storyboard'
   | 'video_pure_ai'
+  | 'video_editor'
   | 'prompt_rewrite_ai';
 
 type AdminFeatureGroupId =
@@ -161,11 +172,13 @@ interface CurrencyPreviewRow {
 }
 
 type AdminBackdropCategory = 'studio' | 'mannequin' | 'catalog' | 'lifestyle';
+type AdminFactoryDestination = 'backdrop' | 'mannequin' | 'catalog' | 'template';
 
 interface AdminCustomBackdrop {
   id: string;
   label: string;
   category: AdminBackdropCategory;
+  catalogLayout?: string | null;
   primaryColor: string;
   secondaryColor: string;
   cardColor: string;
@@ -182,6 +195,22 @@ interface AdminCustomBackdrop {
   r2Key: string | null;
   active: boolean;
   previewUrl: string;
+  createdAt: string;
+}
+
+interface AdminCustomTemplate {
+  id: string;
+  title: string;
+  category: string;
+  categoryLabel: string;
+  eventType: string;
+  eventLabel: string;
+  backdropStyle: string;
+  aspectRatio: '9:16' | '1:1' | '16:9';
+  badgeText: string;
+  ctaLabel: string;
+  accentColor: string;
+  motionConfig?: StudioProMotionConfig | null;
   createdAt: string;
 }
 
@@ -229,8 +258,17 @@ export function AdminAiStudioPanel({
   const audioObjectUrlRef = useRef<string | null>(null);
 
   const [customBackdrops, setCustomBackdrops] = useState<AdminCustomBackdrop[]>([]);
+  const [adminTemplates, setAdminTemplates] = useState<AdminCustomTemplate[]>([]);
+  const [bdDestination, setBdDestination] = useState<AdminFactoryDestination>('backdrop');
   const [bdLabel, setBdLabel] = useState('');
-  const [bdCategory, setBdCategory] = useState<AdminBackdropCategory>('mannequin');
+  const [bdCategory, setBdCategory] = useState<AdminBackdropCategory>('studio');
+  const [bdCatalogLayout, setBdCatalogLayout] = useState<string>('editorial_magazine');
+  const [bdTplCategory, setBdTplCategory] = useState<string>('ecommerce');
+  const [bdTplEvent, setBdTplEvent] = useState<string>('promo_flash');
+  const [bdTplRatio, setBdTplRatio] = useState<'9:16' | '1:1' | '16:9'>('9:16');
+  const [bdTplBadge, setBdTplBadge] = useState('OFFRE SPÉCIALE');
+  const [bdTplCta, setBdTplCta] = useState('Commander maintenant');
+  const [bdMotionConfig, setBdMotionConfig] = useState<StudioProMotionConfig>(DEFAULT_PRO_MOTION_CONFIG);
   const [bdPrompt, setBdPrompt] = useState('');
   const [bdAccentColor, setBdAccentColor] = useState('#10b981');
   const [bdAnchorX, setBdAnchorX] = useState(0);
@@ -253,6 +291,7 @@ export function AdminAiStudioPanel({
         currencyPreviews: CurrencyPreviewRow[];
         officialTracks: AdminAudioTrack[];
         customBackdrops?: AdminCustomBackdrop[];
+        adminTemplates?: AdminCustomTemplate[];
       }>('/api/v1/ai-studio/admin/config');
       setConfig(res.config);
       setProviderHealth(res.providerHealth || null);
@@ -263,6 +302,7 @@ export function AdminAiStudioPanel({
       setCurrencyPreviews(res.currencyPreviews || []);
       setTracks(res.officialTracks || []);
       setCustomBackdrops(res.customBackdrops || []);
+      setAdminTemplates(res.adminTemplates || []);
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Erreur chargement configuration Studio Créa.');
     } finally {
@@ -432,24 +472,35 @@ export function AdminAiStudioPanel({
         reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
         reader.readAsDataURL(file);
       });
-      const res = await apiRequest<{ backdrop: AdminCustomBackdrop; storedInR2: boolean }>(
-        '/api/v1/ai-studio/admin/backdrops/upload',
-        {
-          method: 'POST',
-          body: {
-            dataBase64,
-            label: bdLabel.trim() || file.name.replace(/\.[^.]+$/, ''),
-            category: bdCategory,
-            accentColor: bdAccentColor,
-            anchorX: bdAnchorX,
-            anchorY: bdAnchorY,
-            defaultScale: bdDefaultScale,
-          },
-        }
-      );
+      const res = await apiRequest<{
+        backdrop: AdminCustomBackdrop;
+        template?: AdminCustomTemplate | null;
+        storedInR2: boolean;
+      }>('/api/v1/ai-studio/admin/backdrops/upload', {
+        method: 'POST',
+        body: {
+          dataBase64,
+          label: bdLabel.trim() || file.name.replace(/\.[^.]+$/, ''),
+          destination: bdDestination,
+          category: bdDestination === 'backdrop' ? bdCategory : bdDestination === 'mannequin' ? 'mannequin' : bdDestination === 'catalog' ? 'catalog' : 'studio',
+          catalogLayout: bdDestination === 'catalog' ? bdCatalogLayout : undefined,
+          templateCategory: bdDestination === 'template' ? bdTplCategory : undefined,
+          eventType: bdDestination === 'template' ? bdTplEvent : undefined,
+          aspectRatio: bdDestination === 'template' ? bdTplRatio : undefined,
+          badgeText: bdDestination === 'template' ? bdTplBadge : undefined,
+          ctaLabel: bdDestination === 'template' ? bdTplCta : undefined,
+          motionConfig: bdDestination === 'template' ? bdMotionConfig : undefined,
+          accentColor: bdAccentColor,
+          anchorX: bdAnchorX,
+          anchorY: bdAnchorY,
+          defaultScale: bdDefaultScale,
+        },
+      });
       setBdLabel('');
       onMessage?.(
-        `Décor « ${res.backdrop.label} » publié (${res.storedInR2 ? 'Cloudflare R2 + BDD' : 'BDD'}). Disponible immédiatement à 0 FCFA/usage pour les annonceurs.`
+        res.template
+          ? `Template complet « ${res.template.title} » publié (${res.storedInR2 ? 'R2 + BDD' : 'BDD'}). Accessible dans l’onglet Templates des annonceurs !`
+          : `Visuel « ${res.backdrop.label} » publié (${res.storedInR2 ? 'R2 + BDD' : 'BDD'}) dans la rubrique ${bdDestination}. Disponible à 0 FCFA/usage !`
       );
       await loadAdminStudio();
     } catch (err) {
@@ -463,31 +514,43 @@ export function AdminAiStudioPanel({
   const handleGenerateCustomBackdrop = async () => {
     const cleanPrompt = bdPrompt.trim();
     if (!cleanPrompt) {
-      onError?.('Saisissez une description de scène (ex: mannequin boutique chic dans un showroom marbre beige).');
+      onError?.('Saisissez une description de scène (ex: boutique moderne marbre beige avec podium central...).');
       return;
     }
     setGeneratingBackdrop(true);
     onError?.(null);
     try {
-      const res = await apiRequest<{ backdrop: AdminCustomBackdrop; storedInR2: boolean }>(
-        '/api/v1/ai-studio/admin/backdrops/generate',
-        {
-          method: 'POST',
-          body: {
-            label: bdLabel.trim() || 'Décor IA Studio',
-            category: bdCategory,
-            prompt: cleanPrompt,
-            accentColor: bdAccentColor,
-            anchorX: bdAnchorX,
-            anchorY: bdAnchorY,
-            defaultScale: bdDefaultScale,
-          },
-        }
-      );
+      const res = await apiRequest<{
+        backdrop: AdminCustomBackdrop;
+        template?: AdminCustomTemplate | null;
+        storedInR2: boolean;
+      }>('/api/v1/ai-studio/admin/backdrops/generate', {
+        method: 'POST',
+        body: {
+          label: bdLabel.trim() || (bdDestination === 'template' ? 'Template FLUX Studio' : 'Décor FLUX Studio'),
+          destination: bdDestination,
+          category: bdDestination === 'backdrop' ? bdCategory : bdDestination === 'mannequin' ? 'mannequin' : bdDestination === 'catalog' ? 'catalog' : 'studio',
+          catalogLayout: bdDestination === 'catalog' ? bdCatalogLayout : undefined,
+          templateCategory: bdDestination === 'template' ? bdTplCategory : undefined,
+          eventType: bdDestination === 'template' ? bdTplEvent : undefined,
+          aspectRatio: bdDestination === 'template' ? bdTplRatio : undefined,
+          badgeText: bdDestination === 'template' ? bdTplBadge : undefined,
+          ctaLabel: bdDestination === 'template' ? bdTplCta : undefined,
+          motionConfig: bdDestination === 'template' ? bdMotionConfig : undefined,
+          prompt: cleanPrompt,
+          promptSkeleton: cleanPrompt,
+          accentColor: bdAccentColor,
+          anchorX: bdAnchorX,
+          anchorY: bdAnchorY,
+          defaultScale: bdDefaultScale,
+        },
+      });
       setBdPrompt('');
       setBdLabel('');
       onMessage?.(
-        `Décor FLUX « ${res.backdrop.label} » généré et stocké (${res.storedInR2 ? 'Cloudflare R2' : 'BDD'}). Réutilisable à l’infini sans coût API.`
+        res.template
+          ? `Template complet FLUX « ${res.template.title} » généré et stocké (${res.storedInR2 ? 'Cloudflare R2' : 'BDD'}) !`
+          : `Décor FLUX « ${res.backdrop.label} » généré et routé vers ${bdDestination} (0 FCFA/usage annonceur).`
       );
       await loadAdminStudio();
     } catch (err) {
@@ -504,6 +567,16 @@ export function AdminAiStudioPanel({
       await loadAdminStudio();
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Erreur suppression décor.');
+    }
+  };
+
+  const handleDeleteAdminTemplate = async (id: string) => {
+    try {
+      await apiRequest(`/api/v1/ai-studio/admin/templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      onMessage?.('Template personnalisé supprimé.');
+      await loadAdminStudio();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Erreur suppression template.');
     }
   };
 
@@ -1789,80 +1862,137 @@ export function AdminAiStudioPanel({
         </div>
       </div>
 
-      {/* Usine à Décors, Scènes Mannequinat & Studios Catalogue (0 FCFA / usage annonceur) */}
+      {/* Usine Unifiée Multi-Destinations : Décors, Mannequinat, Catalogues & Templates Animés (0 FCFA / usage) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h4 className="font-bold text-slate-900 flex items-center gap-2">
               <ImageIcon className="w-4 h-4 text-emerald-600" />
-              Usine à Décors &amp; Scènes Mannequinat ({customBackdrops.length} publiés · 0 FCFA / usage)
+              Usine Unifiée : Décors, Mannequins, Catalogues &amp; Templates Animés ({customBackdrops.length} décors · {adminTemplates.length} templates · 0 FCFA / usage)
             </h4>
             <p className="text-xs text-slate-500">
-              Importez vos photos studio/mannequinat (Freepik, shootings maison) ou générez-en une seule fois via FLUX :
-              chaque décor est aussitôt disponible pour tous vos annonceurs en rendu local gratuit.
+              Choisissez la <strong>destination exacte</strong>, réglez la mise en scène (et l’animation si c’est un Template), puis{' '}
+              <strong>importez une photo</strong> (Freepik, maison) <strong>OU générez 1× via FLUX</strong> : le système classe automatiquement dans le bon onglet annonceur.
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-2.5">
-            <div className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
-              <Upload className="w-3.5 h-3.5 text-emerald-600" />
-              Importer un décor / fond mannequin (JPG, PNG, WebP)
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <input
-                type="text"
-                value={bdLabel}
-                onChange={(e) => setBdLabel(e.target.value)}
-                placeholder="Nom du décor (ex: Showroom Dakar)"
-                className="sm:col-span-2 h-9 rounded-lg border border-slate-300 bg-white px-2.5"
-              />
+        {/* 1. Sélecteur de destination clair */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+          {[
+            { id: 'backdrop' as const, label: 'Décor Studio & Retouche', sub: 'Onglet Produit & Prompt' },
+            { id: 'mannequin' as const, label: 'Scène Mannequinat', sub: 'Onglet Mannequin' },
+            { id: 'catalog' as const, label: 'Vitrine Catalogue', sub: 'Onglet Catalogue (+ grille)' },
+            { id: 'template' as const, label: 'Template Animé Complet', sub: 'Onglet Templates + Vidéo Pro' },
+          ].map((dest) => {
+            const active = bdDestination === dest.id;
+            return (
+              <button
+                key={dest.id}
+                type="button"
+                onClick={() => setBdDestination(dest.id)}
+                className={`p-3 rounded-xl border text-left transition-all ${
+                  active
+                    ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-500/20'
+                    : 'border-slate-200 bg-slate-50/70 hover:border-slate-300'
+                }`}
+              >
+                <div className={`font-extrabold ${active ? 'text-emerald-950' : 'text-slate-900'}`}>{dest.label}</div>
+                <div className="text-[10px] text-slate-500 mt-0.5">{dest.sub}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 2. Métadonnées partagées & paramètres spécifiques à la destination */}
+        <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            <input
+              type="text"
+              value={bdLabel}
+              onChange={(e) => setBdLabel(e.target.value)}
+              placeholder={
+                bdDestination === 'template'
+                  ? 'Nom du template (ex: Promo Boisson Océan)'
+                  : 'Nom (ex: Showroom Marbre Beige)'
+              }
+              className="sm:col-span-2 h-9 rounded-lg border border-slate-300 bg-white px-2.5 font-semibold"
+            />
+            {bdDestination === 'backdrop' && (
               <select
                 value={bdCategory}
                 onChange={(e) => setBdCategory(e.target.value as AdminBackdropCategory)}
                 className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-semibold"
               >
-                <option value="mannequin">Mannequin / Porté</option>
                 <option value="studio">Studio Produit</option>
-                <option value="catalog">Vitrine Catalogue</option>
                 <option value="lifestyle">Lifestyle / Décor</option>
               </select>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-              <label className="flex flex-col gap-0.5 text-[10px] font-bold text-slate-600">
-                Accent ({bdAccentColor})
-                <input
-                  type="color"
-                  value={bdAccentColor}
-                  onChange={(e) => setBdAccentColor(e.target.value)}
-                  className="h-8 w-full rounded border border-slate-300 bg-white px-1 cursor-pointer"
-                />
-              </label>
-              <label className="flex flex-col gap-0.5 text-[10px] font-bold text-slate-600">
-                Position X ({bdAnchorX}%)
+            )}
+            {bdDestination === 'catalog' && (
+              <select
+                value={bdCatalogLayout}
+                onChange={(e) => setBdCatalogLayout(e.target.value)}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-semibold"
+              >
+                <option value="editorial_magazine">Style : Magazine Éditorial</option>
+                <option value="luxe_showcase">Style : Vitrine Luxe</option>
+                <option value="bento_modern">Style : Bento Moderne</option>
+                <option value="grid_glass">Style : Grille Glass</option>
+                <option value="promo_mosaic">Style : Mosaïque Promo</option>
+                <option value="service_menu">Style : Carte &amp; Menus Services</option>
+              </select>
+            )}
+            {bdDestination === 'mannequin' && (
+              <div className="h-9 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 flex items-center text-[11px] font-bold text-emerald-900">
+                Routé vers : Onglet Mannequin
+              </div>
+            )}
+            {bdDestination === 'template' && (
+              <select
+                value={bdTplRatio}
+                onChange={(e) => setBdTplRatio(e.target.value as '9:16' | '1:1' | '16:9')}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-semibold"
+              >
+                <option value="9:16">9:16 (Statut / Reels)</option>
+                <option value="1:1">1:1 (Carré Feed)</option>
+                <option value="16:9">16:9 (Paysage YouTube)</option>
+              </select>
+            )}
+
+            <label className="flex items-center gap-2 bg-white border border-slate-300 rounded-lg px-2 h-9">
+              <span className="text-[10px] font-bold text-slate-600 shrink-0">Accent:</span>
+              <input
+                type="color"
+                value={bdAccentColor}
+                onChange={(e) => setBdAccentColor(e.target.value)}
+                className="h-6 w-full rounded cursor-pointer"
+              />
+            </label>
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="flex flex-col text-[9px] font-bold text-slate-500">
+                X%
                 <input
                   type="number"
                   min={-45}
                   max={45}
                   value={bdAnchorX}
                   onChange={(e) => setBdAnchorX(Number(e.target.value || 0))}
-                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 font-mono"
+                  className="h-7 rounded border border-slate-300 bg-white px-1 font-mono text-center"
                 />
               </label>
-              <label className="flex flex-col gap-0.5 text-[10px] font-bold text-slate-600">
-                Position Y ({bdAnchorY}%)
+              <label className="flex flex-col text-[9px] font-bold text-slate-500">
+                Y%
                 <input
                   type="number"
                   min={-45}
                   max={45}
                   value={bdAnchorY}
                   onChange={(e) => setBdAnchorY(Number(e.target.value || 0))}
-                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 font-mono"
+                  className="h-7 rounded border border-slate-300 bg-white px-1 font-mono text-center"
                 />
               </label>
-              <label className="flex flex-col gap-0.5 text-[10px] font-bold text-slate-600">
-                Échelle ({bdDefaultScale}x)
+              <label className="flex flex-col text-[9px] font-bold text-slate-500">
+                Échelle
                 <input
                   type="number"
                   min={0.4}
@@ -1870,47 +2000,226 @@ export function AdminAiStudioPanel({
                   step={0.05}
                   value={bdDefaultScale}
                   onChange={(e) => setBdDefaultScale(Number(e.target.value || 1))}
-                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 font-mono"
+                  className="h-7 rounded border border-slate-300 bg-white px-1 font-mono text-center"
                 />
               </label>
             </div>
-            <div className="flex items-center gap-2">
-              <input
-                ref={backdropFileInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={handleUploadCustomBackdrop}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={uploadingBackdrop || generatingBackdrop}
-                onClick={() => backdropFileInputRef.current?.click()}
-                className="w-full h-9 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                {uploadingBackdrop ? 'Optimisation Sharp & R2...' : 'Choisir une photo & Publier'}
-              </button>
+          </div>
+
+          {bdDestination === 'template' && (
+            <div className="pt-2.5 border-t border-slate-200 space-y-2.5">
+              <div className="text-[11px] font-extrabold text-indigo-950">
+                Configuration du Template Complet (Secteur + Événement + Recette Animation Cinéma)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <select
+                  value={bdTplCategory}
+                  onChange={(e) => setBdTplCategory(e.target.value)}
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-semibold"
+                >
+                  <option value="ecommerce">E-Commerce / Boutique</option>
+                  <option value="mode">Mode &amp; Prêt-à-Porter</option>
+                  <option value="beaute">Beauté &amp; Cosmétiques</option>
+                  <option value="bijoux_luxe">Bijoux &amp; Luxe</option>
+                  <option value="restaurant">Restaurant &amp; Traiteur</option>
+                  <option value="boissons_cafe">Boissons &amp; Café</option>
+                  <option value="tech">High-Tech &amp; Smartphones</option>
+                  <option value="automobile">Automobile &amp; Moto</option>
+                  <option value="immobilier">Immobilier</option>
+                  <option value="services">Services &amp; Artisans</option>
+                </select>
+                <select
+                  value={bdTplEvent}
+                  onChange={(e) => setBdTplEvent(e.target.value)}
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-semibold"
+                >
+                  <option value="promo_flash">Promo Flash</option>
+                  <option value="nouveau_produit">Nouveau Produit</option>
+                  <option value="black_friday">Black Friday</option>
+                  <option value="ramadan_aid">Ramadan / Aïd</option>
+                  <option value="tabaski">Tabaski</option>
+                  <option value="noel_fetes">Fêtes / Fin d’année</option>
+                  <option value="saint_valentin">Saint-Valentin</option>
+                </select>
+                <input
+                  type="text"
+                  value={bdTplBadge}
+                  onChange={(e) => setBdTplBadge(e.target.value)}
+                  placeholder="Badge (ex: NOUVEAUTÉ)"
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-2.5"
+                />
+                <input
+                  type="text"
+                  value={bdTplCta}
+                  onChange={(e) => setBdTplCta(e.target.value)}
+                  placeholder="Bouton CTA (ex: Commander)"
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-2.5"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                <select
+                  value={bdMotionConfig.recipeId || ''}
+                  onChange={(e) => {
+                    const found = HOLLYWOOD_MOTION_RECIPES.find((r) => r.id === e.target.value);
+                    if (found) setBdMotionConfig(found.config);
+                  }}
+                  className="h-8 rounded-lg border border-indigo-300 bg-indigo-50 px-2 font-bold text-indigo-950 text-[11px]"
+                >
+                  <option value="">Recette Cinéma...</option>
+                  {HOLLYWOOD_MOTION_RECIPES.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={bdMotionConfig.motionIn}
+                  onChange={(e) =>
+                    setBdMotionConfig({
+                      ...bdMotionConfig,
+                      recipeId: undefined,
+                      motionIn: e.target.value as StudioProMotionConfig['motionIn'],
+                    })
+                  }
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-[11px]"
+                >
+                  {MOTION_IN_EFFECTS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      IN: {m.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={bdMotionConfig.motionLoop}
+                  onChange={(e) =>
+                    setBdMotionConfig({
+                      ...bdMotionConfig,
+                      recipeId: undefined,
+                      motionLoop: e.target.value as StudioProMotionConfig['motionLoop'],
+                    })
+                  }
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-[11px]"
+                >
+                  {MOTION_LOOP_EFFECTS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      Loop: {m.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={bdMotionConfig.atmosphere}
+                  onChange={(e) =>
+                    setBdMotionConfig({
+                      ...bdMotionConfig,
+                      recipeId: undefined,
+                      atmosphere: e.target.value as StudioProMotionConfig['atmosphere'],
+                    })
+                  }
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-[11px]"
+                >
+                  {MOTION_ATMOSPHERE_EFFECTS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      Atmo: {m.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={bdMotionConfig.motionText}
+                  onChange={(e) =>
+                    setBdMotionConfig({
+                      ...bdMotionConfig,
+                      recipeId: undefined,
+                      motionText: e.target.value as StudioProMotionConfig['motionText'],
+                    })
+                  }
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-[11px]"
+                >
+                  {MOTION_TEXT_EFFECTS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      Texte: {m.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={bdMotionConfig.motionOut}
+                  onChange={(e) =>
+                    setBdMotionConfig({
+                      ...bdMotionConfig,
+                      recipeId: undefined,
+                      motionOut: e.target.value as StudioProMotionConfig['motionOut'],
+                    })
+                  }
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-[11px]"
+                >
+                  {MOTION_OUT_EFFECTS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      OUT: {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
+          )}
+        </div>
+
+        {/* 3. Deux méthodes de création raccordées à la MÊME destination */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 flex flex-col justify-between gap-2.5">
+            <div>
+              <div className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                Méthode A : Importer une image (Freepik / Photoshop / Studio)
+              </div>
+              <p className="text-[11px] text-slate-600 mt-1">
+                Utilise la destination et les paramètres ci-dessus sans appel API externe.
+              </p>
+            </div>
+            <input
+              ref={backdropFileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={handleUploadCustomBackdrop}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={uploadingBackdrop || generatingBackdrop}
+              onClick={() => backdropFileInputRef.current?.click()}
+              className="w-full h-10 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {uploadingBackdrop
+                ? 'Optimisation Sharp & R2...'
+                : bdDestination === 'template'
+                ? 'Choisir visuel & Publier ce Template'
+                : 'Choisir une photo & Publier'}
+            </button>
           </div>
 
           <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
             <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              Générer un décor permanent via FLUX (1 appel admin = infini annonceurs)
+              Méthode B : Générer 1× via FLUX IA (classé dans « {bdDestination} »)
             </div>
             <textarea
               rows={2}
               value={bdPrompt}
               onChange={(e) => setBdPrompt(e.target.value)}
-              placeholder="Ex: Stylish African fashion boutique wooden counter with warm golden sunlight, travertine podium space in center, editorial luxury photography..."
+              placeholder={
+                bdDestination === 'mannequin'
+                  ? 'Ex: African fashion model standing in modern showroom, warm golden light, clean side display...'
+                  : bdDestination === 'catalog'
+                  ? 'Ex: Minimalist cream marble podium shelves with soft architectural shadows, clean catalog plate...'
+                  : 'Ex: Luxury ocean splash pedestal with sparkling droplets and bright sunlight...'
+              }
               className="w-full rounded-lg border border-slate-300 bg-white p-2 text-xs resize-none"
             />
             <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
               <span>
                 {providerHealth?.fluxConfigured
-                  ? 'FLUX configuré — prêt à générer'
-                  : 'Clé FAL_KEY requise pour la génération IA (ou importez une image à gauche)'}
+                  ? 'FLUX prêt — 1 appel admin = infini annonceurs'
+                  : 'Clé FAL_KEY requise (ou importez à gauche)'}
               </span>
               <button
                 type="button"
@@ -1924,6 +2233,38 @@ export function AdminAiStudioPanel({
             </div>
           </div>
         </div>
+
+        {/* Liste des Templates Personnalisés Admin */}
+        {adminTemplates.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-slate-100">
+            <div className="text-xs font-extrabold text-indigo-950">
+              Templates Complets Publiés ({adminTemplates.length}) — Visibles en tête de l’onglet Templates
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {adminTemplates.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="p-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 truncate">{tpl.title}</div>
+                    <div className="text-[10px] text-slate-600 font-mono truncate">
+                      {tpl.aspectRatio} · {tpl.categoryLabel} · {tpl.motionConfig?.atmosphere || 'specular_sweep'} / {tpl.motionConfig?.motionIn || 'slide_up_smooth'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteAdminTemplate(tpl.id)}
+                    className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-rose-600 shrink-0"
+                    title="Supprimer ce template"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {customBackdrops.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
@@ -1940,7 +2281,7 @@ export function AdminAiStudioPanel({
                     loading="lazy"
                   />
                   <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-slate-950/80 text-white text-[9px] font-bold uppercase tracking-wider">
-                    {bd.category}
+                    {bd.category}{bd.catalogLayout ? ` · ${bd.catalogLayout}` : ''}
                   </span>
                   <button
                     type="button"

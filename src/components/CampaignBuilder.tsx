@@ -121,6 +121,9 @@ export function CampaignBuilder({
   const [currency, setCurrency] = useState(() => getDefaultCurrencyForCountry(defaultCountry));
   const [budgetTotalMinor, setBudgetTotalMinor] = useState(25000);
   const [unitPriceMinor, setUnitPriceMinor] = useState(50);
+  const unitPriceManuallyEditedRef = useRef(false);
+  const pendingModelRateSyncRef = useRef<string | null>(null);
+  const [budgetAutoAdjustedHint, setBudgetAutoAdjustedHint] = useState<string | null>(null);
   const [durationDays, setDurationDays] = useState(3);
   const [skipPayment, setSkipPayment] = useState(false);
   const [isLocalBusiness, setIsLocalBusiness] = useState(false);
@@ -511,6 +514,7 @@ export function CampaignBuilder({
       return cond?.values[0] || 'ALL';
     };
     const timer = setTimeout(() => {
+      const requestedBmUpper = billingModel.toUpperCase();
       apiRequest<NonNullable<typeof resolvedPricing>>('/api/v1/campaigns/pricing/resolve', {
         method: 'POST',
         body: {
@@ -526,7 +530,31 @@ export function CampaignBuilder({
           isAgency: userRole === 'agency',
         },
       })
-        .then((res) => setResolvedPricing(res))
+        .then((res) => {
+          setResolvedPricing(res);
+          const shouldAutoSyncUnit =
+            pendingModelRateSyncRef.current === requestedBmUpper ||
+            (!unitPriceManuallyEditedRef.current && requestedBmUpper === 'CPV');
+          if (shouldAutoSyncUnit && res.effectiveRecommendedMinor > 0 && channelType !== 'youtube') {
+            pendingModelRateSyncRef.current = null;
+            setUnitPriceMinor(res.effectiveRecommendedMinor);
+            if (requestedBmUpper === 'CPV' || requestedBmUpper === 'CPM') {
+              const minB =
+                requestedBmUpper === 'CPV'
+                  ? Math.ceil(res.effectiveRecommendedMinor * 1000)
+                  : Math.ceil(res.effectiveRecommendedMinor);
+              setBudgetTotalMinor((prevBudget) => {
+                if (prevBudget < minB) {
+                  setBudgetAutoAdjustedHint(
+                    `Budget ajusté automatiquement au minimum officiel ${requestedBmUpper} (1 000 vues × tarif conseillé).`
+                  );
+                  return minB;
+                }
+                return prevBudget;
+              });
+            }
+          }
+        })
         .catch(() => {});
     }, 250);
     return () => clearTimeout(timer);
@@ -1380,15 +1408,32 @@ export function CampaignBuilder({
                     const nextBm = e.target.value as BillingModel;
                     setBillingModel(nextBm);
                     const nextBmUpper = nextBm.toUpperCase();
+                    unitPriceManuallyEditedRef.current = false;
+                    pendingModelRateSyncRef.current = nextBmUpper;
+                    setBudgetAutoAdjustedHint(null);
                     if (nextBmUpper === 'CPV' || nextBmUpper === 'CPM') {
                       if (channelType === 'youtube' && ytTargetViews < 1000) {
                         setYtTargetViews(1000);
                       }
-                      const minUnit = nextBmUpper === 'CPV' ? 2.5 : 2500;
-                      const refUnit = Math.max(minUnit, unitPriceMinor || 0);
-                      const minB = nextBmUpper === 'CPV' ? Math.ceil(refUnit * 1000) : Math.ceil(refUnit);
+                      const defaultScaleUnit =
+                        nextBmUpper === 'CPV'
+                          ? currency === 'EUR' || currency === 'USD'
+                            ? 0.05
+                            : currency === 'CAD'
+                            ? 0.08
+                            : 3.5
+                          : currency === 'EUR' || currency === 'USD'
+                          ? 1000
+                          : currency === 'CAD'
+                          ? 1200
+                          : 2500;
+                      setUnitPriceMinor(defaultScaleUnit);
+                      const minB = nextBmUpper === 'CPV' ? Math.ceil(defaultScaleUnit * 1000) : Math.ceil(defaultScaleUnit);
                       if (budgetTotalMinor < minB) {
                         setBudgetTotalMinor(minB);
+                        setBudgetAutoAdjustedHint(
+                          `Budget ajusté automatiquement au minimum officiel ${nextBmUpper} (1 000 vues).`
+                        );
                       }
                     }
                   }}
@@ -2759,7 +2804,10 @@ export function CampaignBuilder({
                       : 100
                   }
                   value={budgetTotalMinor}
-                  onChange={(e) => setBudgetTotalMinor(Math.max(0, Number(e.target.value)))}
+                  onChange={(e) => {
+                    setBudgetAutoAdjustedHint(null);
+                    setBudgetTotalMinor(Math.max(0, Number(e.target.value)));
+                  }}
                   className="w-full min-w-0 text-xs sm:text-sm font-mono border border-slate-300 rounded-lg px-2 sm:px-3 py-2"
                 />
               </div>
@@ -2777,13 +2825,26 @@ export function CampaignBuilder({
                 </label>
                 <input
                   type="number"
-                  step={billingModel === 'CPV' ? '0.5' : '1'}
-                  min={isAdminUser && skipPayment ? 0 : billingModel === 'CPV' ? 0.5 : 1}
+                  step={billingModel === 'CPV' ? '0.01' : '1'}
+                  min={isAdminUser && skipPayment ? 0 : billingModel === 'CPV' ? 0.01 : 1}
                   value={unitPriceMinor}
-                  onChange={(e) => setUnitPriceMinor(Math.max(0, Number(e.target.value)))}
+                  onChange={(e) => {
+                    unitPriceManuallyEditedRef.current = true;
+                    pendingModelRateSyncRef.current = null;
+                    setUnitPriceMinor(Math.max(0, Number(e.target.value)));
+                  }}
                   className="w-full min-w-0 text-xs sm:text-sm font-mono border border-slate-300 rounded-lg px-2 sm:px-3 py-2"
                 />
               </div>
+            </div>
+
+            <div className="text-[11px] text-slate-500 -mt-1 space-y-1">
+              <p>
+                <strong>Budget publicitaire de diffusion</strong> : c’est le montant total investi pour vos vues/clics (indépendant du prix du produit affiché sur votre visuel).
+              </p>
+              {budgetAutoAdjustedHint && (
+                <p className="text-emerald-700 font-medium">{budgetAutoAdjustedHint}</p>
+              )}
             </div>
 
             {/* Multi-Country Target Chips + Payez chez vous banner */}
@@ -2887,11 +2948,18 @@ export function CampaignBuilder({
                   type="button"
                   onClick={() => {
                     const nextUnit = resolvedPricing.effectiveRecommendedMinor;
+                    unitPriceManuallyEditedRef.current = true;
+                    pendingModelRateSyncRef.current = null;
                     setUnitPriceMinor(nextUnit);
                     const bmUpper = billingModel.toUpperCase();
                     if (bmUpper === 'CPV' || bmUpper === 'CPM') {
                       const minB = bmUpper === 'CPV' ? Math.ceil(nextUnit * 1000) : Math.ceil(nextUnit);
-                      if (budgetTotalMinor < minB) setBudgetTotalMinor(minB);
+                      if (budgetTotalMinor < minB) {
+                        setBudgetTotalMinor(minB);
+                        setBudgetAutoAdjustedHint(
+                          `Budget ajusté au minimum officiel ${bmUpper} (1 000 vues × ${nextUnit} ${resolvedPricing.currency}).`
+                        );
+                      }
                     }
                   }}
                   className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold shrink-0"

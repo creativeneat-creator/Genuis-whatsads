@@ -44,7 +44,12 @@ import {
 import type { AiStudioCampaignContext, AiStudioCampaignReturnPayload } from '../types/whatsads.ts';
 import { AnimatedTemplatePreview } from './AnimatedTemplatePreview.tsx';
 import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
-import { LiveStudioStagePreview, type CatalogLayoutStyle } from './LiveStudioStagePreview.tsx';
+import {
+  DEFAULT_STUDIO_PRODUCT_TRANSFORM,
+  LiveStudioStagePreview,
+  type CatalogLayoutStyle,
+  type StudioProductTransform,
+} from './LiveStudioStagePreview.tsx';
 import { StudioColorCustomizer, type StudioColorPalette } from './StudioColorCustomizer.tsx';
 import { StudioPhotoEditorModal } from './StudioPhotoEditorModal.tsx';
 import {
@@ -1173,6 +1178,9 @@ export function AIStudioWorkspace({
   });
   const [destinationUrl, setDestinationUrl] = useState(() => campaignContext?.destinationUrl || '');
   const [productImageBase64, setProductImageBase64] = useState<string>('');
+  const [productTransform, setProductTransform] = useState<StudioProductTransform>(
+    DEFAULT_STUDIO_PRODUCT_TRANSFORM
+  );
   const [removeBackground, setRemoveBackground] = useState(true);
   const [promptRenderEngine, setPromptRenderEngine] = useState<'internal' | 'ai'>('internal');
   const [productRenderEngine, setProductRenderEngine] = useState<'internal' | 'ai'>('internal');
@@ -1203,6 +1211,10 @@ export function AIStudioWorkspace({
   const [activeVideoJobId, setActiveVideoJobId] = useState<string | null>(null);
   const [videoJobProgress, setVideoJobProgress] = useState<number>(0);
   const [videoJobStage, setVideoJobStage] = useState<string>('');
+  const [generationElapsedSec, setGenerationElapsedSec] = useState<number>(0);
+  const [showAnimate25dModal, setShowAnimate25dModal] = useState<boolean>(false);
+  const [animateModalMode, setAnimateModalMode] = useState<'25d' | 'storyboard'>('25d');
+  const [animateModalAspectRatio, setAnimateModalAspectRatio] = useState<StudioAspectRatio>('9:16');
   const [remixingVideo, setRemixingVideo] = useState<boolean>(false);
   const [unlockingAudioAssetId, setUnlockingAudioAssetId] = useState<string | null>(null);
   const videoPollTimerRef = useRef<number | null>(null);
@@ -1319,6 +1331,7 @@ export function AIStudioWorkspace({
       setCtaLabel(meta.defaultCta);
     }
     setHasPendingVisualChanges(true);
+    setStageViewMode('live');
   };
 
   const currentColorPalette: StudioColorPalette = {
@@ -1427,6 +1440,27 @@ export function AIStudioWorkspace({
     aiRewriteRule?.enabled !== false &&
     aiRewriteGrp?.enabled !== false;
   const aiRewriteCost = aiRewriteRule?.effectiveCreditsCost ?? 1;
+
+  const createSilentQuickDraft = useCallback(async (): Promise<string | null> => {
+    try {
+      const res = await apiRequest<{ draft: StudioDraftBinding }>('/api/v1/ai-studio/quick-draft', {
+        method: 'POST',
+        body: {
+          title: headline.trim() || brandName.trim() || 'Brouillon campagne Studio Créa',
+          channelType: targetChannel,
+        },
+      });
+      setSelectedDraftId(res.draft.id);
+      setSelectedCampaignId('');
+      setBindings((prev) => ({
+        ...prev,
+        drafts: [res.draft, ...prev.drafts.filter((d) => d.id !== res.draft.id)],
+      }));
+      return res.draft.id;
+    } catch {
+      return null;
+    }
+  }, [headline, brandName, targetChannel]);
 
   const handleCreateQuickDraft = async () => {
     setCreatingQuickDraft(true);
@@ -1717,6 +1751,18 @@ export function AIStudioWorkspace({
     loadStudioState();
   }, [loadStudioState]);
 
+  useEffect(() => {
+    if (!generating && !composingVideo) {
+      setGenerationElapsedSec(0);
+      return;
+    }
+    setGenerationElapsedSec(0);
+    const id = window.setInterval(() => {
+      setGenerationElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [generating, composingVideo]);
+
   const audioObjectUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1783,7 +1829,9 @@ export function AIStudioWorkspace({
     try {
       const b64 = await fileToNormalizedBase64(file);
       setProductImageBase64(b64);
+      setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);
       setHasPendingVisualChanges(true);
+      setStageViewMode('live');
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Impossible de lire cette photo.');
@@ -1804,11 +1852,11 @@ export function AIStudioWorkspace({
   };
 
   const handleOpenPhotoEditor = (target: { kind: 'product' } | { kind: 'catalog'; index: number }) => {
-    if (!hasCampaignBinding && !isAdminUser) {
-      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne ci-dessus avant de retoucher ou détourer une photo.');
-      return;
-    }
+    setErrorMsg(null);
     setPhotoEditorTarget(target);
+    if (!hasCampaignBinding && !isAdminUser) {
+      void createSilentQuickDraft();
+    }
   };
 
   const handleUnlockLockedAudioAsset = async (asset: StudioAssetItem) => {
@@ -2022,6 +2070,7 @@ export function AIStudioWorkspace({
           hideTextOverlay,
           renderEngine: selectedRenderEngine,
           productImageBase64: preparedProductImageBase64,
+          productTransform: preparedProductImageBase64 ? productTransform : undefined,
           catalogItems: preparedCatalogItems,
           campaignId: activeCampaignId || undefined,
           draftId: activeDraftId || undefined,
@@ -2237,16 +2286,30 @@ export function AIStudioWorkspace({
     [activeCampaignId, activeDraftId, loadStudioState, walletStatus?.usagePricing]
   );
 
-  const handleComposeVideo25D = async (opts?: { fromActiveImage?: boolean }) => {
+  const handleComposeVideo25D = async (opts?: {
+    fromActiveImage?: boolean;
+    videoModeOverride?: '25d' | 'storyboard';
+    aspectRatioOverride?: StudioAspectRatio;
+  }) => {
     setErrorMsg(null);
     setSuccessMsg(null);
 
+    let resolvedDraftIdForCall = activeDraftId;
     if (!hasCampaignBinding && !isAdminUser) {
-      setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de composer une vidéo.');
-      return;
+      const createdId = await createSilentQuickDraft();
+      if (createdId) {
+        resolvedDraftIdForCall = createdId;
+      } else {
+        setErrorMsg('Démarrez ou sélectionnez un brouillon de campagne avant de composer une vidéo.');
+        return;
+      }
     }
 
-    const effectiveVideoMode = opts?.fromActiveImage ? '25d' : videoMode;
+    const effectiveVideoMode = opts?.videoModeOverride
+      ? opts.videoModeOverride
+      : opts?.fromActiveImage
+      ? '25d'
+      : videoMode;
     const useActive = Boolean(opts?.fromActiveImage && reusableImageAsset);
     const isPromptFlow = !useActive && videoSourceMode === 'prompt_two_step';
 
@@ -2266,8 +2329,14 @@ export function AIStudioWorkspace({
 
     setComposingVideo(true);
     setActiveVideoJobId(null);
-    setVideoJobProgress(0);
-    setVideoJobStage('');
+    setVideoJobProgress(8);
+    setVideoJobStage(
+      effectiveVideoMode === 'pure_ai'
+        ? 'Préparation et envoi vers Wan 2.1 IA...'
+        : effectiveVideoMode === 'storyboard'
+        ? 'Préparation des 3 scènes Storyboard...'
+        : 'Préparation de l’animation caméra 2.5D HD...'
+    );
     pollTransientErrorsRef.current = 0;
 
     try {
@@ -2281,14 +2350,16 @@ export function AIStudioWorkspace({
         audioTrackId: selectedAudioTrackId || undefined,
         voiceoverAssetId: selectedVoiceoverId || undefined,
         aspectRatio:
-          useActive && reusableImageAsset?.aspectRatio
+          opts?.aspectRatioOverride
+            ? opts.aspectRatioOverride
+            : useActive && reusableImageAsset?.aspectRatio
             ? reusableImageAsset.aspectRatio
             : preferReusableAsset && reusableImageAsset?.aspectRatio
             ? reusableImageAsset.aspectRatio
             : aspectRatio,
         durationSec: videoDurationSec,
         campaignId: activeCampaignId || undefined,
-        draftId: activeDraftId || undefined,
+        draftId: resolvedDraftIdForCall || undefined,
         motionPreset: videoMotionPreset,
         transitionStyle: videoTransitionStyle,
         templateId: selectedTemplateId || undefined,
@@ -3902,7 +3973,9 @@ export function AIStudioWorkspace({
                           type="button"
                           onClick={() => {
                             setProductImageBase64('');
+                            setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);
                             setHasPendingVisualChanges(true);
+                            setStageViewMode('live');
                           }}
                           className="px-2.5 py-2 min-h-[40px] rounded-lg bg-white border border-rose-200 text-rose-600 text-[11px] font-bold"
                         >
@@ -4190,7 +4263,7 @@ export function AIStudioWorkspace({
                           setHasPendingVisualChanges(true);
                           setStageViewMode('live');
                         }}
-                        placeholder="Prix animé (ex: 15 000 F)"
+                        placeholder="Prix du produit sur la vidéo (ex: 15 000 F)"
                         className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-mono"
                       />
                       <input
@@ -4274,6 +4347,7 @@ export function AIStudioWorkspace({
                   onChange={(e) => {
                     setAspectRatio(e.target.value as StudioAspectRatio);
                     setHasPendingVisualChanges(true);
+                    setStageViewMode('live');
                   }}
                   className="w-full h-11 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
                 >
@@ -4284,16 +4358,23 @@ export function AIStudioWorkspace({
               </div>
 
               {/* Async Job Live Progress */}
-              {activeVideoJobId && (
-                <div className="rounded-xl border border-emerald-300 bg-emerald-50/90 p-3 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-emerald-950">
-                    <span>{videoJobStage || 'Rendu Wan 2.1 en cours...'}</span>
-                    <span className="font-mono">{videoJobProgress}%</span>
+              {composingVideo && (
+                <div className="rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50/90 dark:bg-emerald-950/50 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-950 dark:text-emerald-100">
+                    <span className="truncate">{videoJobStage || 'Rendu vidéo en cours...'}</span>
+                    <span className="font-mono tabular-nums shrink-0 flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-900/10 dark:bg-white/10">
+                        <Clock className="w-3 h-3" />
+                        {String(Math.floor(generationElapsedSec / 60)).padStart(2, '0')}:
+                        {String(generationElapsedSec % 60).padStart(2, '0')}
+                      </span>
+                      <span>{Math.max(8, videoJobProgress)}%</span>
+                    </span>
                   </div>
-                  <div className="w-full h-2 rounded-full bg-emerald-200 overflow-hidden">
+                  <div className="w-full h-2 rounded-full bg-emerald-200 dark:bg-emerald-900 overflow-hidden">
                     <div
                       className="h-full bg-emerald-600 transition-all duration-500"
-                      style={{ width: `${Math.max(5, Math.min(100, videoJobProgress))}%` }}
+                      style={{ width: `${Math.max(8, Math.min(100, videoJobProgress))}%` }}
                     />
                   </div>
                 </div>
@@ -4941,6 +5022,7 @@ export function AIStudioWorkspace({
                         type="button"
                         onClick={() => {
                           setProductImageBase64('');
+                          setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);
                           setHasPendingVisualChanges(true);
                           setStageViewMode('live');
                         }}
@@ -5627,7 +5709,7 @@ export function AIStudioWorkspace({
                             setHasPendingVisualChanges(true);
                             setStageViewMode('live');
                           }}
-                          placeholder="Prix / Offre (ex: 25000)"
+                          placeholder="Prix du produit sur le visuel (ex: 25000)"
                           className="flex-1 min-w-0 bg-transparent px-3 text-xs font-mono focus:outline-none"
                         />
                         <select
@@ -5650,7 +5732,7 @@ export function AIStudioWorkspace({
                       </div>
                       {priceTag.trim() && (
                         <div className="text-[10px] text-emerald-700 dark:text-emerald-400 font-medium px-1">
-                          Affiché sur le créa : <span className="font-mono font-bold">{formattedCreativePrice}</span>
+                          Prix produit affiché sur l’affiche : <span className="font-mono font-bold">{formattedCreativePrice}</span> (distinct du budget de campagne)
                         </div>
                       )}
                     </div>
@@ -5796,6 +5878,18 @@ export function AIStudioWorkspace({
                         </button>
                       </div>
                     )}
+                    {activeAsset &&
+                      stageViewMode === 'server' &&
+                      Boolean(productImageBase64) &&
+                      ['prompt', 'product', 'mannequin'].includes(activeTab) && (
+                        <button
+                          type="button"
+                          onClick={() => setStageViewMode('live')}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
+                        >
+                          Ajuster position / taille
+                        </button>
+                      )}
                     {activeAsset && formatRetentionCountdown(activeAsset.expiresAt, activeAsset.storagePurged) && (
                       <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center gap-1">
                         <Clock className="w-3 h-3" />
@@ -5838,7 +5932,7 @@ export function AIStudioWorkspace({
                 </div>
               )}
 
-            <div className="min-h-[340px] sm:min-h-[430px] rounded-2xl bg-slate-950 flex items-center justify-center p-3">
+            <div className="relative min-h-[340px] sm:min-h-[430px] rounded-2xl bg-slate-950 flex items-center justify-center p-3 overflow-hidden">
               {previewingTemplate ? (
                 <AnimatedTemplatePreview
                   template={previewingTemplate}
@@ -5865,6 +5959,15 @@ export function AIStudioWorkspace({
                       ? reusableImageAsset.thumbnailPreviewDataUrl || reusableImageAsset.previewUrl || undefined
                       : productImageBase64
                   }
+                  productTransform={productTransform}
+                  onProductTransformChange={(nextTransform) => {
+                    setProductTransform(nextTransform);
+                    setHasPendingVisualChanges(true);
+                  }}
+                  onResetProductTransform={() => {
+                    setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);
+                    setHasPendingVisualChanges(true);
+                  }}
                   catalogLayout={catalogLayout}
                   catalogItems={catalogItems.map((it) => ({
                     ...it,
@@ -5909,6 +6012,53 @@ export function AIStudioWorkspace({
                   <p className="text-[11px]">
                     Choisissez un mode à gauche (ou piochez dans les {templatesTotal}+ Templates Produits &amp; Services), puis cliquez sur « Générer ».
                   </p>
+                </div>
+              )}
+
+              {(composingVideo || generating) && (
+                <div className="absolute inset-0 z-40 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+                  <div className="w-full max-w-xs rounded-2xl bg-slate-900/95 border border-emerald-500/40 p-4 shadow-2xl space-y-3 text-white">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <RefreshCw className="w-4 h-4 text-emerald-400 animate-spin shrink-0" />
+                        <span className="text-xs font-extrabold truncate">
+                          {composingVideo ? 'Rendu vidéo en cours' : 'Génération HD en cours'}
+                        </span>
+                      </div>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-[11px] font-mono font-bold text-emerald-300 tabular-nums shrink-0">
+                        <Clock className="w-3 h-3" />
+                        {String(Math.floor(generationElapsedSec / 60)).padStart(2, '0')}:
+                        {String(generationElapsedSec % 60).padStart(2, '0')}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] text-slate-300 leading-snug">
+                      {composingVideo
+                        ? videoJobStage || 'Encodage vidéo 2.5D & mixage audio...'
+                        : generatingStageLabel || 'Composition studio haute définition...'}
+                    </p>
+
+                    <div className="space-y-1">
+                      <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-500"
+                          style={{
+                            width: composingVideo
+                              ? `${Math.max(8, Math.min(100, videoJobProgress))}%`
+                              : `${Math.min(92, 18 + generationElapsedSec * 9)}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                        <span>Traitement serveur sécurisé</span>
+                        <span>
+                          {composingVideo
+                            ? `${Math.max(8, Math.min(100, videoJobProgress))}%`
+                            : `${Math.min(92, 18 + generationElapsedSec * 9)}%`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -6059,18 +6209,48 @@ export function AIStudioWorkspace({
                   <button
                     type="button"
                     disabled={composingVideo}
-                    onClick={() => handleComposeVideo25D({ fromActiveImage: true })}
+                    onClick={() => {
+                      if (activeTab === 'video') {
+                        void handleComposeVideo25D({ fromActiveImage: true });
+                      } else {
+                        setAnimateModalMode(videoMode === 'storyboard' ? 'storyboard' : '25d');
+                        setAnimateModalAspectRatio(reusableImageAsset.aspectRatio || aspectRatio);
+                        setShowAnimate25dModal(true);
+                      }
+                    }}
                     className="h-11 px-3 rounded-xl border border-emerald-600 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 text-xs font-bold flex items-center justify-center gap-1.5"
                   >
                     <Film className="w-4 h-4" />
                     {composingVideo
-                      ? 'Montage Vidéo 2.5D...'
+                      ? `Montage ${Math.max(8, videoJobProgress)}% · ${String(Math.floor(generationElapsedSec / 60)).padStart(2, '0')}:${String(generationElapsedSec % 60).padStart(2, '0')}`
                       : activeAsset?.assetKind === 'video'
                       ? 'Ré-animer en Vidéo 2.5D HD'
                       : 'Animer en Vidéo 2.5D HD'}
                   </button>
                 )}
               </div>
+
+              {composingVideo && (
+                <div className="rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50/90 dark:bg-emerald-950/50 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-emerald-950 dark:text-emerald-100">
+                    <span className="truncate">{videoJobStage || 'Rendu vidéo en cours...'}</span>
+                    <span className="font-mono tabular-nums shrink-0 flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-900/10 dark:bg-white/10">
+                        <Clock className="w-3 h-3" />
+                        {String(Math.floor(generationElapsedSec / 60)).padStart(2, '0')}:
+                        {String(generationElapsedSec % 60).padStart(2, '0')}
+                      </span>
+                      <span>{Math.max(8, videoJobProgress)}%</span>
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-emerald-200 dark:bg-emerald-900 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 transition-all duration-500"
+                      style={{ width: `${Math.max(8, Math.min(100, videoJobProgress))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {voiceoverTracks.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -6409,6 +6589,210 @@ export function AIStudioWorkspace({
                 {downloadingAssetId === pendingOneTimeDownloadAsset.id
                   ? 'Téléchargement...'
                   : 'Confirmer le téléchargement (1/1)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de configuration Animation 2.5D / Storyboard (depuis n’importe quel onglet) */}
+      {showAnimate25dModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAnimate25dModal(false);
+          }}
+        >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <Film className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                    Configurer l’animation Vidéo 2.5D HD
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    Choisissez le mouvement caméra, la fluidité et le rythme avant génération
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAnimate25dModal(false)}
+                className="w-9 h-9 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center shrink-0"
+                aria-label="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              {/* Type d'animation */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Style d’animation
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: '25d' as const, title: 'Animation 2.5D HD', desc: 'Effet profondeur + caméra fluide' },
+                    { id: 'storyboard' as const, title: 'Storyboard 3 angles', desc: '3 plans dynamiques enchaînés' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAnimateModalMode(opt.id)}
+                      className={`p-2.5 rounded-xl border text-left transition-colors ${
+                        animateModalMode === opt.id
+                          ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40'
+                          : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white">{opt.title}</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">{opt.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Mouvement Caméra */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Mouvement de caméra &amp; cadrage
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {MOTION_PRESET_OPTIONS.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setVideoMotionPreset(m.id);
+                        setHasPendingVisualChanges(true);
+                      }}
+                      className={`p-2.5 rounded-xl border text-left transition-colors ${
+                        videoMotionPreset === m.id
+                          ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/40'
+                          : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="text-[11px] font-extrabold text-slate-900 dark:text-white">{m.label}</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">{m.hint}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Fluidité / Transition, Durée & Format */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Fluidité / Transition
+                  </label>
+                  <select
+                    value={videoTransitionStyle}
+                    onChange={(e) => {
+                      setVideoTransitionStyle(e.target.value as StudioTransitionStyle);
+                      setHasPendingVisualChanges(true);
+                    }}
+                    className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                  >
+                    {TRANSITION_STYLE_OPTIONS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Durée
+                  </label>
+                  <select
+                    value={videoDurationSec < 8 ? 12 : videoDurationSec}
+                    onChange={(e) => {
+                      setVideoDurationSec(Number(e.target.value));
+                      setHasPendingVisualChanges(true);
+                    }}
+                    className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-mono font-bold"
+                  >
+                    <option value={8}>8 secondes</option>
+                    <option value={12}>12 secondes</option>
+                    <option value={15}>15 secondes</option>
+                    <option value={20}>20 secondes</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Format vidéo
+                  </label>
+                  <select
+                    value={animateModalAspectRatio}
+                    onChange={(e) => setAnimateModalAspectRatio(e.target.value as StudioAspectRatio)}
+                    className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-xs font-semibold"
+                  >
+                    <option value="9:16">9:16 Statut / Reels</option>
+                    <option value="1:1">1:1 Carré</option>
+                    <option value="16:9">16:9 Paysage</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Voix Off + Musique */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <Music2 className="w-3.5 h-3.5 text-emerald-600" />
+                    Musique sélectionnée
+                  </span>
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-300 truncate max-w-[220px]">
+                    {selectedTrack?.title || 'Aucune piste'}
+                  </span>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    Voix Off (optionnel)
+                  </label>
+                  <select
+                    value={selectedVoiceoverId}
+                    onChange={(e) => setSelectedVoiceoverId(e.target.value)}
+                    className="w-full h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-semibold"
+                  >
+                    <option value="">Aucune voix off (musique seule)</option>
+                    {voiceoverTracks.map((vo) => (
+                      <option key={vo.id} value={vo.id}>
+                        [Voix Off] {vo.title} · {vo.durationSec}s
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/60 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setShowAnimate25dModal(false)}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={composingVideo}
+                onClick={() => {
+                  setVideoMode(animateModalMode);
+                  setShowAnimate25dModal(false);
+                  void handleComposeVideo25D({
+                    fromActiveImage: true,
+                    videoModeOverride: animateModalMode,
+                    aspectRatioOverride: animateModalAspectRatio,
+                  });
+                }}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
+              >
+                <Film className="w-3.5 h-3.5" />
+                Lancer l’animation Vidéo
               </button>
             </div>
           </div>

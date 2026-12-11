@@ -1308,6 +1308,16 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         }))
       : undefined;
 
+    const rawProductTransform =
+      body.productTransform && typeof body.productTransform === 'object'
+        ? {
+            offsetX: Math.max(-50, Math.min(50, Number(body.productTransform.offsetX ?? 0) || 0)),
+            offsetY: Math.max(-50, Math.min(50, Number(body.productTransform.offsetY ?? 0) || 0)),
+            scale: Math.max(0.4, Math.min(2.0, Number(body.productTransform.scale ?? 1) || 1)),
+            fitMode: (body.productTransform.fitMode === 'cover' ? 'cover' : 'contain') as 'contain' | 'cover',
+          }
+        : undefined;
+
     const generated = await generateStudioVisualAsset({
       userId,
       mode: visualMode,
@@ -1332,6 +1342,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       hideTextOverlay: Boolean(body.hideTextOverlay),
       renderEngine: requestedRenderEngine,
       productImageBase64: typeof body.productImageBase64 === 'string' ? body.productImageBase64 : undefined,
+      productTransform: rawProductTransform,
       catalogItems: formattedCatalogItems,
       language: typeof body.language === 'string' ? body.language.slice(0, 12) : 'fr',
       channelScope: typeof body.channelScope === 'string' ? body.channelScope.slice(0, 32) : undefined,

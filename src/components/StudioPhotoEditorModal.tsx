@@ -17,6 +17,7 @@ import {
   Wand2,
   X,
   ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api.ts';
 import { runBrowserNeuralCutout } from '../lib/clientCutout.ts';
@@ -220,6 +221,7 @@ export function StudioPhotoEditorModal({
   const [stageBackdrop, setStageBackdrop] = useState<StageBackdropMode>('checker');
   const [viewZoom, setViewZoom] = useState<number>(1);
   const [viewPan, setViewPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isGestureActive, setIsGestureActive] = useState<boolean>(false);
   const [focusBox, setFocusBox] = useState<FocusBoxNormalized | null>(null);
   const [edgeTightness, setEdgeTightness] = useState<number>(0);
   const [decontaminateColors, setDecontaminateColors] = useState<boolean>(true);
@@ -239,6 +241,7 @@ export function StudioPhotoEditorModal({
   const [cutoutError, setCutoutError] = useState<string | null>(null);
   const [showBeforeCompare, setShowBeforeCompare] = useState<boolean>(false);
 
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseImgRef = useRef<HTMLImageElement | null>(null);
   const workingCutoutCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -252,9 +255,51 @@ export function StudioPhotoEditorModal({
   const activeHistoryEntry = historyIndex >= 0 ? cutoutHistory[historyIndex] || null : null;
   const activeCutoutDataUrl = activeHistoryEntry?.cutoutUrl || '';
 
+  const activeTabRef = useRef<EditorTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const viewZoomRef = useRef<number>(viewZoom);
+  viewZoomRef.current = viewZoom;
+  const viewPanRef = useRef<{ x: number; y: number }>(viewPan);
+  viewPanRef.current = viewPan;
+  const zoomRef = useRef<number>(zoom);
+  zoomRef.current = zoom;
+  const panXRef = useRef<number>(panX);
+  panXRef.current = panX;
+  const panYRef = useRef<number>(panY);
+  panYRef.current = panY;
+
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const preStrokeBackupRef = useRef<{
+    working: ImageData | null;
+    protect: ImageData | null;
+    erase: ImageData | null;
+    hadPendingGuides: boolean;
+  } | null>(null);
+  const pinchRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    startCropZoom: number;
+    startViewPanX: number;
+    startViewPanY: number;
+    startMidX: number;
+    startMidY: number;
+    startCropPanX: number;
+    startCropPanY: number;
+  }>({
+    startDist: 1,
+    startZoom: 1,
+    startCropZoom: 1,
+    startViewPanX: 0,
+    startViewPanY: 0,
+    startMidX: 0,
+    startMidY: 0,
+    startCropPanX: 0,
+    startCropPanY: 0,
+  });
+
   const pointerRef = useRef<{
     active: boolean;
-    mode: 'crop_pan' | CutoutTool;
+    mode: 'crop_pan' | 'pinch' | 'pinch_cooldown' | CutoutTool;
     startX: number;
     startY: number;
     origPanX: number;
@@ -455,6 +500,9 @@ export function StudioPhotoEditorModal({
     setStageBackdrop('checker');
     setViewZoom(1);
     setViewPan({ x: 0, y: 0 });
+    setIsGestureActive(false);
+    activePointersRef.current.clear();
+    preStrokeBackupRef.current = null;
     setFocusBox(null);
     setEdgeTightness(0);
     setDecontaminateColors(true);
@@ -671,8 +719,6 @@ export function StudioPhotoEditorModal({
     if (!isOpen || !canvasRef.current || !baseImgRef.current) return;
     renderToCanvas(canvasRef.current, 560, showBeforeCompare, true);
   }, [isOpen, renderTick, renderToCanvas, showBeforeCompare]);
-
-  if (!isOpen) return null;
 
   const handleApplyStyle = (styleId: PhotoStyleId) => {
     const found = PHOTO_STYLES.find((s) => s.id === styleId);
@@ -975,6 +1021,111 @@ export function StudioPhotoEditorModal({
     setRenderTick((t) => t + 1);
   };
 
+  const MIN_VIEW_ZOOM = 0.5;
+  const MAX_VIEW_ZOOM = 4;
+
+  const clampViewZoom = (z: number) =>
+    Math.max(MIN_VIEW_ZOOM, Math.min(MAX_VIEW_ZOOM, Math.round(z * 100) / 100));
+
+  const clampViewPanForZoom = useCallback((nx: number, ny: number, targetZoom: number) => {
+    const cw = canvasRef.current?.offsetWidth || 260;
+    const ch = canvasRef.current?.offsetHeight || 260;
+    const maxPanX = Math.max(90, Math.round((cw * Math.max(1, targetZoom)) / 2 + 40));
+    const maxPanY = Math.max(90, Math.round((ch * Math.max(1, targetZoom)) / 2 + 40));
+    return {
+      x: Math.max(-maxPanX, Math.min(maxPanX, Math.round(nx))),
+      y: Math.max(-maxPanY, Math.min(maxPanY, Math.round(ny))),
+    };
+  }, []);
+
+  const stepViewZoom = (delta: number) => {
+    const prevZ = viewZoomRef.current;
+    const nextZ = clampViewZoom(prevZ + delta);
+    setViewZoom(nextZ);
+    if (nextZ === 1) {
+      setViewPan({ x: 0, y: 0 });
+    } else {
+      const ratio = nextZ / Math.max(0.1, prevZ);
+      setViewPan((prev) => clampViewPanForZoom(prev.x * ratio, prev.y * ratio, nextZ));
+    }
+  };
+
+  useEffect(() => {
+    const stageEl = stageContainerRef.current;
+    if (!isOpen || !stageEl) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (!rawDelta) return;
+
+      if (activeTabRef.current === 'crop') {
+        const step = -Math.sign(rawDelta) * Math.min(0.25, Math.max(0.05, Math.abs(rawDelta) * 0.0015));
+        const nextCropZoom = Math.max(1, Math.min(2.6, Math.round((zoomRef.current + step) * 100) / 100));
+        setZoom(nextCropZoom);
+        return;
+      }
+
+      const prevZ = viewZoomRef.current;
+      const zoomFactor = Math.exp(-Math.max(-180, Math.min(180, rawDelta)) * 0.0022);
+      const nextZ = clampViewZoom(prevZ * zoomFactor);
+      if (nextZ === prevZ) return;
+
+      const stageRect = stageEl.getBoundingClientRect();
+      const cx0 = stageRect.left + stageRect.width / 2;
+      const cy0 = stageRect.top + stageRect.height / 2;
+      const dx = e.clientX - cx0;
+      const dy = e.clientY - cy0;
+      const prevPan = viewPanRef.current;
+      const ratio = nextZ / Math.max(0.1, prevZ);
+      const nextPanX = dx - (dx - prevPan.x) * ratio;
+      const nextPanY = dy - (dy - prevPan.y) * ratio;
+      const clampedPan = clampViewPanForZoom(nextPanX, nextPanY, nextZ);
+
+      setViewZoom(nextZ);
+      setViewPan(clampedPan);
+    };
+
+    stageEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      stageEl.removeEventListener('wheel', onWheel);
+    };
+  }, [isOpen, clampViewPanForZoom]);
+
+  if (!isOpen) return null;
+
+  const capturePreStrokeBackup = () => {
+    const captureCanvas = (c: HTMLCanvasElement | null) => {
+      if (!c || c.width <= 0 || c.height <= 0) return null;
+      try {
+        return c.getContext('2d')?.getImageData(0, 0, c.width, c.height) || null;
+      } catch {
+        return null;
+      }
+    };
+    preStrokeBackupRef.current = {
+      working: captureCanvas(workingCutoutCanvasRef.current),
+      protect: captureCanvas(protectMaskCanvasRef.current),
+      erase: captureCanvas(eraseMaskCanvasRef.current),
+      hadPendingGuides: hasPendingGuides,
+    };
+  };
+
+  const restorePreStrokeBackup = () => {
+    const backup = preStrokeBackupRef.current;
+    if (!backup) return;
+    const restoreCanvas = (c: HTMLCanvasElement | null, data: ImageData | null) => {
+      if (!c || !data) return;
+      c.getContext('2d')?.putImageData(data, 0, 0);
+    };
+    restoreCanvas(workingCutoutCanvasRef.current, backup.working);
+    restoreCanvas(protectMaskCanvasRef.current, backup.protect);
+    restoreCanvas(eraseMaskCanvasRef.current, backup.erase);
+    setHasPendingGuides(backup.hadPendingGuides);
+    preStrokeBackupRef.current = null;
+    setRenderTick((t) => t + 1);
+  };
+
   const getCanvasPointerCoords = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return { cx: 0, cy: 0, nx: 0, ny: 0 };
@@ -990,23 +1141,81 @@ export function StudioPhotoEditorModal({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    if (activeTab !== 'cutout') {
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if browser declines capture
+    }
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Multi-touch 2-finger pinch-to-zoom + pan directly inside image
+    if (activePointersRef.current.size >= 2) {
+      const st = pointerRef.current;
+      if ((st.mode === 'protect' || st.mode === 'erase') && st.paintedAny) {
+        restorePreStrokeBackup();
+        st.paintedAny = false;
+      }
+      if (st.mode === 'focus' && focusBox && focusBox.w < 0.05 && focusBox.h < 0.05) {
+        setFocusBox(null);
+      }
+      const pts = Array.from(activePointersRef.current.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+
+      pinchRef.current = {
+        startDist: dist,
+        startZoom: viewZoomRef.current,
+        startCropZoom: zoomRef.current,
+        startViewPanX: viewPanRef.current.x,
+        startViewPanY: viewPanRef.current.y,
+        startMidX: midX,
+        startMidY: midY,
+        startCropPanX: panXRef.current,
+        startCropPanY: panYRef.current,
+      };
       pointerRef.current = {
         ...pointerRef.current,
         active: true,
-        mode: 'crop_pan',
-        startX: e.clientX,
-        startY: e.clientY,
-        origPanX: panX,
-        origPanY: panY,
+        mode: 'pinch',
+        paintedAny: false,
       };
+      setIsGestureActive(true);
+      return;
+    }
+
+    if (activeTab !== 'cutout') {
+      if (activeTab === 'crop') {
+        pointerRef.current = {
+          ...pointerRef.current,
+          active: true,
+          mode: 'crop_pan',
+          startX: e.clientX,
+          startY: e.clientY,
+          origPanX: panX,
+          origPanY: panY,
+        };
+      } else {
+        pointerRef.current = {
+          ...pointerRef.current,
+          active: true,
+          mode: 'pan',
+          startX: e.clientX,
+          startY: e.clientY,
+          origViewPanX: viewPan.x,
+          origViewPanY: viewPan.y,
+        };
+      }
+      setIsGestureActive(true);
       return;
     }
 
     const { cx, cy, nx, ny } = getCanvasPointerCoords(e.clientX, e.clientY);
 
     if ((cutoutTool === 'protect' || cutoutTool === 'erase') && workingCutoutCanvasRef.current) {
+      capturePreStrokeBackup();
       pointerRef.current = {
         ...pointerRef.current,
         active: true,
@@ -1040,11 +1249,54 @@ export function StudioPhotoEditorModal({
       origViewPanX: viewPan.x,
       origViewPanY: viewPan.y,
     };
+    setIsGestureActive(true);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
     const st = pointerRef.current;
     if (!st.active) return;
+
+    if (st.mode === 'pinch' && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      const g = pinchRef.current;
+      const scaleRatio = dist / Math.max(10, g.startDist);
+
+      if (activeTabRef.current === 'crop') {
+        const nextCropZ = Math.max(1, Math.min(2.6, Math.round(g.startCropZoom * scaleRatio * 100) / 100));
+        const dx = ((midX - g.startMidX) / 140) * 100;
+        const dy = ((midY - g.startMidY) / 140) * 100;
+        setZoom(nextCropZ);
+        setPanX(Math.max(-100, Math.min(100, Math.round(g.startCropPanX + dx))));
+        setPanY(Math.max(-100, Math.min(100, Math.round(g.startCropPanY + dy))));
+        return;
+      }
+
+      const nextZ = clampViewZoom(g.startZoom * scaleRatio);
+      const stageRect = stageContainerRef.current?.getBoundingClientRect();
+      const cx0 = stageRect ? stageRect.left + stageRect.width / 2 : g.startMidX;
+      const cy0 = stageRect ? stageRect.top + stageRect.height / 2 : g.startMidY;
+      const dx1 = g.startMidX - cx0;
+      const dy1 = g.startMidY - cy0;
+      const dx2 = midX - cx0;
+      const dy2 = midY - cy0;
+      const zRatio = nextZ / Math.max(0.1, g.startZoom);
+      const nextPx = dx2 - (dx1 - g.startViewPanX) * zRatio;
+      const nextPy = dy2 - (dy1 - g.startViewPanY) * zRatio;
+
+      setViewZoom(nextZ);
+      setViewPan(clampViewPanForZoom(nextPx, nextPy, nextZ));
+      return;
+    }
+
+    if (st.mode === 'pinch_cooldown') return;
 
     if (st.mode === 'crop_pan') {
       const dx = ((e.clientX - st.startX) / 140) * 100;
@@ -1055,13 +1307,9 @@ export function StudioPhotoEditorModal({
     }
 
     if (st.mode === 'pan') {
-      if (viewZoom <= 1) return;
       const dx = e.clientX - st.startX;
       const dy = e.clientY - st.startY;
-      setViewPan({
-        x: Math.max(-140, Math.min(140, Math.round(st.origViewPanX + dx))),
-        y: Math.max(-140, Math.min(140, Math.round(st.origViewPanY + dy))),
-      });
+      setViewPan(clampViewPanForZoom(st.origViewPanX + dx, st.origViewPanY + dy, viewZoomRef.current));
       return;
     }
 
@@ -1083,10 +1331,32 @@ export function StudioPhotoEditorModal({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+
     const st = pointerRef.current;
     if (!st.active) return;
+
+    if (st.mode === 'pinch' || st.mode === 'pinch_cooldown') {
+      if (activePointersRef.current.size > 0) {
+        st.mode = 'pinch_cooldown';
+        return;
+      }
+      st.active = false;
+      setIsGestureActive(false);
+      return;
+    }
+
     st.active = false;
+    setIsGestureActive(false);
+    preStrokeBackupRef.current = null;
 
     if ((st.mode === 'protect' || st.mode === 'erase') && st.paintedAny && workingCutoutCanvasRef.current) {
       st.paintedAny = false;
@@ -1244,6 +1514,7 @@ export function StudioPhotoEditorModal({
         {/* Interactive Canvas Preview */}
         <div className="relative bg-slate-950 flex flex-col items-center justify-center p-3 sm:p-4 min-h-[240px] sm:min-h-[280px] shrink-0 gap-2.5">
           <div
+            ref={stageContainerRef}
             className={`relative max-w-full max-h-[34vh] rounded-xl overflow-hidden border border-slate-700/80 touch-none select-none ${cursorClass}`}
             style={{ ...stageBgStyle, WebkitTouchCallout: 'none' }}
             onContextMenu={(e) => e.preventDefault()}
@@ -1252,20 +1523,23 @@ export function StudioPhotoEditorModal({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
+            title="Molette souris ou pincement à 2 doigts pour zoomer / dézoomer"
           >
             <canvas
               ref={canvasRef}
               onContextMenu={(e) => e.preventDefault()}
-              className="max-h-[33vh] w-auto h-auto block mx-auto origin-center transition-transform duration-100 pointer-events-none select-none"
+              className={`max-h-[33vh] w-auto h-auto block mx-auto origin-center pointer-events-none select-none ${
+                isGestureActive ? '' : 'transition-transform duration-75'
+              }`}
               style={
-                activeTab === 'cutout' && viewZoom > 1
+                activeTab !== 'crop' && (viewZoom !== 1 || viewPan.x !== 0 || viewPan.y !== 0)
                   ? { transform: `translate(${viewPan.x}px, ${viewPan.y}px) scale(${viewZoom})` }
                   : undefined
               }
             />
           </div>
 
-          {/* Preview Stage Bottom Bar: Background Test Switcher + Compare / Auto HD */}
+          {/* Preview Stage Bottom Bar: Background Test Switcher + Zoom -/+ + Compare / Auto HD */}
           <div className="w-full flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl">
               {[
@@ -1290,24 +1564,47 @@ export function StudioPhotoEditorModal({
             </div>
 
             <div className="flex items-center gap-1.5 ml-auto">
-              {activeTab === 'cutout' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = viewZoom === 1 ? 1.8 : viewZoom === 1.8 ? 2.6 : 1;
-                    setViewZoom(next);
-                    if (next === 1) setViewPan({ x: 0, y: 0 });
-                  }}
-                  className={`px-2.5 min-h-[34px] rounded-lg text-[11px] font-bold flex items-center gap-1 border whitespace-nowrap shrink-0 tabular-nums ${
-                    viewZoom > 1
-                      ? 'bg-emerald-600 text-white border-emerald-500'
-                      : 'bg-slate-900 text-slate-200 border-slate-700 hover:bg-slate-800'
-                  }`}
-                  title="Zoomer pour retoucher les détails fins"
+              {activeTab !== 'crop' && (
+                <div
+                  className="flex items-center bg-slate-900 border border-slate-700 rounded-lg overflow-hidden"
+                  title="Zoomer / Dézoomer (ou utilisez la molette / 2 doigts sur l’image)"
                 >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                  {viewZoom}x
-                </button>
+                  <button
+                    type="button"
+                    disabled={viewZoom <= MIN_VIEW_ZOOM}
+                    onClick={() => stepViewZoom(-0.25)}
+                    className="px-2 min-h-[34px] text-slate-200 hover:bg-slate-800 disabled:opacity-40 flex items-center justify-center"
+                    aria-label="Dézoomer"
+                    title="Dézoomer (-)"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewZoom(1);
+                      setViewPan({ x: 0, y: 0 });
+                    }}
+                    className={`px-2 min-h-[34px] text-[11px] font-bold border-x border-slate-700 tabular-nums whitespace-nowrap ${
+                      viewZoom !== 1
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-200 hover:bg-slate-800'
+                    }`}
+                    title="Réinitialiser le zoom à 1x"
+                  >
+                    {Number(viewZoom.toFixed(2))}x
+                  </button>
+                  <button
+                    type="button"
+                    disabled={viewZoom >= MAX_VIEW_ZOOM}
+                    onClick={() => stepViewZoom(0.25)}
+                    className="px-2 min-h-[34px] text-slate-200 hover:bg-slate-800 disabled:opacity-40 flex items-center justify-center"
+                    aria-label="Zoomer"
+                    title="Zoomer (+)"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               )}
               <button
                 type="button"

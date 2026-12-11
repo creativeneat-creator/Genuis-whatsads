@@ -129,6 +129,13 @@ export interface CatalogItemInput {
   tagLabel?: string;
 }
 
+export interface StudioProductTransform {
+  offsetX?: number;
+  offsetY?: number;
+  scale?: number;
+  fitMode?: 'contain' | 'cover';
+}
+
 export interface StudioGenerateInput {
   userId: string;
   mode: Exclude<
@@ -155,6 +162,7 @@ export interface StudioGenerateInput {
   preserveProductPixels?: boolean;
   hideTextOverlay?: boolean;
   productImageBase64?: string;
+  productTransform?: StudioProductTransform;
   catalogItems?: CatalogItemInput[];
   language?: string;
   channelScope?: string;
@@ -448,14 +456,22 @@ async function prepareProductCutoutFile(params: {
   enhanceLighting: boolean;
   maxWidth: number;
   maxHeight: number;
+  fitMode?: 'contain' | 'cover';
+  allowUpscale?: boolean;
 }): Promise<string> {
   const pngPath = path.join(params.workDir, `${params.fileStem}.png`);
   const finalPath = path.join(params.workDir, `${params.fileStem}_ready.png`);
+  const resizeFit = params.fitMode === 'cover' ? 'cover' : 'inside';
+  const preventUpscale = !params.allowUpscale && resizeFit === 'inside';
 
   // Normalize orientation, resize & enhance cleanly with Sharp (zero subprocess overhead, preserves PNG alpha 100%)
   let pipeline = sharp(params.sourceBuffer)
     .rotate()
-    .resize(params.maxWidth, params.maxHeight, { fit: 'inside', withoutEnlargement: true })
+    .resize(params.maxWidth, params.maxHeight, {
+      fit: resizeFit,
+      position: 'centre',
+      withoutEnlargement: preventUpscale,
+    })
     .ensureAlpha();
 
   if (params.enhanceLighting) {
@@ -476,7 +492,11 @@ async function prepareProductCutoutFile(params: {
       try {
         await sharp(res.pngBuffer)
           .trim()
-          .resize(params.maxWidth, params.maxHeight, { fit: 'inside', withoutEnlargement: true })
+          .resize(params.maxWidth, params.maxHeight, {
+            fit: resizeFit,
+            position: 'centre',
+            withoutEnlargement: preventUpscale,
+          })
           .png()
           .toFile(finalPath);
       } catch {
@@ -1599,8 +1619,23 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       let prodH = 0;
 
       const isLandscape = ratio === '16:9';
-      const stageBoxW = isLandscape ? Math.round(width * 0.44) : Math.round(width * 0.70);
-      const stageBoxH = ratio === '9:16' ? Math.round(safeHeight * 0.56) : Math.round(safeHeight * 0.62);
+      const rawT = input.productTransform || {};
+      const tOffsetX = Math.max(-50, Math.min(50, Number(rawT.offsetX ?? 0) || 0));
+      const tOffsetY = Math.max(-50, Math.min(50, Number(rawT.offsetY ?? 0) || 0));
+      const tScale = Math.max(0.4, Math.min(2.0, Number(rawT.scale ?? 1) || 1));
+      const tFitMode: 'contain' | 'cover' = rawT.fitMode === 'cover' ? 'cover' : 'contain';
+
+      const baseBoxW = isLandscape
+        ? Math.round(width * (input.hideTextOverlay ? 0.78 : 0.46))
+        : Math.round(width * (input.hideTextOverlay ? 0.82 : 0.74));
+      const baseBoxH = isLandscape
+        ? Math.round(height * (input.hideTextOverlay ? 0.80 : 0.76))
+        : input.hideTextOverlay
+        ? Math.round(height * 0.78)
+        : Math.round(safeHeight * (ratio === '9:16' ? 0.60 : 0.66));
+
+      const stageBoxW = Math.max(80, Math.round(baseBoxW * tScale));
+      const stageBoxH = Math.max(80, Math.round(baseBoxH * tScale));
 
       // Skip local ONNX cutout when FLUX Kontext already generated the complete staged product photo
       if (hasProductPhoto && input.productImageBase64 && !aiStagedFullImageBuffer) {
@@ -1626,6 +1661,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           enhanceLighting: true,
           maxWidth: stageBoxW,
           maxHeight: stageBoxH,
+          fitMode: tFitMode,
+          allowUpscale: tScale > 1.01 || tFitMode === 'cover',
         });
 
         const prodMeta = await sharp(preparedProductPath).metadata();
@@ -1633,10 +1670,19 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         prodH = prodMeta.height || stageBoxH;
       }
 
-      const prodCenterX = isLandscape ? Math.round(width * 0.72) : cx;
-      const prodCenterY = isLandscape
-        ? Math.round(height * 0.50)
-        : Math.round(safeTop + safeHeight * 0.56);
+      const defaultCenterX = isLandscape
+        ? input.hideTextOverlay
+          ? cx
+          : Math.round(width * 0.72)
+        : cx;
+      const defaultCenterY = isLandscape
+        ? Math.round(height * (input.hideTextOverlay ? 0.52 : 0.54))
+        : input.hideTextOverlay
+        ? Math.round(height * 0.52)
+        : Math.round(safeTop + safeHeight * 0.54);
+
+      const prodCenterX = Math.round(defaultCenterX + (tOffsetX / 100) * width);
+      const prodCenterY = Math.round(defaultCenterY + (tOffsetY / 100) * height);
 
       const baseScenePath = path.join(workDir, 'base_scene.png');
       const photoBackdropPath = getPhotorealisticBackdropPath(backdrop);
@@ -1748,43 +1794,60 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
 
       const stagedWithProductPath = path.join(workDir, 'staged_product.png');
       if (preparedProductPath && !aiStagedFullImageBuffer) {
-        const compX = Math.max(12, Math.round(prodCenterX - prodW / 2));
-        const compY = Math.max(safeTop + 72, Math.round(prodCenterY - prodH / 2));
-        const shadowedProductPath = path.join(workDir, 'product_shadowed.png');
-        await execMediaBin(
-          CONVERT_BIN,
-          [
-            preparedProductPath,
-            '(',
-            '+clone',
-            '-background',
-            'black',
-            '-shadow',
-            '48x14+0+16',
-            ')',
-            '+swap',
-            '-background',
-            'none',
-            '-layers',
-            'merge',
-            '+repage',
-            shadowedProductPath,
-          ],
-          { timeout: 20_000 }
-        );
+        const compX = Math.round(prodCenterX - prodW / 2);
+        const compY = Math.round(prodCenterY - prodH / 2);
 
-        await execMediaBin(
-          CONVERT_BIN,
-          [
-            baseScenePath,
-            shadowedProductPath,
-            '-geometry',
-            `+${compX}+${compY}`,
-            '-composite',
-            stagedWithProductPath,
-          ],
-          { timeout: 25_000 }
+        const composites: Array<{ input: Buffer; left: number; top: number }> = [];
+
+        // Realistic grounded elliptical contact shadow right beneath subject's base
+        const shadowW = Math.max(96, Math.min(width, Math.round(prodW * 0.86)));
+        const shadowH = Math.max(22, Math.round(shadowW * 0.17));
+        const shadowSvg = Buffer.from(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${shadowW}" height="${shadowH}">` +
+            `<defs><radialGradient id="g" cx="50%" cy="50%" r="50%">` +
+            `<stop offset="0%" stop-color="#020617" stop-opacity="0.56"/>` +
+            `<stop offset="58%" stop-color="#020617" stop-opacity="0.24"/>` +
+            `<stop offset="100%" stop-color="#020617" stop-opacity="0"/>` +
+            `</radialGradient></defs>` +
+            `<ellipse cx="${shadowW / 2}" cy="${shadowH / 2}" rx="${shadowW * 0.48}" ry="${shadowH * 0.45}" fill="url(#g)"/>` +
+            `</svg>`
         );
+        const shadowRawLeft = Math.round(prodCenterX - shadowW / 2);
+        const shadowRawTop = Math.round(compY + prodH - shadowH * 0.42);
+        const shSrcX = Math.max(0, -shadowRawLeft);
+        const shSrcY = Math.max(0, -shadowRawTop);
+        const shDestX = Math.max(0, shadowRawLeft);
+        const shDestY = Math.max(0, shadowRawTop);
+        const shVisW = Math.min(shadowW - shSrcX, width - shDestX);
+        const shVisH = Math.min(shadowH - shSrcY, height - shDestY);
+        if (shVisW > 4 && shVisH > 4) {
+          const shadowPng = await sharp(shadowSvg)
+            .extract({ left: shSrcX, top: shSrcY, width: shVisW, height: shVisH })
+            .png()
+            .toBuffer();
+          composites.push({ input: shadowPng, left: shDestX, top: shDestY });
+        }
+
+        // Crop subject safely to canvas viewport so negative/edge offsets never distort or fail
+        const srcX = Math.max(0, -compX);
+        const srcY = Math.max(0, -compY);
+        const destX = Math.max(0, compX);
+        const destY = Math.max(0, compY);
+        const visW = Math.min(prodW - srcX, width - destX);
+        const visH = Math.min(prodH - srcY, height - destY);
+        if (visW > 4 && visH > 4) {
+          const clippedProduct = await sharp(preparedProductPath)
+            .extract({ left: srcX, top: srcY, width: visW, height: visH })
+            .png()
+            .toBuffer();
+          composites.push({ input: clippedProduct, left: destX, top: destY });
+        }
+
+        await sharp(baseScenePath)
+          .resize(width, height, { fit: 'cover' })
+          .composite(composites)
+          .png()
+          .toFile(stagedWithProductPath);
       } else {
         fs.copyFileSync(baseScenePath, stagedWithProductPath);
       }

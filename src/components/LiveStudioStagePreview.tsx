@@ -1,4 +1,14 @@
-import { Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowDownToLine,
+  Maximize2,
+  Minimize2,
+  Move,
+  RotateCcw,
+  Sparkles,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import type { StudioColorPalette } from './StudioColorCustomizer.tsx';
 import { useAuthorizedMediaSrc } from './ai-studio/StudioProtectedMedia.tsx';
 
@@ -9,6 +19,20 @@ export type CatalogLayoutStyle =
   | 'bento_modern'
   | 'service_menu'
   | 'promo_mosaic';
+
+export interface StudioProductTransform {
+  offsetX: number; // -45 .. +45 (% of stage width)
+  offsetY: number; // -45 .. +45 (% of stage height)
+  scale: number; // 0.4 .. 2.0 (1 = 100%)
+  fitMode: 'contain' | 'cover';
+}
+
+export const DEFAULT_STUDIO_PRODUCT_TRANSFORM: StudioProductTransform = {
+  offsetX: 0,
+  offsetY: 0,
+  scale: 1,
+  fitMode: 'contain',
+};
 
 export interface LiveCatalogPreviewItem {
   id: string;
@@ -32,6 +56,9 @@ interface LiveStudioStagePreviewProps {
   ctaLabel?: string;
   hideTextOverlay?: boolean;
   productImageBase64?: string;
+  productTransform?: StudioProductTransform;
+  onProductTransformChange?: (next: StudioProductTransform) => void;
+  onResetProductTransform?: () => void;
   catalogLayout?: CatalogLayoutStyle;
   catalogItems?: LiveCatalogPreviewItem[];
   destinationUrl?: string;
@@ -59,6 +86,9 @@ export function LiveStudioStagePreview({
   ctaLabel,
   hideTextOverlay,
   productImageBase64,
+  productTransform = DEFAULT_STUDIO_PRODUCT_TRANSFORM,
+  onProductTransformChange,
+  onResetProductTransform,
   catalogLayout = 'grid_glass',
   catalogItems = [],
   destinationUrl,
@@ -73,6 +103,109 @@ export function LiveStudioStagePreview({
   generatingLabel,
 }: LiveStudioStagePreviewProps) {
   const authorizedProductSrc = useAuthorizedMediaSrc(productImageBase64);
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const productBoxRef = useRef<HTMLDivElement | null>(null);
+  const [isDraggingProduct, setIsDraggingProduct] = useState(false);
+
+  const transformRef = useRef<StudioProductTransform>(productTransform);
+  transformRef.current = productTransform;
+  const onTransformChangeRef = useRef(onProductTransformChange);
+  onTransformChangeRef.current = onProductTransformChange;
+
+  const dragStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    origOffsetX: number;
+    origOffsetY: number;
+  }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    origOffsetX: 0,
+    origOffsetY: 0,
+  });
+
+  const clampTransform = (t: StudioProductTransform): StudioProductTransform => ({
+    offsetX: Math.max(-45, Math.min(45, Math.round(t.offsetX))),
+    offsetY: Math.max(-45, Math.min(45, Math.round(t.offsetY))),
+    scale: Math.max(0.4, Math.min(2.0, Math.round(t.scale * 100) / 100)),
+    fitMode: t.fitMode === 'cover' ? 'cover' : 'contain',
+  });
+
+  useEffect(() => {
+    const el = productBoxRef.current;
+    if (!el || !onTransformChangeRef.current) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (!onTransformChangeRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (!rawDelta) return;
+      const step = -Math.sign(rawDelta) * Math.min(0.12, Math.max(0.03, Math.abs(rawDelta) * 0.0008));
+      const cur = transformRef.current;
+      onTransformChangeRef.current(
+        clampTransform({
+          ...cur,
+          scale: cur.scale + step,
+        })
+      );
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+    };
+  }, [authorizedProductSrc, mode]);
+
+  const handleProductPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onProductTransformChange) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    dragStateRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origOffsetX: productTransform.offsetX,
+      origOffsetY: productTransform.offsetY,
+    };
+    setIsDraggingProduct(true);
+  };
+
+  const handleProductPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragStateRef.current;
+    if (!st.active || !onProductTransformChange) return;
+    const rect = stageBoxRef.current?.getBoundingClientRect();
+    const stageW = Math.max(120, rect?.width || 340);
+    const stageH = Math.max(120, rect?.height || 340);
+    const dxPct = ((e.clientX - st.startX) / stageW) * 100;
+    const dyPct = ((e.clientY - st.startY) / stageH) * 100;
+    onProductTransformChange(
+      clampTransform({
+        ...productTransform,
+        offsetX: st.origOffsetX + dxPct,
+        offsetY: st.origOffsetY + dyPct,
+      })
+    );
+  };
+
+  const handleProductPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.active) return;
+    dragStateRef.current.active = false;
+    setIsDraggingProduct(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const motionHintLabel =
     videoMotionPreset === 'zoom_in'
       ? 'Zoom avant'
@@ -103,8 +236,37 @@ export function LiveStudioStagePreview({
     aspectRatio === '1:1'
       ? 'aspect-square max-w-[380px] w-full'
       : aspectRatio === '16:9'
-      ? 'aspect-video max-w-[500px] w-full'
+      ? 'aspect-video max-w-[520px] w-full'
       : 'aspect-[9/16] max-h-[460px] w-auto max-w-[270px]';
+
+  const isLandscape = aspectRatio === '16:9';
+
+  // Exact geometry parity with server composition in studioMediaEngine.service.ts
+  const defaultAnchorX = isLandscape ? (hideTextOverlay ? 50 : 72) : 50;
+  const defaultAnchorY = isLandscape
+    ? hideTextOverlay
+      ? 52
+      : 54
+    : hideTextOverlay
+    ? 52
+    : aspectRatio === '9:16'
+    ? 46
+    : 50;
+  const baseBoxW = isLandscape ? (hideTextOverlay ? 78 : 46) : hideTextOverlay ? 82 : 74;
+  const baseBoxH = isLandscape
+    ? hideTextOverlay
+      ? 80
+      : 76
+    : hideTextOverlay
+    ? 78
+    : aspectRatio === '9:16'
+    ? 44
+    : 56;
+
+  const productLeftPct = defaultAnchorX + productTransform.offsetX;
+  const productTopPct = defaultAnchorY + productTransform.offsetY;
+  const productWidthPct = baseBoxW * productTransform.scale;
+  const productHeightPct = baseBoxH * productTransform.scale;
 
   const itemsToShow = catalogItems.slice(0, 6);
 
@@ -115,6 +277,7 @@ export function LiveStudioStagePreview({
       onDragStart={(e) => e.preventDefault()}
     >
       <div
+        ref={stageBoxRef}
         className={`relative mx-auto rounded-2xl overflow-hidden shadow-2xl border flex flex-col justify-between transition-all select-none ${aspectFrameClass}`}
         style={{
           background: `linear-gradient(155deg, ${colors.primaryColor} 0%, ${colors.secondaryColor} 100%)`,
@@ -145,7 +308,7 @@ export function LiveStudioStagePreview({
         <div
           className="absolute inset-0 pointer-events-none"
           style={{
-            background: `radial-gradient(circle at 50% 30%, ${colors.accentColor}2e 0%, transparent 60%)`,
+            background: `radial-gradient(circle at ${defaultAnchorX}% 36%, ${colors.accentColor}2e 0%, transparent 60%)`,
           }}
         />
 
@@ -165,12 +328,12 @@ export function LiveStudioStagePreview({
           <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-white/15 text-[8px] font-bold text-white/95 tracking-wide">
             {hasActiveAsset
               ? 'Filigrane actif · Téléchargement 1x après publication'
-              : 'Maquette Live (non générée) · Cliquez sur « Générer l’aperçu HD » ci-dessous'}
+              : 'Maquette Live (non générée) · Ajustez le sujet ou cliquez sur « Générer HD »'}
           </span>
         </div>
 
         {mode === 'catalog' ? (
-          <div className="relative z-10 flex-1 flex flex-col justify-between p-3 sm:p-3.5 gap-2 overflow-hidden">
+          <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between p-3 sm:p-3.5 gap-2 overflow-hidden">
             {/* Catalog Top Header */}
             {!hideTextOverlay && (
               <div className="space-y-1 text-center shrink-0">
@@ -192,7 +355,11 @@ export function LiveStudioStagePreview({
                   )}
                   <span
                     className="px-1.5 py-0.5 rounded text-[8px] font-extrabold uppercase shrink-0"
-                    style={{ backgroundColor: colors.cardColor, color: colors.accentColor, border: `1px solid ${colors.accentColor}66` }}
+                    style={{
+                      backgroundColor: colors.cardColor,
+                      color: colors.accentColor,
+                      border: `1px solid ${colors.accentColor}66`,
+                    }}
                   >
                     {badgeText?.trim()
                       ? badgeText.trim()
@@ -339,7 +506,7 @@ export function LiveStudioStagePreview({
 
             {/* Catalog Bottom CTA Bar */}
             {!hideTextOverlay && (
-              <div className="shrink-0 pt-1 flex items-center justify-between gap-2">
+              <div className="shrink-0 pt-1 pb-4 flex items-center justify-between gap-2">
                 <div
                   className="flex-1 text-center py-2 px-3 rounded-xl text-[10px] font-extrabold shadow-md truncate"
                   style={{
@@ -362,59 +529,70 @@ export function LiveStudioStagePreview({
           </div>
         ) : (
           /* Single Visual / Template / Video / Product Preview */
-          <div className="relative z-10 flex-1 flex flex-col justify-between px-4 pt-3.5 pb-6 gap-2">
-            {!hideTextOverlay && (
-              <div className="flex items-center justify-between gap-2">
-                {badgeText ? (
-                  <span
-                    className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider shadow-sm truncate"
-                    style={{
-                      backgroundColor: colors.cardColor,
-                      color: colors.accentColor,
-                      border: `1.5px solid ${colors.accentColor}`,
-                    }}
-                  >
-                    {badgeText}
-                  </span>
-                ) : (
-                  <span />
-                )}
-                {brandName && (
-                  <span
-                    className="text-[10px] font-extrabold uppercase tracking-wider truncate"
-                    style={{ color: colors.textColor }}
-                  >
-                    {brandName}
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* Center Stage Product or Abstract Pedestal */}
-            <div className="flex-1 flex flex-col items-center justify-center min-h-0 py-1 gap-1.5 relative">
-              {isVideoTab && (
+          <div className="relative z-10 flex-1 min-h-0 h-full overflow-hidden">
+            {/* Layer 1: Directly Draggable & Resizable Product / Subject Layer */}
+            {authorizedProductSrc ? (
+              <div
+                ref={productBoxRef}
+                onPointerDown={handleProductPointerDown}
+                onPointerMove={handleProductPointerMove}
+                onPointerUp={handleProductPointerUp}
+                onPointerCancel={handleProductPointerUp}
+                title="Glissez pour déplacer · Molette pour agrandir/réduire"
+                className={`group absolute z-20 flex items-center justify-center touch-none select-none ${
+                  onProductTransformChange
+                    ? isDraggingProduct
+                      ? 'cursor-grabbing'
+                      : 'cursor-grab'
+                    : 'pointer-events-none'
+                }`}
+                style={{
+                  left: `${productLeftPct}%`,
+                  top: `${productTopPct}%`,
+                  width: `${productWidthPct}%`,
+                  height: `${productHeightPct}%`,
+                  transform: 'translate(-50%, -50%)',
+                }}
+              >
+                {/* Grounded studio contact shadow directly under subject */}
                 <div
-                  className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wide border shadow-xs shrink-0"
-                  style={{
-                    backgroundColor: `${colors.cardColor}e6`,
-                    color: colors.accentColor,
-                    borderColor: `${colors.accentColor}66`,
-                  }}
-                >
-                  {videoMode === 'pure_ai'
-                    ? `Wan 2.1 IA · ${videoDurationSec || 5}s`
-                    : videoMode === 'storyboard'
-                    ? `Storyboard 3× · ${motionHintLabel} · ${videoDurationSec || 12}s`
-                    : `Vidéo 2.5D · ${motionHintLabel} · ${videoDurationSec || 12}s`}
-                </div>
-              )}
-              {authorizedProductSrc ? (
+                  className="pointer-events-none absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-[78%] h-4 rounded-full blur-md opacity-60"
+                  style={{ background: 'radial-gradient(ellipse at center, rgba(2,6,23,0.75) 0%, transparent 72%)' }}
+                />
+
                 <img
                   src={authorizedProductSrc}
                   alt="Aperçu produit"
-                  className={`max-h-full max-w-full object-contain drop-shadow-2xl rounded-xl ${motionStageClass}`}
+                  draggable={false}
+                  className={`relative z-10 w-full h-full pointer-events-none select-none drop-shadow-xl ${
+                    productTransform.fitMode === 'cover' ? 'object-cover rounded-xl' : 'object-contain'
+                  } ${motionStageClass}`}
                 />
-              ) : (
+
+                {onProductTransformChange && (
+                  <div
+                    className={`pointer-events-none absolute inset-0 rounded-xl border transition-opacity ${
+                      isDraggingProduct
+                        ? 'border-emerald-400 bg-emerald-500/10 opacity-100'
+                        : 'border-dashed border-emerald-400/70 opacity-0 group-hover:opacity-100'
+                    }`}
+                  >
+                    <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-slate-950/90 border border-emerald-400/50 text-[8px] font-bold text-emerald-300 whitespace-nowrap flex items-center gap-1 shadow">
+                      <Move className="w-2.5 h-2.5" />
+                      {Math.round(productTransform.scale * 100)}%
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div
+                className="pointer-events-none absolute z-10 flex items-center justify-center"
+                style={{
+                  left: `${defaultAnchorX}%`,
+                  top: `${defaultAnchorY}%`,
+                  transform: 'translate(-50%, -50%)',
+                }}
+              >
                 <div
                   className={`w-28 h-28 rounded-2xl border flex flex-col items-center justify-center text-center p-3 shadow-lg ${motionStageClass}`}
                   style={{
@@ -427,61 +605,379 @@ export function LiveStudioStagePreview({
                     Aperçu Temps Réel
                   </span>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
-            {!hideTextOverlay && (
-              <div className="space-y-1.5 text-center pb-0.5">
-                {priceTag && (
-                  <div
-                    className="inline-block px-3 py-1 rounded-xl font-mono font-black text-xs shadow-sm"
-                    style={{
-                      backgroundColor: colors.cardColor,
-                      color: colors.accentColor,
-                      border: `1.5px solid ${colors.accentColor}`,
-                    }}
-                  >
-                    {priceTag}
-                  </div>
-                )}
-                <div
-                  className="text-sm font-extrabold leading-tight line-clamp-2 drop-shadow-xs"
-                  style={{ color: colors.textColor }}
-                >
-                  {headline || 'Votre titre publicitaire ici'}
-                </div>
-                {subtitle?.trim() && (
-                  <div
-                    className="text-[10px] font-medium leading-tight line-clamp-1 opacity-85"
-                    style={{ color: colors.textColor }}
-                  >
-                    {subtitle.trim()}
-                  </div>
-                )}
-                <div className="flex items-center justify-between gap-2">
-                  <div
-                    className="flex-1 py-2 px-3 rounded-xl text-[11px] font-extrabold shadow-md truncate text-center"
-                    style={{
-                      backgroundColor: colors.ctaBgColor,
-                      color: colors.ctaTextColor,
-                    }}
-                  >
-                    {ctaLabel || 'Commander sur WhatsApp'}
-                  </div>
-                  {Boolean(destinationUrl?.trim()) && (
+            {/* Layer 2: Format-Aware Typography & CTA Overlay (Left Editorial for 16:9, Top/Bottom for 9:16 & 1:1) */}
+            {isLandscape ? (
+              <div className="pointer-events-none relative z-20 h-full w-full flex flex-col justify-between p-4 pb-6">
+                {isVideoTab && (
+                  <div className="flex justify-end">
                     <div
-                      className="w-8 h-8 rounded-lg bg-white text-slate-900 border border-white/60 flex items-center justify-center text-[8px] font-black shrink-0 shadow-md"
-                      title={`QR Code vers ${destinationUrl}`}
+                      className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wide border shadow-xs"
+                      style={{
+                        backgroundColor: `${colors.cardColor}e6`,
+                        color: colors.accentColor,
+                        borderColor: `${colors.accentColor}66`,
+                      }}
                     >
-                      QR
+                      {videoMode === 'pure_ai'
+                        ? `Wan 2.1 IA · ${videoDurationSec || 5}s`
+                        : videoMode === 'storyboard'
+                        ? `Storyboard 3× · ${motionHintLabel} · ${videoDurationSec || 12}s`
+                        : `Vidéo 2.5D · ${motionHintLabel} · ${videoDurationSec || 12}s`}
+                    </div>
+                  </div>
+                )}
+
+                {!hideTextOverlay && (
+                  <div className="w-[48%] h-full flex flex-col justify-between py-1">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {badgeText && (
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider shadow-sm truncate max-w-full"
+                            style={{
+                              backgroundColor: colors.cardColor,
+                              color: colors.accentColor,
+                              border: `1.5px solid ${colors.accentColor}`,
+                            }}
+                          >
+                            {badgeText}
+                          </span>
+                        )}
+                        {brandName && (
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[8px] font-extrabold uppercase tracking-wider truncate max-w-full"
+                            style={{
+                              backgroundColor: `${colors.cardColor}d9`,
+                              color: colors.textColor,
+                              border: `1px solid ${colors.accentColor}66`,
+                            }}
+                          >
+                            {brandName}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="text-sm font-extrabold leading-tight line-clamp-2 drop-shadow-xs"
+                        style={{ color: colors.textColor }}
+                      >
+                        {headline || 'Votre titre publicitaire ici'}
+                      </div>
+                      {subtitle?.trim() && (
+                        <div
+                          className="text-[10px] font-medium leading-tight line-clamp-2 opacity-85"
+                          style={{ color: colors.textColor }}
+                        >
+                          {subtitle.trim()}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {priceTag && (
+                        <div
+                          className="inline-block px-2.5 py-0.5 rounded-xl font-mono font-black text-[11px] shadow-sm"
+                          style={{
+                            backgroundColor: colors.cardColor,
+                            color: colors.accentColor,
+                            border: `1.5px solid ${colors.accentColor}`,
+                          }}
+                        >
+                          {priceTag}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5">
+                        <div
+                          className="flex-1 py-1.5 px-2.5 rounded-xl text-[10px] font-extrabold shadow-md truncate text-center"
+                          style={{
+                            backgroundColor: colors.ctaBgColor,
+                            color: colors.ctaTextColor,
+                          }}
+                        >
+                          {ctaLabel || 'Commander sur WhatsApp'}
+                        </div>
+                        {Boolean(destinationUrl?.trim()) && (
+                          <div
+                            className="w-7 h-7 rounded-lg bg-white text-slate-900 border border-white/60 flex items-center justify-center text-[7px] font-black shrink-0 shadow-md"
+                            title={`QR Code vers ${destinationUrl}`}
+                          >
+                            QR
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="pointer-events-none relative z-20 h-full w-full flex flex-col justify-between px-4 pt-3.5 pb-6 gap-2">
+                <div>
+                  {!hideTextOverlay && (
+                    <div className="flex items-center justify-between gap-2">
+                      {badgeText ? (
+                        <span
+                          className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider shadow-sm truncate"
+                          style={{
+                            backgroundColor: colors.cardColor,
+                            color: colors.accentColor,
+                            border: `1.5px solid ${colors.accentColor}`,
+                          }}
+                        >
+                          {badgeText}
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+                      {brandName && (
+                        <span
+                          className="text-[10px] font-extrabold uppercase tracking-wider truncate"
+                          style={{ color: colors.textColor }}
+                        >
+                          {brandName}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {isVideoTab && (
+                    <div className="mt-1.5 flex justify-center">
+                      <div
+                        className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wide border shadow-xs shrink-0"
+                        style={{
+                          backgroundColor: `${colors.cardColor}e6`,
+                          color: colors.accentColor,
+                          borderColor: `${colors.accentColor}66`,
+                        }}
+                      >
+                        {videoMode === 'pure_ai'
+                          ? `Wan 2.1 IA · ${videoDurationSec || 5}s`
+                          : videoMode === 'storyboard'
+                          ? `Storyboard 3× · ${motionHintLabel} · ${videoDurationSec || 12}s`
+                          : `Vidéo 2.5D · ${motionHintLabel} · ${videoDurationSec || 12}s`}
+                      </div>
                     </div>
                   )}
                 </div>
+
+                {!hideTextOverlay && (
+                  <div className="space-y-1.5 text-center pb-0.5">
+                    {priceTag && (
+                      <div
+                        className="inline-block px-3 py-1 rounded-xl font-mono font-black text-xs shadow-sm"
+                        style={{
+                          backgroundColor: colors.cardColor,
+                          color: colors.accentColor,
+                          border: `1.5px solid ${colors.accentColor}`,
+                        }}
+                      >
+                        {priceTag}
+                      </div>
+                    )}
+                    <div
+                      className="text-sm font-extrabold leading-tight line-clamp-2 drop-shadow-xs"
+                      style={{ color: colors.textColor }}
+                    >
+                      {headline || 'Votre titre publicitaire ici'}
+                    </div>
+                    {subtitle?.trim() && (
+                      <div
+                        className="text-[10px] font-medium leading-tight line-clamp-1 opacity-85"
+                        style={{ color: colors.textColor }}
+                      >
+                        {subtitle.trim()}
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <div
+                        className="flex-1 py-2 px-3 rounded-xl text-[11px] font-extrabold shadow-md truncate text-center"
+                        style={{
+                          backgroundColor: colors.ctaBgColor,
+                          color: colors.ctaTextColor,
+                        }}
+                      >
+                        {ctaLabel || 'Commander sur WhatsApp'}
+                      </div>
+                      {Boolean(destinationUrl?.trim()) && (
+                        <div
+                          className="w-8 h-8 rounded-lg bg-white text-slate-900 border border-white/60 flex items-center justify-center text-[8px] font-black shrink-0 shadow-md"
+                          title={`QR Code vers ${destinationUrl}`}
+                        >
+                          QR
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
       </div>
+
+      {/* Interactive Image Framing, Scale & Position Bar */}
+      {mode === 'single' && authorizedProductSrc && onProductTransformChange && (
+        <div className="w-full max-w-[520px] rounded-xl bg-slate-900/95 border border-slate-800 px-3 py-2.5 space-y-2 text-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold text-slate-300 flex items-center gap-1.5">
+              <Move className="w-3.5 h-3.5 text-emerald-400" />
+              Ajuster le sujet sur le décor (glissez l’image ou réglez)
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onProductTransformChange(
+                    clampTransform({
+                      ...productTransform,
+                      fitMode: productTransform.fitMode === 'contain' ? 'cover' : 'contain',
+                    })
+                  )
+                }
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                  productTransform.fitMode === 'cover'
+                    ? 'bg-emerald-600 text-white border-emerald-500'
+                    : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                }`}
+                title="Basculer entre ajustement entier (Contenir) ou cadrage plein cadre (Remplir)"
+              >
+                {productTransform.fitMode === 'cover' ? (
+                  <>
+                    <Minimize2 className="w-3 h-3" /> Remplir
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="w-3 h-3" /> Contenir
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onProductTransformChange(
+                    clampTransform({
+                      ...productTransform,
+                      offsetY: isLandscape ? 10 : 12,
+                    })
+                  )
+                }
+                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 flex items-center gap-1"
+                title="Poser le sujet plus bas sur le support / sol du décor"
+              >
+                <ArrowDownToLine className="w-3 h-3 text-emerald-400" />
+                Poser au sol
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onResetProductTransform
+                    ? onResetProductTransform()
+                    : onProductTransformChange(DEFAULT_STUDIO_PRODUCT_TRANSFORM)
+                }
+                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-300 flex items-center gap-1"
+                title="Recentrer et remettre la taille par défaut"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Recentrer
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-center">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onProductTransformChange(
+                    clampTransform({ ...productTransform, scale: productTransform.scale - 0.1 })
+                  )
+                }
+                className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center justify-center shrink-0"
+                title="Réduire la taille"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <label className="flex-1 min-w-0 text-[10px] font-semibold">
+                <div className="flex justify-between text-slate-400 mb-0.5">
+                  <span>Échelle</span>
+                  <span className="font-mono text-emerald-300 tabular-nums">
+                    {Math.round(productTransform.scale * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={40}
+                  max={200}
+                  step={5}
+                  value={Math.round(productTransform.scale * 100)}
+                  onChange={(e) =>
+                    onProductTransformChange(
+                      clampTransform({ ...productTransform, scale: Number(e.target.value) / 100 })
+                    )
+                  }
+                  className="w-full accent-emerald-500 h-1.5"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  onProductTransformChange(
+                    clampTransform({ ...productTransform, scale: productTransform.scale + 0.1 })
+                  )
+                }
+                className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center justify-center shrink-0"
+                title="Agrandir la taille"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <label className="block text-[10px] font-semibold">
+              <div className="flex justify-between text-slate-400 mb-0.5">
+                <span>Position G / D</span>
+                <span className="font-mono text-slate-200 tabular-nums">
+                  {productTransform.offsetX > 0 ? `+${productTransform.offsetX}` : productTransform.offsetX}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-45}
+                max={45}
+                step={1}
+                value={productTransform.offsetX}
+                onChange={(e) =>
+                  onProductTransformChange(
+                    clampTransform({ ...productTransform, offsetX: Number(e.target.value) })
+                  )
+                }
+                className="w-full accent-emerald-500 h-1.5"
+              />
+            </label>
+
+            <label className="block text-[10px] font-semibold">
+              <div className="flex justify-between text-slate-400 mb-0.5">
+                <span>Hauteur / Sol</span>
+                <span className="font-mono text-slate-200 tabular-nums">
+                  {productTransform.offsetY > 0 ? `+${productTransform.offsetY}` : productTransform.offsetY}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-45}
+                max={45}
+                step={1}
+                value={productTransform.offsetY}
+                onChange={(e) =>
+                  onProductTransformChange(
+                    clampTransform({ ...productTransform, offsetY: Number(e.target.value) })
+                  )
+                }
+                className="w-full accent-emerald-500 h-1.5"
+              />
+            </label>
+          </div>
+        </div>
+      )}
 
       {onGenerateHd && (
         <button

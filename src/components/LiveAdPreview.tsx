@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -28,6 +28,11 @@ interface LiveAdPreviewProps {
 
 export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
   const [deviceView, setDeviceView] = useState<'mobile' | 'desktop'>('mobile');
+  const [naturalDims, setNaturalDims] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    setNaturalDims(null);
+  }, [creative.mediaUrl]);
 
   const hasValidMedia = Boolean(creative.mediaUrl && isSafeMediaSrc(creative.mediaUrl));
   const isVideoMedia =
@@ -43,19 +48,25 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
     creative.studioAssetIds?.length || /^\/api\/v1\/campaigns\/media\/asset\//i.test(creative.mediaUrl || '')
   );
 
-  const resolvedAspectClass = (() => {
-    const w = Number(creative.mediaWidth || 0);
-    const h = Number(creative.mediaHeight || 0);
-    if (w > 0 && h > 0) {
-      const ratio = w / h;
-      if (ratio < 0.8) return 'aspect-[9/16] max-h-[460px] mx-auto w-auto';
-      if (ratio <= 1.2) return 'aspect-square max-h-[380px] mx-auto w-full';
-      return 'aspect-video w-full';
+  const effectiveMediaWidth =
+    Number(creative.mediaWidth || 0) > 0 ? Number(creative.mediaWidth) : naturalDims?.w || 0;
+  const effectiveMediaHeight =
+    Number(creative.mediaHeight || 0) > 0 ? Number(creative.mediaHeight) : naturalDims?.h || 0;
+
+  const mediaRatio = (() => {
+    if (effectiveMediaWidth > 0 && effectiveMediaHeight > 0) {
+      return Math.max(0.45, Math.min(2.4, effectiveMediaWidth / effectiveMediaHeight));
     }
-    return creative.format === 'story_status'
-      ? 'aspect-[9/16] max-h-[460px] mx-auto w-auto'
-      : 'aspect-[16/10] w-full';
+    return creative.format === 'story_status' ? 9 / 16 : 16 / 10;
   })();
+
+  const isPortraitMedia = mediaRatio < 0.85;
+  const exactAspectRatioCss =
+    effectiveMediaWidth > 0 && effectiveMediaHeight > 0
+      ? `${effectiveMediaWidth} / ${effectiveMediaHeight}`
+      : creative.format === 'story_status'
+      ? '9 / 16'
+      : '16 / 10';
 
   // Real-time quality & compliance checks
   const blockingErrors: string[] = [];
@@ -518,9 +529,20 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                   />
                 </div>
               ) : (
-                <div className="bg-slate-950 flex justify-center">
+                <div
+                  className={
+                    deviceView === 'desktop' && isPortraitMedia
+                      ? 'bg-slate-100/80 py-3 px-4 flex justify-center'
+                      : 'w-full'
+                  }
+                >
                   <div
-                    className={`relative bg-slate-950 select-none ${resolvedAspectClass}`}
+                    className={`relative select-none overflow-hidden ${
+                      deviceView === 'desktop' && isPortraitMedia
+                        ? 'w-[280px] rounded-xl shadow-md border border-slate-200/80 bg-slate-900'
+                        : 'w-full bg-slate-100'
+                    }`}
+                    style={{ aspectRatio: exactAspectRatioCss }}
                     onContextMenu={(e) => e.preventDefault()}
                   >
                     {isVideoMedia ? (
@@ -532,7 +554,14 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                         controlsList="nodownload"
                         disablePictureInPicture
                         onContextMenu={(e) => e.preventDefault()}
-                        className={`w-full h-full ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
+                        onLoadedMetadata={(e) => {
+                          const vw = e.currentTarget.videoWidth;
+                          const vh = e.currentTarget.videoHeight;
+                          if (vw > 0 && vh > 0) {
+                            setNaturalDims((prev) => (prev?.w === vw && prev?.h === vh ? prev : { w: vw, h: vh }));
+                          }
+                        }}
+                        className="w-full h-full object-contain block"
                       />
                     ) : (
                       <StudioProtectedImage
@@ -541,7 +570,14 @@ export function LiveAdPreview({ creative, channelType }: LiveAdPreviewProps) {
                         referrerPolicy="no-referrer"
                         draggable={false}
                         onContextMenu={(e) => e.preventDefault()}
-                        className={`w-full h-full select-none ${hasStudioAsset ? 'object-contain bg-slate-950' : 'object-cover'}`}
+                        onLoad={(e) => {
+                          const iw = e.currentTarget.naturalWidth;
+                          const ih = e.currentTarget.naturalHeight;
+                          if (iw > 0 && ih > 0) {
+                            setNaturalDims((prev) => (prev?.w === iw && prev?.h === ih ? prev : { w: iw, h: ih }));
+                          }
+                        }}
+                        className="w-full h-full object-contain block select-none"
                       />
                     )}
                     {/* Safe zone guide overlay for manually uploaded raw visuals only */}

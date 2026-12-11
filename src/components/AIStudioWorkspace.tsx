@@ -88,24 +88,26 @@ import {
   computeGatewayMinimumMinor,
 } from './ai-studio/StudioPurchaseModal.tsx';
 import { StudioTextAndMotionControls } from './ai-studio/StudioTextAndMotionControls.tsx';
-import backdropLuxuryMarble from '../assets/images/backdrop_luxury_marble_1796811644881.jpg';
-import backdropGourmetDining from '../assets/images/backdrop_gourmet_dining_1796811644847.jpg';
-import backdropTechCyber from '../assets/images/backdrop_tech_cyber_1796811645210.jpg';
-import backdropModernInterior from '../assets/images/backdrop_modern_interior_1796811645559.jpg';
-import backdropBotanicalFresh from '../assets/images/backdrop_botanical_fresh_1796811646605.jpg';
-import backdropExecutiveCorporate from '../assets/images/backdrop_executive_corporate_1796811648935.jpg';
-import mannequinArchImg from '../assets/images/mannequin_editorial_arch_1796971286261.jpg';
-import mannequinCounterImg from '../assets/images/mannequin_boutique_counter_1796971286675.jpg';
-import backdropCycloramaImg from '../assets/images/backdrop_studio_cyclorama_1796971286495.jpg';
-import backdropClinicalImg from '../assets/images/backdrop_clinical_spa_1796971287916.jpg';
-import backdropShowroomImg from '../assets/images/backdrop_showroom_stage_1796971287525.jpg';
-import backdropEventStageImg from '../assets/images/backdrop_event_vip_stage_1796971287470.jpg';
-import catalogTravertineImg from '../assets/images/catalog_boutique_travertine_1796813124494.jpg';
-import catalogObsidianImg from '../assets/images/catalog_luxury_obsidian_1796813123609.jpg';
-import catalogCulinaryImg from '../assets/images/catalog_culinary_slate_1796813124126.jpg';
-import catalogTechGlassImg from '../assets/images/catalog_tech_glass_1796813124472.jpg';
-import catalogBotanicalLinenImg from '../assets/images/catalog_botanical_linen_1796813124355.jpg';
-import catalogExecutiveImg from '../assets/images/catalog_executive_lounge_1796813125969.jpg';
+import {
+  backdropLuxuryMarble,
+  backdropGourmetDining,
+  backdropTechCyber,
+  backdropModernInterior,
+  backdropBotanicalFresh,
+  backdropExecutiveCorporate,
+  mannequinArchImg,
+  mannequinCounterImg,
+  backdropCycloramaImg,
+  backdropClinicalImg,
+  backdropShowroomImg,
+  backdropEventStageImg,
+  catalogTravertineImg,
+  catalogObsidianImg,
+  catalogCulinaryImg,
+  catalogTechGlassImg,
+  catalogBotanicalLinenImg,
+  catalogExecutiveImg,
+} from '../lib/studioAssetImages.ts';
 
 type StudioTabMode = 'prompt' | 'product' | 'mannequin' | 'video' | 'video_editor' | 'catalog' | 'templates' | 'audio' | 'library';
 type ProductSubMode = 'enhance' | 'bg_replace' | 'studio_shot';

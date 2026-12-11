@@ -79,6 +79,7 @@ import {
 import {
   deleteCustomBackdropAsset,
   listCustomBackdrops,
+  prepareCustomBackdropPreview,
   resolveCustomBackdropBuffer,
   saveCustomBackdropAsset,
   type CustomBackdropCategory,
@@ -4662,6 +4663,8 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
       ctaLabel,
       motionConfig,
       promptSkeleton,
+      sourceEngine,
+      promptUsed,
     } = req.body ?? {};
 
     if (!dataBase64 || typeof dataBase64 !== 'string') {
@@ -4674,6 +4677,10 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
       res.status(400).json({ error: 'Fichier image invalide ou supérieur à 20 Mo.' });
       return;
     }
+
+    const resolvedSourceEngine: 'admin_upload' | 'flux_ai' =
+      sourceEngine === 'flux_ai' ? 'flux_ai' : 'admin_upload';
+    const cleanPromptUsed = typeof promptUsed === 'string' && promptUsed.trim() ? promptUsed.trim().slice(0, 400) : null;
 
     const destMode =
       destination === 'mannequin' || destination === 'catalog' || destination === 'template' || destination === 'backdrop'
@@ -4691,7 +4698,7 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
     const id = `custom_${randomUUID().slice(0, 10)}`;
     const saved = await saveCustomBackdropAsset({
       id,
-      label: typeof label === 'string' && label.trim() ? label.trim() : 'Nouveau Décor Studio',
+      label: typeof label === 'string' && label.trim() ? label.trim() : resolvedSourceEngine === 'flux_ai' ? 'Décor IA Généré' : 'Nouveau Décor Studio',
       category: resolvedBackdropCat,
       catalogLayout: destMode === 'catalog' && typeof catalogLayout === 'string' ? catalogLayout : null,
       rawImageBuffer: rawBuffer,
@@ -4705,7 +4712,8 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
       anchorX: Number(anchorX ?? 0),
       anchorY: Number(anchorY ?? 0),
       defaultScale: Number(defaultScale ?? 1),
-      sourceEngine: 'admin_upload',
+      sourceEngine: resolvedSourceEngine,
+      promptUsed: cleanPromptUsed,
       createdBy: req.user!.id,
     });
 
@@ -4723,17 +4731,24 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
         accentColor: saved.record.accentColor,
         badgeText: typeof badgeText === 'string' && badgeText.trim() ? badgeText.trim() : 'NOUVEAUTÉ STUDIO',
         ctaLabel: typeof ctaLabel === 'string' && ctaLabel.trim() ? ctaLabel.trim() : 'Commander',
-        promptSkeleton: typeof promptSkeleton === 'string' ? promptSkeleton : '',
+        promptSkeleton:
+          typeof promptSkeleton === 'string' && promptSkeleton.trim()
+            ? promptSkeleton
+            : cleanPromptUsed || '',
       });
     }
 
     logAudit({
       actorUserId: req.user!.id,
       actorRole: req.user!.role,
-      action: 'AI_STUDIO_CUSTOM_BACKDROP_UPLOADED',
+      action:
+        resolvedSourceEngine === 'flux_ai'
+          ? 'AI_STUDIO_CUSTOM_BACKDROP_GENERATED'
+          : 'AI_STUDIO_CUSTOM_BACKDROP_UPLOADED',
       targetType: 'ai_studio_custom_backdrops',
       targetId: id,
       details: {
+        ...(cleanPromptUsed ? { prompt: cleanPromptUsed } : {}),
         label: saved.record.label,
         category: saved.record.category,
         destination: destMode || resolvedBackdropCat,
@@ -4745,6 +4760,85 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
     res.status(201).json({ backdrop: saved.record, template: createdTemplate, storedInR2: saved.storedInR2 });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur import décor.' });
+  }
+});
+
+aiStudioRouter.post('/admin/backdrops/preview', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const {
+      destination,
+      category,
+      prompt,
+      primaryColor,
+      secondaryColor,
+      cardColor,
+      accentColor,
+      textColor,
+      ctaBgColor,
+      ctaTextColor,
+      aspectRatio,
+    } = req.body ?? {};
+
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      res.status(400).json({ error: 'Prompt requis pour générer un aperçu.' });
+      return;
+    }
+
+    const destMode =
+      destination === 'mannequin' || destination === 'catalog' || destination === 'template' || destination === 'backdrop'
+        ? destination
+        : null;
+    const resolvedBackdropCat: CustomBackdropCategory =
+      destMode === 'mannequin'
+        ? 'mannequin'
+        : destMode === 'catalog'
+        ? 'catalog'
+        : destMode === 'template'
+        ? 'studio'
+        : ((category as CustomBackdropCategory) || 'studio');
+
+    const promptGuide =
+      destMode === 'mannequin'
+        ? 'editorial fashion lookbook scene, natural studio pose area, stylish boutique interior, clean empty display zone in foreground'
+        : destMode === 'catalog'
+        ? 'minimalist architectural e-commerce catalog backdrop, subtle smooth surface gradient with clean negative space margins for product cards'
+        : 'professional commercial advertising studio plate, high-end editorial decor, clean podium space in center';
+
+    const width = destMode === 'template' && aspectRatio === '9:16' ? 576 : 1024;
+    const height = destMode === 'template' && aspectRatio === '16:9' ? 576 : 1024;
+
+    const fluxRes = await tryGenerateFluxBackdropBuffer({
+      prompt: `${cleanPrompt}, ${promptGuide}, zero watermark, zero logos, sharp focus, 8k commercial photography`,
+      width,
+      height,
+    });
+
+    if (!fluxRes.buffer) {
+      res.status(400).json({
+        error: fluxRes.error || 'Impossible de générer l’aperçu par FLUX. Vérifiez la clé FAL_KEY côté serveur.',
+      });
+      return;
+    }
+
+    const prepared = await prepareCustomBackdropPreview(fluxRes.buffer, {
+      primaryColor,
+      secondaryColor,
+      cardColor,
+      accentColor,
+      textColor,
+      ctaBgColor,
+      ctaTextColor,
+    });
+
+    res.json({
+      previewDataBase64: prepared.dataUrl,
+      palette: prepared.palette,
+      promptUsed: cleanPrompt,
+      destination: destMode || resolvedBackdropCat,
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur génération aperçu décor IA.' });
   }
 });
 

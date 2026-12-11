@@ -67,7 +67,7 @@ if (!self.define) {
     });
   };
 }
-define(['./workbox-53feb3a3'], (function (workbox) { 'use strict';
+define(['./workbox-7032cd07'], (function (workbox) { 'use strict';
 
   importScripts("/push-sw.js");
   self.skipWaiting();
@@ -82,12 +82,12 @@ define(['./workbox-53feb3a3'], (function (workbox) { 'use strict';
     "revision": "3ca0b8505b4bec776b69afdba2768812"
   }, {
     "url": "/index.html",
-    "revision": "0.g4agam9qe4g"
+    "revision": "0.fqu6d519lcg"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
     allowlist: [/^\/$/],
-    denylist: [/^\/api\//, /^\/t\//, /^\/i\//, /^\/c\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/]
+    denylist: [/^\/api\//, /^\/studio-ai-models\//, /^\/t\//, /^\/i\//, /^\/c\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/]
   }));
   workbox.registerRoute(/^https:\/\/fonts\.googleapis\.com\/.*/i, new workbox.CacheFirst({
     "cacheName": "whatsads-google-fonts-stylesheets",
@@ -122,15 +122,18 @@ define(['./workbox-53feb3a3'], (function (workbox) { 'use strict';
   workbox.registerRoute(({
     url,
     request
-  }) => request.method === "GET" && (url.pathname === "/api/v1/public/site-config" || url.pathname === "/api/v1/public/faqs" || url.pathname === "/api/v1/public/marketplace" || url.pathname === "/api/v1/public/app-links" || url.pathname === "/api/v1/countries" || url.pathname === "/api/v1/targeting/catalog" || url.pathname === "/api/v1/health"), new workbox.NetworkFirst({
-    "cacheName": "whatsads-public-api-cache",
+  }) => request.method === "GET" && (url.pathname === "/api/v1/countries" || url.pathname === "/api/v1/targeting/catalog"), new workbox.NetworkFirst({
+    "cacheName": "whatsads-static-catalog-cache",
     "networkTimeoutSeconds": 4,
     plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 40,
+      maxEntries: 10,
       maxAgeSeconds: 604800
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]
     })]
   }), 'GET');
+  workbox.registerRoute(({
+    url
+  }) => url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/v1/public/map-tiles/"), new workbox.NetworkOnly(), 'GET');
 
 }));

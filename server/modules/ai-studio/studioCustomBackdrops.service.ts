@@ -200,6 +200,70 @@ export async function resolveCustomBackdropBuffer(
   return { buffer: buf, mimeType: row.mime_type || 'image/jpeg' };
 }
 
+export async function prepareCustomBackdropPreview(
+  rawImageBuffer: Buffer,
+  paletteOverrides?: {
+    primaryColor?: string;
+    secondaryColor?: string;
+    cardColor?: string;
+    accentColor?: string;
+    textColor?: string;
+    ctaBgColor?: string;
+    ctaTextColor?: string;
+  }
+): Promise<{
+  optimizedBuffer: Buffer;
+  dataUrl: string;
+  palette: {
+    primaryColor: string;
+    secondaryColor: string;
+    cardColor: string;
+    accentColor: string;
+    textColor: string;
+    ctaBgColor: string;
+    ctaTextColor: string;
+    isLight: boolean;
+  };
+}> {
+  const optimizedBuffer = await sharp(rawImageBuffer)
+    .rotate()
+    .resize(1400, 1400, { fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 88, mozjpeg: true })
+    .toBuffer();
+
+  const stats = await sharp(optimizedBuffer).stats().catch(() => null);
+  const avgR = stats?.channels?.[0]?.mean ?? 18;
+  const avgG = stats?.channels?.[1]?.mean ?? 24;
+  const avgB = stats?.channels?.[2]?.mean ?? 38;
+  const avgHex = `#${[avgR, avgG, avgB]
+    .map((n) => Math.max(8, Math.min(242, Math.round(n))).toString(16).padStart(2, '0'))
+    .join('')}`;
+
+  const primaryColor = sanitizeHex(paletteOverrides?.primaryColor, avgHex);
+  const isLight = isLightHex(primaryColor);
+  const secondaryColor = sanitizeHex(paletteOverrides?.secondaryColor, isLight ? '#d6d3d1' : '#090d16');
+  const cardColor = sanitizeHex(paletteOverrides?.cardColor, isLight ? '#ffffff' : '#141a26');
+  const accentColor = sanitizeHex(paletteOverrides?.accentColor, '#10b981');
+  const textColor = sanitizeHex(paletteOverrides?.textColor, isLight ? '#0f172a' : '#f8fafc');
+  const ctaBgColor = sanitizeHex(paletteOverrides?.ctaBgColor, accentColor);
+  const ctaTextColor = sanitizeHex(paletteOverrides?.ctaTextColor, isLightHex(ctaBgColor) ? '#0f172a' : '#ffffff');
+
+  return {
+    optimizedBuffer,
+    dataUrl: `data:image/jpeg;base64,${optimizedBuffer.toString('base64')}`,
+    palette: {
+      primaryColor,
+      secondaryColor,
+      cardColor,
+      accentColor,
+      textColor,
+      ctaBgColor,
+      ctaTextColor,
+      isLight,
+    },
+  };
+}
+
 export async function saveCustomBackdropAsset(params: {
   id: string;
   label: string;
@@ -220,29 +284,26 @@ export async function saveCustomBackdropAsset(params: {
   promptUsed?: string | null;
   createdBy: string;
 }): Promise<{ record: CustomBackdropRecord; storedInR2: boolean }> {
-  const optimizedBuf = await sharp(params.rawImageBuffer)
-    .rotate()
-    .resize(1400, 1400, { fit: 'inside', withoutEnlargement: true })
-    .jpeg({ quality: 88, mozjpeg: true })
-    .toBuffer();
-
-  // Sample image dominant average tone to produce harmonious defaults if admin leaves custom palette blank
-  const stats = await sharp(optimizedBuf).stats().catch(() => null);
-  const avgR = stats?.channels?.[0]?.mean ?? 18;
-  const avgG = stats?.channels?.[1]?.mean ?? 24;
-  const avgB = stats?.channels?.[2]?.mean ?? 38;
-  const avgHex = `#${[avgR, avgG, avgB]
-    .map((n) => Math.max(8, Math.min(242, Math.round(n))).toString(16).padStart(2, '0'))
-    .join('')}`;
-
-  const primaryColor = sanitizeHex(params.primaryColor, avgHex);
-  const isLight = isLightHex(primaryColor);
-  const secondaryColor = sanitizeHex(params.secondaryColor, isLight ? '#d6d3d1' : '#090d16');
-  const cardColor = sanitizeHex(params.cardColor, isLight ? '#ffffff' : '#141a26');
-  const accentColor = sanitizeHex(params.accentColor, '#10b981');
-  const textColor = sanitizeHex(params.textColor, isLight ? '#0f172a' : '#f8fafc');
-  const ctaBgColor = sanitizeHex(params.ctaBgColor, accentColor);
-  const ctaTextColor = sanitizeHex(params.ctaTextColor, isLightHex(ctaBgColor) ? '#0f172a' : '#ffffff');
+  const prepared = await prepareCustomBackdropPreview(params.rawImageBuffer, {
+    primaryColor: params.primaryColor,
+    secondaryColor: params.secondaryColor,
+    cardColor: params.cardColor,
+    accentColor: params.accentColor,
+    textColor: params.textColor,
+    ctaBgColor: params.ctaBgColor,
+    ctaTextColor: params.ctaTextColor,
+  });
+  const optimizedBuf = prepared.optimizedBuffer;
+  const {
+    primaryColor,
+    isLight,
+    secondaryColor,
+    cardColor,
+    accentColor,
+    textColor,
+    ctaBgColor,
+    ctaTextColor,
+  } = prepared.palette;
 
   const r2Key = `whatsads/studio-backdrops/${params.id}.jpg`;
   const r2 = await uploadBufferToCloudflareR2({

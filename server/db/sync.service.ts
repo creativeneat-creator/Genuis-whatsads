@@ -117,6 +117,7 @@ export const ALL_TABLES_ORDER: readonly string[] = [
   'ai_studio_audio_tracks',
   'ai_studio_transactions',
   'ai_studio_templates',
+  'ai_studio_custom_backdrops',
   'data_sync_runs',
 ];
 
@@ -203,6 +204,7 @@ const BOOLEAN_COLUMNS: Record<string, Set<string>> = {
   ai_studio_assets: new Set(['is_free_preview', 'storage_purged']),
   ai_studio_audio_tracks: new Set(['is_official', 'active']),
   ai_studio_templates: new Set(['is_community_remix', 'active']),
+  ai_studio_custom_backdrops: new Set(['is_light', 'active']),
 };
 
 export interface AggregateSyncSummary {

@@ -69,11 +69,19 @@ import {
   synthesizeStudioAudioBuffer,
   transcodeUploadedAudioToMp3,
   transcodeUploadedVoiceoverToMp3,
+  tryGenerateFluxBackdropBuffer,
   type StudioAspectRatio,
   type StudioAudioMood,
   type StudioBackdropStyle,
   type StudioVertical,
 } from '../modules/ai-studio/studioMediaEngine.service.ts';
+import {
+  deleteCustomBackdropAsset,
+  listCustomBackdrops,
+  resolveCustomBackdropBuffer,
+  saveCustomBackdropAsset,
+  type CustomBackdropCategory,
+} from '../modules/ai-studio/studioCustomBackdrops.service.ts';
 import type { StudioColorOverrides } from '../modules/ai-studio/studioBackdropRenderer.service.ts';
 import {
   AUDIO_MOOD_METADATA,
@@ -4144,6 +4152,8 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
       audio_url: `/api/v1/ai-studio/audio/${t.id}/stream`,
     }));
 
+    const customBackdrops = listCustomBackdrops({ includeInactive: true });
+
     res.json({
       config,
       providerHealth,
@@ -4167,6 +4177,7 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
         topModes,
       },
       officialTracks,
+      customBackdrops,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur admin AI Studio.' });
@@ -4486,5 +4497,191 @@ aiStudioRouter.delete('/admin/audio-tracks/:id', authenticateSession, requireRol
     res.json({ deleted: true });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression piste.' });
+  }
+});
+
+// 10. Custom Backdrops & Mannequin Scenes Factory (0 FCFA / advertiser usage)
+aiStudioRouter.get('/backdrops', async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('custom_backdrops_sync', ['ai_studio_custom_backdrops'], 15_000).catch(() => {});
+    const backdrops = listCustomBackdrops();
+    res.json({ backdrops });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement décors.' });
+  }
+});
+
+aiStudioRouter.get('/backdrops/:id/image', async (req, res) => {
+  try {
+    const resolved = await resolveCustomBackdropBuffer(req.params.id);
+    if (!resolved?.buffer) {
+      res.status(404).send('Image de décor introuvable.');
+      return;
+    }
+    res.setHeader('Content-Type', resolved.mimeType || 'image/jpeg');
+    res.setHeader('Content-Length', String(resolved.buffer.byteLength));
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(resolved.buffer);
+  } catch {
+    res.status(404).send('Erreur lecture image décor.');
+  }
+});
+
+aiStudioRouter.get('/admin/backdrops', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('admin_custom_backdrops', ['ai_studio_custom_backdrops'], 10_000).catch(() => {});
+    const backdrops = listCustomBackdrops({ includeInactive: true });
+    res.json({ backdrops });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement décors admin.' });
+  }
+});
+
+aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const {
+      dataBase64,
+      label,
+      category,
+      primaryColor,
+      secondaryColor,
+      cardColor,
+      accentColor,
+      textColor,
+      ctaBgColor,
+      ctaTextColor,
+      anchorX,
+      anchorY,
+      defaultScale,
+    } = req.body ?? {};
+
+    if (!dataBase64 || typeof dataBase64 !== 'string') {
+      res.status(400).json({ error: 'Image de décor manquante (base64).' });
+      return;
+    }
+    const cleanB64 = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
+    const rawBuffer = Buffer.from(cleanB64, 'base64');
+    if (rawBuffer.byteLength < 512 || rawBuffer.byteLength > 20 * 1024 * 1024) {
+      res.status(400).json({ error: 'Fichier image invalide ou supérieur à 20 Mo.' });
+      return;
+    }
+
+    const id = `custom_${randomUUID().slice(0, 10)}`;
+    const saved = await saveCustomBackdropAsset({
+      id,
+      label: typeof label === 'string' && label.trim() ? label.trim() : 'Nouveau Décor Studio',
+      category: category as CustomBackdropCategory,
+      rawImageBuffer: rawBuffer,
+      primaryColor,
+      secondaryColor,
+      cardColor,
+      accentColor,
+      textColor,
+      ctaBgColor,
+      ctaTextColor,
+      anchorX: Number(anchorX ?? 0),
+      anchorY: Number(anchorY ?? 0),
+      defaultScale: Number(defaultScale ?? 1),
+      sourceEngine: 'admin_upload',
+      createdBy: req.user!.id,
+    });
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'AI_STUDIO_CUSTOM_BACKDROP_UPLOADED',
+      targetType: 'ai_studio_custom_backdrops',
+      targetId: id,
+      details: { label: saved.record.label, category: saved.record.category, storedInR2: saved.storedInR2 },
+    });
+
+    res.status(201).json({ backdrop: saved.record, storedInR2: saved.storedInR2 });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur import décor.' });
+  }
+});
+
+aiStudioRouter.post('/admin/backdrops/generate', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const {
+      label,
+      category,
+      prompt,
+      primaryColor,
+      secondaryColor,
+      cardColor,
+      accentColor,
+      textColor,
+      ctaBgColor,
+      ctaTextColor,
+      anchorX,
+      anchorY,
+      defaultScale,
+    } = req.body ?? {};
+
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      res.status(400).json({ error: 'Prompt de décor requis pour la génération.' });
+      return;
+    }
+
+    const fluxRes = await tryGenerateFluxBackdropBuffer({
+      prompt: `${cleanPrompt}, professional commercial advertising studio plate, high-end editorial decor, clean composition, zero watermark, zero logos, sharp focus, 8k wallpaper`,
+      width: 1024,
+      height: 1024,
+    });
+
+    if (!fluxRes.buffer) {
+      res.status(400).json({
+        error: fluxRes.error || 'Impossible de générer le décor par FLUX. Vérifiez la clé FAL_KEY côté serveur.',
+      });
+      return;
+    }
+
+    const id = `custom_${randomUUID().slice(0, 10)}`;
+    const saved = await saveCustomBackdropAsset({
+      id,
+      label: typeof label === 'string' && label.trim() ? label.trim() : 'Décor IA Généré',
+      category: category as CustomBackdropCategory,
+      rawImageBuffer: fluxRes.buffer,
+      primaryColor,
+      secondaryColor,
+      cardColor,
+      accentColor,
+      textColor,
+      ctaBgColor,
+      ctaTextColor,
+      anchorX: Number(anchorX ?? 0),
+      anchorY: Number(anchorY ?? 0),
+      defaultScale: Number(defaultScale ?? 1),
+      sourceEngine: 'flux_ai',
+      promptUsed: cleanPrompt,
+      createdBy: req.user!.id,
+    });
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'AI_STUDIO_CUSTOM_BACKDROP_GENERATED',
+      targetType: 'ai_studio_custom_backdrops',
+      targetId: id,
+      details: { prompt: cleanPrompt, label: saved.record.label, category: saved.record.category, storedInR2: saved.storedInR2 },
+    });
+
+    res.status(201).json({ backdrop: saved.record, storedInR2: saved.storedInR2 });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur génération décor IA.' });
+  }
+});
+
+aiStudioRouter.delete('/admin/backdrops/:id', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    await deleteCustomBackdropAsset(req.params.id);
+    await deleteRemotePostgresRow('ai_studio_custom_backdrops', req.params.id);
+    schedulePostgresTablesSync(['ai_studio_custom_backdrops'], 250);
+    res.json({ deleted: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression décor.' });
   }
 });

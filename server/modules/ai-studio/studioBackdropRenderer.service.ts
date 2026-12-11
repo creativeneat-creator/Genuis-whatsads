@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
 import type { StudioAspectRatio, StudioBackdropStyle, StudioVertical } from './studioMediaEngine.service.ts';
-import { TEMPLATE_CATEGORY_META, type CatalogLayoutStyle, type TemplateCategory } from './studioTemplates.service.ts';
+import { getCustomBackdropRowSync } from './studioCustomBackdrops.service.ts';
+import {
+  TEMPLATE_CATEGORY_META,
+  type CatalogLayoutStyle,
+  type TemplateBackdropKey,
+  type TemplateCategory,
+} from './studioTemplates.service.ts';
 
 const FONT_FILES = [
   '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
@@ -47,7 +53,49 @@ export interface BackdropThemePalette {
   photoTintHex?: string;
 }
 
-export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> = {
+export const BACKDROP_THEMES: Record<TemplateBackdropKey, BackdropThemePalette> = {
+  mannequin_editorial_arch: {
+    id: 'mannequin_editorial_arch',
+    label: 'Mannequin Arche Éditoriale',
+    bgTop: '#eee6db',
+    bgMid: '#e2d6c5',
+    bgBottom: '#d6c6b3',
+    glowColor: '#c59b27',
+    secondaryGlow: '#fef3c7',
+    accent: '#c59b27',
+    textPrimary: '#1c1917',
+    textMuted: '#44403c',
+    cardFill: '#ffffff',
+    cardStroke: '#c59b27',
+    itemWellFill: '#f5efe6',
+    podiumTop: '#ffffff',
+    podiumSide: '#d6c6b3',
+    ctaBg: '#1c1917',
+    ctaText: '#ffffff',
+    isLight: true,
+    photoAssetFilename: 'mannequin_editorial_arch_1796971286261.jpg',
+  },
+  mannequin_boutique_counter: {
+    id: 'mannequin_boutique_counter',
+    label: 'Mannequin Boutique & Présentoir',
+    bgTop: '#f7f1e7',
+    bgMid: '#ece1d1',
+    bgBottom: '#e0d1bc',
+    glowColor: '#b45309',
+    secondaryGlow: '#fde68a',
+    accent: '#b45309',
+    textPrimary: '#1c1917',
+    textMuted: '#57534e',
+    cardFill: '#ffffff',
+    cardStroke: '#b45309',
+    itemWellFill: '#f5efe6',
+    podiumTop: '#ffffff',
+    podiumSide: '#d6c6b3',
+    ctaBg: '#b45309',
+    ctaText: '#ffffff',
+    isLight: true,
+    photoAssetFilename: 'mannequin_boutique_counter_1796971286675.jpg',
+  },
   emerald_brand: {
     id: 'emerald_brand',
     label: 'Émeraude Signature',
@@ -88,6 +136,7 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#0f172a',
     ctaText: '#ffffff',
     isLight: true,
+    photoAssetFilename: 'backdrop_studio_cyclorama_1796971286495.jpg',
   },
   marble_luxury: {
     id: 'marble_luxury',
@@ -277,6 +326,7 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#2dd4bf',
     ctaText: '#042f2e',
     isLight: false,
+    photoAssetFilename: 'backdrop_clinical_spa_1796971287916.jpg',
   },
   showroom_auto: {
     id: 'showroom_auto',
@@ -297,6 +347,7 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#ef4444',
     ctaText: '#ffffff',
     isLight: false,
+    photoAssetFilename: 'backdrop_showroom_stage_1796971287525.jpg',
   },
   cafe_bistro: {
     id: 'cafe_bistro',
@@ -339,6 +390,7 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
     ctaBg: '#e879f9',
     ctaText: '#1d0b3b',
     isLight: false,
+    photoAssetFilename: 'backdrop_event_vip_stage_1796971287470.jpg',
   },
   sport_arena: {
     id: 'sport_arena',
@@ -509,7 +561,7 @@ export const BACKDROP_THEMES: Record<StudioBackdropStyle, BackdropThemePalette> 
 };
 
 export function getPhotorealisticBackdropPath(backdrop: StudioBackdropStyle): string | null {
-  const theme = BACKDROP_THEMES[backdrop];
+  const theme = (BACKDROP_THEMES as Record<string, BackdropThemePalette | undefined>)[backdrop];
   if (!theme?.photoAssetFilename) return null;
   const fullPath = path.resolve(process.cwd(), 'src/assets/images', theme.photoAssetFilename);
   return fs.existsSync(fullPath) ? fullPath : null;
@@ -557,7 +609,42 @@ export function resolveBackdropTheme(
   customPrimary?: string,
   colorOverrides?: StudioColorOverrides
 ): BackdropThemePalette {
-  const base = BACKDROP_THEMES[backdrop] || BACKDROP_THEMES.emerald_brand;
+  const builtin = (BACKDROP_THEMES as Record<string, BackdropThemePalette | undefined>)[backdrop];
+  let base: BackdropThemePalette;
+  if (builtin) {
+    base = builtin;
+  } else {
+    const customRow = getCustomBackdropRowSync(backdrop);
+    if (customRow) {
+      const isLightCustom = Boolean(customRow.is_light);
+      base = {
+        id: customRow.id,
+        label: customRow.label,
+        bgTop: sanitizeHex(customRow.primary_color, '#111827'),
+        bgMid: mixHex(sanitizeHex(customRow.primary_color, '#111827'), sanitizeHex(customRow.secondary_color, '#090d16'), 0.48),
+        bgBottom: sanitizeHex(customRow.secondary_color, '#090d16'),
+        glowColor: sanitizeHex(customRow.accent_color, '#10b981'),
+        secondaryGlow: sanitizeHex(customRow.accent_color, '#fbbf24'),
+        accent: sanitizeHex(customRow.accent_color, '#10b981'),
+        textPrimary: sanitizeHex(customRow.text_color, isLightCustom ? '#0f172a' : '#f8fafc'),
+        textMuted: mixHex(
+          sanitizeHex(customRow.text_color, isLightCustom ? '#0f172a' : '#f8fafc'),
+          sanitizeHex(customRow.primary_color, '#111827'),
+          0.26
+        ),
+        cardFill: sanitizeHex(customRow.card_color, isLightCustom ? '#ffffff' : '#181e2c'),
+        cardStroke: sanitizeHex(customRow.accent_color, '#10b981'),
+        itemWellFill: mixHex(sanitizeHex(customRow.card_color, '#181e2c'), isLightCustom ? '#0f172a' : '#ffffff', 0.08),
+        podiumTop: mixHex(sanitizeHex(customRow.primary_color, '#111827'), '#ffffff', 0.14),
+        podiumSide: sanitizeHex(customRow.secondary_color, '#090d16'),
+        ctaBg: sanitizeHex(customRow.cta_bg_color, '#10b981'),
+        ctaText: sanitizeHex(customRow.cta_text_color, '#022c22'),
+        isLight: isLightCustom,
+      };
+    } else {
+      base = BACKDROP_THEMES.emerald_brand;
+    }
+  }
   const resolvedPrimary = sanitizeHex(colorOverrides?.primaryColor || customPrimary, base.bgTop);
   const resolvedSecondary = sanitizeHex(
     colorOverrides?.secondaryColor,
@@ -917,54 +1004,71 @@ export function renderEditorialSceneSvgToPng(params: {
   const badgeTextFill = isDarkColor(theme.cardFill) ? '#ffffff' : '#0f172a';
 
   if (!params.hideTextOverlay) {
+    // Agency-grade architectural corner frame & subtle hairline inset on editorial posters
+    const inset = isLandscape ? 16 : 18;
+    const arm = 18;
+    overlayParts.push(`
+      <g opacity="0.52">
+        <rect x="${inset}" y="${inset}" width="${width - inset * 2}" height="${height - inset * 2}" rx="10" fill="none" stroke="${theme.accent}" stroke-opacity="0.22" stroke-width="1"/>
+        <path d="M ${inset} ${inset + arm} L ${inset} ${inset} L ${inset + arm} ${inset}" fill="none" stroke="${theme.accent}" stroke-opacity="0.72" stroke-width="2" stroke-linecap="square"/>
+        <path d="M ${width - inset - arm} ${inset} L ${width - inset} ${inset} L ${width - inset} ${inset + arm}" fill="none" stroke="${theme.accent}" stroke-opacity="0.72" stroke-width="2" stroke-linecap="square"/>
+        <path d="M ${inset} ${height - inset - arm} L ${inset} ${height - inset} L ${inset + arm} ${height - inset}" fill="none" stroke="${theme.accent}" stroke-opacity="0.72" stroke-width="2" stroke-linecap="square"/>
+        <path d="M ${width - inset - arm} ${height - inset} L ${width - inset} ${height - inset} L ${width - inset} ${height - inset - arm}" fill="none" stroke="${theme.accent}" stroke-opacity="0.72" stroke-width="2" stroke-linecap="square"/>
+      </g>
+    `);
+
     if (badgeClean && brandClean) {
-      const badgeW = Math.min(Math.round(width * 0.44), Math.max(120, badgeClean.length * 9.5 + 32));
+      const badgeW = Math.min(Math.round(width * 0.44), Math.max(126, badgeClean.length * 9.5 + 34));
       const brandW = Math.min(Math.round(width * 0.44), Math.max(120, brandClean.length * 10 + 36));
       if (isLandscape) {
         overlayParts.push(`
           <g filter="url(#waCardShadow)">
-            <rect x="${textX}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="1.8"/>
-            <text x="${textX + Math.round(badgeW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11.5" letter-spacing="1.4" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
-            <rect x="${textX + badgeW + 10}" y="${cursorY - 18}" width="${brandW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.86" stroke="${theme.accent}" stroke-opacity="0.65" stroke-width="1.2"/>
-            <text x="${textX + badgeW + 10 + Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="2" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
+            <rect x="${textX}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.5"/>
+            <rect x="${textX}" y="${cursorY - 18}" width="5" height="30" rx="2" fill="${theme.accent}"/>
+            <text x="${textX + Math.round((badgeW + 4) / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11.5" letter-spacing="1.5" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+            <rect x="${textX + badgeW + 10}" y="${cursorY - 18}" width="${brandW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.88" stroke="${theme.accent}" stroke-opacity="0.52" stroke-width="1.1"/>
+            <text x="${textX + badgeW + 10 + Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="2.2" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
           </g>
         `);
       } else {
         const padSide = 36;
         overlayParts.push(`
           <g filter="url(#waCardShadow)">
-            <rect x="${padSide}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="1.8"/>
-            <text x="${padSide + Math.round(badgeW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11" letter-spacing="1.4" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
-            <rect x="${width - padSide - brandW}" y="${cursorY - 18}" width="${brandW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.86" stroke="${theme.accent}" stroke-opacity="0.65" stroke-width="1.2"/>
-            <text x="${width - padSide - Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="2" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
+            <rect x="${padSide}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.5"/>
+            <rect x="${padSide}" y="${cursorY - 18}" width="5" height="30" rx="2" fill="${theme.accent}"/>
+            <text x="${padSide + Math.round((badgeW + 4) / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11" letter-spacing="1.4" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+            <rect x="${width - padSide - brandW}" y="${cursorY - 18}" width="${brandW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.88" stroke="${theme.accent}" stroke-opacity="0.52" stroke-width="1.1"/>
+            <text x="${width - padSide - Math.round(brandW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="12" letter-spacing="2.2" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
           </g>
         `);
       }
-      cursorY += 44;
+      cursorY += 46;
     } else if (badgeClean) {
-      const badgeW = Math.min(width - 80, Math.max(130, badgeClean.length * 10 + 38));
+      const badgeW = Math.min(width - 80, Math.max(134, badgeClean.length * 10 + 40));
       const bx = isLandscape ? textX : cx - Math.round(badgeW / 2);
       overlayParts.push(`
         <g filter="url(#waCardShadow)">
-          <rect x="${bx}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="15" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="1.8"/>
-          <text x="${bx + Math.round(badgeW / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11.5" letter-spacing="1.6" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
-        </g>
-      `);
-      cursorY += 44;
-    } else if (brandClean) {
-      const bw = Math.min(width - 80, brandClean.length * 11 + 44);
-      const bx = isLandscape ? textX : cx - Math.round(bw / 2);
-      overlayParts.push(`
-        <g filter="url(#waCardShadow)">
-          <rect x="${bx}" y="${cursorY - 18}" width="${bw}" height="32" rx="16" fill="${theme.cardFill}" fill-opacity="0.88" stroke="${theme.accent}" stroke-opacity="0.85" stroke-width="1.4"/>
-          <text x="${isLandscape ? bx + 22 : cx}" y="${cursorY + 3}" text-anchor="${textAnchor}" font-family="Liberation Sans" font-weight="bold" font-size="13" letter-spacing="2.6" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
+          <rect x="${bx}" y="${cursorY - 18}" width="${badgeW}" height="30" rx="6" fill="${theme.cardFill}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.5"/>
+          <rect x="${bx}" y="${cursorY - 18}" width="5" height="30" rx="2" fill="${theme.accent}"/>
+          <text x="${bx + Math.round((badgeW + 4) / 2)}" y="${cursorY + 2}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="11.5" letter-spacing="1.6" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
         </g>
       `);
       cursorY += 46;
+    } else if (brandClean) {
+      const bw = Math.min(width - 80, brandClean.length * 11 + 48);
+      const bx = isLandscape ? textX : cx - Math.round(bw / 2);
+      overlayParts.push(`
+        <g filter="url(#waCardShadow)">
+          <rect x="${bx}" y="${cursorY - 18}" width="${bw}" height="32" rx="6" fill="${theme.cardFill}" fill-opacity="0.88" stroke="${theme.accent}" stroke-opacity="0.72" stroke-width="1.2"/>
+          <line x1="${bx + 12}" y1="${cursorY - 16}" x2="${bx + bw - 12}" y2="${cursorY - 16}" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1"/>
+          <text x="${isLandscape ? bx + 22 : cx}" y="${cursorY + 3}" text-anchor="${textAnchor}" font-family="Liberation Sans" font-weight="bold" font-size="13" letter-spacing="2.8" fill="${badgeTextFill}">${escapeXml(brandClean)}</text>
+        </g>
+      `);
+      cursorY += 48;
     }
 
     if (params.headlineLines.length > 0) {
-      const fSize = isLandscape ? 38 : 34;
+      const fSize = isLandscape ? 39 : 35;
       const lineStep = isLandscape ? 46 : 42;
       const headlineFill =
         params.colorOverrides?.textColor
@@ -990,13 +1094,15 @@ export function renderEditorialSceneSvgToPng(params: {
     }
 
     if (priceClean) {
-      const pw = Math.max(136, priceClean.length * 13 + 42);
+      const pw = Math.max(142, priceClean.length * 13 + 48);
       const px = isLandscape ? textX : Math.min(width - pw - 28, stageCenterX + Math.round(podiumRx * 0.42));
       const py = isLandscape ? Math.max(cursorY + 12, height - 208) : Math.max(safeTop + 145, stageCenterY - Math.round(safeHeight * 0.30));
       overlayParts.push(`
         <g filter="url(#waCardShadow)">
-          <rect x="${px}" y="${py}" width="${pw}" height="46" rx="23" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="2"/>
-          <text x="${px + Math.round(pw / 2)}" y="${py + 29}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="18" fill="${badgeTextFill}">${escapeXml(priceClean)}</text>
+          <rect x="${px}" y="${py}" width="${pw}" height="46" rx="10" fill="${theme.cardFill}" fill-opacity="0.95" stroke="${theme.accent}" stroke-width="1.8"/>
+          <rect x="${px}" y="${py}" width="7" height="46" rx="3" fill="${theme.accent}"/>
+          <line x1="${px + 12}" y1="${py + 2}" x2="${px + pw - 10}" y2="${py + 2}" stroke="#ffffff" stroke-opacity="0.32" stroke-width="1"/>
+          <text x="${px + Math.round((pw + 6) / 2)}" y="${py + 29}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="18" fill="${badgeTextFill}">${escapeXml(priceClean)}</text>
         </g>
       `);
     }
@@ -1016,8 +1122,8 @@ export function renderEditorialSceneSvgToPng(params: {
         const ctaTextColor = isWhatsApp ? '#ffffff' : theme.ctaText;
         overlayParts.push(`
           <g filter="url(#waCardShadow)">
-            <rect x="${placement.ctaX}" y="${placement.ctaY}" width="${placement.ctaW}" height="54" rx="27" fill="${ctaFill}"/>
-            <rect x="${placement.ctaX + 1.5}" y="${placement.ctaY + 1.5}" width="${placement.ctaW - 3}" height="51" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.32" stroke-width="1.2"/>
+            <rect x="${placement.ctaX}" y="${placement.ctaY}" width="${placement.ctaW}" height="54" rx="14" fill="${ctaFill}"/>
+            <rect x="${placement.ctaX + 1.5}" y="${placement.ctaY + 1.5}" width="${placement.ctaW - 3}" height="51" rx="12.5" fill="none" stroke="#ffffff" stroke-opacity="0.36" stroke-width="1.2"/>
             <text x="${placement.ctaX + Math.round(placement.ctaW / 2)}" y="${placement.ctaY + 34}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="16" fill="${ctaTextColor}" filter="url(#waTextShadow)">${escapeXml(ctaClean)}</text>
           </g>
         `);
@@ -1036,8 +1142,8 @@ export function renderEditorialSceneSvgToPng(params: {
       const ctaTextColor = isWhatsApp ? '#ffffff' : theme.ctaText;
       overlayParts.push(`
         <g filter="url(#waCardShadow)">
-          <rect x="${ctaX}" y="${ctaY}" width="${ctaW}" height="54" rx="27" fill="${ctaFill}"/>
-          <rect x="${ctaX + 1.5}" y="${ctaY + 1.5}" width="${ctaW - 3}" height="51" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.32" stroke-width="1.2"/>
+          <rect x="${ctaX}" y="${ctaY}" width="${ctaW}" height="54" rx="14" fill="${ctaFill}"/>
+          <rect x="${ctaX + 1.5}" y="${ctaY + 1.5}" width="${ctaW - 3}" height="51" rx="12.5" fill="none" stroke="#ffffff" stroke-opacity="0.36" stroke-width="1.2"/>
           <text x="${ctaX + Math.round(ctaW / 2)}" y="${ctaY + 34}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="17" fill="${ctaTextColor}" filter="url(#waTextShadow)">${escapeXml(ctaClean)}</text>
         </g>
       `);
@@ -1117,12 +1223,12 @@ export function renderEditorialSceneSvgToPng(params: {
           <stop offset="100%" stop-color="#cbd5e1"/>
         </linearGradient>
         <linearGradient id="waTopScrim" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#020617" stop-opacity="0.58"/>
-          <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+          <stop offset="0%" stop-color="${theme.isLight ? theme.bgTop : '#020617'}" stop-opacity="${theme.isLight ? '0.78' : '0.58'}"/>
+          <stop offset="100%" stop-color="${theme.isLight ? theme.bgTop : '#020617'}" stop-opacity="0"/>
         </linearGradient>
         <linearGradient id="waBottomScrim" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#020617" stop-opacity="0"/>
-          <stop offset="100%" stop-color="#020617" stop-opacity="0.64"/>
+          <stop offset="0%" stop-color="${theme.isLight ? theme.bgBottom : '#020617'}" stop-opacity="0"/>
+          <stop offset="100%" stop-color="${theme.isLight ? theme.bgBottom : '#020617'}" stop-opacity="${theme.isLight ? '0.82' : '0.64'}"/>
         </linearGradient>
         <linearGradient id="waCtaGrad" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#25d366"/>
@@ -1225,11 +1331,12 @@ export function renderEditorialCatalogSvgToPng(params: {
       `);
     }
     if (badgeClean) {
-      const bw = Math.min(Math.round(usableW * 0.45), Math.max(108, badgeClean.length * 9 + 28));
+      const bw = Math.min(Math.round(usableW * 0.45), Math.max(114, badgeClean.length * 9 + 32));
       const bx = width - padX - bw;
       headerParts.push(`
-        <rect x="${bx}" y="${safeTop + 6}" width="${bw}" height="24" rx="12" fill="${theme.cardFill}" fill-opacity="0.92" stroke="${theme.accent}" stroke-width="1.4"/>
-        <text x="${bx + Math.round(bw / 2)}" y="${safeTop + 22}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="10.5" letter-spacing="1.2" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
+        <rect x="${bx}" y="${safeTop + 6}" width="${bw}" height="24" rx="5" fill="${theme.cardFill}" fill-opacity="0.94" stroke="${theme.accent}" stroke-width="1.4"/>
+        <rect x="${bx}" y="${safeTop + 6}" width="4" height="24" rx="1.5" fill="${theme.accent}"/>
+        <text x="${bx + Math.round((bw + 4) / 2)}" y="${safeTop + 22}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="10.5" letter-spacing="1.2" fill="${theme.accent}">${escapeXml(badgeClean)}</text>
       `);
     }
     if (brandClean || badgeClean) {
@@ -1409,29 +1516,39 @@ export function renderEditorialCatalogSvgToPng(params: {
           : '';
 
       const innerFrame =
-        layout === 'luxe_showcase'
-          ? `<rect x="${x + 5}" y="${y + 5}" width="${cellW - 10}" height="${cellH - 10}" rx="${Math.max(8, cardRadius - 4)}" fill="none" stroke="${theme.accent}" stroke-opacity="0.28" stroke-width="1"/>`
-          : layout === 'grid_glass'
-          ? `<line x1="${x + 18}" y1="${y + 2}" x2="${x + cellW - 18}" y2="${y + 2}" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.2"/>`
+        layout === 'luxe_showcase' || layout === 'editorial_magazine'
+          ? `<rect x="${x + 5}" y="${y + 5}" width="${cellW - 10}" height="${cellH - 10}" rx="${Math.max(8, cardRadius - 4)}" fill="none" stroke="${theme.accent}" stroke-opacity="0.32" stroke-width="1"/>`
+          : layout === 'grid_glass' || layout === 'bento_modern'
+          ? `<line x1="${x + 18}" y1="${y + 2}" x2="${x + cellW - 18}" y2="${y + 2}" stroke="#ffffff" stroke-opacity="0.42" stroke-width="1.3"/>`
+          : '';
+
+      const tagPlaqueW = itemTag ? Math.min(Math.round(cellW * 0.56), Math.max(66, itemTag.length * 7.4 + 20)) : 0;
+      const tagPlaque =
+        !params.hideTextOverlay && itemTag
+          ? `
+            <polygon points="${x + 12},${y + 12} ${x + 12 + tagPlaqueW},${y + 12} ${x + 4 + tagPlaqueW},${y + 34} ${x + 12},${y + 34}" fill="${theme.accent}"/>
+            <text x="${x + 18}" y="${y + 27}" font-family="Liberation Sans" font-weight="bold" font-size="9.5" letter-spacing="1.1" fill="${theme.ctaText}">${itemTag}</text>
+          `
           : '';
 
       cardParts.push(`
         <g filter="url(#waCardShadow)">
-          <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="${cardRadius}" fill="${theme.cardFill}" fill-opacity="${cardOpacity}" stroke="${theme.cardStroke}" stroke-opacity="${layout === 'luxe_showcase' ? '0.68' : '0.45'}" stroke-width="${strokeWidth}"/>
+          <rect x="${x}" y="${y}" width="${cellW}" height="${cellH}" rx="${cardRadius}" fill="${theme.cardFill}" fill-opacity="${cardOpacity}" stroke="${theme.cardStroke}" stroke-opacity="${layout === 'luxe_showcase' ? '0.72' : '0.45'}" stroke-width="${strokeWidth}"/>
           ${innerFrame}
-          <rect x="${x + wellPad}" y="${y + wellPad}" width="${cellW - wellPad * 2}" height="${wellH}" rx="14" fill="${theme.itemWellFill}" fill-opacity="0.90"/>
+          <rect x="${x + wellPad}" y="${y + wellPad}" width="${cellW - wellPad * 2}" height="${wellH}" rx="12" fill="${theme.itemWellFill}" fill-opacity="0.90"/>
           ${serviceFallbackEmblem}
+          ${tagPlaque}
           ${
             !params.hideTextOverlay
-              ? `<text x="${x + 14}" y="${y + cellH - (itemTag ? 22 : 16)}" font-family="${layout === 'luxe_showcase' ? 'Liberation Serif' : 'Liberation Sans'}" font-weight="bold" font-size="14" fill="${cardTextFill}">${itemTitle}</text>
-                 ${itemTag ? `<text x="${x + 14}" y="${y + cellH - 8}" font-family="Liberation Sans" font-weight="bold" font-size="10" fill="${cardMutedFill}">${itemTag}</text>` : ''}`
+              ? `<text x="${x + 14}" y="${y + cellH - 15}" font-family="${layout === 'luxe_showcase' ? 'Liberation Serif' : 'Liberation Sans'}" font-weight="bold" font-size="14.5" fill="${cardTextFill}">${itemTitle}</text>`
               : ''
           }
           ${
             !params.hideTextOverlay && itemPrice
               ? `
-                <rect x="${x + cellW - priceW - 14}" y="${y + 16}" width="${priceW}" height="28" rx="14" fill="${theme.ctaBg}"/>
-                <text x="${x + cellW - 14 - Math.round(priceW / 2)}" y="${y + 34}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="12.5" fill="${theme.ctaText}">${itemPrice}</text>
+                <rect x="${x + cellW - priceW - 14}" y="${y + 14}" width="${priceW}" height="28" rx="8" fill="${theme.ctaBg}"/>
+                <line x1="${x + cellW - priceW - 8}" y1="${y + 15.5}" x2="${x + cellW - 20}" y2="${y + 15.5}" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1"/>
+                <text x="${x + cellW - 14 - Math.round(priceW / 2)}" y="${y + 32}" text-anchor="middle" font-family="JetBrains Mono" font-weight="bold" font-size="12.5" fill="${theme.ctaText}">${itemPrice}</text>
               `
               : ''
           }
@@ -1452,8 +1569,8 @@ export function renderEditorialCatalogSvgToPng(params: {
     if (ctaText) {
       footerSvg += `
         <g filter="url(#waCardShadow)">
-          <rect x="${padX}" y="${safeBottom - 68}" width="${ctaW}" height="52" rx="26" fill="${theme.ctaBg}"/>
-          <rect x="${padX + 1.5}" y="${safeBottom - 66.5}" width="${ctaW - 3}" height="49" rx="24.5" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1"/>
+          <rect x="${padX}" y="${safeBottom - 68}" width="${ctaW}" height="52" rx="14" fill="${theme.ctaBg}"/>
+          <rect x="${padX + 1.5}" y="${safeBottom - 66.5}" width="${ctaW - 3}" height="49" rx="12.5" fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="1"/>
           <text x="${padX + Math.round(ctaW / 2)}" y="${safeBottom - 36}" text-anchor="middle" font-family="Liberation Sans" font-weight="bold" font-size="16.5" fill="${theme.ctaText}">${ctaText}</text>
         </g>
       `;

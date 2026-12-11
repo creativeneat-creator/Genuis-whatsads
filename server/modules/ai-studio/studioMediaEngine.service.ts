@@ -42,6 +42,10 @@ import {
   resolveBackdropTheme,
   type StudioColorOverrides,
 } from './studioBackdropRenderer.service.ts';
+import {
+  getCustomBackdropRowSync,
+  resolveCustomBackdropBuffer,
+} from './studioCustomBackdrops.service.ts';
 
 const rawExecFileAsync = promisify(execFile);
 const CONVERT_BIN = process.env.IMAGEMAGICK_CONVERT_PATH?.trim() || 'convert';
@@ -119,7 +123,7 @@ export async function withMediaWorkerSlot<T>(fn: () => Promise<T>): Promise<T> {
 
 export type StudioAspectRatio = '9:16' | '1:1' | '16:9';
 export type StudioVertical = 'general' | 'promo' | TemplateCategory;
-export type StudioBackdropStyle = TemplateBackdropKey;
+export type StudioBackdropStyle = TemplateBackdropKey | (string & {});
 export type StudioAudioMood = ExtendedStudioAudioMood;
 
 export interface CatalogItemInput {
@@ -1112,7 +1116,7 @@ interface ProviderBufferResult {
   error?: string;
 }
 
-async function tryGenerateFluxBackdropBuffer(params: {
+export async function tryGenerateFluxBackdropBuffer(params: {
   prompt: string;
   width: number;
   height: number;
@@ -1231,7 +1235,88 @@ async function tryGenerateFluxEditBuffer(params: {
   }
 }
 
-const BACKDROP_AI_DIRECTIVES: Record<StudioBackdropStyle, string> = {
+async function harmonizeProductCutoutWithScene(params: {
+  productPngBuffer: Buffer;
+  accentHex: string;
+  bgTopHex: string;
+  isLightScene: boolean;
+  preserveProductPixels?: boolean;
+}): Promise<Buffer> {
+  try {
+    const meta = await sharp(params.productPngBuffer).metadata();
+    const w = meta.width || 0;
+    const h = meta.height || 0;
+    if (w < 8 || h < 8) return params.productPngBuffer;
+
+    const parseHex = (hex: string): [number, number, number] => {
+      const c = hex.replace('#', '');
+      if (c.length === 6) {
+        return [parseInt(c.slice(0, 2), 16), parseInt(c.slice(2, 4), 16), parseInt(c.slice(4, 6), 16)];
+      }
+      return [16, 185, 129];
+    };
+
+    const [ar, ag, ab] = parseHex(params.accentHex);
+    const [br, bg, bb] = parseHex(params.bgTopHex);
+    const tintR = Math.round(ar * 0.45 + br * 0.55);
+    const tintG = Math.round(ag * 0.45 + bg * 0.55);
+    const tintB = Math.round(ab * 0.45 + bb * 0.55);
+
+    const { data, info } = await sharp(params.productPngBuffer)
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    const raw = Buffer.from(data);
+    const blendRate = params.preserveProductPixels ? 0.045 : 0.09;
+    const bottomOcclusionStart = Math.floor(h * 0.82);
+
+    for (let y = 0; y < h; y++) {
+      const isBottomOcclusion = y >= bottomOcclusionStart;
+      const occlusionFactor = isBottomOcclusion
+        ? 1.0 - ((y - bottomOcclusionStart) / (h - bottomOcclusionStart)) * 0.14
+        : 1.0;
+
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        const alpha = raw[idx + 3];
+        if (alpha < 12) continue;
+
+        let r = raw[idx];
+        let g = raw[idx + 1];
+        let b = raw[idx + 2];
+
+        // Soft ambient bounce tinting
+        r = Math.round(r * (1 - blendRate) + tintR * blendRate);
+        g = Math.round(g * (1 - blendRate) + tintG * blendRate);
+        b = Math.round(b * (1 - blendRate) + tintB * blendRate);
+
+        // Ground contact ambient occlusion on base
+        if (isBottomOcclusion) {
+          r = Math.max(0, Math.min(255, Math.round(r * occlusionFactor)));
+          g = Math.max(0, Math.min(255, Math.round(g * occlusionFactor)));
+          b = Math.max(0, Math.min(255, Math.round(b * occlusionFactor)));
+        }
+
+        raw[idx] = r;
+        raw[idx + 1] = g;
+        raw[idx + 2] = b;
+      }
+    }
+
+    return await sharp(raw, {
+      raw: { width: info.width, height: info.height, channels: 4 },
+    })
+      .png()
+      .toBuffer();
+  } catch {
+    return params.productPngBuffer;
+  }
+}
+
+const BACKDROP_AI_DIRECTIVES: Record<TemplateBackdropKey, string> = {
+  mannequin_editorial_arch: 'editorial high fashion lookbook travertine architectural arch studio, natural warm sunlight rays, beige plaster plinth, high-end commercial staging',
+  mannequin_boutique_counter: 'luxury artisan boutique marble counter display, warm golden ambient lights, refined brass shelving and editorial commercial ambiance',
   studio_light: 'pure white bright cyclorama photography studio, soft diffused softbox lighting, minimal porcelain podium, high-key luxury clean aesthetic',
   marble_luxury: 'dark obsidian and gold veined Calacatta marble luxury showroom, warm golden rim lighting, chamfered stone plinth',
   neon_tech: 'futuristic dark midnight cyber studio, subtle cyan and violet rim lighting, reflective sleek tech pedestal',
@@ -1291,7 +1376,11 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
     const hasRealProductPhoto = Boolean(input.productImageBase64);
     const routingMode = normalizeProviderRoutingMode(cfg.providerRoutingMode);
     const explicitRenderEngine = input.renderEngine;
-    const backdropDirective = BACKDROP_AI_DIRECTIVES[backdrop] || BACKDROP_AI_DIRECTIVES.emerald_brand;
+    const customBackdropRow = getCustomBackdropRowSync(backdrop);
+    const backdropDirective =
+      (BACKDROP_AI_DIRECTIVES as Record<string, string>)[backdrop] ||
+      customBackdropRow?.prompt_used ||
+      BACKDROP_AI_DIRECTIVES.emerald_brand;
     const enrichedScenePrompt = `${input.prompt}. Setting: ${backdropDirective}`;
 
     if (input.mode === 'catalog' || input.mode === 'catalog_ai') {
@@ -1504,7 +1593,14 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           ? await generateQrPngFile(input.destinationUrl, qrPngPath, qrSize, '#0f172a', '#ffffff')
           : false;
 
-      const photoBackdropPath = getPhotorealisticBackdropPath(backdrop);
+      let photoBackdropPath = getPhotorealisticBackdropPath(backdrop);
+      if (!photoBackdropPath) {
+        const customBackdrop = await resolveCustomBackdropBuffer(backdrop);
+        if (customBackdrop) {
+          photoBackdropPath = path.join(workDir, 'custom_backdrop_plate.jpg');
+          fs.writeFileSync(photoBackdropPath, customBackdrop.buffer);
+        }
+      }
       const themeSpec = resolveBackdropTheme(
         backdrop,
         vertical,
@@ -1618,13 +1714,18 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       let prodW = 0;
       let prodH = 0;
 
-      const isLandscape = ratio === '16:9';
+      const customRow = getCustomBackdropRowSync(backdrop);
+      const customAnchorX = customRow ? Number(customRow.anchor_x_pct || 0) : 0;
+      const customAnchorY = customRow ? Number(customRow.anchor_y_pct || 0) : 0;
+      const customScale = customRow ? Number(customRow.default_scale || 1) : 1;
+
       const rawT = input.productTransform || {};
-      const tOffsetX = Math.max(-50, Math.min(50, Number(rawT.offsetX ?? 0) || 0));
-      const tOffsetY = Math.max(-50, Math.min(50, Number(rawT.offsetY ?? 0) || 0));
-      const tScale = Math.max(0.4, Math.min(2.0, Number(rawT.scale ?? 1) || 1));
+      const tOffsetX = Math.max(-50, Math.min(50, Number(rawT.offsetX ?? customAnchorX) || 0));
+      const tOffsetY = Math.max(-50, Math.min(50, Number(rawT.offsetY ?? customAnchorY) || 0));
+      const tScale = Math.max(0.4, Math.min(2.0, Number(rawT.scale ?? customScale) || 1));
       const tFitMode: 'contain' | 'cover' = rawT.fitMode === 'cover' ? 'cover' : 'contain';
 
+      const isLandscape = ratio === '16:9' || width > height;
       const baseBoxW = isLandscape
         ? Math.round(width * (input.hideTextOverlay ? 0.78 : 0.46))
         : Math.round(width * (input.hideTextOverlay ? 0.82 : 0.74));
@@ -1685,7 +1786,14 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       const prodCenterY = Math.round(defaultCenterY + (tOffsetY / 100) * height);
 
       const baseScenePath = path.join(workDir, 'base_scene.png');
-      const photoBackdropPath = getPhotorealisticBackdropPath(backdrop);
+      let photoBackdropPath = getPhotorealisticBackdropPath(backdrop);
+      if (!photoBackdropPath) {
+        const customBackdrop = await resolveCustomBackdropBuffer(backdrop);
+        if (customBackdrop) {
+          photoBackdropPath = path.join(workDir, 'custom_backdrop_plate.jpg');
+          fs.writeFileSync(photoBackdropPath, customBackdrop.buffer);
+        }
+      }
       const themeSpec = resolveBackdropTheme(
         backdrop,
         vertical,
@@ -1797,23 +1905,48 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         const compX = Math.round(prodCenterX - prodW / 2);
         const compY = Math.round(prodCenterY - prodH / 2);
 
+        if (hasScenicBackdrop && preparedProductPath) {
+          const harmonizedBuf = await harmonizeProductCutoutWithScene({
+            productPngBuffer: fs.readFileSync(preparedProductPath),
+            accentHex: themeSpec.accent,
+            bgTopHex: themeSpec.bgTop,
+            isLightScene: themeSpec.isLight,
+            preserveProductPixels: input.preserveProductPixels !== false,
+          });
+          fs.writeFileSync(preparedProductPath, harmonizedBuf);
+        }
+
         const composites: Array<{ input: Buffer; left: number; top: number }> = [];
 
-        // Realistic grounded elliptical contact shadow right beneath subject's base
-        const shadowW = Math.max(96, Math.min(width, Math.round(prodW * 0.86)));
-        const shadowH = Math.max(22, Math.round(shadowW * 0.17));
-        const shadowSvg = Buffer.from(
+        // 2-Stage Grounded Studio Shadows (Soft wide floor shadow + crisp tight contact occlusion)
+        const shadowW = Math.max(96, Math.min(width, Math.round(prodW * 0.88)));
+        const shadowH = Math.max(24, Math.round(shadowW * 0.20));
+        const contactH = Math.max(12, Math.round(shadowH * 0.44));
+
+        const wideShadowSvg = Buffer.from(
           `<svg xmlns="http://www.w3.org/2000/svg" width="${shadowW}" height="${shadowH}">` +
-            `<defs><radialGradient id="g" cx="50%" cy="50%" r="50%">` +
-            `<stop offset="0%" stop-color="#020617" stop-opacity="0.56"/>` +
-            `<stop offset="58%" stop-color="#020617" stop-opacity="0.24"/>` +
+            `<defs><radialGradient id="gw" cx="50%" cy="50%" r="50%">` +
+            `<stop offset="0%" stop-color="#020617" stop-opacity="${themeSpec.isLight ? '0.38' : '0.55'}"/>` +
+            `<stop offset="60%" stop-color="#020617" stop-opacity="${themeSpec.isLight ? '0.12' : '0.22'}"/>` +
             `<stop offset="100%" stop-color="#020617" stop-opacity="0"/>` +
             `</radialGradient></defs>` +
-            `<ellipse cx="${shadowW / 2}" cy="${shadowH / 2}" rx="${shadowW * 0.48}" ry="${shadowH * 0.45}" fill="url(#g)"/>` +
+            `<ellipse cx="${shadowW / 2}" cy="${shadowH / 2}" rx="${shadowW * 0.48}" ry="${shadowH * 0.46}" fill="url(#gw)"/>` +
             `</svg>`
         );
+        const contactShadowSvg = Buffer.from(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(shadowW * 0.70)}" height="${contactH}">` +
+            `<defs><radialGradient id="gc" cx="50%" cy="50%" r="50%">` +
+            `<stop offset="0%" stop-color="#020617" stop-opacity="${themeSpec.isLight ? '0.62' : '0.82'}"/>` +
+            `<stop offset="50%" stop-color="#020617" stop-opacity="${themeSpec.isLight ? '0.32' : '0.45'}"/>` +
+            `<stop offset="100%" stop-color="#020617" stop-opacity="0"/>` +
+            `</radialGradient></defs>` +
+            `<ellipse cx="${Math.round(shadowW * 0.35)}" cy="${contactH / 2}" rx="${Math.round(shadowW * 0.34)}" ry="${contactH * 0.45}" fill="url(#gc)"/>` +
+            `</svg>`
+        );
+
+        // 1) Soft wide floor shadow
         const shadowRawLeft = Math.round(prodCenterX - shadowW / 2);
-        const shadowRawTop = Math.round(compY + prodH - shadowH * 0.42);
+        const shadowRawTop = Math.round(compY + prodH - shadowH * 0.44);
         const shSrcX = Math.max(0, -shadowRawLeft);
         const shSrcY = Math.max(0, -shadowRawTop);
         const shDestX = Math.max(0, shadowRawLeft);
@@ -1821,11 +1954,29 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         const shVisW = Math.min(shadowW - shSrcX, width - shDestX);
         const shVisH = Math.min(shadowH - shSrcY, height - shDestY);
         if (shVisW > 4 && shVisH > 4) {
-          const shadowPng = await sharp(shadowSvg)
+          const shadowPng = await sharp(wideShadowSvg)
             .extract({ left: shSrcX, top: shSrcY, width: shVisW, height: shVisH })
             .png()
             .toBuffer();
           composites.push({ input: shadowPng, left: shDestX, top: shDestY });
+        }
+
+        // 2) Crisp tight contact occlusion shadow
+        const cW = Math.round(shadowW * 0.70);
+        const cRawLeft = Math.round(prodCenterX - cW / 2);
+        const cRawTop = Math.round(compY + prodH - contactH * 0.58);
+        const cSrcX = Math.max(0, -cRawLeft);
+        const cSrcY = Math.max(0, -cRawTop);
+        const cDestX = Math.max(0, cRawLeft);
+        const cDestY = Math.max(0, cRawTop);
+        const cVisW = Math.min(cW - cSrcX, width - cDestX);
+        const cVisH = Math.min(contactH - cSrcY, height - cDestY);
+        if (cVisW > 4 && cVisH > 4) {
+          const contactPng = await sharp(contactShadowSvg)
+            .extract({ left: cSrcX, top: cSrcY, width: cVisW, height: cVisH })
+            .png()
+            .toBuffer();
+          composites.push({ input: contactPng, left: cDestX, top: cDestY });
         }
 
         // Crop subject safely to canvas viewport so negative/edge offsets never distort or fail

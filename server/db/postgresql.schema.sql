@@ -1850,6 +1850,31 @@ CREATE TABLE IF NOT EXISTS ai_studio_templates (
 ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS offer_type TEXT NOT NULL DEFAULT 'product';
 ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand';
 
+CREATE TABLE IF NOT EXISTS ai_studio_custom_backdrops (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'studio',
+  primary_color TEXT NOT NULL DEFAULT '#111827',
+  secondary_color TEXT NOT NULL DEFAULT '#090d16',
+  card_color TEXT NOT NULL DEFAULT '#181e2c',
+  accent_color TEXT NOT NULL DEFAULT '#10b981',
+  text_color TEXT NOT NULL DEFAULT '#f8fafc',
+  cta_bg_color TEXT NOT NULL DEFAULT '#10b981',
+  cta_text_color TEXT NOT NULL DEFAULT '#022c22',
+  is_light BOOLEAN NOT NULL DEFAULT FALSE,
+  anchor_x_pct INTEGER NOT NULL DEFAULT 0,
+  anchor_y_pct INTEGER NOT NULL DEFAULT 0,
+  default_scale REAL NOT NULL DEFAULT 1.0,
+  source_engine TEXT NOT NULL DEFAULT 'admin_upload',
+  prompt_used TEXT,
+  r2_key TEXT,
+  data_base64 TEXT,
+  mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_ai_studio_jobs_user ON ai_studio_jobs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_user ON ai_studio_assets(user_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_expires ON ai_studio_assets(storage_purged, expires_at);
@@ -1857,5 +1882,5 @@ CREATE INDEX IF NOT EXISTS idx_ai_studio_tx_user ON ai_studio_transactions(user_
 CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_active ON ai_studio_audio_tracks(active, mood);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_type ON ai_studio_audio_tracks(active, track_type, mood);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_templates_filter ON ai_studio_templates(active, category, event_type, is_community_remix);
-
+CREATE INDEX IF NOT EXISTS idx_ai_studio_custom_backdrops_active ON ai_studio_custom_backdrops(active, category, created_at DESC);
 

@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Cpu,
   HardDrive,
+  Image as ImageIcon,
   Music2,
   Pause,
   Play,
@@ -159,6 +160,31 @@ interface CurrencyPreviewRow {
   plans: Array<{ id: string; label: string; formattedMonthlyPrice: string }>;
 }
 
+type AdminBackdropCategory = 'studio' | 'mannequin' | 'catalog' | 'lifestyle';
+
+interface AdminCustomBackdrop {
+  id: string;
+  label: string;
+  category: AdminBackdropCategory;
+  primaryColor: string;
+  secondaryColor: string;
+  cardColor: string;
+  accentColor: string;
+  textColor: string;
+  ctaBgColor: string;
+  ctaTextColor: string;
+  isLight: boolean;
+  anchorX: number;
+  anchorY: number;
+  defaultScale: number;
+  sourceEngine: string;
+  promptUsed: string | null;
+  r2Key: string | null;
+  active: boolean;
+  previewUrl: string;
+  createdAt: string;
+}
+
 export function AdminAiStudioPanel({
   onMessage,
   onError,
@@ -202,6 +228,18 @@ export function AdminAiStudioPanel({
   const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
   const audioObjectUrlRef = useRef<string | null>(null);
 
+  const [customBackdrops, setCustomBackdrops] = useState<AdminCustomBackdrop[]>([]);
+  const [bdLabel, setBdLabel] = useState('');
+  const [bdCategory, setBdCategory] = useState<AdminBackdropCategory>('mannequin');
+  const [bdPrompt, setBdPrompt] = useState('');
+  const [bdAccentColor, setBdAccentColor] = useState('#10b981');
+  const [bdAnchorX, setBdAnchorX] = useState(0);
+  const [bdAnchorY, setBdAnchorY] = useState(4);
+  const [bdDefaultScale, setBdDefaultScale] = useState(1);
+  const [uploadingBackdrop, setUploadingBackdrop] = useState(false);
+  const [generatingBackdrop, setGeneratingBackdrop] = useState(false);
+  const backdropFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const loadAdminStudio = useCallback(async () => {
     setLoading(true);
     try {
@@ -214,6 +252,7 @@ export function AdminAiStudioPanel({
         analytics: AdminStudioAnalytics;
         currencyPreviews: CurrencyPreviewRow[];
         officialTracks: AdminAudioTrack[];
+        customBackdrops?: AdminCustomBackdrop[];
       }>('/api/v1/ai-studio/admin/config');
       setConfig(res.config);
       setProviderHealth(res.providerHealth || null);
@@ -223,6 +262,7 @@ export function AdminAiStudioPanel({
       setAnalytics(res.analytics);
       setCurrencyPreviews(res.currencyPreviews || []);
       setTracks(res.officialTracks || []);
+      setCustomBackdrops(res.customBackdrops || []);
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Erreur chargement configuration Studio Créa.');
     } finally {
@@ -377,6 +417,93 @@ export function AdminAiStudioPanel({
       await loadAdminStudio();
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Erreur suppression piste.');
+    }
+  };
+
+  const handleUploadCustomBackdrop = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingBackdrop(true);
+    onError?.(null);
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Lecture du fichier image impossible.'));
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.readAsDataURL(file);
+      });
+      const res = await apiRequest<{ backdrop: AdminCustomBackdrop; storedInR2: boolean }>(
+        '/api/v1/ai-studio/admin/backdrops/upload',
+        {
+          method: 'POST',
+          body: {
+            dataBase64,
+            label: bdLabel.trim() || file.name.replace(/\.[^.]+$/, ''),
+            category: bdCategory,
+            accentColor: bdAccentColor,
+            anchorX: bdAnchorX,
+            anchorY: bdAnchorY,
+            defaultScale: bdDefaultScale,
+          },
+        }
+      );
+      setBdLabel('');
+      onMessage?.(
+        `Décor « ${res.backdrop.label} » publié (${res.storedInR2 ? 'Cloudflare R2 + BDD' : 'BDD'}). Disponible immédiatement à 0 FCFA/usage pour les annonceurs.`
+      );
+      await loadAdminStudio();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Erreur import décor studio.');
+    } finally {
+      setUploadingBackdrop(false);
+      if (backdropFileInputRef.current) backdropFileInputRef.current.value = '';
+    }
+  };
+
+  const handleGenerateCustomBackdrop = async () => {
+    const cleanPrompt = bdPrompt.trim();
+    if (!cleanPrompt) {
+      onError?.('Saisissez une description de scène (ex: mannequin boutique chic dans un showroom marbre beige).');
+      return;
+    }
+    setGeneratingBackdrop(true);
+    onError?.(null);
+    try {
+      const res = await apiRequest<{ backdrop: AdminCustomBackdrop; storedInR2: boolean }>(
+        '/api/v1/ai-studio/admin/backdrops/generate',
+        {
+          method: 'POST',
+          body: {
+            label: bdLabel.trim() || 'Décor IA Studio',
+            category: bdCategory,
+            prompt: cleanPrompt,
+            accentColor: bdAccentColor,
+            anchorX: bdAnchorX,
+            anchorY: bdAnchorY,
+            defaultScale: bdDefaultScale,
+          },
+        }
+      );
+      setBdPrompt('');
+      setBdLabel('');
+      onMessage?.(
+        `Décor FLUX « ${res.backdrop.label} » généré et stocké (${res.storedInR2 ? 'Cloudflare R2' : 'BDD'}). Réutilisable à l’infini sans coût API.`
+      );
+      await loadAdminStudio();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Erreur génération décor FLUX.');
+    } finally {
+      setGeneratingBackdrop(false);
+    }
+  };
+
+  const handleDeleteCustomBackdrop = async (id: string) => {
+    try {
+      await apiRequest(`/api/v1/ai-studio/admin/backdrops/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      onMessage?.('Décor personnalisé supprimé (R2 + BDD).');
+      await loadAdminStudio();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Erreur suppression décor.');
     }
   };
 
@@ -1660,6 +1787,187 @@ export function AdminAiStudioPanel({
             );
           })}
         </div>
+      </div>
+
+      {/* Usine à Décors, Scènes Mannequinat & Studios Catalogue (0 FCFA / usage annonceur) */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="font-bold text-slate-900 flex items-center gap-2">
+              <ImageIcon className="w-4 h-4 text-emerald-600" />
+              Usine à Décors &amp; Scènes Mannequinat ({customBackdrops.length} publiés · 0 FCFA / usage)
+            </h4>
+            <p className="text-xs text-slate-500">
+              Importez vos photos studio/mannequinat (Freepik, shootings maison) ou générez-en une seule fois via FLUX :
+              chaque décor est aussitôt disponible pour tous vos annonceurs en rendu local gratuit.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-2.5">
+            <div className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+              <Upload className="w-3.5 h-3.5 text-emerald-600" />
+              Importer un décor / fond mannequin (JPG, PNG, WebP)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <input
+                type="text"
+                value={bdLabel}
+                onChange={(e) => setBdLabel(e.target.value)}
+                placeholder="Nom du décor (ex: Showroom Dakar)"
+                className="sm:col-span-2 h-9 rounded-lg border border-slate-300 bg-white px-2.5"
+              />
+              <select
+                value={bdCategory}
+                onChange={(e) => setBdCategory(e.target.value as AdminBackdropCategory)}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2 font-semibold"
+              >
+                <option value="mannequin">Mannequin / Porté</option>
+                <option value="studio">Studio Produit</option>
+                <option value="catalog">Vitrine Catalogue</option>
+                <option value="lifestyle">Lifestyle / Décor</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <label className="flex flex-col gap-0.5 text-[10px] font-bold text-slate-600">
+                Accent ({bdAccentColor})
+                <input
+                  type="color"
+                  value={bdAccentColor}
+                  onChange={(e) => setBdAccentColor(e.target.value)}
+                  className="h-8 w-full rounded border border-slate-300 bg-white px-1 cursor-pointer"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] font-bold text-slate-600">
+                Position X ({bdAnchorX}%)
+                <input
+                  type="number"
+                  min={-45}
+                  max={45}
+                  value={bdAnchorX}
+                  onChange={(e) => setBdAnchorX(Number(e.target.value || 0))}
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 font-mono"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] font-bold text-slate-600">
+                Position Y ({bdAnchorY}%)
+                <input
+                  type="number"
+                  min={-45}
+                  max={45}
+                  value={bdAnchorY}
+                  onChange={(e) => setBdAnchorY(Number(e.target.value || 0))}
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 font-mono"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px] font-bold text-slate-600">
+                Échelle ({bdDefaultScale}x)
+                <input
+                  type="number"
+                  min={0.4}
+                  max={2.0}
+                  step={0.05}
+                  value={bdDefaultScale}
+                  onChange={(e) => setBdDefaultScale(Number(e.target.value || 1))}
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 font-mono"
+                />
+              </label>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                ref={backdropFileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleUploadCustomBackdrop}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={uploadingBackdrop || generatingBackdrop}
+                onClick={() => backdropFileInputRef.current?.click()}
+                className="w-full h-9 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {uploadingBackdrop ? 'Optimisation Sharp & R2...' : 'Choisir une photo & Publier'}
+              </button>
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+            <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              Générer un décor permanent via FLUX (1 appel admin = infini annonceurs)
+            </div>
+            <textarea
+              rows={2}
+              value={bdPrompt}
+              onChange={(e) => setBdPrompt(e.target.value)}
+              placeholder="Ex: Stylish African fashion boutique wooden counter with warm golden sunlight, travertine podium space in center, editorial luxury photography..."
+              className="w-full rounded-lg border border-slate-300 bg-white p-2 text-xs resize-none"
+            />
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                {providerHealth?.fluxConfigured
+                  ? 'FLUX configuré — prêt à générer'
+                  : 'Clé FAL_KEY requise pour la génération IA (ou importez une image à gauche)'}
+              </span>
+              <button
+                type="button"
+                disabled={generatingBackdrop || uploadingBackdrop}
+                onClick={handleGenerateCustomBackdrop}
+                className="px-4 h-9 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                {generatingBackdrop ? 'Génération...' : 'Générer & Publier R2'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {customBackdrops.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+            {customBackdrops.map((bd) => (
+              <div
+                key={bd.id}
+                className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 flex flex-col justify-between"
+              >
+                <div className="relative h-28 bg-slate-900">
+                  <img
+                    src={bd.previewUrl}
+                    alt={bd.label}
+                    className="w-full h-full object-cover"
+                    loading="lazy"
+                  />
+                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-slate-950/80 text-white text-[9px] font-bold uppercase tracking-wider">
+                    {bd.category}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteCustomBackdrop(bd.id)}
+                    title="Supprimer ce décor"
+                    className="absolute top-1.5 right-1.5 p-1 rounded bg-white/90 text-slate-600 hover:text-rose-600 shadow-xs"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="p-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 truncate">{bd.label}</div>
+                    <div className="text-[10px] text-slate-500 font-mono truncate">
+                      {bd.sourceEngine === 'flux_ai' ? 'FLUX IA' : 'Import Admin'} · {bd.r2Key ? 'R2' : 'BDD'} · X:{bd.anchorX}% Y:{bd.anchorY}%
+                    </div>
+                  </div>
+                  <span
+                    className="w-4 h-4 rounded-full border border-slate-300 shrink-0"
+                    style={{ backgroundColor: bd.accentColor }}
+                    title={`Accent ${bd.accentColor}`}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="text-[11px] text-slate-400 flex items-center gap-1.5">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -62,6 +62,12 @@ import backdropTechCyber from '../assets/images/backdrop_tech_cyber_179681164521
 import backdropModernInterior from '../assets/images/backdrop_modern_interior_1796811645559.jpg';
 import backdropBotanicalFresh from '../assets/images/backdrop_botanical_fresh_1796811646605.jpg';
 import backdropExecutiveCorporate from '../assets/images/backdrop_executive_corporate_1796811648935.jpg';
+import mannequinArchImg from '../assets/images/mannequin_editorial_arch_1796971286261.jpg';
+import mannequinCounterImg from '../assets/images/mannequin_boutique_counter_1796971286675.jpg';
+import backdropCycloramaImg from '../assets/images/backdrop_studio_cyclorama_1796971286495.jpg';
+import backdropClinicalImg from '../assets/images/backdrop_clinical_spa_1796971287916.jpg';
+import backdropShowroomImg from '../assets/images/backdrop_showroom_stage_1796971287525.jpg';
+import backdropEventStageImg from '../assets/images/backdrop_event_vip_stage_1796971287470.jpg';
 import catalogTravertineImg from '../assets/images/catalog_boutique_travertine_1796813124494.jpg';
 import catalogObsidianImg from '../assets/images/catalog_luxury_obsidian_1796813123609.jpg';
 import catalogCulinaryImg from '../assets/images/catalog_culinary_slate_1796813124126.jpg';
@@ -125,7 +131,10 @@ type StudioBackdropStyle =
   | 'catalog_culinary'
   | 'catalog_tech_glass'
   | 'catalog_botanical_linen'
-  | 'catalog_executive';
+  | 'catalog_executive'
+  | 'mannequin_editorial_arch'
+  | 'mannequin_boutique_counter'
+  | (string & {});
 type StudioAudioMood =
   | 'afrobeats_upbeat'
   | 'promo_flash'
@@ -414,12 +423,14 @@ const BACKDROP_OPTIONS: Array<{
   { id: 'nature_fresh', label: 'Botanique, Bio & Spa', swatch: 'bg-emerald-950 border border-emerald-400', primaryColor: '#062013', secondaryColor: '#03120a', cardColor: '#0b2e1c', accentColor: '#22c55e', textColor: '#f0fdf4', ctaBgColor: '#22c55e', ctaTextColor: '#052e16', previewImg: backdropBotanicalFresh },
   { id: 'executive_office', label: 'Cabinet & Finance', swatch: 'bg-slate-900 border border-sky-400', primaryColor: '#071426', secondaryColor: '#040a14', cardColor: '#0c1e38', accentColor: '#fbbf24', textColor: '#f8fafc', ctaBgColor: '#fbbf24', ctaTextColor: '#0f172a', previewImg: backdropExecutiveCorporate },
   { id: 'cafe_bistro', label: 'Café & Pâtisserie', swatch: 'bg-amber-950 border border-amber-400', primaryColor: '#23140d', secondaryColor: '#120905', cardColor: '#2f1a10', accentColor: '#fbbf24', textColor: '#fffbeb', ctaBgColor: '#fbbf24', ctaTextColor: '#23140d', previewImg: backdropGourmetDining },
-  { id: 'studio_light', label: 'Studio Blanc Pur', swatch: 'bg-slate-100 border border-slate-300', primaryColor: '#f8fafc', secondaryColor: '#dbe3ec', cardColor: '#ffffff', accentColor: '#0f172a', textColor: '#0f172a', ctaBgColor: '#0f172a', ctaTextColor: '#ffffff' },
+  { id: 'mannequin_editorial_arch', label: 'Mannequin Arche Éditoriale', swatch: 'bg-stone-300 border border-amber-600', primaryColor: '#eee6db', secondaryColor: '#d6c6b3', cardColor: '#ffffff', accentColor: '#c59b27', textColor: '#1c1917', ctaBgColor: '#1c1917', ctaTextColor: '#ffffff', previewImg: mannequinArchImg },
+  { id: 'mannequin_boutique_counter', label: 'Mannequin Boutique & Présentoir', swatch: 'bg-amber-100 border border-amber-700', primaryColor: '#f7f1e7', secondaryColor: '#e0d1bc', cardColor: '#ffffff', accentColor: '#b45309', textColor: '#1c1917', ctaBgColor: '#b45309', ctaTextColor: '#ffffff', previewImg: mannequinCounterImg },
+  { id: 'studio_light', label: 'Studio Blanc Pur', swatch: 'bg-slate-100 border border-slate-300', primaryColor: '#f8fafc', secondaryColor: '#dbe3ec', cardColor: '#ffffff', accentColor: '#0f172a', textColor: '#0f172a', ctaBgColor: '#0f172a', ctaTextColor: '#ffffff', previewImg: backdropCycloramaImg },
   { id: 'sunset_warm', label: 'Horizon Sunset', swatch: 'bg-amber-600', primaryColor: '#331209', secondaryColor: '#1c0905', cardColor: '#471a0d', accentColor: '#f97316', textColor: '#fff7ed', ctaBgColor: '#f97316', ctaTextColor: '#ffffff', previewImg: backdropModernInterior },
   { id: 'craft_table', label: 'Atelier Chêne & Lin', swatch: 'bg-amber-900', primaryColor: '#241811', secondaryColor: '#140d09', cardColor: '#302017', accentColor: '#d97706', textColor: '#fef3c7', ctaBgColor: '#d97706', ctaTextColor: '#1c1917' },
-  { id: 'clinical_clean', label: 'Clinique & Santé', swatch: 'bg-cyan-950 border border-teal-400', primaryColor: '#082f49', secondaryColor: '#041b2b', cardColor: '#0b3b57', accentColor: '#2dd4bf', textColor: '#f0fdfa', ctaBgColor: '#2dd4bf', ctaTextColor: '#042f2e' },
-  { id: 'showroom_auto', label: 'Showroom Auto/Fret', swatch: 'bg-slate-950 border border-rose-500', primaryColor: '#090d16', secondaryColor: '#030508', cardColor: '#111622', accentColor: '#ef4444', textColor: '#f8fafc', ctaBgColor: '#ef4444', ctaTextColor: '#ffffff' },
-  { id: 'event_stage', label: 'Scène VIP & Concert', swatch: 'bg-purple-950 border border-fuchsia-400', primaryColor: '#1d0b3b', secondaryColor: '#0d041c', cardColor: '#280f52', accentColor: '#e879f9', textColor: '#faf5ff', ctaBgColor: '#e879f9', ctaTextColor: '#1d0b3b' },
+  { id: 'clinical_clean', label: 'Clinique & Santé', swatch: 'bg-cyan-950 border border-teal-400', primaryColor: '#082f49', secondaryColor: '#041b2b', cardColor: '#0b3b57', accentColor: '#2dd4bf', textColor: '#f0fdfa', ctaBgColor: '#2dd4bf', ctaTextColor: '#042f2e', previewImg: backdropClinicalImg },
+  { id: 'showroom_auto', label: 'Showroom Auto/Fret', swatch: 'bg-slate-950 border border-rose-500', primaryColor: '#090d16', secondaryColor: '#030508', cardColor: '#111622', accentColor: '#ef4444', textColor: '#f8fafc', ctaBgColor: '#ef4444', ctaTextColor: '#ffffff', previewImg: backdropShowroomImg },
+  { id: 'event_stage', label: 'Scène VIP & Concert', swatch: 'bg-purple-950 border border-fuchsia-400', primaryColor: '#1d0b3b', secondaryColor: '#0d041c', cardColor: '#280f52', accentColor: '#e879f9', textColor: '#faf5ff', ctaBgColor: '#e879f9', ctaTextColor: '#1d0b3b', previewImg: backdropEventStageImg },
   { id: 'sport_arena', label: 'Arène Fitness & Sport', swatch: 'bg-slate-900 border border-lime-400', primaryColor: '#0a0f12', secondaryColor: '#040608', cardColor: '#121d24', accentColor: '#a3e635', textColor: '#f7fee7', ctaBgColor: '#a3e635', ctaTextColor: '#0a0f12' },
   { id: 'academy_campus', label: 'Académie & Formation', swatch: 'bg-indigo-950 border border-indigo-400', primaryColor: '#16143d', secondaryColor: '#0c0b24', cardColor: '#1e1b54', accentColor: '#818cf8', textColor: '#eef2ff', ctaBgColor: '#fbbf24', ctaTextColor: '#1e1b4b' },
 ];
@@ -806,7 +817,9 @@ export function generateOptimizedStudioPrompt({
     energie_solaire: 'autonomie énergétique verte, ingénierie solaire propre et durable',
   };
 
-  const backdropLabels: Record<StudioBackdropStyle, string> = {
+  const backdropLabels: Record<string, string> = {
+    mannequin_editorial_arch: 'mannequin éditorial posant dans une alcôve architecturale avec arche et lumière studio rasante',
+    mannequin_boutique_counter: 'mannequin boutique chic présentant l’article sur un comptoir bois précieux et vitrine',
     catalog_travertine: 'galerie boutique en marbre travertin crème, piédestal architectural et laiton brossé',
     catalog_obsidian: 'showroom luxe en obsidienne noire et reflets dorés chauds pour collection prestige',
     catalog_culinary: 'table en ardoise sombre et bois de chêne chaleureux façon chef gastronomique',
@@ -838,12 +851,14 @@ export function generateOptimizedStudioPrompt({
       ? 'Sublimation et retouche HD des contours et couleurs du produit réel.'
       : 'Visuel publicitaire professionnel de haute précision (produit ou vitrine de service).';
 
+  const decorDesc = backdropLabels[backdropStyle] || 'décor studio professionnel de qualité éditoriale';
+
   return (
     `Publicité professionnelle multi-canale pour ${channelMeta.label} (${channelMeta.aspectRatio}). ` +
     `${modeContext} ` +
     `Identité de « ${brand} » respectée avec fidélité absolue. ` +
     `Mise en scène : ${verticalStyles[vertical]}. ` +
-    `Décor : ${backdropLabels[backdropStyle]}. ` +
+    `Décor : ${decorDesc}. ` +
     `Accroche commerciale claire : « ${head} »${price}. ` +
     `Haute résolution 4K, contraste publicitaire premium et fort taux d’engagement.`
   );
@@ -1334,6 +1349,45 @@ export function AIStudioWorkspace({
     setStageViewMode('live');
   };
 
+  const [customBackdrops, setCustomBackdrops] = useState<
+    Array<{
+      id: string;
+      label: string;
+      category: string;
+      isLight: boolean;
+      primaryColor: string;
+      secondaryColor: string;
+      cardColor: string;
+      accentColor: string;
+      textColor: string;
+      ctaBgColor: string;
+      ctaTextColor: string;
+      anchorX: number;
+      anchorY: number;
+      defaultScale: number;
+      sourceEngine: string;
+      previewUrl: string;
+    }>
+  >([]);
+
+  const allBackdropOptions = useMemo(() => {
+    const customList = customBackdrops.map((cb) => ({
+      id: cb.id as StudioBackdropStyle,
+      label: cb.label,
+      swatch: cb.isLight ? 'bg-slate-100 border border-slate-300' : 'bg-slate-900 border border-emerald-500',
+      primaryColor: cb.primaryColor,
+      secondaryColor: cb.secondaryColor,
+      cardColor: cb.cardColor,
+      accentColor: cb.accentColor,
+      textColor: cb.textColor,
+      ctaBgColor: cb.ctaBgColor,
+      ctaTextColor: cb.ctaTextColor,
+      previewImg: cb.previewUrl,
+      isCustom: true,
+    }));
+    return [...BACKDROP_OPTIONS, ...customList];
+  }, [customBackdrops]);
+
   const currentColorPalette: StudioColorPalette = {
     primaryColor,
     secondaryColor,
@@ -1357,7 +1411,7 @@ export function AIStudioWorkspace({
   };
 
   const applyBackdropColorsOnly = (styleId: StudioBackdropStyle) => {
-    const preset = BACKDROP_OPTIONS.find((b) => b.id === styleId);
+    const preset = allBackdropOptions.find((b) => b.id === styleId);
     if (!preset) return;
     setPrimaryColor(preset.primaryColor);
     setSecondaryColor(preset.secondaryColor);
@@ -1368,9 +1422,24 @@ export function AIStudioWorkspace({
     setCtaTextColor(preset.ctaTextColor);
   };
 
+  const hasManualProductTransformRef = useRef(false);
+
   const handleSelectBackdrop = (styleId: StudioBackdropStyle, opts?: { keepTemplate?: boolean }) => {
     setBackdropStyle(styleId);
     applyBackdropColorsOnly(styleId);
+    const customMatch = customBackdrops.find((cb) => cb.id === styleId);
+    if (!hasManualProductTransformRef.current) {
+      if (customMatch) {
+        setProductTransform((prev) => ({
+          ...prev,
+          scale: Math.max(0.4, Math.min(2.0, customMatch.defaultScale || 1)),
+          offsetX: Math.max(-45, Math.min(45, Math.round(customMatch.anchorX || 0))),
+          offsetY: Math.max(-45, Math.min(45, Math.round(customMatch.anchorY || 0))),
+        }));
+      } else {
+        setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);
+      }
+    }
     if (!opts?.keepTemplate) {
       setSelectedTemplateId(null);
       setActiveTemplateMeta(null);
@@ -1707,18 +1776,41 @@ export function AIStudioWorkspace({
 
   const loadStudioState = useCallback(async () => {
     try {
-      const [wRes, libRes, bindRes] = await Promise.all([
+      const [wRes, libRes, bindRes, backdropsRes] = await Promise.all([
         apiRequest<StudioWalletPayload>(`/api/v1/ai-studio/wallet?currency=${encodeURIComponent(preferredCurrency)}`),
         apiRequest<{ assets: StudioAssetItem[] }>('/api/v1/ai-studio/assets'),
         apiRequest<{ drafts: StudioDraftBinding[]; campaigns: StudioCampaignBinding[] }>('/api/v1/ai-studio/campaign-bindings').catch(() => ({
           drafts: [],
           campaigns: [],
         })),
+        apiRequest<{
+          backdrops: Array<{
+            id: string;
+            label: string;
+            category: string;
+            isLight: boolean;
+            primaryColor: string;
+            secondaryColor: string;
+            cardColor: string;
+            accentColor: string;
+            textColor: string;
+            ctaBgColor: string;
+            ctaTextColor: string;
+            anchorX: number;
+            anchorY: number;
+            defaultScale: number;
+            sourceEngine: string;
+            previewUrl: string;
+          }>;
+        }>('/api/v1/ai-studio/backdrops').catch(() => ({ backdrops: [] })),
       ]);
       setWalletStatus(wRes);
       const loadedAssets = libRes.assets || [];
       setAssets(loadedAssets);
       setBindings({ drafts: bindRes.drafts || [], campaigns: bindRes.campaigns || [] });
+      if (backdropsRes?.backdrops) {
+        setCustomBackdrops(backdropsRes.backdrops);
+      }
       if (!campaignContext?.draftId && !initialBindingAppliedRef.current) {
         if (bindRes.drafts?.[0]?.id) {
           setSelectedDraftId(bindRes.drafts[0].id);
@@ -2161,13 +2253,13 @@ export function AIStudioWorkspace({
       setVertical(tpl.category as StudioVertical);
     }
     const targetBackdrop =
-      tpl.backdropStyle && BACKDROP_OPTIONS.some((b) => b.id === tpl.backdropStyle)
+      tpl.backdropStyle && allBackdropOptions.some((b) => b.id === tpl.backdropStyle)
         ? tpl.backdropStyle
         : backdropStyle;
-    if (tpl.backdropStyle && BACKDROP_OPTIONS.some((b) => b.id === tpl.backdropStyle)) {
+    if (tpl.backdropStyle && allBackdropOptions.some((b) => b.id === tpl.backdropStyle)) {
       setBackdropStyle(tpl.backdropStyle);
     }
-    const baseTheme = BACKDROP_OPTIONS.find((b) => b.id === targetBackdrop);
+    const baseTheme = allBackdropOptions.find((b) => b.id === targetBackdrop);
     setPrimaryColor(tpl.primaryColor);
     setSecondaryColor(baseTheme?.secondaryColor || '#050811');
     setCardColor(baseTheme?.cardColor || tpl.primaryColor);
@@ -4077,11 +4169,11 @@ export function AIStudioWorkspace({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                      Décor de la scène vidéo ({BACKDROP_OPTIONS.length})
+                      Décor de la scène vidéo ({allBackdropOptions.length})
                     </label>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-1">
-                    {BACKDROP_OPTIONS.map((b) => (
+                    {allBackdropOptions.map((b) => (
                       <button
                         key={b.id}
                         type="button"
@@ -5624,10 +5716,10 @@ export function AIStudioWorkspace({
                   <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
                     Décor Studio &amp; Vitrine Catalogue
                   </label>
-                  <span className="text-[10px] text-slate-400">{BACKDROP_OPTIONS.length} décors HD</span>
+                  <span className="text-[10px] text-slate-400">{allBackdropOptions.length} décors HD</span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pr-1">
-                  {BACKDROP_OPTIONS.map((b) => (
+                  {allBackdropOptions.map((b) => (
                     <button
                       key={b.id}
                       type="button"
@@ -5944,8 +6036,8 @@ export function AIStudioWorkspace({
                 <LiveStudioStagePreview
                   mode={activeTab === 'catalog' ? 'catalog' : 'single'}
                   aspectRatio={aspectRatio}
-                  backdropImage={BACKDROP_OPTIONS.find((b) => b.id === backdropStyle)?.previewImg}
-                  backdropLabel={BACKDROP_OPTIONS.find((b) => b.id === backdropStyle)?.label}
+                  backdropImage={allBackdropOptions.find((b) => b.id === backdropStyle)?.previewImg}
+                  backdropLabel={allBackdropOptions.find((b) => b.id === backdropStyle)?.label}
                   colors={currentColorPalette}
                   brandName={brandName}
                   headline={headline}
@@ -5961,11 +6053,23 @@ export function AIStudioWorkspace({
                   }
                   productTransform={productTransform}
                   onProductTransformChange={(nextTransform) => {
+                    hasManualProductTransformRef.current = true;
                     setProductTransform(nextTransform);
                     setHasPendingVisualChanges(true);
                   }}
                   onResetProductTransform={() => {
-                    setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);
+                    hasManualProductTransformRef.current = false;
+                    const activeCustom = customBackdrops.find((cb) => cb.id === backdropStyle);
+                    if (activeCustom) {
+                      setProductTransform({
+                        ...DEFAULT_STUDIO_PRODUCT_TRANSFORM,
+                        scale: Math.max(0.4, Math.min(2.0, activeCustom.defaultScale || 1)),
+                        offsetX: Math.max(-45, Math.min(45, Math.round(activeCustom.anchorX || 0))),
+                        offsetY: Math.max(-45, Math.min(45, Math.round(activeCustom.anchorY || 0))),
+                      });
+                    } else {
+                      setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);
+                    }
                     setHasPendingVisualChanges(true);
                   }}
                   catalogLayout={catalogLayout}
@@ -6812,7 +6916,7 @@ export function AIStudioWorkspace({
             ? `Retoucher : ${catalogItems[photoEditorTarget.index]?.title || 'Article'}`
             : 'Retoucher & Détourer la photo produit'
         }
-        stagePreviewBgUrl={BACKDROP_OPTIONS.find((b) => b.id === backdropStyle)?.previewImg}
+        stagePreviewBgUrl={allBackdropOptions.find((b) => b.id === backdropStyle)?.previewImg}
         stagePreviewColor={currentColorPalette.primaryColor}
         campaignId={activeCampaignId}
         draftId={activeDraftId}

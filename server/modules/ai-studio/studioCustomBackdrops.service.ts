@@ -1,0 +1,295 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import { getDb } from '../../db/client.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import {
+  deleteFromCloudflareR2,
+  fetchFromCloudflareR2,
+  uploadBufferToCloudflareR2,
+} from '../media/cloudflare.service.ts';
+
+export type CustomBackdropCategory = 'studio' | 'mannequin' | 'catalog' | 'lifestyle';
+
+export interface CustomBackdropRecord {
+  id: string;
+  label: string;
+  category: CustomBackdropCategory;
+  primaryColor: string;
+  secondaryColor: string;
+  cardColor: string;
+  accentColor: string;
+  textColor: string;
+  ctaBgColor: string;
+  ctaTextColor: string;
+  isLight: boolean;
+  anchorX: number;
+  anchorY: number;
+  defaultScale: number;
+  sourceEngine: string;
+  promptUsed: string | null;
+  r2Key: string | null;
+  mimeType: string;
+  active: boolean;
+  previewUrl: string;
+  createdAt: string;
+}
+
+interface CustomBackdropRow {
+  id: string;
+  label: string;
+  category: string;
+  primary_color: string;
+  secondary_color: string;
+  card_color: string;
+  accent_color: string;
+  text_color: string;
+  cta_bg_color: string;
+  cta_text_color: string;
+  is_light: number;
+  anchor_x_pct: number;
+  anchor_y_pct: number;
+  default_scale: number;
+  source_engine: string;
+  prompt_used: string | null;
+  r2_key: string | null;
+  data_base64: string | null;
+  mime_type: string;
+  active: number;
+  created_by: string | null;
+  created_at: string;
+}
+
+const BACKDROP_LOCAL_CACHE_DIR = path.join(os.tmpdir(), 'whatsads-custom-backdrops');
+
+function ensureCacheDir(): void {
+  if (!fs.existsSync(BACKDROP_LOCAL_CACHE_DIR)) {
+    fs.mkdirSync(BACKDROP_LOCAL_CACHE_DIR, { recursive: true });
+  }
+}
+
+function sanitizeHex(raw: string | undefined, fallback: string): string {
+  const clean = String(raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(clean) ? clean : fallback;
+}
+
+function isLightHex(hex: string): boolean {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 >= 0.58;
+}
+
+function mapRowToRecord(row: CustomBackdropRow): CustomBackdropRecord {
+  return {
+    id: row.id,
+    label: row.label,
+    category: (['studio', 'mannequin', 'catalog', 'lifestyle'].includes(row.category)
+      ? row.category
+      : 'studio') as CustomBackdropCategory,
+    primaryColor: row.primary_color,
+    secondaryColor: row.secondary_color,
+    cardColor: row.card_color,
+    accentColor: row.accent_color,
+    textColor: row.text_color,
+    ctaBgColor: row.cta_bg_color,
+    ctaTextColor: row.cta_text_color,
+    isLight: Boolean(row.is_light),
+    anchorX: Math.max(-45, Math.min(45, Number(row.anchor_x_pct || 0))),
+    anchorY: Math.max(-45, Math.min(45, Number(row.anchor_y_pct || 0))),
+    defaultScale: Math.max(0.4, Math.min(2.0, Number(row.default_scale || 1))),
+    sourceEngine: row.source_engine || 'admin_upload',
+    promptUsed: row.prompt_used || null,
+    r2Key: row.r2_key || null,
+    mimeType: row.mime_type || 'image/jpeg',
+    active: Boolean(row.active),
+    previewUrl: `/api/v1/ai-studio/backdrops/${encodeURIComponent(row.id)}/image`,
+    createdAt: row.created_at,
+  };
+}
+
+export function getCustomBackdropRowSync(id: string): CustomBackdropRow | null {
+  try {
+    const db = getDb();
+    const row = db
+      .prepare('SELECT * FROM ai_studio_custom_backdrops WHERE id = ? LIMIT 1')
+      .get(id) as CustomBackdropRow | undefined;
+    return row || null;
+  } catch {
+    return null;
+  }
+}
+
+export function listCustomBackdrops(options?: { includeInactive?: boolean }): CustomBackdropRecord[] {
+  try {
+    const db = getDb();
+    const rows = (
+      options?.includeInactive
+        ? db.prepare('SELECT * FROM ai_studio_custom_backdrops ORDER BY created_at DESC LIMIT 120').all()
+        : db.prepare('SELECT * FROM ai_studio_custom_backdrops WHERE active = 1 ORDER BY created_at DESC LIMIT 120').all()
+    ) as unknown as CustomBackdropRow[];
+    return rows.map(mapRowToRecord);
+  } catch {
+    return [];
+  }
+}
+
+export async function resolveCustomBackdropBuffer(
+  id: string
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  const row = getCustomBackdropRowSync(id);
+  if (!row) return null;
+
+  ensureCacheDir();
+  const safeSlug = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cachedPath = path.join(BACKDROP_LOCAL_CACHE_DIR, `${safeSlug}.jpg`);
+  if (fs.existsSync(cachedPath)) {
+    try {
+      const buf = fs.readFileSync(cachedPath);
+      if (buf.byteLength > 0) {
+        return { buffer: buf, mimeType: row.mime_type || 'image/jpeg' };
+      }
+    } catch {}
+  }
+
+  let buf: Buffer | null = null;
+  if (row.r2_key) {
+    const remote = await fetchFromCloudflareR2(row.r2_key).catch(() => null);
+    if (remote?.buffer && remote.buffer.byteLength > 0) {
+      buf = remote.buffer;
+    }
+  }
+  if (!buf && row.data_base64) {
+    try {
+      const decoded = Buffer.from(row.data_base64, 'base64');
+      if (decoded.byteLength > 0) buf = decoded;
+    } catch {}
+  }
+
+  if (!buf) return null;
+  try {
+    fs.writeFileSync(cachedPath, buf);
+  } catch {}
+  return { buffer: buf, mimeType: row.mime_type || 'image/jpeg' };
+}
+
+export async function saveCustomBackdropAsset(params: {
+  id: string;
+  label: string;
+  category?: CustomBackdropCategory;
+  rawImageBuffer: Buffer;
+  primaryColor?: string;
+  secondaryColor?: string;
+  cardColor?: string;
+  accentColor?: string;
+  textColor?: string;
+  ctaBgColor?: string;
+  ctaTextColor?: string;
+  anchorX?: number;
+  anchorY?: number;
+  defaultScale?: number;
+  sourceEngine: 'admin_upload' | 'flux_ai';
+  promptUsed?: string | null;
+  createdBy: string;
+}): Promise<{ record: CustomBackdropRecord; storedInR2: boolean }> {
+  const optimizedBuf = await sharp(params.rawImageBuffer)
+    .rotate()
+    .resize(1400, 1400, { fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 88, mozjpeg: true })
+    .toBuffer();
+
+  // Sample image dominant average tone to produce harmonious defaults if admin leaves custom palette blank
+  const stats = await sharp(optimizedBuf).stats().catch(() => null);
+  const avgR = stats?.channels?.[0]?.mean ?? 18;
+  const avgG = stats?.channels?.[1]?.mean ?? 24;
+  const avgB = stats?.channels?.[2]?.mean ?? 38;
+  const avgHex = `#${[avgR, avgG, avgB]
+    .map((n) => Math.max(8, Math.min(242, Math.round(n))).toString(16).padStart(2, '0'))
+    .join('')}`;
+
+  const primaryColor = sanitizeHex(params.primaryColor, avgHex);
+  const isLight = isLightHex(primaryColor);
+  const secondaryColor = sanitizeHex(params.secondaryColor, isLight ? '#d6d3d1' : '#090d16');
+  const cardColor = sanitizeHex(params.cardColor, isLight ? '#ffffff' : '#141a26');
+  const accentColor = sanitizeHex(params.accentColor, '#10b981');
+  const textColor = sanitizeHex(params.textColor, isLight ? '#0f172a' : '#f8fafc');
+  const ctaBgColor = sanitizeHex(params.ctaBgColor, accentColor);
+  const ctaTextColor = sanitizeHex(params.ctaTextColor, isLightHex(ctaBgColor) ? '#0f172a' : '#ffffff');
+
+  const r2Key = `whatsads/studio-backdrops/${params.id}.jpg`;
+  const r2 = await uploadBufferToCloudflareR2({
+    key: r2Key,
+    buffer: optimizedBuf,
+    contentType: 'image/jpeg',
+  }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
+
+  const now = new Date().toISOString();
+  const cleanLabel = String(params.label || 'Décor Studio Personnalisé').trim().slice(0, 64);
+  const category: CustomBackdropCategory =
+    params.category && ['studio', 'mannequin', 'catalog', 'lifestyle'].includes(params.category)
+      ? params.category
+      : 'studio';
+  const anchorX = Math.max(-45, Math.min(45, Math.round(Number(params.anchorX ?? 0) || 0)));
+  const anchorY = Math.max(-45, Math.min(45, Math.round(Number(params.anchorY ?? 0) || 0)));
+  const defaultScale = Math.max(0.4, Math.min(2.0, Math.round((Number(params.defaultScale ?? 1) || 1) * 100) / 100));
+
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO ai_studio_custom_backdrops (
+      id, label, category, primary_color, secondary_color, card_color, accent_color,
+      text_color, cta_bg_color, cta_text_color, is_light, anchor_x_pct, anchor_y_pct,
+      default_scale, source_engine, prompt_used, r2_key, data_base64, mime_type,
+      active, created_by, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image/jpeg', 1, ?, ?)
+  `).run(
+    params.id,
+    cleanLabel,
+    category,
+    primaryColor,
+    secondaryColor,
+    cardColor,
+    accentColor,
+    textColor,
+    ctaBgColor,
+    ctaTextColor,
+    isLight ? 1 : 0,
+    anchorX,
+    anchorY,
+    defaultScale,
+    params.sourceEngine,
+    params.promptUsed ? String(params.promptUsed).slice(0, 400) : null,
+    r2.uploaded ? r2Key : null,
+    r2.uploaded ? null : optimizedBuf.toString('base64'),
+    params.createdBy,
+    now
+  );
+
+  try {
+    ensureCacheDir();
+    const safeSlug = params.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+    fs.writeFileSync(path.join(BACKDROP_LOCAL_CACHE_DIR, `${safeSlug}.jpg`), optimizedBuf);
+  } catch {}
+
+  schedulePostgresTablesSync(['ai_studio_custom_backdrops'], 250);
+  const saved = getCustomBackdropRowSync(params.id)!;
+  return { record: mapRowToRecord(saved), storedInR2: r2.uploaded };
+}
+
+export async function deleteCustomBackdropAsset(id: string): Promise<boolean> {
+  const row = getCustomBackdropRowSync(id);
+  if (!row) return false;
+  if (row.r2_key) {
+    await deleteFromCloudflareR2(row.r2_key).catch(() => {});
+  }
+  try {
+    const safeSlug = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const cachedPath = path.join(BACKDROP_LOCAL_CACHE_DIR, `${safeSlug}.jpg`);
+    if (fs.existsSync(cachedPath)) fs.unlinkSync(cachedPath);
+  } catch {}
+  const db = getDb();
+  db.prepare('DELETE FROM ai_studio_custom_backdrops WHERE id = ?').run(id);
+  return true;
+}

@@ -332,6 +332,16 @@ export function LiveStudioStagePreview({
           </span>
         </div>
 
+        {/* Architectural Editorial Inset Hairline & Corner L-Brackets */}
+        {!hideTextOverlay && (
+          <div className="pointer-events-none absolute inset-2.5 sm:inset-3 rounded-xl border border-white/10 z-15">
+            <span className="absolute top-0 left-0 w-3 h-3 border-t-2 border-l-2" style={{ borderColor: `${colors.accentColor}b3` }} />
+            <span className="absolute top-0 right-0 w-3 h-3 border-t-2 border-r-2" style={{ borderColor: `${colors.accentColor}b3` }} />
+            <span className="absolute bottom-0 left-0 w-3 h-3 border-b-2 border-l-2" style={{ borderColor: `${colors.accentColor}b3` }} />
+            <span className="absolute bottom-0 right-0 w-3 h-3 border-b-2 border-r-2" style={{ borderColor: `${colors.accentColor}b3` }} />
+          </div>
+        )}
+
         {mode === 'catalog' ? (
           <div className="relative z-10 flex-1 min-h-0 flex flex-col justify-between p-3 sm:p-3.5 gap-2 overflow-hidden">
             {/* Catalog Top Header */}

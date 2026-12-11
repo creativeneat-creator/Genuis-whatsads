@@ -34,6 +34,8 @@ export type TemplateCategory =
   | 'energie_solaire';
 
 export type TemplateBackdropKey =
+  | 'mannequin_editorial_arch'
+  | 'mannequin_boutique_counter'
   | 'studio_light'
   | 'marble_luxury'
   | 'sunset_warm'

@@ -1885,6 +1885,7 @@ CREATE TABLE IF NOT EXISTS ai_studio_custom_backdrops (
   default_scale REAL NOT NULL DEFAULT 1.0,
   source_engine TEXT NOT NULL DEFAULT 'admin_upload',
   prompt_used TEXT,
+  scene_meta_json TEXT,
   r2_key TEXT,
   data_base64 TEXT,
   mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
@@ -1894,6 +1895,7 @@ CREATE TABLE IF NOT EXISTS ai_studio_custom_backdrops (
 );
 
 ALTER TABLE ai_studio_custom_backdrops ADD COLUMN IF NOT EXISTS catalog_layout TEXT;
+ALTER TABLE ai_studio_custom_backdrops ADD COLUMN IF NOT EXISTS scene_meta_json TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_ai_studio_jobs_user ON ai_studio_jobs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_user ON ai_studio_assets(user_id, status, created_at DESC);

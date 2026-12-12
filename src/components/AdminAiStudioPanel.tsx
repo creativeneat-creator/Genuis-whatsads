@@ -30,6 +30,9 @@ import {
   MOTION_TEXT_EFFECTS,
   type StudioProMotionConfig,
 } from '../lib/studioMotionCatalog.ts';
+import { decomposeAssetInBrowser } from '../lib/localAssetDecomposer.ts';
+import { AdminDecomposedStageCalibrator } from './AdminDecomposedStageCalibrator.tsx';
+import type { StudioDecomposedSceneMeta, StudioSourceFormat } from '../types/studioLayers.ts';
 
 interface AdminStudioPack {
   id: string;
@@ -197,6 +200,7 @@ interface AdminCustomBackdrop {
   r2Key: string | null;
   active: boolean;
   previewUrl: string;
+  sceneMeta?: StudioDecomposedSceneMeta | null;
   createdAt: string;
 }
 
@@ -218,6 +222,12 @@ interface AdminCustomTemplate {
 
 interface PendingAdminBackdropPreview {
   dataBase64: string;
+  cleanPlateBackupDataUrl?: string;
+  originalPreviewDataUrl?: string;
+  rawPayloadForRecompute?: string;
+  sourceFormat?: StudioSourceFormat;
+  cleanPlateEnabled?: boolean;
+  sceneMeta?: StudioDecomposedSceneMeta | null;
   promptUsed: string;
   fileName?: string;
   aspectRatio?: '9:16' | '1:1' | '16:9';
@@ -299,6 +309,7 @@ export function AdminAiStudioPanel({
   const [uploadingBackdrop, setUploadingBackdrop] = useState(false);
   const [generatingBackdrop, setGeneratingBackdrop] = useState(false);
   const [pendingPreview, setPendingPreview] = useState<PendingAdminBackdropPreview | null>(null);
+  const [recomputingCleanPlate, setRecomputingCleanPlate] = useState(false);
   const [validatingPreview, setValidatingPreview] = useState(false);
   const [factoryError, setFactoryError] = useState<string | null>(null);
   const [factoryMessage, setFactoryMessage] = useState<string | null>(null);
@@ -494,44 +505,181 @@ export function AdminAiStudioPanel({
     setFactoryError(null);
     setFactoryMessage(null);
     onError?.(null);
+    setTimeout(() => {
+      previewZoneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
     try {
-      if (file.size > 20 * 1024 * 1024) {
-        throw new Error('Fichier image supérieur à 20 Mo.');
-      }
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-        throw new Error('Format non supporté. Exportez votre fichier en PNG, JPG ou WebP avant import.');
-      }
-      const dataBase64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error('Lecture du fichier image impossible.'));
-        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-        reader.readAsDataURL(file);
-      });
+      const decomposed = await decomposeAssetInBrowser(file);
       if (!bdLabel.trim()) {
-        setBdLabel(file.name.replace(/\.[^.]+$/, '').slice(0, 64));
+        setBdLabel(decomposed.suggestedLabel);
       }
-      setPendingPreview({
-        dataBase64,
-        promptUsed: '',
-        fileName: file.name,
-        aspectRatio: bdDestination === 'template' ? bdTplRatio : undefined,
-        sourceEngine: 'admin_upload',
-        generatedDestination: bdDestination,
-      });
-      const msgText =
-        'Image chargée en aperçu (non encore enregistrée). Vérifiez le rendu ci-dessous puis cliquez sur « Valider & Enregistrer dans le stockage ».';
-      setFactoryMessage(msgText);
-      onMessage?.(msgText);
-      setTimeout(() => {
-        previewZoneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }, 60);
+
+      if (decomposed.mode === 'ready_preview' && decomposed.sceneMeta) {
+        const aspect = bdDestination === 'template' ? bdTplRatio : decomposed.sceneMeta.aspectRatio;
+        setPendingPreview({
+          dataBase64: decomposed.cleanPlateDataUrl,
+          cleanPlateBackupDataUrl: decomposed.cleanPlateDataUrl,
+          originalPreviewDataUrl: decomposed.originalPreviewDataUrl,
+          sourceFormat: decomposed.sourceFormat,
+          cleanPlateEnabled: decomposed.sceneMeta.cleanPlateGenerated,
+          sceneMeta: decomposed.sceneMeta,
+          promptUsed: '',
+          fileName: file.name,
+          aspectRatio: aspect,
+          sourceEngine: 'admin_upload',
+          generatedDestination: bdDestination,
+        });
+        const msgText =
+          decomposed.sourceFormat === 'psd'
+            ? `PSD décomposé localement : ${decomposed.sceneMeta.layers.length} zones cliquables extraites et poids réduit de ${(
+                decomposed.originalBytes /
+                (1024 * 1024)
+              ).toFixed(1)} Mo à ${Math.round((decomposed.optimizedBytes || 0) / 1024)} Ko (fichier PSD brut non envoyé).`
+            : `Fichier ${decomposed.sourceFormat.toUpperCase()} décomposé localement (${decomposed.sceneMeta.layers.length} zones éditables). Calibrez puis cliquez sur « Valider & Enregistrer dans le stockage ».`;
+        setFactoryMessage(msgText);
+        onMessage?.(msgText);
+      } else {
+        // AI / EPS / PNG / JPG / WebP or flattened PSD -> server ephemeral 4-pass decomposer (0 AI cost)
+        const res = await apiRequest<{
+          cleanPlateDataUrl: string;
+          originalPreviewDataUrl?: string;
+          sceneMeta: StudioDecomposedSceneMeta;
+        }>('/api/v1/ai-studio/admin/backdrops/decompose', {
+          method: 'POST',
+          body: {
+            fileDataBase64: decomposed.payloadForServer || decomposed.cleanPlateDataUrl,
+            sourceFormat: decomposed.sourceFormat,
+            originalBytes: decomposed.originalBytes,
+            cleanTextFromPlate: true,
+            accentColor: bdAccentColor,
+          },
+        });
+        const aspect = bdDestination === 'template' ? bdTplRatio : res.sceneMeta.aspectRatio;
+        setPendingPreview({
+          dataBase64: res.cleanPlateDataUrl,
+          cleanPlateBackupDataUrl: res.cleanPlateDataUrl,
+          originalPreviewDataUrl: res.originalPreviewDataUrl || decomposed.originalPreviewDataUrl,
+          rawPayloadForRecompute: decomposed.payloadForServer || decomposed.cleanPlateDataUrl,
+          sourceFormat: decomposed.sourceFormat,
+          cleanPlateEnabled: true,
+          sceneMeta: res.sceneMeta,
+          promptUsed: '',
+          fileName: file.name,
+          aspectRatio: aspect,
+          sourceEngine: 'admin_upload',
+          generatedDestination: bdDestination,
+        });
+        const msgText = `Décomposition interne terminée (${decomposed.sourceFormat.toUpperCase()} → ${res.sceneMeta.layers.length} zones éditables, ${Math.round(
+          (res.sceneMeta.optimizedBytes || 0) / 1024
+        )} Ko). Ajustez les zones si besoin puis cliquez sur « Valider & Enregistrer dans le stockage ».`;
+        setFactoryMessage(msgText);
+        onMessage?.(msgText);
+      }
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Erreur import décor studio.';
+      const errMsg = err instanceof Error ? err.message : 'Erreur import et décomposition studio.';
       setFactoryError(errMsg);
       onError?.(errMsg);
     } finally {
       setUploadingBackdrop(false);
       if (backdropFileInputRef.current) backdropFileInputRef.current.value = '';
+    }
+  };
+
+  const handleToggleCleanPlateRecompute = async (cleanTextFromPlate: boolean) => {
+    if (!pendingPreview || !pendingPreview.sceneMeta) return;
+    setRecomputingCleanPlate(true);
+    setFactoryError(null);
+    try {
+      if (pendingPreview.rawPayloadForRecompute) {
+        const res = await apiRequest<{
+          cleanPlateDataUrl: string;
+          originalPreviewDataUrl?: string;
+          sceneMeta: StudioDecomposedSceneMeta;
+        }>('/api/v1/ai-studio/admin/backdrops/decompose', {
+          method: 'POST',
+          body: {
+            fileDataBase64: pendingPreview.rawPayloadForRecompute,
+            sourceFormat: pendingPreview.sourceFormat || pendingPreview.sceneMeta.sourceFormat,
+            originalBytes: pendingPreview.sceneMeta.originalBytes,
+            cleanTextFromPlate,
+            accentColor: bdAccentColor,
+          },
+        });
+        setPendingPreview((prev) =>
+          prev
+            ? {
+                ...prev,
+                dataBase64: res.cleanPlateDataUrl,
+                cleanPlateEnabled: cleanTextFromPlate,
+                sceneMeta: {
+                  ...res.sceneMeta,
+                  layers: prev.sceneMeta?.layers?.length ? prev.sceneMeta.layers : res.sceneMeta.layers,
+                },
+              }
+            : null
+        );
+      } else if (pendingPreview.cleanPlateBackupDataUrl && pendingPreview.originalPreviewDataUrl) {
+        setPendingPreview((prev) =>
+          prev
+            ? {
+                ...prev,
+                dataBase64: cleanTextFromPlate ? prev.cleanPlateBackupDataUrl! : prev.originalPreviewDataUrl!,
+                cleanPlateEnabled: cleanTextFromPlate,
+                sceneMeta: prev.sceneMeta
+                  ? { ...prev.sceneMeta, cleanPlateGenerated: cleanTextFromPlate }
+                  : null,
+              }
+            : null
+        );
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Impossible de recalculer le nettoyage du fond.';
+      setFactoryError(errMsg);
+      onError?.(errMsg);
+    } finally {
+      setRecomputingCleanPlate(false);
+    }
+  };
+
+  const handleDecomposeFluxPreviewLocally = async () => {
+    if (!pendingPreview) return;
+    setRecomputingCleanPlate(true);
+    setFactoryError(null);
+    try {
+      const res = await apiRequest<{
+        cleanPlateDataUrl: string;
+        originalPreviewDataUrl?: string;
+        sceneMeta: StudioDecomposedSceneMeta;
+      }>('/api/v1/ai-studio/admin/backdrops/decompose', {
+        method: 'POST',
+        body: {
+          fileDataBase64: pendingPreview.dataBase64,
+          sourceFormat: 'flux_ai',
+          cleanTextFromPlate: true,
+          accentColor: bdAccentColor,
+        },
+      });
+      setPendingPreview((prev) =>
+        prev
+          ? {
+              ...prev,
+              dataBase64: res.cleanPlateDataUrl,
+              cleanPlateBackupDataUrl: res.cleanPlateDataUrl,
+              originalPreviewDataUrl: res.originalPreviewDataUrl || prev.dataBase64,
+              rawPayloadForRecompute: prev.dataBase64,
+              sourceFormat: 'flux_ai',
+              cleanPlateEnabled: true,
+              sceneMeta: res.sceneMeta,
+            }
+          : null
+      );
+      setFactoryMessage(
+        `${res.sceneMeta.layers.length} zones cliquables générées sur cet aperçu pour l'édition annonceur.`
+      );
+    } catch (err) {
+      setFactoryError(err instanceof Error ? err.message : 'Erreur détection des zones.');
+    } finally {
+      setRecomputingCleanPlate(false);
     }
   };
 
@@ -644,6 +792,7 @@ export function AdminAiStudioPanel({
           anchorX: bdAnchorX,
           anchorY: bdAnchorY,
           defaultScale: bdDefaultScale,
+          sceneMeta: pendingPreview.sceneMeta || undefined,
         },
       });
       setPendingPreview(null);
@@ -2273,16 +2422,16 @@ export function AdminAiStudioPanel({
             <div>
               <div className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
                 <Upload className="w-3.5 h-3.5 text-emerald-600" />
-                Méthode A : Importer une image (Freepik / Photoshop / Studio)
+                Méthode A : Importer &amp; Décomposer (PSD, SVG, AI, EPS, PNG, JPG)
               </div>
               <p className="text-[11px] text-slate-600 mt-1">
-                Utilise la destination et les paramètres ci-dessus sans appel API externe.
+                Décomposition 100 % interne sans IA externe. Les fichiers PSD/AI/EPS lourds ne sont jamais stockés : seule l’image compressée + zones cliquables sont enregistrées.
               </p>
             </div>
             <input
               ref={backdropFileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept=".psd,.svg,.ai,.eps,.png,.jpg,.jpeg,.webp,image/jpeg,image/png,image/webp,image/svg+xml"
               onChange={handleUploadCustomBackdrop}
               className="hidden"
             />
@@ -2290,14 +2439,12 @@ export function AdminAiStudioPanel({
                 type="button"
                 disabled={uploadingBackdrop || generatingBackdrop || validatingPreview}
                 onClick={() => backdropFileInputRef.current?.click()}
-                className="w-full h-10 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                className="w-full h-10 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <Upload className="w-3.5 h-3.5" />
                 {uploadingBackdrop
-                  ? 'Chargement aperçu...'
-                  : bdDestination === 'template'
-                  ? 'Choisir un PNG / JPG (Aperçu Template)'
-                  : 'Choisir une image PNG / JPG (Aperçu)'}
+                  ? 'Décomposition locale en cours...'
+                  : 'Importer PSD / SVG / AI / EPS / PNG / JPG'}
               </button>
             </div>
 
@@ -2382,11 +2529,13 @@ export function AdminAiStudioPanel({
 
         {/* 3b. Zone d'aperçu permanente avant validation & enregistrement dans le stockage */}
         <div ref={previewZoneRef}>
-          {generatingBackdrop ? (
+          {generatingBackdrop || uploadingBackdrop ? (
             <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-6 flex flex-col items-center justify-center gap-2 text-center">
               <RefreshCw className="w-6 h-6 text-emerald-600 animate-spin" />
               <div className="text-xs font-extrabold text-slate-900">
-                Génération de l’aperçu FLUX en cours...
+                {uploadingBackdrop
+                  ? 'Décomposition locale multi-calques & compression en cours...'
+                  : 'Génération de l’aperçu FLUX en cours...'}
               </div>
               <div className="text-[11px] text-slate-500">
                 Rien n’est enregistré dans le stockage tant que vous n’avez pas cliqué sur « Valider ».
@@ -2425,218 +2574,284 @@ export function AdminAiStudioPanel({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-                <div className="md:col-span-5 flex items-center justify-center bg-slate-950 rounded-xl p-3">
-                  {bdDestination === 'template' ? (
-                    <div
-                      className={`relative overflow-hidden rounded-xl border border-white/20 shadow-xl flex flex-col justify-between bg-slate-900 ${
-                        bdTplRatio === '1:1'
-                          ? 'aspect-square w-full max-w-[240px]'
-                          : bdTplRatio === '16:9'
-                          ? 'aspect-video w-full max-w-[320px]'
-                          : 'aspect-[9/16] h-[290px] w-auto'
-                      }`}
-                    >
-                      <img
-                        src={pendingPreview.dataBase64}
-                        alt="Aperçu template"
-                        className="absolute inset-0 w-full h-full object-cover"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-black/35" />
-                      <div className="relative z-10 px-2.5 pt-2.5 flex items-center justify-between gap-1.5">
-                        <span
-                          className="px-2 py-0.5 rounded-md font-black uppercase text-[9px] text-slate-950 shadow-sm truncate"
-                          style={{ backgroundColor: bdAccentColor }}
-                        >
-                          {bdTplBadge || 'OFFRE SPÉCIALE'}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-black/60 text-[9px] font-mono text-white">
-                          {bdTplRatio}
-                        </span>
-                      </div>
-
-                      <div
-                        className="relative z-10 flex-1 flex items-center justify-center pointer-events-none"
-                        style={{
-                          transform: `translate(${bdAnchorX}%, ${bdAnchorY}%) scale(${bdDefaultScale})`,
-                        }}
-                      >
-                        <div className="px-2.5 py-1.5 rounded-lg border border-dashed border-white/70 bg-black/35 text-[10px] font-bold text-white/95 backdrop-blur-xs">
-                          Zone Produit (X:{bdAnchorX}% Y:{bdAnchorY}%)
-                        </div>
-                      </div>
-
-                      <div className="relative z-10 px-3 pb-3 pt-2 text-center space-y-1.5">
-                        <div className="text-xs font-extrabold text-white line-clamp-1">
-                          {bdLabel.trim() || 'Template Studio'}
-                        </div>
-                        <div
-                          className="inline-flex items-center justify-center px-3 py-1 rounded-lg text-[10px] font-extrabold text-slate-950 shadow"
-                          style={{ backgroundColor: bdAccentColor }}
-                        >
-                          {bdTplCta || 'Commander maintenant'}
-                        </div>
-                      </div>
+              {pendingPreview.sceneMeta ? (
+                <div className="space-y-4">
+                  <AdminDecomposedStageCalibrator
+                    cleanPlateUrl={pendingPreview.dataBase64}
+                    originalPreviewUrl={pendingPreview.originalPreviewDataUrl}
+                    sceneMeta={pendingPreview.sceneMeta}
+                    onChangeSceneMeta={(nextMeta) =>
+                      setPendingPreview((prev) => (prev ? { ...prev, sceneMeta: nextMeta } : null))
+                    }
+                    onToggleCleanPlateInpaint={handleToggleCleanPlateRecompute}
+                    recomputingCleanPlate={recomputingCleanPlate}
+                    cleanPlateEnabled={pendingPreview.cleanPlateEnabled !== false}
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-amber-200/80 text-xs">
+                    <div className="text-[11px] text-slate-700">
+                      <strong>{bdLabel.trim() || pendingPreview.fileName || 'Visuel décomposé'}</strong>
+                      {' · '}
+                      Aperçu temporaire uniquement : cliquez sur Valider pour enregistrer l’image optimisée et les zones cliquables.
                     </div>
-                  ) : bdDestination === 'catalog' ? (
-                    <div
-                      className={`relative w-full rounded-xl overflow-hidden border border-white/20 shadow-lg ${
-                        (pendingPreview.aspectRatio || bdGenRatio) === '16:9'
-                          ? 'aspect-video max-w-[320px]'
-                          : (pendingPreview.aspectRatio || bdGenRatio) === '9:16'
-                          ? 'aspect-[9/16] h-[280px] w-auto'
-                          : 'aspect-square max-w-[260px]'
-                      }`}
-                    >
-                      <img
-                        src={pendingPreview.dataBase64}
-                        alt="Aperçu catalogue"
-                        className="w-full h-full object-cover"
-                      />
-                      <div className="absolute inset-0 bg-slate-950/20 p-3 flex flex-col justify-between">
-                        <div className="flex items-center justify-between">
-                          <span
-                            className="px-2 py-0.5 rounded text-[9px] font-extrabold text-slate-950"
-                            style={{ backgroundColor: bdAccentColor }}
-                          >
-                            {bdCatalogLayout}
-                          </span>
-                          <span className="px-2 py-0.5 rounded bg-black/65 text-[9px] text-white font-bold">
-                            Catalogue
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {[1, 2, 3, 4].map((slot) => (
-                            <div
-                              key={slot}
-                              className="h-12 rounded-lg border border-white/35 bg-white/15 backdrop-blur-xs flex items-center justify-center text-[9px] font-bold text-white"
-                            >
-                              Produit {slot}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className={`relative w-full rounded-xl overflow-hidden border border-white/20 shadow-lg ${
-                        (pendingPreview.aspectRatio || bdGenRatio) === '16:9'
-                          ? 'aspect-video max-w-[320px]'
-                          : (pendingPreview.aspectRatio || bdGenRatio) === '9:16'
-                          ? 'aspect-[9/16] h-[280px] w-auto'
-                          : 'aspect-square max-w-[260px]'
-                      }`}
-                    >
-                      <img
-                        src={pendingPreview.dataBase64}
-                        alt="Aperçu décor généré"
-                        className="w-full h-full object-cover"
-                      />
-                      <div
-                        className="absolute inset-0 flex items-center justify-center pointer-events-none"
-                        style={{
-                          transform: `translate(${bdAnchorX}%, ${bdAnchorY}%) scale(${bdDefaultScale})`,
-                        }}
-                      >
-                        <div
-                          className="px-2.5 py-1.5 rounded-lg border-2 border-dashed bg-black/35 text-[10px] font-extrabold text-white backdrop-blur-xs"
-                          style={{ borderColor: bdAccentColor }}
-                        >
-                          {bdDestination === 'mannequin' ? 'Zone Mannequin / Tenue' : 'Zone Produit'} ({bdAnchorX}%, {bdAnchorY}%)
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="md:col-span-7 space-y-3 text-xs">
-                  <div>
-                    <div className="font-extrabold text-slate-900">
-                      {bdLabel.trim() ||
-                        pendingPreview.fileName?.replace(/\.[^.]+$/, '') ||
-                        (bdDestination === 'template'
-                          ? 'Template FLUX Studio'
-                          : bdDestination === 'mannequin'
-                          ? 'Mannequin FLUX Studio'
-                          : bdDestination === 'catalog'
-                          ? 'Catalogue FLUX Studio'
-                          : 'Décor FLUX Studio')}
-                    </div>
-                    {pendingPreview.promptUsed ? (
-                      <p className="text-[11px] text-slate-600 mt-1">
-                        <strong>Prompt :</strong> {pendingPreview.promptUsed}
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-slate-600 mt-1">
-                        <strong>Fichier importé :</strong> {pendingPreview.fileName || 'Image locale'}
-                      </p>
-                    )}
-                    <p className="text-[11px] text-amber-900 bg-amber-100/80 border border-amber-300 rounded-lg px-2.5 py-1.5 mt-2">
-                      Cet élément est uniquement en aperçu temporaire. Ajustez le nom, la couleur, la zone (X/Y/Échelle) ou les textes ci-dessus si besoin, puis cliquez sur <strong>Valider &amp; Enregistrer dans le stockage</strong>.
-                    </p>
-                  </div>
-
-                  {bdDestination === 'template' && (
-                    <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
-                      <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
-                        Secteur : {bdTplCategory}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
-                        Événement : {bdTplEvent}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
-                        Motion : {bdMotionConfig.motionIn} / {bdMotionConfig.atmosphere}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={validatingPreview || generatingBackdrop}
-                      onClick={handleValidatePendingPreview}
-                      className="px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      {validatingPreview
-                        ? 'Enregistrement dans le stockage...'
-                        : 'Valider & Enregistrer dans le stockage'}
-                    </button>
-                    {pendingPreview.sourceEngine === 'flux_ai' ? (
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={generatingBackdrop || validatingPreview}
-                        onClick={() => handleGenerateCustomBackdrop(pendingPreview.promptUsed)}
-                        className="px-3.5 h-10 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-800 text-xs font-bold flex items-center gap-1.5"
+                        disabled={validatingPreview || generatingBackdrop || recomputingCleanPlate}
+                        onClick={handleValidatePendingPreview}
+                        className="px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${generatingBackdrop ? 'animate-spin' : ''}`} />
-                        {generatingBackdrop ? 'Régénération...' : 'Régénérer'}
+                        <CheckCircle2 className="w-4 h-4" />
+                        {validatingPreview
+                          ? 'Enregistrement dans le stockage...'
+                          : 'Valider & Enregistrer dans le stockage'}
                       </button>
-                    ) : (
                       <button
                         type="button"
                         disabled={uploadingBackdrop || validatingPreview}
                         onClick={() => backdropFileInputRef.current?.click()}
-                        className="px-3.5 h-10 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-800 text-xs font-bold flex items-center gap-1.5"
+                        className="px-3.5 h-10 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                       >
                         <Upload className="w-3.5 h-3.5" />
-                        Changer d’image
+                        Changer de fichier
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={validatingPreview || generatingBackdrop}
-                      onClick={() => {
-                        setPendingPreview(null);
-                        setFactoryMessage(null);
-                      }}
-                      className="px-3 h-10 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-50 text-rose-700 text-xs font-bold"
-                    >
-                      Rejeter
-                    </button>
+                      <button
+                        type="button"
+                        disabled={validatingPreview || generatingBackdrop}
+                        onClick={() => {
+                          setPendingPreview(null);
+                          setFactoryMessage(null);
+                        }}
+                        className="px-3 h-10 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-50 text-rose-700 text-xs font-bold whitespace-nowrap shrink-0"
+                      >
+                        Rejeter
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                  <div className="md:col-span-5 flex items-center justify-center bg-slate-950 rounded-xl p-3">
+                    {bdDestination === 'template' ? (
+                      <div
+                        className={`relative overflow-hidden rounded-xl border border-white/20 shadow-xl flex flex-col justify-between bg-slate-900 ${
+                          bdTplRatio === '1:1'
+                            ? 'aspect-square w-full max-w-[240px]'
+                            : bdTplRatio === '16:9'
+                            ? 'aspect-video w-full max-w-[320px]'
+                            : 'aspect-[9/16] h-[290px] w-auto'
+                        }`}
+                      >
+                        <img
+                          src={pendingPreview.dataBase64}
+                          alt="Aperçu template"
+                          className="absolute inset-0 w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-black/35" />
+                        <div className="relative z-10 px-2.5 pt-2.5 flex items-center justify-between gap-1.5">
+                          <span
+                            className="px-2 py-0.5 rounded-md font-black uppercase text-[9px] text-slate-950 shadow-sm truncate"
+                            style={{ backgroundColor: bdAccentColor }}
+                          >
+                            {bdTplBadge || 'OFFRE SPÉCIALE'}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-black/60 text-[9px] font-mono text-white">
+                            {bdTplRatio}
+                          </span>
+                        </div>
+
+                        <div
+                          className="relative z-10 flex-1 flex items-center justify-center pointer-events-none"
+                          style={{
+                            transform: `translate(${bdAnchorX}%, ${bdAnchorY}%) scale(${bdDefaultScale})`,
+                          }}
+                        >
+                          <div className="px-2.5 py-1.5 rounded-lg border border-dashed border-white/70 bg-black/35 text-[10px] font-bold text-white/95 backdrop-blur-xs">
+                            Zone Produit (X:{bdAnchorX}% Y:{bdAnchorY}%)
+                          </div>
+                        </div>
+
+                        <div className="relative z-10 px-3 pb-3 pt-2 text-center space-y-1.5">
+                          <div className="text-xs font-extrabold text-white line-clamp-1">
+                            {bdLabel.trim() || 'Template Studio'}
+                          </div>
+                          <div
+                            className="inline-flex items-center justify-center px-3 py-1 rounded-lg text-[10px] font-extrabold text-slate-950 shadow"
+                            style={{ backgroundColor: bdAccentColor }}
+                          >
+                            {bdTplCta || 'Commander maintenant'}
+                          </div>
+                        </div>
+                      </div>
+                    ) : bdDestination === 'catalog' ? (
+                      <div
+                        className={`relative w-full rounded-xl overflow-hidden border border-white/20 shadow-lg ${
+                          (pendingPreview.aspectRatio || bdGenRatio) === '16:9'
+                            ? 'aspect-video max-w-[320px]'
+                            : (pendingPreview.aspectRatio || bdGenRatio) === '9:16'
+                            ? 'aspect-[9/16] h-[280px] w-auto'
+                            : 'aspect-square max-w-[260px]'
+                        }`}
+                      >
+                        <img
+                          src={pendingPreview.dataBase64}
+                          alt="Aperçu catalogue"
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-0 bg-slate-950/20 p-3 flex flex-col justify-between">
+                          <div className="flex items-center justify-between">
+                            <span
+                              className="px-2 py-0.5 rounded text-[9px] font-extrabold text-slate-950"
+                              style={{ backgroundColor: bdAccentColor }}
+                            >
+                              {bdCatalogLayout}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-black/65 text-[9px] text-white font-bold">
+                              Catalogue
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {[1, 2, 3, 4].map((slot) => (
+                              <div
+                                key={slot}
+                                className="h-12 rounded-lg border border-white/35 bg-white/15 backdrop-blur-xs flex items-center justify-center text-[9px] font-bold text-white"
+                              >
+                                Produit {slot}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        className={`relative w-full rounded-xl overflow-hidden border border-white/20 shadow-lg ${
+                          (pendingPreview.aspectRatio || bdGenRatio) === '16:9'
+                            ? 'aspect-video max-w-[320px]'
+                            : (pendingPreview.aspectRatio || bdGenRatio) === '9:16'
+                            ? 'aspect-[9/16] h-[280px] w-auto'
+                            : 'aspect-square max-w-[260px]'
+                        }`}
+                      >
+                        <img
+                          src={pendingPreview.dataBase64}
+                          alt="Aperçu décor généré"
+                          className="w-full h-full object-cover"
+                        />
+                        <div
+                          className="absolute inset-0 flex items-center justify-center pointer-events-none"
+                          style={{
+                            transform: `translate(${bdAnchorX}%, ${bdAnchorY}%) scale(${bdDefaultScale})`,
+                          }}
+                        >
+                          <div
+                            className="px-2.5 py-1.5 rounded-lg border-2 border-dashed bg-black/35 text-[10px] font-extrabold text-white backdrop-blur-xs"
+                            style={{ borderColor: bdAccentColor }}
+                          >
+                            {bdDestination === 'mannequin' ? 'Zone Mannequin / Tenue' : 'Zone Produit'} ({bdAnchorX}%, {bdAnchorY}%)
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="md:col-span-7 space-y-3 text-xs">
+                    <div>
+                      <div className="font-extrabold text-slate-900">
+                        {bdLabel.trim() ||
+                          pendingPreview.fileName?.replace(/\.[^.]+$/, '') ||
+                          (bdDestination === 'template'
+                            ? 'Template FLUX Studio'
+                            : bdDestination === 'mannequin'
+                            ? 'Mannequin FLUX Studio'
+                            : bdDestination === 'catalog'
+                            ? 'Catalogue FLUX Studio'
+                            : 'Décor FLUX Studio')}
+                      </div>
+                      {pendingPreview.promptUsed ? (
+                        <p className="text-[11px] text-slate-600 mt-1">
+                          <strong>Prompt :</strong> {pendingPreview.promptUsed}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-slate-600 mt-1">
+                          <strong>Fichier importé :</strong> {pendingPreview.fileName || 'Image locale'}
+                        </p>
+                      )}
+                      <p className="text-[11px] text-amber-900 bg-amber-100/80 border border-amber-300 rounded-lg px-2.5 py-1.5 mt-2">
+                        Cet élément est uniquement en aperçu temporaire. Ajustez le nom, la couleur, la zone (X/Y/Échelle) ou rendez les zones cliquables ci-dessous avant de cliquer sur <strong>Valider &amp; Enregistrer dans le stockage</strong>.
+                      </p>
+                    </div>
+
+                    {bdDestination === 'template' && (
+                      <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                          Secteur : {bdTplCategory}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                          Événement : {bdTplEvent}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                          Motion : {bdMotionConfig.motionIn} / {bdMotionConfig.atmosphere}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={validatingPreview || generatingBackdrop}
+                        onClick={handleValidatePendingPreview}
+                        className="px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        {validatingPreview
+                          ? 'Enregistrement dans le stockage...'
+                          : 'Valider & Enregistrer dans le stockage'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={recomputingCleanPlate || validatingPreview || generatingBackdrop}
+                        onClick={handleDecomposeFluxPreviewLocally}
+                        className="px-3.5 h-10 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-900 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        title="Activer les zones cliquables (Titre, Logo, CTA, Produit) sur cet aperçu"
+                      >
+                        <Wand2 className="w-3.5 h-3.5" />
+                        {recomputingCleanPlate ? 'Détection...' : 'Activer zones cliquables'}
+                      </button>
+                      {pendingPreview.sourceEngine === 'flux_ai' ? (
+                        <button
+                          type="button"
+                          disabled={generatingBackdrop || validatingPreview}
+                          onClick={() => handleGenerateCustomBackdrop(pendingPreview.promptUsed)}
+                          className="px-3.5 h-10 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${generatingBackdrop ? 'animate-spin' : ''}`} />
+                          {generatingBackdrop ? 'Régénération...' : 'Régénérer'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={uploadingBackdrop || validatingPreview}
+                          onClick={() => backdropFileInputRef.current?.click()}
+                          className="px-3.5 h-10 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          Changer d’image
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={validatingPreview || generatingBackdrop}
+                        onClick={() => {
+                          setPendingPreview(null);
+                          setFactoryMessage(null);
+                        }}
+                        className="px-3 h-10 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-50 text-rose-700 text-xs font-bold whitespace-nowrap shrink-0"
+                      >
+                        Rejeter
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">

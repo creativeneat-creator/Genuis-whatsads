@@ -1948,6 +1948,7 @@ export function runMigrations(): void {
       default_scale REAL NOT NULL DEFAULT 1.0,
       source_engine TEXT NOT NULL DEFAULT 'admin_upload',
       prompt_used TEXT,
+      scene_meta_json TEXT,
       r2_key TEXT,
       data_base64 TEXT,
       mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
@@ -2009,8 +2010,12 @@ export function runMigrations(): void {
     if (!tplColSet.has('motion_config_json')) db.exec('ALTER TABLE ai_studio_templates ADD COLUMN motion_config_json TEXT');
 
     const backdropCols = (db.prepare('PRAGMA table_info(ai_studio_custom_backdrops)').all() as Array<{ name: string }>).map((c) => c.name);
-    if (!new Set(backdropCols).has('catalog_layout')) {
+    const backdropColSet = new Set(backdropCols);
+    if (!backdropColSet.has('catalog_layout')) {
       db.exec('ALTER TABLE ai_studio_custom_backdrops ADD COLUMN catalog_layout TEXT');
+    }
+    if (!backdropColSet.has('scene_meta_json')) {
+      db.exec('ALTER TABLE ai_studio_custom_backdrops ADD COLUMN scene_meta_json TEXT');
     }
 
     const walletCols = (db.prepare('PRAGMA table_info(ai_studio_wallets)').all() as Array<{ name: string }>).map((c) => c.name);

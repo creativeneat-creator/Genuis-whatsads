@@ -73,6 +73,7 @@ import {
   type VideoFitMode,
 } from '../lib/studioMotionCatalog.ts';
 import type { AiStudioCampaignContext, AiStudioCampaignReturnPayload } from '../types/whatsads.ts';
+import type { StudioDecomposedSceneMeta, StudioEditableLayer } from '../types/studioLayers.ts';
 import { AnimatedTemplatePreview } from './AnimatedTemplatePreview.tsx';
 import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
 import {
@@ -1505,8 +1506,11 @@ export function AIStudioWorkspace({
       defaultScale: number;
       sourceEngine: string;
       previewUrl: string;
+      sceneMeta?: StudioDecomposedSceneMeta | null;
     }>
   >([]);
+  const [customEditableLayers, setCustomEditableLayers] = useState<StudioEditableLayer[]>([]);
+  const [advertiserLogoBase64, setAdvertiserLogoBase64] = useState<string>('');
 
   const allBackdropOptions = useMemo(() => {
     const customList = customBackdrops.map((cb) => ({
@@ -1569,6 +1573,14 @@ export function AIStudioWorkspace({
     if (customMatch?.category === 'catalog' && customMatch.catalogLayout) {
       setCatalogLayout(customMatch.catalogLayout);
     }
+    if (customMatch?.sceneMeta?.layers?.length) {
+      setCustomEditableLayers(customMatch.sceneMeta.layers.map((l) => ({ ...l })));
+      if (customMatch.sceneMeta.aspectRatio) {
+        setAspectRatio(customMatch.sceneMeta.aspectRatio);
+      }
+    } else {
+      setCustomEditableLayers([]);
+    }
     if (!hasManualProductTransformRef.current) {
       if (customMatch) {
         setProductTransform((prev) => ({
@@ -1587,6 +1599,37 @@ export function AIStudioWorkspace({
     }
     setHasPendingVisualChanges(true);
     setStageViewMode('live');
+  };
+
+  const handleChangeDecomposedLayers = (next: StudioEditableLayer[]) => {
+    setCustomEditableLayers(next);
+    setHasPendingVisualChanges(true);
+    setStageViewMode('live');
+  };
+
+  const handleSyncCampaignFieldsToLayers = () => {
+    if (customEditableLayers.length === 0) return;
+    setCustomEditableLayers((prev) =>
+      prev.map((layer) => {
+        if (layer.locked) return layer;
+        if (layer.role === 'title' && headline.trim()) {
+          return { ...layer, text: headline.trim() };
+        }
+        if (layer.role === 'subtitle' && subtitle.trim()) {
+          return { ...layer, text: subtitle.trim() };
+        }
+        if (layer.role === 'price_badge' && (formattedCreativePrice || badgeText.trim())) {
+          return { ...layer, text: formattedCreativePrice || badgeText.trim() };
+        }
+        if (layer.role === 'cta_button' && ctaLabel.trim()) {
+          return { ...layer, text: ctaLabel.trim() };
+        }
+        return layer;
+      })
+    );
+    setHasPendingVisualChanges(true);
+    setStageViewMode('live');
+    setSuccessMsg('Vos textes de campagne ont été injectés dans les zones cliquables du décor.');
   };
 
   const handleSelectVertical = (newVert: StudioVertical) => {
@@ -1943,6 +1986,7 @@ export function AIStudioWorkspace({
             defaultScale: number;
             sourceEngine: string;
             previewUrl: string;
+            sceneMeta?: StudioDecomposedSceneMeta | null;
           }>;
         }>('/api/v1/ai-studio/backdrops').catch(() => ({ backdrops: [] })),
       ]);
@@ -2298,6 +2342,13 @@ export function AIStudioWorkspace({
           colorOverrides: currentColorPalette,
           textStyle: hideTextOverlay ? undefined : textStyle,
           overlayPositions: hideTextOverlay ? undefined : layerPositions,
+          customLayerOverrides:
+            !hideTextOverlay && customEditableLayers.length > 0
+              ? {
+                  layers: customEditableLayers,
+                  logoImageBase64: advertiserLogoBase64 || null,
+                }
+              : undefined,
           catalogLayout: modeToSend === 'catalog' ? catalogLayout : undefined,
           templateId: selectedTemplateId || undefined,
           channelScope: targetChannel,
@@ -7956,6 +8007,23 @@ export function AIStudioWorkspace({
                     setHasPendingVisualChanges(true);
                   }}
                   motionText={motionConfig.motionText}
+                  decomposedLayers={customEditableLayers.length > 0 ? customEditableLayers : undefined}
+                  onChangeDecomposedLayers={handleChangeDecomposedLayers}
+                  advertiserLogoBase64={advertiserLogoBase64 || undefined}
+                  onUploadAdvertiserLogo={(dataUrl) => {
+                    setAdvertiserLogoBase64(dataUrl);
+                    setHasPendingVisualChanges(true);
+                  }}
+                  onExtractLogoDominantColor={(hex) => {
+                    applyColorPalettePatch({ accentColor: hex, ctaBgColor: hex });
+                    setCustomEditableLayers((prev) =>
+                      prev.map((l) =>
+                        l.role === 'cta_button' ? { ...l, bgColor: hex } : l
+                      )
+                    );
+                  }}
+                  onTriggerProductUpload={() => productFileInputRef.current?.click()}
+                  onSyncCampaignFieldsToLayers={handleSyncCampaignFieldsToLayers}
                   productImageBase64={
                     activeTab === 'video' && selectedVideoSourceIsExistingAsset && reusableImageAsset
                       ? reusableImageAsset.thumbnailPreviewDataUrl || reusableImageAsset.previewUrl || undefined

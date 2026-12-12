@@ -16,6 +16,7 @@ import {
   type StudioLayerPositions,
   type StudioTextStyleConfig,
 } from '../../../src/lib/studioMotionCatalog.ts';
+import type { StudioEditableLayer } from '../../../src/types/studioLayers.ts';
 
 const FONT_FILES = [
   '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
@@ -1792,4 +1793,124 @@ export function renderEditorialCatalogSvgToPng(params: {
     cellRects,
     qrRect,
   };
+}
+
+/**
+ * Renders advertiser Click-to-Edit custom decomposed layers (text, price badges, CTA buttons, shapes)
+ * onto a transparent PNG matching exact canvas percentage geometry.
+ */
+export function renderDecomposedLayersOverlayPng(params: {
+  width: number;
+  height: number;
+  layers: StudioEditableLayer[];
+}): Buffer {
+  const { width, height, layers } = params;
+  const sorted = [...layers].sort((a, b) => (a.zIndex ?? 10) - (b.zIndex ?? 10));
+
+  const elements: string[] = [];
+
+  for (const layer of sorted) {
+    if (layer.role === 'logo_slot' || layer.role === 'product_slot' || layer.role === 'decor_image') {
+      continue; // Raster assets (logo / product / sprite) composited cleanly by sharp
+    }
+    const x = (layer.xPct / 100) * width;
+    const y = (layer.yPct / 100) * height;
+    const w = Math.max(16, (layer.wPct / 100) * width);
+    const h = Math.max(12, (layer.hPct / 100) * height);
+    const opacity = typeof layer.opacity === 'number' ? Math.max(0.05, Math.min(1, layer.opacity)) : 1;
+    const rx =
+      typeof layer.borderRadiusPct === 'number'
+        ? Math.min(Math.min(w, h) / 2, (layer.borderRadiusPct / 100) * Math.min(w, h))
+        : layer.role === 'cta_button' || layer.role === 'price_badge'
+        ? Math.min(18, h * 0.35)
+        : 6;
+
+    if (layer.bgColor && /^#[0-9a-fA-F]{6}$/.test(layer.bgColor)) {
+      elements.push(
+        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(
+          1
+        )}" rx="${rx.toFixed(1)}" fill="${layer.bgColor}" fill-opacity="${opacity.toFixed(2)}" ${
+          layer.role === 'cta_button' || layer.role === 'price_badge' ? 'filter="url(#waLayerShadow)"' : ''
+        }/>`
+      );
+    }
+
+    if (layer.role === 'accent_shape') continue;
+
+    const rawText = (layer.text || '').trim();
+    if (!rawText) continue;
+
+    const rawFontSize = Math.max(
+      11,
+      Math.min(height * 0.22, ((layer.fontSizePct ?? (layer.role === 'title' ? 4.5 : 2.8)) / 100) * height)
+    );
+    const align = layer.align === 'left' || layer.align === 'right' ? layer.align : 'center';
+    const textAnchor = align === 'left' ? 'start' : align === 'right' ? 'end' : 'middle';
+    const textX = align === 'left' ? x + Math.min(12, w * 0.05) : align === 'right' ? x + w - Math.min(12, w * 0.05) : x + w / 2;
+
+    // Word-wrap conservatively to fit within layer width
+    const approxCharW = rawFontSize * 0.56;
+    const maxCharsPerLine = Math.max(6, Math.floor((w - 12) / approxCharW));
+    const words = rawText.split(/\s+/);
+    const lines: string[] = [];
+    let current = '';
+    for (const word of words) {
+      if (!current) {
+        current = word;
+      } else if ((current + ' ' + word).length <= maxCharsPerLine) {
+        current += ' ' + word;
+      } else {
+        lines.push(current);
+        current = word;
+        if (lines.length >= 3) break;
+      }
+    }
+    if (current && lines.length < 3) lines.push(current);
+
+    // Shrink font slightly if multi-line height exceeds container box
+    let fontSize = rawFontSize;
+    const lineHeight = fontSize * 1.18;
+    if (lines.length * lineHeight > h * 1.05 && h > 20) {
+      fontSize = Math.max(10, Math.floor((h * 0.92) / (lines.length * 1.18)));
+    }
+    const finalLineH = fontSize * 1.18;
+    const blockH = lines.length * finalLineH;
+    const startY = y + Math.max(fontSize, (h - blockH) / 2 + fontSize * 0.84);
+
+    const fill = layer.color && /^#[0-9a-fA-F]{6}$/.test(layer.color) ? layer.color : '#ffffff';
+    const fontWeight = layer.fontWeight === 'normal' ? 'normal' : 'bold';
+    const filterAttr = !layer.bgColor ? 'filter="url(#waTextShadow)"' : '';
+
+    lines.forEach((line, idx) => {
+      const ly = startY + idx * finalLineH;
+      elements.push(
+        `<text x="${textX.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${textAnchor}" font-family="Liberation Sans" font-weight="${fontWeight}" font-size="${fontSize.toFixed(
+          1
+        )}" fill="${fill}" fill-opacity="${opacity.toFixed(2)}" ${filterAttr}>${escapeXml(line)}</text>`
+      );
+    });
+  }
+
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+      <defs>
+        <filter id="waLayerShadow" x="-15%" y="-15%" width="130%" height="130%">
+          <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.32"/>
+        </filter>
+        <filter id="waTextShadow" x="-10%" y="-10%" width="120%" height="120%">
+          <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#000000" flood-opacity="0.48"/>
+        </filter>
+      </defs>
+      ${elements.join('\n')}
+    </svg>
+  `;
+
+  const resvg = new Resvg(svg, {
+    font: {
+      fontFiles: FONT_FILES,
+      loadSystemFonts: false,
+      defaultFontFamily: 'Liberation Sans',
+    },
+  });
+  return resvg.render().asPng();
 }

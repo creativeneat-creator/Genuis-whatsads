@@ -108,7 +108,7 @@ export default defineConfig(() => {
             /^\/sitemap\.xml$/,
             /^\/robots\.txt$/,
           ],
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

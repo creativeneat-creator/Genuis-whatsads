@@ -9,6 +9,10 @@ import {
   fetchFromCloudflareR2,
   uploadBufferToCloudflareR2,
 } from '../media/cloudflare.service.ts';
+import {
+  sanitizeStudioEditableLayers,
+  type StudioDecomposedSceneMeta,
+} from '../../../src/types/studioLayers.ts';
 
 export type CustomBackdropCategory = 'studio' | 'mannequin' | 'catalog' | 'lifestyle';
 
@@ -47,6 +51,7 @@ export interface CustomBackdropRecord {
   defaultScale: number;
   sourceEngine: string;
   promptUsed: string | null;
+  sceneMeta: StudioDecomposedSceneMeta | null;
   r2Key: string | null;
   mimeType: string;
   active: boolean;
@@ -72,6 +77,7 @@ interface CustomBackdropRow {
   default_scale: number;
   source_engine: string;
   prompt_used: string | null;
+  scene_meta_json?: string | null;
   r2_key: string | null;
   data_base64: string | null;
   mime_type: string;
@@ -102,6 +108,50 @@ function isLightHex(hex: string): boolean {
   return (0.299 * r + 0.587 * g + 0.114 * b) / 255 >= 0.58;
 }
 
+function parseSceneMetaJson(raw: string | null | undefined): StudioDecomposedSceneMeta | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StudioDecomposedSceneMeta>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const layers = sanitizeStudioEditableLayers(parsed.layers);
+    return {
+      sourceFormat: (parsed.sourceFormat || 'jpg') as StudioDecomposedSceneMeta['sourceFormat'],
+      decompositionMethod: (parsed.decompositionMethod || 'manual') as StudioDecomposedSceneMeta['decompositionMethod'],
+      canvasWidth: Math.max(100, Number(parsed.canvasWidth || 1080) || 1080),
+      canvasHeight: Math.max(100, Number(parsed.canvasHeight || 1080) || 1080),
+      aspectRatio: parsed.aspectRatio === '9:16' || parsed.aspectRatio === '16:9' ? parsed.aspectRatio : '1:1',
+      originalBytes: typeof parsed.originalBytes === 'number' ? parsed.originalBytes : undefined,
+      optimizedBytes: typeof parsed.optimizedBytes === 'number' ? parsed.optimizedBytes : undefined,
+      cleanPlateGenerated: Boolean(parsed.cleanPlateGenerated),
+      layers,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeSceneMetaInput(
+  raw: unknown,
+  optimizedBytes?: number
+): StudioDecomposedSceneMeta | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const layers = sanitizeStudioEditableLayers(obj.layers);
+  return {
+    sourceFormat: (typeof obj.sourceFormat === 'string' ? obj.sourceFormat : 'jpg') as StudioDecomposedSceneMeta['sourceFormat'],
+    decompositionMethod: (typeof obj.decompositionMethod === 'string'
+      ? obj.decompositionMethod
+      : 'manual') as StudioDecomposedSceneMeta['decompositionMethod'],
+    canvasWidth: Math.max(100, Math.min(2400, Number(obj.canvasWidth || 1080) || 1080)),
+    canvasHeight: Math.max(100, Math.min(2400, Number(obj.canvasHeight || 1080) || 1080)),
+    aspectRatio: obj.aspectRatio === '9:16' || obj.aspectRatio === '16:9' ? obj.aspectRatio : '1:1',
+    originalBytes: typeof obj.originalBytes === 'number' && Number.isFinite(obj.originalBytes) ? obj.originalBytes : undefined,
+    optimizedBytes: optimizedBytes ?? (typeof obj.optimizedBytes === 'number' ? obj.optimizedBytes : undefined),
+    cleanPlateGenerated: Boolean(obj.cleanPlateGenerated),
+    layers,
+  };
+}
+
 function mapRowToRecord(row: CustomBackdropRow): CustomBackdropRecord {
   const rawLayout = String(row.catalog_layout || '').trim();
   const catalogLayout = VALID_CATALOG_LAYOUTS.has(rawLayout)
@@ -127,6 +177,7 @@ function mapRowToRecord(row: CustomBackdropRow): CustomBackdropRecord {
     defaultScale: Math.max(0.4, Math.min(2.0, Number(row.default_scale || 1))),
     sourceEngine: row.source_engine || 'admin_upload',
     promptUsed: row.prompt_used || null,
+    sceneMeta: parseSceneMetaJson(row.scene_meta_json),
     r2Key: row.r2_key || null,
     mimeType: row.mime_type || 'image/jpeg',
     active: Boolean(row.active),
@@ -282,6 +333,7 @@ export async function saveCustomBackdropAsset(params: {
   defaultScale?: number;
   sourceEngine: 'admin_upload' | 'flux_ai';
   promptUsed?: string | null;
+  sceneMeta?: StudioDecomposedSceneMeta | null;
   createdBy: string;
 }): Promise<{ record: CustomBackdropRecord; storedInR2: boolean }> {
   const prepared = await prepareCustomBackdropPreview(params.rawImageBuffer, {
@@ -323,15 +375,17 @@ export async function saveCustomBackdropAsset(params: {
   const anchorX = Math.max(-45, Math.min(45, Math.round(Number(params.anchorX ?? 0) || 0)));
   const anchorY = Math.max(-45, Math.min(45, Math.round(Number(params.anchorY ?? 0) || 0)));
   const defaultScale = Math.max(0.4, Math.min(2.0, Math.round((Number(params.defaultScale ?? 1) || 1) * 100) / 100));
+  const sanitizedSceneMeta = params.sceneMeta ? sanitizeSceneMetaInput(params.sceneMeta, optimizedBuf.byteLength) : null;
+  const sceneMetaJson = sanitizedSceneMeta ? JSON.stringify(sanitizedSceneMeta) : null;
 
   const db = getDb();
   db.prepare(`
     INSERT INTO ai_studio_custom_backdrops (
       id, label, category, catalog_layout, primary_color, secondary_color, card_color, accent_color,
       text_color, cta_bg_color, cta_text_color, is_light, anchor_x_pct, anchor_y_pct,
-      default_scale, source_engine, prompt_used, r2_key, data_base64, mime_type,
+      default_scale, source_engine, prompt_used, scene_meta_json, r2_key, data_base64, mime_type,
       active, created_by, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image/jpeg', 1, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image/jpeg', 1, ?, ?)
   `).run(
     params.id,
     cleanLabel,
@@ -350,6 +404,7 @@ export async function saveCustomBackdropAsset(params: {
     defaultScale,
     params.sourceEngine,
     params.promptUsed ? String(params.promptUsed).slice(0, 400) : null,
+    sceneMetaJson,
     r2.uploaded ? r2Key : null,
     r2.uploaded ? null : optimizedBuf.toString('base64'),
     params.createdBy,

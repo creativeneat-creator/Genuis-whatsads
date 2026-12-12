@@ -37,11 +37,13 @@ import {
 import {
   computeSceneQrPlacement,
   getPhotorealisticBackdropPath,
+  renderDecomposedLayersOverlayPng,
   renderEditorialCatalogSvgToPng,
   renderEditorialSceneSvgToPng,
   resolveBackdropTheme,
   type StudioColorOverrides,
 } from './studioBackdropRenderer.service.ts';
+import type { StudioEditableLayer } from '../../../src/types/studioLayers.ts';
 import {
   getCustomBackdropRowSync,
   resolveCustomBackdropBuffer,
@@ -183,6 +185,10 @@ export interface StudioGenerateInput {
   channelScope?: string;
   subtitle?: string;
   renderEngine?: 'internal' | 'ai';
+  customLayerOverrides?: {
+    layers: StudioEditableLayer[];
+    logoImageBase64?: string | null;
+  } | null;
 }
 
 export interface GeneratedStudioMediaOutput {
@@ -1895,6 +1901,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       const hasAiBackground = Boolean(aiStagedFullImageBuffer || aiBackdropBuffer);
       const hasScenicBackdrop = Boolean(hasAiBackground || photoBackdropPath);
 
+      const hasCustomLayers = Boolean(input.customLayerOverrides?.layers?.length);
+
       if (aiStagedFullImageBuffer || aiBackdropBuffer) {
         const bgSource = aiStagedFullImageBuffer || aiBackdropBuffer!;
         const rawBgPath = path.join(workDir, 'ai_bg_raw');
@@ -1926,13 +1934,13 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           '-extent',
           `${width}x${height}`,
         ];
-        if (themeSpec.photoTintHex) {
+        if (!hasCustomLayers && themeSpec.photoTintHex) {
           convertArgs.push('-fill', themeSpec.photoTintHex, '-colorize', '22%');
         }
         convertArgs.push(photoSceneRaw);
         await execMediaBin(CONVERT_BIN, convertArgs, { timeout: 20_000 });
 
-        if (!hasProductPhoto) {
+        if (!hasProductPhoto && !hasCustomLayers) {
           const emblemOverlay = renderEditorialSceneSvgToPng({
             width,
             height,
@@ -2096,6 +2104,52 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
 
       if (input.hideTextOverlay) {
         fs.copyFileSync(stagedWithProductPath, cleanOutputPath);
+      } else if (hasCustomLayers && input.customLayerOverrides?.layers) {
+        const customLayers = input.customLayerOverrides.layers;
+        const layerComposites: OverlayOptions[] = [];
+
+        // 1) Composite any raster sprites / advertiser logo inside logo_slot or decor_image
+        for (const layer of customLayers) {
+          const spriteSrc =
+            layer.role === 'logo_slot'
+              ? input.customLayerOverrides.logoImageBase64 || layer.assetDataUrl
+              : layer.role === 'decor_image'
+              ? layer.assetDataUrl
+              : undefined;
+          if (!spriteSrc || !spriteSrc.startsWith('data:image/')) continue;
+          try {
+            const rawSpriteBuf = decodeBase64ImageBuffer(spriteSrc);
+            const targetW = Math.max(24, Math.round((layer.wPct / 100) * width));
+            const targetH = Math.max(24, Math.round((layer.hPct / 100) * height));
+            const resizedSprite = await sharp(rawSpriteBuf)
+              .rotate()
+              .resize(targetW, targetH, {
+                fit: 'contain',
+                background: { r: 0, g: 0, b: 0, alpha: 0 },
+              })
+              .png()
+              .toBuffer();
+            const left = Math.max(0, Math.min(width - targetW, Math.round((layer.xPct / 100) * width)));
+            const top = Math.max(0, Math.min(height - targetH, Math.round((layer.yPct / 100) * height)));
+            layerComposites.push({ input: resizedSprite, left, top });
+          } catch {
+            // Skip malformed sprite gracefully
+          }
+        }
+
+        // 2) Render all text, badge, CTA, and accent shape layers via crisp SVG
+        const customOverlayPng = renderDecomposedLayersOverlayPng({
+          width,
+          height,
+          layers: customLayers,
+        });
+        layerComposites.push({ input: customOverlayPng, left: 0, top: 0 });
+
+        await sharp(stagedWithProductPath)
+          .resize(width, height, { fit: 'cover' })
+          .composite(layerComposites)
+          .png()
+          .toFile(cleanOutputPath);
       } else {
         const singleQrSize = ratio === '9:16' ? 60 : 54;
         const singleQrPngPath = path.join(workDir, 'single_qr.png');

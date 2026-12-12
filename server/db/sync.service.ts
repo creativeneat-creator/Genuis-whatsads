@@ -627,6 +627,8 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_type ON ai_studio_audio_tracks(active, track_type, mood);
     ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS offer_type TEXT NOT NULL DEFAULT 'product';
     ALTER TABLE ai_studio_templates ADD COLUMN IF NOT EXISTS backdrop_style TEXT NOT NULL DEFAULT 'emerald_brand';
+    ALTER TABLE ai_studio_custom_backdrops ADD COLUMN IF NOT EXISTS catalog_layout TEXT;
+    ALTER TABLE ai_studio_custom_backdrops ADD COLUMN IF NOT EXISTS scene_meta_json TEXT;
     ALTER TABLE ai_studio_wallets ADD COLUMN IF NOT EXISTS auto_renew BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE ai_studio_jobs ADD COLUMN IF NOT EXISTS progress_pct INTEGER NOT NULL DEFAULT 100;
     ALTER TABLE ai_studio_jobs ADD COLUMN IF NOT EXISTS stage_label TEXT;

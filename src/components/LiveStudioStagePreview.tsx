@@ -1,11 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   ArrowDownToLine,
+  Eye,
+  EyeOff,
   Maximize2,
   Minimize2,
   Move,
+  Palette,
   RotateCcw,
   Sparkles,
+  Trash2,
+  Upload,
+  Wand2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -21,6 +28,14 @@ import {
   type StudioLayerPositions,
   type StudioTextStyleConfig,
 } from '../lib/studioMotionCatalog.ts';
+import {
+  extractDominantBrandColor,
+  removeWhiteBackgroundFromLogo,
+} from '../lib/logoProcessor.ts';
+import {
+  STUDIO_LAYER_ROLE_META,
+  type StudioEditableLayer,
+} from '../types/studioLayers.ts';
 
 export type CatalogLayoutStyle =
   | 'grid_glass'
@@ -85,6 +100,13 @@ interface LiveStudioStagePreviewProps {
   layerPositions?: StudioLayerPositions;
   onLayerPositionsChange?: (next: StudioLayerPositions) => void;
   motionText?: MotionTextEffectId;
+  decomposedLayers?: StudioEditableLayer[];
+  onChangeDecomposedLayers?: (next: StudioEditableLayer[]) => void;
+  advertiserLogoBase64?: string;
+  onUploadAdvertiserLogo?: (dataUrl: string) => void;
+  onExtractLogoDominantColor?: (hex: string) => void;
+  onTriggerProductUpload?: () => void;
+  onSyncCampaignFieldsToLayers?: () => void;
 }
 
 function hexWithOpacity(hex: string, opacityPct: number): string {
@@ -148,13 +170,41 @@ export function LiveStudioStagePreview({
   layerPositions = DEFAULT_STUDIO_LAYER_POSITIONS,
   onLayerPositionsChange,
   motionText,
+  decomposedLayers,
+  onChangeDecomposedLayers,
+  advertiserLogoBase64,
+  onUploadAdvertiserLogo,
+  onExtractLogoDominantColor,
+  onTriggerProductUpload,
+  onSyncCampaignFieldsToLayers,
 }: LiveStudioStagePreviewProps) {
   const authorizedProductSrc = useAuthorizedMediaSrc(productImageBase64);
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const productBoxRef = useRef<HTMLDivElement | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [isDraggingProduct, setIsDraggingProduct] = useState(false);
   const [draggingLayer, setDraggingLayer] = useState<DraggableTextRole | null>(null);
+  const [spotlightActive, setSpotlightActive] = useState(true);
+  const [selectedCustomLayerId, setSelectedCustomLayerId] = useState<string | null>(null);
   const [stageDims, setStageDims] = useState<{ width: number; height: number }>({ width: 340, height: 340 });
+
+  const hasDecomposedScene = Boolean(
+    mode === 'single' && decomposedLayers && decomposedLayers.length > 0
+  );
+  const editableCustomCount = decomposedLayers ? decomposedLayers.filter((l) => !l.locked).length : 0;
+  const selectedCustomLayer =
+    hasDecomposedScene && selectedCustomLayerId
+      ? decomposedLayers?.find((l) => l.id === selectedCustomLayerId) || null
+      : null;
+
+  const customDragRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null>(null);
 
   const transformRef = useRef<StudioProductTransform>(productTransform);
   transformRef.current = productTransform;
@@ -162,6 +212,89 @@ export function LiveStudioStagePreview({
   onTransformChangeRef.current = onProductTransformChange;
   const layerPosRef = useRef<StudioLayerPositions>(layerPositions);
   layerPosRef.current = layerPositions;
+
+  const updateCustomLayer = (id: string, patch: Partial<StudioEditableLayer>) => {
+    if (!decomposedLayers || !onChangeDecomposedLayers) return;
+    onChangeDecomposedLayers(
+      decomposedLayers.map((l) => (l.id === id ? { ...l, ...patch } : l))
+    );
+  };
+
+  const handleCustomLayerPointerDown =
+    (layer: StudioEditableLayer) => (e: React.PointerEvent<HTMLDivElement>) => {
+      if (layer.locked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSelectedCustomLayerId(layer.id);
+      if (!onChangeDecomposedLayers) return;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      customDragRef.current = {
+        id: layer.id,
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: layer.xPct,
+        origY: layer.yPct,
+        moved: false,
+      };
+    };
+
+  const handleCustomLayerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = customDragRef.current;
+    const stage = stageBoxRef.current;
+    if (!st || !stage || !decomposedLayers || !onChangeDecomposedLayers) return;
+    const dxPx = e.clientX - st.startX;
+    const dyPx = e.clientY - st.startY;
+    if (Math.abs(dxPx) > 3 || Math.abs(dyPx) > 3) {
+      st.moved = true;
+    }
+    if (!st.moved) return;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+    const dxPct = (dxPx / rect.width) * 100;
+    const dyPct = (dyPx / rect.height) * 100;
+    const target = decomposedLayers.find((l) => l.id === st.id);
+    if (!target) return;
+    const nextX = Math.max(0, Math.min(100 - target.wPct, Math.round((st.origX + dxPct) * 10) / 10));
+    const nextY = Math.max(0, Math.min(100 - target.hPct, Math.round((st.origY + dyPct) * 10) / 10));
+    updateCustomLayer(st.id, { xPct: nextX, yPct: nextY });
+  };
+
+  const handleCustomLayerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = customDragRef.current;
+    if (!st) return;
+    customDragRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleLogoFileInput = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUploadAdvertiserLogo) return;
+    if (file.size > 5 * 1024 * 1024) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      onUploadAdvertiserLogo(dataUrl);
+      if (onExtractLogoDominantColor) {
+        const dominant = await extractDominantBrandColor(dataUrl);
+        if (dominant) {
+          onExtractLogoDominantColor(dominant);
+        }
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   useEffect(() => {
     const el = stageBoxRef.current;
@@ -499,8 +632,48 @@ export function LiveStudioStagePreview({
       onContextMenu={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
     >
+      {/* Click-to-Edit Spotlight Toolbar for Decomposed Custom Templates */}
+      {hasDecomposedScene && (
+        <div className="w-full max-w-[520px] flex flex-wrap items-center justify-between gap-2 px-1">
+          <button
+            type="button"
+            onClick={() => setSpotlightActive((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              spotlightActive
+                ? 'bg-emerald-600/20 border-emerald-400/60 text-emerald-200'
+                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            {spotlightActive ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            Surbrillance zones ({editableCustomCount})
+          </button>
+          {onSyncCampaignFieldsToLayers && (
+            <button
+              type="button"
+              onClick={onSyncCampaignFieldsToLayers}
+              className="px-2.5 py-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Injecter votre Titre, Prix, Sous-titre et Bouton dans les zones cliquables"
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              Remplir avec mon annonce
+            </button>
+          )}
+        </div>
+      )}
+
+      <input
+        ref={logoInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+        onChange={handleLogoFileInput}
+        className="hidden"
+      />
+
       <div
         ref={stageBoxRef}
+        onClick={() => {
+          if (hasDecomposedScene) setSelectedCustomLayerId(null);
+        }}
         className={`relative mx-auto rounded-2xl overflow-hidden shadow-2xl border flex flex-col justify-between transition-all select-none ${aspectFrameClass}`}
         style={{
           background: `linear-gradient(155deg, ${colors.primaryColor} 0%, ${colors.secondaryColor} 100%)`,
@@ -516,24 +689,30 @@ export function LiveStudioStagePreview({
               src={backdropImage}
               alt=""
               draggable={false}
-              className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none select-none"
+              className={`absolute inset-0 w-full h-full object-cover pointer-events-none select-none ${
+                hasDecomposedScene ? 'opacity-100' : 'opacity-55'
+              }`}
             />
-            <div
-              className="absolute inset-0 pointer-events-none"
-              style={{
-                background: `linear-gradient(180deg, ${colors.primaryColor}b8 0%, ${colors.primaryColor}55 48%, ${colors.secondaryColor}e0 100%)`,
-              }}
-            />
+            {!hasDecomposedScene && (
+              <div
+                className="absolute inset-0 pointer-events-none"
+                style={{
+                  background: `linear-gradient(180deg, ${colors.primaryColor}b8 0%, ${colors.primaryColor}55 48%, ${colors.secondaryColor}e0 100%)`,
+                }}
+              />
+            )}
           </>
         )}
 
         {/* Ambient Studio Glow */}
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background: `radial-gradient(circle at ${defaultAnchorX}% 36%, ${colors.accentColor}2e 0%, transparent 60%)`,
-          }}
-        />
+        {!hasDecomposedScene && (
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background: `radial-gradient(circle at ${defaultAnchorX}% 36%, ${colors.accentColor}2e 0%, transparent 60%)`,
+            }}
+          />
+        )}
 
         {/* Universal Diagonal Watermark Protection Layer */}
         <div className="pointer-events-none select-none absolute inset-0 z-30 overflow-hidden flex flex-col justify-around items-center opacity-35">
@@ -549,14 +728,16 @@ export function LiveStudioStagePreview({
         </div>
         <div className="pointer-events-none select-none absolute bottom-1.5 inset-x-2 z-30 flex justify-center">
           <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-white/15 text-[8px] font-bold text-white/95 tracking-wide">
-            {hasActiveAsset
+            {hasDecomposedScene
+              ? 'Cliquez sur une zone en surbrillance pour modifier texte, couleur ou logo'
+              : hasActiveAsset
               ? 'Filigrane actif · Téléchargement 1x après publication'
               : 'Maquette Live (non générée) · Ajustez le sujet ou cliquez sur « Générer HD »'}
           </span>
         </div>
 
         {/* Architectural Editorial Inset Hairline & Corner L-Brackets */}
-        {!hideTextOverlay && (
+        {!hideTextOverlay && !hasDecomposedScene && (
           <div className="pointer-events-none absolute inset-2.5 sm:inset-3 rounded-xl border border-white/10 z-15">
             <span className="absolute top-0 left-0 w-3 h-3 border-t-2 border-l-2" style={{ borderColor: `${colors.accentColor}b3` }} />
             <span className="absolute top-0 right-0 w-3 h-3 border-t-2 border-r-2" style={{ borderColor: `${colors.accentColor}b3` }} />
@@ -843,7 +1024,7 @@ export function LiveStudioStagePreview({
                   </div>
                 )}
               </div>
-            ) : (
+            ) : !hasDecomposedScene ? (
               <div
                 className="pointer-events-none absolute z-10 flex items-center justify-center"
                 style={{
@@ -865,10 +1046,160 @@ export function LiveStudioStagePreview({
                   </span>
                 </div>
               </div>
+            ) : null}
+
+            {/* Layer 2A: Click-to-Edit Spotlight Decomposed Layers (when custom decomposed backdrop is active) */}
+            {hasDecomposedScene && !hideTextOverlay && decomposedLayers && (
+              <div className="absolute inset-0 z-25 pointer-events-none">
+                {[...decomposedLayers]
+                  .sort((a, b) => (a.zIndex ?? 10) - (b.zIndex ?? 10))
+                  .map((layer) => {
+                    const meta = STUDIO_LAYER_ROLE_META[layer.role];
+                    const isSelected = selectedCustomLayerId === layer.id;
+                    const isLocked = Boolean(layer.locked);
+                    const isTextRole =
+                      layer.role === 'title' ||
+                      layer.role === 'subtitle' ||
+                      layer.role === 'price_badge' ||
+                      layer.role === 'cta_button';
+                    const fontPx = Math.max(
+                      9,
+                      Math.round(((layer.fontSizePct ?? (layer.role === 'title' ? 4.5 : 2.8)) / 100) * stageDims.height)
+                    );
+                    const showFrame = !isLocked && (spotlightActive || isSelected);
+                    const slotLogoSrc =
+                      layer.role === 'logo_slot' ? advertiserLogoBase64 || layer.assetDataUrl : undefined;
+
+                    if (layer.role === 'product_slot' && authorizedProductSrc && !showFrame) {
+                      return null;
+                    }
+
+                    return (
+                      <div
+                        key={layer.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!isLocked) {
+                            setSelectedCustomLayerId(layer.id);
+                          }
+                        }}
+                        onPointerDown={handleCustomLayerPointerDown(layer)}
+                        onPointerMove={handleCustomLayerPointerMove}
+                        onPointerUp={handleCustomLayerPointerUp}
+                        onPointerCancel={handleCustomLayerPointerUp}
+                        title={isLocked ? undefined : `Cliquez ou glissez pour modifier : ${layer.label}`}
+                        className={`group absolute flex items-center justify-center transition-shadow ${
+                          isLocked ? 'pointer-events-none' : 'pointer-events-auto cursor-pointer touch-none'
+                        }`}
+                        style={{
+                          left: `${layer.xPct}%`,
+                          top: `${layer.yPct}%`,
+                          width: `${layer.wPct}%`,
+                          height: `${layer.hPct}%`,
+                          opacity: layer.opacity ?? 1,
+                          zIndex: isSelected ? 40 : layer.zIndex ?? 20,
+                          backgroundColor:
+                            isTextRole || layer.role === 'accent_shape'
+                              ? layer.bgColor || 'transparent'
+                              : undefined,
+                          borderRadius:
+                            layer.borderRadiusPct !== undefined
+                              ? `${Math.min(20, layer.borderRadiusPct)}%`
+                              : layer.role === 'cta_button' || layer.role === 'price_badge'
+                              ? '10px'
+                              : '6px',
+                          outline: showFrame
+                            ? isSelected
+                              ? `2px solid ${meta.accentHex}`
+                              : `1.5px dashed ${meta.accentHex}cc`
+                            : 'none',
+                          outlineOffset: '1px',
+                          backgroundImage:
+                            showFrame && !isTextRole && !slotLogoSrc && layer.role !== 'accent_shape'
+                              ? `linear-gradient(135deg, ${meta.accentHex}24 0%, ${meta.accentHex}10 100%)`
+                              : undefined,
+                        }}
+                      >
+                        {showFrame && (
+                          <span
+                            className={`pointer-events-none absolute -top-3.5 left-0 px-1.5 py-0.5 rounded text-[8px] font-bold leading-none whitespace-nowrap shadow ${
+                              isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                            } transition-opacity`}
+                            style={{
+                              backgroundColor: meta.accentHex,
+                              color: '#ffffff',
+                            }}
+                          >
+                            {meta.shortFr}
+                          </span>
+                        )}
+
+                        {isTextRole && (
+                          <div
+                            className="w-full h-full px-1 flex items-center overflow-hidden leading-tight"
+                            style={{
+                              justifyContent:
+                                layer.align === 'left'
+                                  ? 'flex-start'
+                                  : layer.align === 'right'
+                                  ? 'flex-end'
+                                  : 'center',
+                              textAlign: layer.align || 'center',
+                              color: layer.color || '#ffffff',
+                              fontSize: `${fontPx}px`,
+                              fontWeight: layer.fontWeight === 'normal' ? 500 : 800,
+                              fontFamily: textFontCss,
+                              textShadow: !layer.bgColor ? '0 1px 4px rgba(0,0,0,0.65)' : undefined,
+                            }}
+                          >
+                            <span className="line-clamp-3 break-words w-full">{layer.text || layer.label}</span>
+                          </div>
+                        )}
+
+                        {layer.role === 'logo_slot' &&
+                          (slotLogoSrc ? (
+                            <img
+                              src={slotLogoSrc}
+                              alt="Logo"
+                              draggable={false}
+                              className="w-full h-full object-contain pointer-events-none"
+                            />
+                          ) : (
+                            <span className="text-[9px] font-bold text-white px-1.5 py-0.5 rounded bg-slate-950/70 whitespace-nowrap">
+                              + Logo
+                            </span>
+                          ))}
+
+                        {layer.role === 'product_slot' && !authorizedProductSrc && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedCustomLayerId(layer.id);
+                              onTriggerProductUpload?.();
+                            }}
+                            className="px-2 py-1 rounded-lg bg-slate-950/75 border border-emerald-400/70 text-[9px] font-bold text-emerald-200 hover:bg-slate-900 whitespace-nowrap"
+                          >
+                            + Importer Produit
+                          </button>
+                        )}
+
+                        {layer.role === 'decor_image' && layer.assetDataUrl && (
+                          <img
+                            src={layer.assetDataUrl}
+                            alt={layer.label}
+                            draggable={false}
+                            className="w-full h-full object-contain pointer-events-none"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
             )}
 
-            {/* Layer 2: Format-Aware Typography & CTA Overlay (Left Editorial for 16:9, Top/Bottom for 9:16 & 1:1) */}
-            {isLandscape ? (
+            {/* Layer 2B: Format-Aware Typography & CTA Overlay (Standard Backdrops) */}
+            {!hasDecomposedScene && (isLandscape ? (
               <div className="pointer-events-none relative z-20 h-full w-full flex flex-col justify-between p-4 pb-6">
                 {isVideoTab && (
                   <div className="flex justify-end">
@@ -1168,10 +1499,220 @@ export function LiveStudioStagePreview({
                   </div>
                 )}
               </div>
-            )}
+            ))}
           </div>
         )}
       </div>
+
+      {/* Direct Click-to-Edit Layer Inspector Dock (appears when advertiser clicks a highlighted zone) */}
+      {hasDecomposedScene && selectedCustomLayer && onChangeDecomposedLayers && (
+        <div className="w-full max-w-[520px] rounded-xl bg-slate-900/95 border border-emerald-500/40 p-3 space-y-2.5 text-slate-100">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: STUDIO_LAYER_ROLE_META[selectedCustomLayer.role].accentHex }}
+              />
+              <span>Édition directe : {selectedCustomLayer.label}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedCustomLayerId(null)}
+              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              aria-label="Fermer l'éditeur de zone"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {(selectedCustomLayer.role === 'title' ||
+            selectedCustomLayer.role === 'subtitle' ||
+            selectedCustomLayer.role === 'price_badge' ||
+            selectedCustomLayer.role === 'cta_button') && (
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={selectedCustomLayer.text || ''}
+                onChange={(e) => updateCustomLayer(selectedCustomLayer.id, { text: e.target.value })}
+                placeholder="Saisissez votre texte..."
+                className="w-full h-9 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-white focus:border-emerald-400 focus:outline-none"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex items-center gap-1 text-slate-300">
+                    <span>Texte</span>
+                    <input
+                      type="color"
+                      value={selectedCustomLayer.color || '#ffffff'}
+                      onChange={(e) => updateCustomLayer(selectedCustomLayer.id, { color: e.target.value })}
+                      className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-slate-300">
+                    <span>Fond</span>
+                    <input
+                      type="color"
+                      value={selectedCustomLayer.bgColor || '#0f172a'}
+                      onChange={(e) => updateCustomLayer(selectedCustomLayer.id, { bgColor: e.target.value })}
+                      className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateCustomLayer(selectedCustomLayer.id, {
+                        bgColor: selectedCustomLayer.bgColor ? null : '#0f172a',
+                      })
+                    }
+                    className="px-2 py-1 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold"
+                  >
+                    {selectedCustomLayer.bgColor ? 'Retirer fond' : 'Ajouter fond'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateCustomLayer(selectedCustomLayer.id, {
+                        fontSizePct: Math.max(1.5, Math.round(((selectedCustomLayer.fontSizePct || 3.5) - 0.5) * 10) / 10),
+                      })
+                    }
+                    className="w-7 h-7 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 font-bold"
+                    title="Réduire la taille"
+                  >
+                    A-
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateCustomLayer(selectedCustomLayer.id, {
+                        fontSizePct: Math.min(18, Math.round(((selectedCustomLayer.fontSizePct || 3.5) + 0.5) * 10) / 10),
+                      })
+                    }
+                    className="w-7 h-7 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 font-bold"
+                    title="Agrandir la taille"
+                  >
+                    A+
+                  </button>
+                  {(['left', 'center', 'right'] as const).map((al) => (
+                    <button
+                      key={al}
+                      type="button"
+                      onClick={() => updateCustomLayer(selectedCustomLayer.id, { align: al })}
+                      className={`w-6 h-7 rounded border text-[10px] font-bold uppercase ${
+                        (selectedCustomLayer.align || 'center') === al
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-slate-800 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {al === 'left' ? 'G' : al === 'center' ? 'C' : 'D'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {selectedCustomLayer.role === 'logo_slot' && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => logoInputRef.current?.click()}
+                className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {advertiserLogoBase64 ? 'Changer le logo' : 'Importer mon logo'}
+              </button>
+              {advertiserLogoBase64 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!onUploadAdvertiserLogo) return;
+                      const clean = await removeWhiteBackgroundFromLogo(advertiserLogoBase64);
+                      onUploadAdvertiserLogo(clean);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3 h-3 text-emerald-400" />
+                    Retirer fond blanc
+                  </button>
+                  {onExtractLogoDominantColor && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const hex = await extractDominantBrandColor(advertiserLogoBase64);
+                        if (hex) onExtractLogoDominantColor(hex);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Palette className="w-3 h-3 text-amber-400" />
+                      Harmoniser couleur marque
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onUploadAdvertiserLogo?.('')}
+                    className="px-2 py-1.5 rounded-lg border border-rose-500/40 bg-rose-950/50 text-rose-200 font-semibold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Retirer
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {selectedCustomLayer.role === 'product_slot' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="text-slate-300">
+                Cliquez ci-contre pour charger ou remplacer la photo du produit dans cette zone.
+              </span>
+              {onTriggerProductUpload && (
+                <button
+                  type="button"
+                  onClick={onTriggerProductUpload}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Importer photo produit
+                </button>
+              )}
+            </div>
+          )}
+
+          {(selectedCustomLayer.role === 'accent_shape' || selectedCustomLayer.role === 'decor_image') && (
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              {selectedCustomLayer.role === 'accent_shape' && (
+                <label className="flex items-center gap-1.5 text-slate-300">
+                  <span>Couleur forme</span>
+                  <input
+                    type="color"
+                    value={selectedCustomLayer.bgColor || colors.accentColor}
+                    onChange={(e) => updateCustomLayer(selectedCustomLayer.id, { bgColor: e.target.value })}
+                    className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
+                  />
+                </label>
+              )}
+              <label className="flex items-center gap-2 flex-1 min-w-[140px] text-slate-300">
+                <span>Opacité</span>
+                <input
+                  type="range"
+                  min={15}
+                  max={100}
+                  value={Math.round((selectedCustomLayer.opacity ?? 1) * 100)}
+                  onChange={(e) =>
+                    updateCustomLayer(selectedCustomLayer.id, { opacity: Number(e.target.value) / 100 })
+                  }
+                  className="flex-1 accent-emerald-500 h-1.5"
+                />
+                <span className="font-mono tabular-nums">{Math.round((selectedCustomLayer.opacity ?? 1) * 100)}%</span>
+              </label>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Interactive Image Framing, Scale & Position Bar */}
       {mode === 'single' && authorizedProductSrc && onProductTransformChange && (

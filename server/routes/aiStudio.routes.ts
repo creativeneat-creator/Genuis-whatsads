@@ -81,9 +81,16 @@ import {
   listCustomBackdrops,
   prepareCustomBackdropPreview,
   resolveCustomBackdropBuffer,
+  sanitizeSceneMetaInput,
   saveCustomBackdropAsset,
   type CustomBackdropCategory,
 } from '../modules/ai-studio/studioCustomBackdrops.service.ts';
+import {
+  decomposeRasterFourPass,
+  decomposeSvgBufferLocal,
+  decomposeVectorAiOrEpsBuffer,
+} from '../modules/ai-studio/localAssetDecomposer.service.ts';
+import { sanitizeStudioEditableLayers } from '../../src/types/studioLayers.ts';
 import type { StudioColorOverrides } from '../modules/ai-studio/studioBackdropRenderer.service.ts';
 import {
   AUDIO_MOOD_METADATA,
@@ -1402,6 +1409,20 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         ? clampStudioLayerPositions(body.overlayPositions)
         : undefined;
 
+    const rawCustomLayerOverrides =
+      body.customLayerOverrides &&
+      typeof body.customLayerOverrides === 'object' &&
+      Array.isArray(body.customLayerOverrides.layers)
+        ? {
+            layers: sanitizeStudioEditableLayers(body.customLayerOverrides.layers),
+            logoImageBase64:
+              typeof body.customLayerOverrides.logoImageBase64 === 'string' &&
+              body.customLayerOverrides.logoImageBase64.startsWith('data:image/')
+                ? body.customLayerOverrides.logoImageBase64.slice(0, 2_200_000)
+                : null,
+          }
+        : undefined;
+
     const generated = await generateStudioVisualAsset({
       userId,
       mode: visualMode,
@@ -1429,6 +1450,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       productTransform: rawProductTransform,
       textStyle: rawTextStyle,
       overlayPositions: rawOverlayPositions,
+      customLayerOverrides: rawCustomLayerOverrides,
       catalogItems: formattedCatalogItems,
       language: typeof body.language === 'string' ? body.language.slice(0, 12) : 'fr',
       channelScope: typeof body.channelScope === 'string' ? body.channelScope.slice(0, 32) : undefined,
@@ -4665,6 +4687,7 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
       promptSkeleton,
       sourceEngine,
       promptUsed,
+      sceneMeta,
     } = req.body ?? {};
 
     if (!dataBase64 || typeof dataBase64 !== 'string') {
@@ -4681,6 +4704,7 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
     const resolvedSourceEngine: 'admin_upload' | 'flux_ai' =
       sourceEngine === 'flux_ai' ? 'flux_ai' : 'admin_upload';
     const cleanPromptUsed = typeof promptUsed === 'string' && promptUsed.trim() ? promptUsed.trim().slice(0, 400) : null;
+    const sanitizedSceneMeta = sanitizeSceneMetaInput(sceneMeta, rawBuffer.byteLength);
 
     const destMode =
       destination === 'mannequin' || destination === 'catalog' || destination === 'template' || destination === 'backdrop'
@@ -4714,6 +4738,7 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
       defaultScale: Number(defaultScale ?? 1),
       sourceEngine: resolvedSourceEngine,
       promptUsed: cleanPromptUsed,
+      sceneMeta: sanitizedSceneMeta,
       createdBy: req.user!.id,
     });
 
@@ -4760,6 +4785,63 @@ aiStudioRouter.post('/admin/backdrops/upload', authenticateSession, requireRoles
     res.status(201).json({ backdrop: saved.record, template: createdTemplate, storedInR2: saved.storedInR2 });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur import décor.' });
+  }
+});
+
+aiStudioRouter.post('/admin/backdrops/decompose', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const {
+      fileDataBase64,
+      sourceFormat,
+      cleanTextFromPlate,
+      accentColor,
+    } = req.body ?? {};
+
+    if (!fileDataBase64 || typeof fileDataBase64 !== 'string') {
+      res.status(400).json({ error: 'Fichier source manquant pour la décomposition locale.' });
+      return;
+    }
+
+    const cleanB64 = fileDataBase64.includes(',') ? fileDataBase64.split(',')[1] : fileDataBase64;
+    const rawBuffer = Buffer.from(cleanB64, 'base64');
+    if (rawBuffer.byteLength < 64 || rawBuffer.byteLength > 36 * 1024 * 1024) {
+      res.status(400).json({ error: 'Fichier invalide ou supérieur à 35 Mo.' });
+      return;
+    }
+
+    const fmt = String(sourceFormat || 'jpg').toLowerCase();
+    let decomposed:
+      | Awaited<ReturnType<typeof decomposeRasterFourPass>>
+      | Awaited<ReturnType<typeof decomposeSvgBufferLocal>>
+      | Awaited<ReturnType<typeof decomposeVectorAiOrEpsBuffer>>;
+
+    if (fmt === 'ai' || fmt === 'eps') {
+      decomposed = await decomposeVectorAiOrEpsBuffer(rawBuffer, fmt);
+    } else if (fmt === 'svg') {
+      decomposed = await decomposeSvgBufferLocal(rawBuffer);
+    } else {
+      decomposed = await decomposeRasterFourPass(rawBuffer, {
+        sourceFormat: (['psd', 'png', 'jpg', 'webp'].includes(fmt) ? fmt : 'jpg') as 'psd' | 'png' | 'jpg' | 'webp',
+        cleanTextFromPlate: cleanTextFromPlate !== false,
+      });
+    }
+
+    const prepared = await prepareCustomBackdropPreview(decomposed.cleanPlateBuffer, {
+      accentColor: typeof accentColor === 'string' ? accentColor : undefined,
+    });
+
+    res.json({
+      cleanPlateDataUrl: prepared.dataUrl,
+      originalPreviewDataUrl: `data:image/jpeg;base64,${decomposed.originalPreviewBuffer.toString('base64')}`,
+      palette: prepared.palette,
+      sceneMeta: {
+        ...decomposed.sceneMeta,
+        optimizedBytes: prepared.optimizedBuffer.byteLength,
+      },
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Erreur lors de la décomposition interne du fichier.';
+    res.status(400).json({ error: msg });
   }
 });
 

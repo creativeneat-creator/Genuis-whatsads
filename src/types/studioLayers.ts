@@ -267,7 +267,7 @@ export function sanitizeStudioEditableLayers(raw: unknown): StudioEditableLayer[
     'decor_image',
   ]);
   const out: StudioEditableLayer[] = [];
-  for (let i = 0; i < Math.min(28, raw.length); i++) {
+  for (let i = 0; i < Math.min(40, raw.length); i++) {
     const item = raw[i] as Record<string, unknown> | null;
     if (!item || typeof item !== 'object') continue;
     const role = validRoles.has(item.role as StudioLayerRole) ? (item.role as StudioLayerRole) : 'subtitle';

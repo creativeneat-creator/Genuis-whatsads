@@ -113,11 +113,21 @@ function isPlaceholderSlotName(
 function isDetachedObjectLayerCandidate(layer: Layer, docW: number, docH: number): boolean {
   if (!layer.canvas) return false;
   const lower = (layer.name || '').toLowerCase();
-  if (/\b(bg|background|fond|shadow|ombre|glow|light|lumi[eè]re|texture|gradient|wall|floor|sol)\b/.test(lower)) {
+  if (/\b(bg|background|fond|wallpaper|backdrop|canvas)\b/.test(lower)) {
     return false;
   }
+  if (layer.canvas.width < 8 || layer.canvas.height < 8) return false;
   const areaRatio = (layer.canvas.width * layer.canvas.height) / Math.max(1, docW * docH);
-  return areaRatio >= 0.03 && areaRatio <= 0.68;
+  return areaRatio >= 0.0018 && areaRatio <= 0.86;
+}
+
+function groupContainsTextLayer(group: Layer): boolean {
+  for (const child of group.children || []) {
+    if (child.hidden) continue;
+    if (child.text && typeof child.text.text === 'string' && child.text.text.trim()) return true;
+    if (child.children?.length && groupContainsTextLayer(child)) return true;
+  }
+  return false;
 }
 
 function getLayerBoundsPct(
@@ -179,22 +189,84 @@ async function decomposePsdInBrowser(file: File, suggestedLabel: string): Promis
       if (opacity < 0.04) continue;
 
       if (layer.children && layer.children.length > 0) {
-        // If entire group is named logo or product placeholder, emit a slot & skip drawing onto clean plate
+        // If entire group is named logo/screen/object/product placeholder, emit a slot & skip drawing onto clean plate
         const groupSlot = isPlaceholderSlotName(layer.name || '');
-        if (groupSlot && depth <= 2) {
+        if (groupSlot && depth <= 3) {
           const bounds = getLayerBoundsPct(layer, docW, docH);
+          let groupSpriteUrl: string | undefined;
+          if (groupSlot === 'object_slot') {
+            const grpCanvas = document.createElement('canvas');
+            grpCanvas.width = outW;
+            grpCanvas.height = outH;
+            const grpCtx = grpCanvas.getContext('2d');
+            if (grpCtx) {
+              drawGroupToContext(layer, grpCtx, scale, 1);
+              groupSpriteUrl = autoTrimSpriteCanvas(grpCanvas, 520);
+            }
+          }
           layers.push({
             id: `psd_slot_${layers.length + 1}`,
             role: groupSlot,
-            label: groupSlot === 'logo_slot' ? 'Votre Logo' : 'Votre Produit / Visuel',
+            label:
+              groupSlot === 'logo_slot'
+                ? 'Votre Logo'
+                : groupSlot === 'screen_slot'
+                ? 'Écran / Cadre en perspective'
+                : groupSlot === 'object_slot'
+                ? layer.name?.trim().slice(0, 36) || 'Objet du décor'
+                : 'Votre Produit / Visuel',
             ...bounds,
+            ...(groupSlot === 'screen_slot'
+              ? {
+                  perspectiveQuad: defaultQuadForBox(bounds.xPct, bounds.yPct, bounds.wPct, bounds.hPct),
+                  borderRadiusPct: 6,
+                  glassSheen: true,
+                }
+              : {}),
+            ...(groupSpriteUrl ? { assetDataUrl: groupSpriteUrl } : {}),
             opacity,
-            zIndex: 15 + layers.length,
+            zIndex: groupSlot === 'screen_slot' ? 22 + layers.length : 15 + layers.length,
           });
           // Still draw into original preview
           drawGroupToContext(layer, origCtx, scale, opacity);
           continue;
         }
+
+        // Non-text graphic group (e.g. multi-layer 3D podium, badge, icon) -> extract as cohesive object_slot!
+        const lowerGrpName = (layer.name || '').toLowerCase();
+        const bounds = getLayerBoundsPct(layer, docW, docH);
+        const grpAreaFraction = (bounds.wPct * bounds.hPct) / 10000;
+        if (
+          depth <= 3 &&
+          !groupContainsTextLayer(layer) &&
+          !/\b(bg|background|fond|wallpaper|backdrop|canvas)\b/.test(lowerGrpName) &&
+          grpAreaFraction >= 0.002 &&
+          grpAreaFraction <= 0.85
+        ) {
+          const grpCanvas = document.createElement('canvas');
+          grpCanvas.width = outW;
+          grpCanvas.height = outH;
+          const grpCtx = grpCanvas.getContext('2d');
+          if (grpCtx) {
+            drawGroupToContext(layer, grpCtx, scale, 1);
+            const grpSprite = autoTrimSpriteCanvas(grpCanvas, 520);
+            if (grpSprite) {
+              layers.push({
+                id: `psd_obj_${layers.length + 1}`,
+                role: 'object_slot',
+                label: layer.name?.trim().slice(0, 36) || 'Élément du décor',
+                ...bounds,
+                assetDataUrl: grpSprite,
+                opacity,
+                removable: true,
+                zIndex: 14 + layers.length,
+              });
+              drawGroupToContext(layer, origCtx, scale, opacity);
+              continue;
+            }
+          }
+        }
+
         walkLayers(layer.children, depth + 1);
         continue;
       }
@@ -575,6 +647,113 @@ async function decomposeSvgInBrowser(file: File, suggestedLabel: string): Promis
     }
   });
 
+  // Extract all non-background SVG shapes/groups as individual transparent PNG object_slot sprites
+  let svgObjCount = 0;
+  const defsMarkup = Array.from(svgEl.querySelectorAll('defs, style'))
+    .map((d) => serializer.serializeToString(d))
+    .join('');
+
+  const svgVisualSelector = new Set(['g', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'path', 'image']);
+  const collectCandidateNodes = (parentEl: Element): Element[] => {
+    const out: Element[] = [];
+    for (const child of Array.from(parentEl.children)) {
+      const tag = child.tagName.toLowerCase();
+      if (!svgVisualSelector.has(tag)) continue;
+      const cid = (child.getAttribute('id') || '').toLowerCase();
+      if (/^(?:bg|background|fond|backdrop|canvas)$/.test(cid)) continue;
+      out.push(child);
+    }
+    return out;
+  };
+
+  let candidates = collectCandidateNodes(svgEl);
+  // If entire SVG is wrapped inside 1 giant <g> layer, descend one level into its children
+  if (candidates.length === 1 && candidates[0].tagName.toLowerCase() === 'g') {
+    const innerKids = collectCandidateNodes(candidates[0]);
+    if (innerKids.length >= 2) {
+      candidates = innerKids;
+    }
+  }
+
+  // Mount hidden SVG copy briefly to read exact DOM getBBox() geometry
+  const measureHost = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  measureHost.setAttribute('viewBox', `${vbX} ${vbY} ${vbW} ${vbH}`);
+  measureHost.setAttribute('width', String(vbW));
+  measureHost.setAttribute('height', String(vbH));
+  measureHost.style.cssText = 'position:fixed;left:-99999px;top:-99999px;visibility:hidden;pointer-events:none;';
+  document.body.appendChild(measureHost);
+
+  try {
+    for (const el of candidates) {
+      if (svgObjCount >= 12) break;
+      const cloneForMeasure = el.cloneNode(true) as SVGGraphicsElement;
+      measureHost.replaceChildren(cloneForMeasure);
+      let bbox: DOMRect | null = null;
+      try {
+        bbox = cloneForMeasure.getBBox();
+      } catch {
+        bbox = null;
+      }
+      if (!bbox || bbox.width <= 0 || bbox.height <= 0) continue;
+      if (bbox.width >= vbW * 0.86 && bbox.height >= vbH * 0.86) continue; // Full-canvas background shape
+      if ((bbox.width / vbW) * 100 < 3 || (bbox.height / vbH) * 100 < 3) continue;
+
+      const padX = Math.max(2, bbox.width * 0.04);
+      const padY = Math.max(2, bbox.height * 0.04);
+      const bx = bbox.x - padX;
+      const by = bbox.y - padY;
+      const bw = bbox.width + padX * 2;
+      const bh = bbox.height + padY * 2;
+
+      const spriteScale = Math.min(1, 520 / Math.max(bw, bh));
+      const sw = Math.max(16, Math.round(bw * spriteScale));
+      const sh = Math.max(16, Math.round(bh * spriteScale));
+      const nodeMarkup = serializer.serializeToString(el);
+      const isoSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${bx} ${by} ${bw} ${bh}" width="${sw}" height="${sh}">${defsMarkup}${nodeMarkup}</svg>`;
+      const isoBlob = new Blob([isoSvg], { type: 'image/svg+xml;charset=utf-8' });
+      const isoUrl = URL.createObjectURL(isoBlob);
+      try {
+        const isoImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const i = new Image();
+          i.onload = () => resolve(i);
+          i.onerror = () => reject(new Error('SVG element render fail'));
+          i.src = isoUrl;
+        });
+        const sprCanvas = document.createElement('canvas');
+        sprCanvas.width = sw;
+        sprCanvas.height = sh;
+        const sprCtx = sprCanvas.getContext('2d');
+        if (sprCtx) {
+          sprCtx.drawImage(isoImg, 0, 0, sw, sh);
+          const trimmedUrl = autoTrimSpriteCanvas(sprCanvas, 520);
+          if (trimmedUrl) {
+            svgObjCount++;
+            const elId = el.getAttribute('id') || '';
+            layers.push({
+              id: `svg_obj_${svgObjCount}`,
+              role: 'object_slot',
+              label: elId ? elId.replace(/[_-]+/g, ' ').slice(0, 32) : `Élément SVG #${svgObjCount}`,
+              xPct: Math.max(0, Math.min(96, Math.round(((bx - vbX) / vbW) * 1000) / 10)),
+              yPct: Math.max(0, Math.min(96, Math.round(((by - vbY) / vbH) * 1000) / 10)),
+              wPct: Math.max(4, Math.min(100, Math.round((bw / vbW) * 1000) / 10)),
+              hPct: Math.max(3, Math.min(100, Math.round((bh / vbH) * 1000) / 10)),
+              assetDataUrl: trimmedUrl,
+              removable: true,
+              zIndex: 13 + svgObjCount,
+            });
+            el.remove();
+          }
+        }
+      } catch {
+        // Ignore single element failure
+      } finally {
+        URL.revokeObjectURL(isoUrl);
+      }
+    }
+  } finally {
+    measureHost.remove();
+  }
+
   if (!layers.some((l) => l.role === 'product_slot')) {
     layers.unshift({
       id: 'svg_product_slot',
@@ -620,7 +799,7 @@ async function decomposeSvgInBrowser(file: File, suggestedLabel: string): Promis
       aspectRatio: inferAspectRatioFromDimensions(outW, outH),
       originalBytes: file.size,
       optimizedBytes,
-      cleanPlateGenerated: txtIdx > 0,
+      cleanPlateGenerated: txtIdx > 0 || svgObjCount > 0,
       layers: sanitizeStudioEditableLayers(layers),
     },
     suggestedLabel,

@@ -1474,6 +1474,7 @@ async function harmonizeProductCutoutWithScene(params: {
   bgTopHex: string;
   isLightScene: boolean;
   preserveProductPixels?: boolean;
+  skipBottomOcclusion?: boolean;
 }): Promise<Buffer> {
   try {
     const meta = await sharp(params.productPngBuffer).metadata();
@@ -1505,7 +1506,7 @@ async function harmonizeProductCutoutWithScene(params: {
     const bottomOcclusionStart = Math.floor(h * 0.82);
 
     for (let y = 0; y < h; y++) {
-      const isBottomOcclusion = y >= bottomOcclusionStart;
+      const isBottomOcclusion = !params.skipBottomOcclusion && y >= bottomOcclusionStart;
       const occlusionFactor = isBottomOcclusion
         ? 1.0 - ((y - bottomOcclusionStart) / (h - bottomOcclusionStart)) * 0.14
         : 1.0;
@@ -2330,13 +2331,23 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
 
             let spritePng: Buffer = await spritePipe.ensureAlpha().png().toBuffer();
 
-            if (layer.role === 'object_slot' && sceneColors?.autoHarmonizeAddedAssets !== false) {
+            const isExtractedSceneObject =
+              layer.id.startsWith('obj_seg_') ||
+              layer.id.startsWith('obj_svg_') ||
+              layer.id.startsWith('psd_layer_');
+
+            if (
+              layer.role === 'object_slot' &&
+              sceneColors?.autoHarmonizeAddedAssets !== false &&
+              (!isExtractedSceneObject || Boolean(sceneColors?.backdropTintColor))
+            ) {
               spritePng = await harmonizeProductCutoutWithScene({
                 productPngBuffer: spritePng,
                 accentHex: themeSpec.accent,
                 bgTopHex: sceneColors?.backdropTintColor || themeSpec.bgTop,
                 isLightScene: themeSpec.isLight,
                 preserveProductPixels: true,
+                skipBottomOcclusion: isExtractedSceneObject,
               });
             }
 

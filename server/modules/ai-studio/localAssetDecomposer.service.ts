@@ -425,6 +425,731 @@ function inpaintTextBoxesLocal(
   }
 }
 
+/**
+ * Fast multi-scale inward Telea/Laplace mask inpainter for removing segmented objects cleanly from the background plate.
+ */
+function inpaintFullMaskMultiScale(
+  rgb: Uint8Array,
+  width: number,
+  height: number,
+  fullMask: Uint8Array
+): boolean {
+  let hasAny = false;
+  for (let i = 0; i < fullMask.length; i++) {
+    if (fullMask[i] === 1) {
+      hasAny = true;
+      break;
+    }
+  }
+  if (!hasAny) return false;
+
+  // Dilate mask by 3px so anti-aliased rims and subtle contact halos vanish cleanly
+  const dil = new Uint8Array(fullMask.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (fullMask[y * width + x] !== 1) continue;
+      for (let dy = -3; dy <= 3; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= height) continue;
+        for (let dx = -3; dx <= 3; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= width) continue;
+          dil[ny * width + nx] = 1;
+        }
+      }
+    }
+  }
+
+  // Work on a crisp 220px downsampled grid for fast convergence (< 15ms even for giant objects)
+  const scale = Math.min(1, 220 / Math.max(width, height));
+  const dw = Math.max(32, Math.round(width * scale));
+  const dh = Math.max(32, Math.round(height * scale));
+  const dKnown = new Uint8Array(dw * dh);
+  const dWork = new Float32Array(dw * dh * 3);
+
+  for (let y = 0; y < dh; y++) {
+    const sy0 = Math.floor((y / dh) * height);
+    const sy1 = Math.min(height - 1, Math.floor(((y + 1) / dh) * height));
+    for (let x = 0; x < dw; x++) {
+      const sx0 = Math.floor((x / dw) * width);
+      const sx1 = Math.min(width - 1, Math.floor(((x + 1) / dw) * width));
+      let kCount = 0;
+      let accR = 0;
+      let accG = 0;
+      let accB = 0;
+      let total = 0;
+      for (let sy = sy0; sy <= sy1; sy++) {
+        for (let sx = sx0; sx <= sx1; sx++) {
+          total++;
+          const sp = sy * width + sx;
+          if (dil[sp] === 0) {
+            kCount++;
+            accR += rgb[sp * 3];
+            accG += rgb[sp * 3 + 1];
+            accB += rgb[sp * 3 + 2];
+          }
+        }
+      }
+      const dp = y * dw + x;
+      if (kCount > 0 && kCount >= total * 0.65) {
+        dKnown[dp] = 1;
+        dWork[dp * 3] = accR / kCount;
+        dWork[dp * 3 + 1] = accG / kCount;
+        dWork[dp * 3 + 2] = accB / kCount;
+      }
+    }
+  }
+
+  let remaining = 0;
+  for (let i = 0; i < dKnown.length; i++) if (dKnown[i] === 0) remaining++;
+  let guard = dw + dh + 16;
+  while (remaining > 0 && guard-- > 0) {
+    const frontier: number[] = [];
+    for (let y = 0; y < dh; y++) {
+      for (let x = 0; x < dw; x++) {
+        const p = y * dw + x;
+        if (dKnown[p] === 1) continue;
+        if (
+          (x > 0 && dKnown[p - 1] === 1) ||
+          (x + 1 < dw && dKnown[p + 1] === 1) ||
+          (y > 0 && dKnown[p - dw] === 1) ||
+          (y + 1 < dh && dKnown[p + dw] === 1)
+        ) {
+          frontier.push(p);
+        }
+      }
+    }
+    if (frontier.length === 0) break;
+    for (const p of frontier) {
+      const lx = p % dw;
+      const ly = Math.floor(p / dw);
+      let sumW = 0;
+      let accR = 0;
+      let accG = 0;
+      let accB = 0;
+      for (let dy = -2; dy <= 2; dy++) {
+        const ny = ly + dy;
+        if (ny < 0 || ny >= dh) continue;
+        for (let dx = -2; dx <= 2; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = lx + dx;
+          if (nx < 0 || nx >= dw) continue;
+          const np = ny * dw + nx;
+          if (dKnown[np] !== 1) continue;
+          const w = 1 / (dx * dx + dy * dy);
+          accR += dWork[np * 3] * w;
+          accG += dWork[np * 3 + 1] * w;
+          accB += dWork[np * 3 + 2] * w;
+          sumW += w;
+        }
+      }
+      if (sumW > 0) {
+        dWork[p * 3] = accR / sumW;
+        dWork[p * 3 + 1] = accG / sumW;
+        dWork[p * 3 + 2] = accB / sumW;
+      }
+    }
+    for (const p of frontier) {
+      dKnown[p] = 1;
+      remaining--;
+    }
+  }
+
+  // Smooth the inpainted grid with 3 gentle harmonic relaxation sweeps for seamless studio gradients
+  for (let pass = 0; pass < 3; pass++) {
+    for (let y = 1; y < dh - 1; y++) {
+      for (let x = 1; x < dw - 1; x++) {
+        const p = y * dw + x;
+        if (dKnown[p] !== 1) continue;
+        // Skip pixels that were originally outside the mask
+        const origX = Math.min(width - 1, Math.floor((x / dw) * width));
+        const origY = Math.min(height - 1, Math.floor((y / dh) * height));
+        if (dil[origY * width + origX] === 0) continue;
+        const pL = (p - 1) * 3;
+        const pR = (p + 1) * 3;
+        const pU = (p - dw) * 3;
+        const pD = (p + dw) * 3;
+        dWork[p * 3] = (dWork[pL] + dWork[pR] + dWork[pU] + dWork[pD]) * 0.25;
+        dWork[p * 3 + 1] = (dWork[pL + 1] + dWork[pR + 1] + dWork[pU + 1] + dWork[pD + 1]) * 0.25;
+        dWork[p * 3 + 2] = (dWork[pL + 2] + dWork[pR + 2] + dWork[pU + 2] + dWork[pD + 2]) * 0.25;
+      }
+    }
+  }
+
+  // Bilinearly upsample reconstructed background back onto masked full-res pixels
+  for (let y = 0; y < height; y++) {
+    const fy = (y / Math.max(1, height - 1)) * (dh - 1);
+    const y0 = Math.floor(fy);
+    const y1 = Math.min(dh - 1, y0 + 1);
+    const ty = fy - y0;
+    for (let x = 0; x < width; x++) {
+      const sp = y * width + x;
+      if (dil[sp] !== 1) continue;
+      const fx = (x / Math.max(1, width - 1)) * (dw - 1);
+      const x0 = Math.floor(fx);
+      const x1 = Math.min(dw - 1, x0 + 1);
+      const tx = fx - x0;
+      const w00 = (1 - tx) * (1 - ty);
+      const w10 = tx * (1 - ty);
+      const w01 = (1 - tx) * ty;
+      const w11 = tx * ty;
+      const i00 = (y0 * dw + x0) * 3;
+      const i10 = (y0 * dw + x1) * 3;
+      const i01 = (y1 * dw + x0) * 3;
+      const i11 = (y1 * dw + x1) * 3;
+      rgb[sp * 3] = Math.max(0, Math.min(255, Math.round(dWork[i00] * w00 + dWork[i10] * w10 + dWork[i01] * w01 + dWork[i11] * w11)));
+      rgb[sp * 3 + 1] = Math.max(0, Math.min(255, Math.round(dWork[i00 + 1] * w00 + dWork[i10 + 1] * w10 + dWork[i01 + 1] * w01 + dWork[i11 + 1] * w11)));
+      rgb[sp * 3 + 2] = Math.max(0, Math.min(255, Math.round(dWork[i00 + 2] * w00 + dWork[i10 + 2] * w10 + dWork[i01 + 2] * w01 + dWork[i11 + 2] * w11)));
+    }
+  }
+  return true;
+}
+
+interface SegmentedObjectLayerResult {
+  objectLayers: StudioEditableLayer[];
+  extractedPixelBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }>;
+  plateCleaned: boolean;
+}
+
+/**
+ * Pass 2B: Pure local morphological foreground segmentation + color-coherent watershed separation.
+ * Extracts distinct objects (pedestals, phones, bottles, badges, graphics) as movable/rotatable transparent PNG sprites
+ * and cleanly inpaints them off the background plate.
+ */
+async function segmentForegroundObjectsLocal(
+  rgb: Uint8Array,
+  width: number,
+  height: number,
+  excludeBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }>,
+  screenBoxPct?: { xPct: number; yPct: number; wPct: number; hPct: number } | null
+): Promise<SegmentedObjectLayerResult> {
+  const maxGridSide = 340;
+  const scale = Math.min(1, maxGridSide / Math.max(width, height));
+  const sw = Math.max(64, Math.round(width * scale));
+  const sh = Math.max(64, Math.round(height * scale));
+  const N = sw * sh;
+
+  const sRgb = new Uint8Array(N * 3);
+  for (let y = 0; y < sh; y++) {
+    const sy = Math.min(height - 1, Math.floor((y / sh) * height));
+    for (let x = 0; x < sw; x++) {
+      const sx = Math.min(width - 1, Math.floor((x / sw) * width));
+      const si = (sy * width + sx) * 3;
+      const di = (y * sw + x) * 3;
+      sRgb[di] = rgb[si];
+      sRgb[di + 1] = rgb[si + 1];
+      sRgb[di + 2] = rgb[si + 2];
+    }
+  }
+
+  // 1) Estimate global border median + MAD noise level
+  const borderR: number[] = [];
+  const borderG: number[] = [];
+  const borderB: number[] = [];
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      if (x < 3 || x >= sw - 3 || y < 3 || y >= sh - 3) {
+        const di = (y * sw + x) * 3;
+        borderR.push(sRgb[di]);
+        borderG.push(sRgb[di + 1]);
+        borderB.push(sRgb[di + 2]);
+      }
+    }
+  }
+  const sR = [...borderR].sort((a, b) => a - b);
+  const sG = [...borderG].sort((a, b) => a - b);
+  const sB = [...borderB].sort((a, b) => a - b);
+  const midIdx = Math.floor(sR.length / 2);
+  const globBgR = sR[midIdx] ?? 128;
+  const globBgG = sG[midIdx] ?? 128;
+  const globBgB = sB[midIdx] ?? 128;
+
+  let cleanBorderCount = 0;
+  const dists: number[] = [];
+  for (let i = 0; i < borderR.length; i++) {
+    const d = Math.sqrt(colorDistSq(borderR[i], borderG[i], borderB[i], globBgR, globBgG, globBgB));
+    dists.push(d);
+    if (d < 42) cleanBorderCount++;
+  }
+  const cleanBorderRatio = cleanBorderCount / Math.max(1, borderR.length);
+  if (cleanBorderRatio < 0.45) {
+    // Full-bleed complex outdoor/collage scene with no studio perimeter: skip object cutout safely
+    return { objectLayers: [], extractedPixelBoxes: [], plateCleaned: false };
+  }
+  dists.sort((a, b) => a - b);
+  const bgMad = dists[Math.floor(dists.length * 0.5)] ?? 4;
+
+  // 2) Build per-row interpolated edge background field
+  const rowLeft = new Float32Array(sh * 3);
+  const rowRight = new Float32Array(sh * 3);
+  for (let y = 0; y < sh; y++) {
+    let lr = 0;
+    let lg = 0;
+    let lb = 0;
+    let lc = 0;
+    let rr = 0;
+    let rg = 0;
+    let rb = 0;
+    let rc = 0;
+    for (let dx = 0; dx < 5; dx++) {
+      const li = (y * sw + dx) * 3;
+      if (colorDistSq(sRgb[li], sRgb[li + 1], sRgb[li + 2], globBgR, globBgG, globBgB) < 2200) {
+        lr += sRgb[li];
+        lg += sRgb[li + 1];
+        lb += sRgb[li + 2];
+        lc++;
+      }
+      const ri = (y * sw + (sw - 1 - dx)) * 3;
+      if (colorDistSq(sRgb[ri], sRgb[ri + 1], sRgb[ri + 2], globBgR, globBgG, globBgB) < 2200) {
+        rr += sRgb[ri];
+        rg += sRgb[ri + 1];
+        rb += sRgb[ri + 2];
+        rc++;
+      }
+    }
+    rowLeft[y * 3] = lc > 0 ? lr / lc : globBgR;
+    rowLeft[y * 3 + 1] = lc > 0 ? lg / lc : globBgG;
+    rowLeft[y * 3 + 2] = lc > 0 ? lb / lc : globBgB;
+    rowRight[y * 3] = rc > 0 ? rr / rc : rowLeft[y * 3];
+    rowRight[y * 3 + 1] = rc > 0 ? rg / rc : rowLeft[y * 3 + 1];
+    rowRight[y * 3 + 2] = rc > 0 ? rb / rc : rowLeft[y * 3 + 2];
+  }
+
+  // Smooth edge profiles vertically (radius 6)
+  const smoothLeft = new Float32Array(sh * 3);
+  const smoothRight = new Float32Array(sh * 3);
+  for (let y = 0; y < sh; y++) {
+    let slr = 0;
+    let slg = 0;
+    let slb = 0;
+    let srr = 0;
+    let srg = 0;
+    let srb = 0;
+    let cnt = 0;
+    for (let dy = -6; dy <= 6; dy++) {
+      const yy = Math.max(0, Math.min(sh - 1, y + dy));
+      slr += rowLeft[yy * 3];
+      slg += rowLeft[yy * 3 + 1];
+      slb += rowLeft[yy * 3 + 2];
+      srr += rowRight[yy * 3];
+      srg += rowRight[yy * 3 + 1];
+      srb += rowRight[yy * 3 + 2];
+      cnt++;
+    }
+    smoothLeft[y * 3] = slr / cnt;
+    smoothLeft[y * 3 + 1] = slg / cnt;
+    smoothLeft[y * 3 + 2] = slb / cnt;
+    smoothRight[y * 3] = srr / cnt;
+    smoothRight[y * 3 + 1] = srg / cnt;
+    smoothRight[y * 3 + 2] = srb / cnt;
+  }
+
+  // 3) Foreground mask on sw x sh grid
+  const fgThreshSq = Math.max(380, Math.min(1850, 380 + bgMad * 24));
+  const rawFg = new Uint8Array(N);
+  for (let y = 0; y < sh; y++) {
+    const lR = smoothLeft[y * 3];
+    const lG = smoothLeft[y * 3 + 1];
+    const lB = smoothLeft[y * 3 + 2];
+    const rR = smoothRight[y * 3];
+    const rG = smoothRight[y * 3 + 1];
+    const rB = smoothRight[y * 3 + 2];
+    for (let x = 0; x < sw; x++) {
+      const tx = x / Math.max(1, sw - 1);
+      const bgR = lR * (1 - tx) + rR * tx;
+      const bgG = lG * (1 - tx) + rG * tx;
+      const bgB = lB * (1 - tx) + rB * tx;
+      const p = y * sw + x;
+      const pi = p * 3;
+      const dSq = colorDistSq(sRgb[pi], sRgb[pi + 1], sRgb[pi + 2], bgR, bgG, bgB);
+      if (dSq > fgThreshSq) {
+        rawFg[p] = 1;
+      }
+    }
+  }
+
+  // Exclude small isolated upright OCR text boxes (so single words on backdrop don't turn into sprites)
+  for (const box of excludeBoxes) {
+    const bx0 = Math.max(0, Math.floor((box.x0 / width) * sw) - 1);
+    const by0 = Math.max(0, Math.floor((box.y0 / height) * sh) - 1);
+    const bx1 = Math.min(sw - 1, Math.ceil((box.x1 / width) * sw) + 1);
+    const by1 = Math.min(sh - 1, Math.ceil((box.y1 / height) * sh) + 1);
+    for (let y = by0; y <= by1; y++) {
+      for (let x = bx0; x <= bx1; x++) {
+        rawFg[y * sw + x] = 0;
+      }
+    }
+  }
+
+  // 3x3 majority smoothing (erode isolated 1px speckles, fill 1px pinholes)
+  const fgMask = new Uint8Array(N);
+  for (let y = 1; y < sh - 1; y++) {
+    for (let x = 1; x < sw - 1; x++) {
+      let c = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          c += rawFg[(y + dy) * sw + (x + dx)];
+        }
+      }
+      const p = y * sw + x;
+      fgMask[p] = rawFg[p] === 1 ? (c >= 4 ? 1 : 0) : c >= 7 ? 1 : 0;
+    }
+  }
+
+  // 4) Color-coherent sub-region growing + touching-object watershed merging
+  const subId = new Int32Array(N).fill(-1);
+  interface SubRegion {
+    id: number;
+    area: number;
+    sumR: number;
+    sumG: number;
+    sumB: number;
+    perim: number;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    neighbors: Map<number, number>;
+  }
+  const regions: SubRegion[] = [];
+  const queue = new Int32Array(N);
+
+  for (let start = 0; start < N; start++) {
+    if (fgMask[start] !== 1 || subId[start] !== -1) continue;
+    const rid = regions.length;
+    let qh = 0;
+    let qt = 0;
+    queue[qt++] = start;
+    subId[start] = rid;
+    const seedR = sRgb[start * 3];
+    const seedG = sRgb[start * 3 + 1];
+    const seedB = sRgb[start * 3 + 2];
+
+    let area = 0;
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let minX = sw;
+    let minY = sh;
+    let maxX = 0;
+    let maxY = 0;
+
+    while (qh < qt) {
+      const cur = queue[qh++];
+      const cx = cur % sw;
+      const cy = Math.floor(cur / sw);
+      const ci = cur * 3;
+      area++;
+      sumR += sRgb[ci];
+      sumG += sRgb[ci + 1];
+      sumB += sRgb[ci + 2];
+      if (cx < minX) minX = cx;
+      if (cy < minY) minY = cy;
+      if (cx > maxX) maxX = cx;
+      if (cy > maxY) maxY = cy;
+
+      const curLum = 0.299 * sRgb[ci] + 0.587 * sRgb[ci + 1] + 0.114 * sRgb[ci + 2];
+      const nCoords = [
+        cx > 0 ? cur - 1 : -1,
+        cx + 1 < sw ? cur + 1 : -1,
+        cy > 0 ? cur - sw : -1,
+        cy + 1 < sh ? cur + sw : -1,
+      ];
+      for (const nb of nCoords) {
+        if (nb < 0 || fgMask[nb] !== 1 || subId[nb] !== -1) continue;
+        const ni = nb * 3;
+        const nbLum = 0.299 * sRgb[ni] + 0.587 * sRgb[ni + 1] + 0.114 * sRgb[ni + 2];
+        if (Math.abs(curLum - nbLum) > 24) continue;
+        if (colorDistSq(sRgb[ci], sRgb[ci + 1], sRgb[ci + 2], sRgb[ni], sRgb[ni + 1], sRgb[ni + 2]) > 420) continue;
+        if (colorDistSq(seedR, seedG, seedB, sRgb[ni], sRgb[ni + 1], sRgb[ni + 2]) > 2800) continue;
+        subId[nb] = rid;
+        queue[qt++] = nb;
+      }
+    }
+
+    regions.push({
+      id: rid,
+      area,
+      sumR,
+      sumG,
+      sumB,
+      perim: 0,
+      minX,
+      minY,
+      maxX,
+      maxY,
+      neighbors: new Map(),
+    });
+  }
+
+  if (regions.length === 0) {
+    return { objectLayers: [], extractedPixelBoxes: [], plateCleaned: false };
+  }
+
+  // Count perimeters and exact shared contact lengths between adjacent sub-regions
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const p = y * sw + x;
+      const rA = subId[p];
+      if (rA < 0) continue;
+      const regA = regions[rA];
+      const dirs = [
+        x > 0 ? p - 1 : -1,
+        x + 1 < sw ? p + 1 : -1,
+        y > 0 ? p - sw : -1,
+        y + 1 < sh ? p + sw : -1,
+      ];
+      let touchesOther = false;
+      for (const nb of dirs) {
+        const rB = nb >= 0 ? subId[nb] : -1;
+        if (rB !== rA) {
+          touchesOther = true;
+          if (rB >= 0) {
+            regA.neighbors.set(rB, (regA.neighbors.get(rB) || 0) + 1);
+          }
+        }
+      }
+      if (touchesOther) regA.perim++;
+    }
+  }
+
+  // Iterative Union-Find merging of enclosed labels, tiny fragments, and same-object shaded faces
+  const parent = regions.map((_, i) => i);
+  const findRoot = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let c = x;
+    while (c !== r) {
+      const nxt = parent[c];
+      parent[c] = r;
+      c = nxt;
+    }
+    return r;
+  };
+
+  for (let pass = 0; pass < 5; pass++) {
+    let mergedAny = false;
+    // Order smallest regions first so interior screens/text/highlights absorb into parent object cleanly
+    const activeIds = Array.from(new Set(regions.map((_, i) => findRoot(i)))).sort(
+      (a, b) => regions[a].area - regions[b].area
+    );
+
+    for (const rId of activeIds) {
+      const rootA = findRoot(rId);
+      const regA = regions[rootA];
+      if (regA.area <= 0) continue;
+
+      // Aggregate live contact counts to current neighbor roots
+      const liveContacts = new Map<number, number>();
+      for (const [nbId, cnt] of regA.neighbors.entries()) {
+        const rootB = findRoot(nbId);
+        if (rootB === rootA) continue;
+        liveContacts.set(rootB, (liveContacts.get(rootB) || 0) + cnt);
+      }
+      if (liveContacts.size === 0) continue;
+
+      let bestTarget = -1;
+      let bestContact = 0;
+      for (const [rootB, cnt] of liveContacts.entries()) {
+        if (cnt > bestContact) {
+          bestContact = cnt;
+          bestTarget = rootB;
+        }
+      }
+      if (bestTarget < 0) continue;
+
+      const regB = regions[bestTarget];
+      const small = regA.area <= regB.area ? regA : regB;
+      const large = small === regA ? regB : regA;
+      const ratio = bestContact / Math.max(1, small.perim);
+
+      const mAr = small.sumR / Math.max(1, small.area);
+      const mAg = small.sumG / Math.max(1, small.area);
+      const mAb = small.sumB / Math.max(1, small.area);
+      const mBr = large.sumR / Math.max(1, large.area);
+      const mBg = large.sumG / Math.max(1, large.area);
+      const mBb = large.sumB / Math.max(1, large.area);
+      const colDist = colorDistSq(mAr, mAg, mAb, mBr, mBg, mBb);
+
+      const isEnclosed = ratio >= 0.44;
+      const isTinyDetail = small.area < 0.0045 * N && ratio >= 0.14;
+      const isSameShadedObject = ratio >= 0.14 && colDist < 720;
+
+      if (isEnclosed || isTinyDetail || isSameShadedObject) {
+        // Merge small into large
+        parent[small.id] = large.id;
+        large.area += small.area;
+        large.sumR += small.sumR;
+        large.sumG += small.sumG;
+        large.sumB += small.sumB;
+        large.perim = Math.max(1, large.perim + small.perim - 2 * bestContact);
+        large.minX = Math.min(large.minX, small.minX);
+        large.minY = Math.min(large.minY, small.minY);
+        large.maxX = Math.max(large.maxX, small.maxX);
+        large.maxY = Math.max(large.maxY, small.maxY);
+        for (const [nb, cnt] of small.neighbors.entries()) {
+          const nbRoot = findRoot(nb);
+          if (nbRoot !== large.id) {
+            large.neighbors.set(nbRoot, (large.neighbors.get(nbRoot) || 0) + cnt);
+          }
+        }
+        small.area = 0;
+        mergedAny = true;
+      }
+    }
+    if (!mergedAny) break;
+  }
+
+  // Collect qualifying final object clusters
+  const finalRoots = Array.from(new Set(regions.map((_, i) => findRoot(i))))
+    .map((id) => regions[id])
+    .filter((reg) => {
+      if (reg.area < 0.009 * N || reg.area > 0.72 * N) return false;
+      const wPct = ((reg.maxX - reg.minX + 1) / sw) * 100;
+      const hPct = ((reg.maxY - reg.minY + 1) / sh) * 100;
+      if (wPct < 5 || hPct < 5) return false;
+      // Reject wide background bands touching >= 3 borders
+      let touchesEdges = 0;
+      if (reg.minX <= 1) touchesEdges++;
+      if (reg.maxX >= sw - 2) touchesEdges++;
+      if (reg.minY <= 1) touchesEdges++;
+      if (reg.maxY >= sh - 2) touchesEdges++;
+      if (touchesEdges >= 3 && reg.area > 0.35 * N) return false;
+      return true;
+    })
+    .sort((a, b) => b.area - a.area)
+    .slice(0, 8)
+    .sort((a, b) => a.minY - b.minY);
+
+  if (finalRoots.length === 0) {
+    return { objectLayers: [], extractedPixelBoxes: [], plateCleaned: false };
+  }
+
+  const rootToObjIdx = new Map<number, number>();
+  finalRoots.forEach((reg, idx) => rootToObjIdx.set(reg.id, idx));
+
+  const objMasksFull = finalRoots.map(() => new Uint8Array(width * height));
+  const combinedFullMask = new Uint8Array(width * height);
+
+  // Bilinearly upsample object membership & build full-res RGBA sprite cutouts + combined inpaint mask
+  const objectLayers: StudioEditableLayer[] = [];
+  const extractedPixelBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+
+  for (let objIdx = 0; objIdx < finalRoots.length; objIdx++) {
+    const reg = finalRoots[objIdx];
+    const x0 = Math.max(0, Math.floor((reg.minX / sw) * width) - 2);
+    const y0 = Math.max(0, Math.floor((reg.minY / sh) * height) - 2);
+    const x1 = Math.min(width - 1, Math.ceil(((reg.maxX + 1) / sw) * width) + 2);
+    const y1 = Math.min(height - 1, Math.ceil(((reg.maxY + 1) / sh) * height) + 2);
+    const bw = x1 - x0 + 1;
+    const bh = y1 - y0 + 1;
+    if (bw < 16 || bh < 16) continue;
+
+    const rgba = Buffer.alloc(bw * bh * 4);
+    const fullMask = objMasksFull[objIdx];
+    let solidPixels = 0;
+
+    for (let ly = 0; ly < bh; ly++) {
+      const fy = ((y0 + ly) / Math.max(1, height - 1)) * (sh - 1);
+      const sy0 = Math.floor(fy);
+      const sy1 = Math.min(sh - 1, sy0 + 1);
+      const ty = fy - sy0;
+      for (let lx = 0; lx < bw; lx++) {
+        const fx = ((x0 + lx) / Math.max(1, width - 1)) * (sw - 1);
+        const sx0 = Math.floor(fx);
+        const sx1 = Math.min(sw - 1, sx0 + 1);
+        const tx = fx - sx0;
+
+        const m00 = subId[sy0 * sw + sx0] >= 0 && findRoot(subId[sy0 * sw + sx0]) === reg.id ? 1 : 0;
+        const m10 = subId[sy0 * sw + sx1] >= 0 && findRoot(subId[sy0 * sw + sx1]) === reg.id ? 1 : 0;
+        const m01 = subId[sy1 * sw + sx0] >= 0 && findRoot(subId[sy1 * sw + sx0]) === reg.id ? 1 : 0;
+        const m11 = subId[sy1 * sw + sx1] >= 0 && findRoot(subId[sy1 * sw + sx1]) === reg.id ? 1 : 0;
+
+        const cov =
+          m00 * (1 - tx) * (1 - ty) +
+          m10 * tx * (1 - ty) +
+          m01 * (1 - tx) * ty +
+          m11 * tx * ty;
+
+        const alphaNorm = Math.max(0, Math.min(1, (cov - 0.34) / 0.36));
+        const alpha = Math.round(alphaNorm * 255);
+        const gx = x0 + lx;
+        const gy = y0 + ly;
+        const gi = (gy * width + gx) * 3;
+        const oi = (ly * bw + lx) * 4;
+
+        rgba[oi] = rgb[gi];
+        rgba[oi + 1] = rgb[gi + 1];
+        rgba[oi + 2] = rgb[gi + 2];
+        rgba[oi + 3] = alpha;
+
+        if (alpha > 96) {
+          solidPixels++;
+          fullMask[gy * width + gx] = 1;
+          combinedFullMask[gy * width + gx] = 1;
+        }
+      }
+    }
+
+    if (solidPixels < 64) continue;
+
+    // Encode compact high-res PNG cutout sprite (capped max 520px to stay light & fast)
+    const spriteBuf = await sharp(rgba, { raw: { width: bw, height: bh, channels: 4 } })
+      .resize(520, 520, { fit: 'inside', withoutEnlargement: true })
+      .png({ compressionLevel: 8 })
+      .toBuffer();
+
+    const xPct = Math.round((x0 / width) * 1000) / 10;
+    const yPct = Math.round((y0 / height) * 1000) / 10;
+    const wPct = Math.round((bw / width) * 1000) / 10;
+    const hPct = Math.round((bh / height) * 1000) / 10;
+
+    const overlapsScreen = Boolean(
+      screenBoxPct &&
+        xPct <= screenBoxPct.xPct + screenBoxPct.wPct * 0.5 &&
+        xPct + wPct >= screenBoxPct.xPct + screenBoxPct.wPct * 0.5 &&
+        yPct <= screenBoxPct.yPct + screenBoxPct.hPct * 0.5 &&
+        yPct + hPct >= screenBoxPct.yPct + screenBoxPct.hPct * 0.5
+    );
+
+    const objLabel = overlapsScreen
+      ? 'Téléphone / Cadre principal'
+      : yPct >= 42 && hPct >= 18
+      ? `Support / Objet #${objectLayers.length + 1}`
+      : `Élément du décor #${objectLayers.length + 1}`;
+
+    objectLayers.push({
+      id: `obj_seg_${objectLayers.length + 1}`,
+      role: 'object_slot',
+      label: objLabel,
+      xPct,
+      yPct,
+      wPct,
+      hPct,
+      rotationDeg: 0,
+      opacity: 1,
+      hueRotateDeg: 0,
+      brightnessPct: 100,
+      saturatePct: 100,
+      blendMode: 'normal',
+      assetDataUrl: `data:image/png;base64,${spriteBuf.toString('base64')}`,
+      removable: true,
+      locked: false,
+      zIndex: overlapsScreen ? 13 : 14 + objectLayers.length,
+    });
+    extractedPixelBoxes.push({ x0, y0, x1, y1 });
+  }
+
+  // Clean all segmented objects off the background plate cleanly
+  const plateCleaned = objectLayers.length > 0 ? inpaintFullMaskMultiScale(rgb, width, height, combinedFullMask) : false;
+
+  return {
+    objectLayers,
+    extractedPixelBoxes,
+    plateCleaned,
+  };
+}
+
 function findCalmProductZoneAndCornerLogo(
   rgb: Uint8Array,
   width: number,
@@ -725,41 +1450,6 @@ export async function decomposeRasterFourPass(
     }
   }
 
-  // Pass 2: Calm product placement zone + corner logo slot
-  const calmScan = findCalmProductZoneAndCornerLogo(rgb, width, height, boxesToClean);
-  const hasProductSlot = layers.some((l) => l.role === 'product_slot');
-  if (!hasProductSlot) {
-    layers.unshift({
-      id: 'zone_product',
-      role: 'product_slot',
-      label: 'Votre Produit / Visuel',
-      xPct: calmScan.productRect.xPct,
-      yPct: calmScan.productRect.yPct,
-      wPct: calmScan.productRect.wPct,
-      hPct: calmScan.productRect.hPct,
-      opacity: 1,
-      locked: false,
-      removable: true,
-      zIndex: 10,
-    });
-  }
-  const hasLogoSlot = layers.some((l) => l.role === 'logo_slot');
-  if (!hasLogoSlot && calmScan.hasCornerLogo) {
-    layers.push({
-      id: 'zone_logo',
-      role: 'logo_slot',
-      label: 'Votre Logo',
-      xPct: calmScan.hasCornerLogo.xPct,
-      yPct: calmScan.hasCornerLogo.yPct,
-      wPct: calmScan.hasCornerLogo.wPct,
-      hPct: calmScan.hasCornerLogo.hPct,
-      opacity: 1,
-      locked: false,
-      removable: true,
-      zIndex: 15,
-    });
-  }
-
   // Detect upright mockup screen placeholder cues (e.g. "MAQUETTE", "VOTRE DESIGN", "YOUR DESIGN", "SCREEN")
   const mockupTextLayers = layers.filter(
     (l) =>
@@ -794,16 +1484,67 @@ export async function decomposeRasterFourPass(
   }
   void detectedMockupFromTilt;
 
-  // If zero text detected (clean empty backdrop photo), add smart negative-space editable zones without altering plate pixels!
+  // Pass 2B: Segment ALL distinct foreground visual objects (pedestals, phones, props, badges) & clean them off plate!
+  let extractedObjectsCount = 0;
+  let objectPlateCleaned = false;
+  if (options?.cleanTextFromPlate !== false && !layers.some((l) => l.role === 'object_slot')) {
+    const screenLayer = layers.find((l) => l.role === 'screen_slot') || null;
+    const segResult = await segmentForegroundObjectsLocal(rgb, width, height, boxesToClean, screenLayer);
+    if (segResult.objectLayers.length > 0) {
+      extractedObjectsCount = segResult.objectLayers.length;
+      objectPlateCleaned = segResult.plateCleaned;
+      layers.push(...segResult.objectLayers);
+      boxesToClean.push(...segResult.extractedPixelBoxes);
+    }
+  }
+
+  // Pass 2: Calm product placement zone + corner logo slot (now aware of extracted object footprints!)
+  const calmScan = findCalmProductZoneAndCornerLogo(rgb, width, height, boxesToClean);
+  const hasProductSlot = layers.some((l) => l.role === 'product_slot');
+  if (!hasProductSlot) {
+    layers.unshift({
+      id: 'zone_product',
+      role: 'product_slot',
+      label: 'Votre Produit / Visuel',
+      xPct: calmScan.productRect.xPct,
+      yPct: calmScan.productRect.yPct,
+      wPct: calmScan.productRect.wPct,
+      hPct: calmScan.productRect.hPct,
+      opacity: 1,
+      locked: false,
+      removable: true,
+      zIndex: 10,
+    });
+  }
+  const hasLogoSlot = layers.some((l) => l.role === 'logo_slot');
+  if (!hasLogoSlot && calmScan.hasCornerLogo) {
+    layers.push({
+      id: 'zone_logo',
+      role: 'logo_slot',
+      label: 'Votre Logo',
+      xPct: calmScan.hasCornerLogo.xPct,
+      yPct: calmScan.hasCornerLogo.yPct,
+      wPct: calmScan.hasCornerLogo.wPct,
+      hPct: calmScan.hasCornerLogo.hPct,
+      opacity: 1,
+      locked: false,
+      removable: true,
+      zIndex: 15,
+    });
+  }
+
+  // If zero text detected, add smart editable promo text zones cleanly framed around objects/plate
   const hasAnyTextLayer = layers.some(
     (l) => l.role === 'title' || l.role === 'subtitle' || l.role === 'price_badge' || l.role === 'cta_button'
   );
   let decompositionMethod: StudioDecomposedSceneMeta['decompositionMethod'] = 'local_4pass_ocr_inpaint';
-  let cleanPlateGenerated = false;
+  let cleanPlateGenerated = objectPlateCleaned;
 
   if (!hasAnyTextLayer) {
-    decompositionMethod = 'negative_space_zones';
-    const centerSample = sampleRingStats(rgb, width, height, Math.floor(width * 0.2), Math.floor(height * 0.12), Math.floor(width * 0.8), Math.floor(height * 0.25));
+    if (extractedObjectsCount === 0 && !layers.some((l) => l.role === 'screen_slot')) {
+      decompositionMethod = 'negative_space_zones';
+    }
+    const centerSample = sampleRingStats(rgb, width, height, Math.floor(width * 0.2), Math.floor(height * 0.05), Math.floor(width * 0.8), Math.floor(height * 0.14));
     const isLightTop = 0.299 * centerSample.bgR + 0.587 * centerSample.bgG + 0.114 * centerSample.bgB >= 140;
     const textHex = isLightTop ? '#0f172a' : '#ffffff';
 
@@ -813,11 +1554,11 @@ export async function decomposeRasterFourPass(
         role: 'title',
         label: 'Titre principal',
         xPct: 8,
-        yPct: 12,
+        yPct: 4,
         wPct: 84,
-        hPct: 11,
+        hPct: 9,
         text: 'Votre Offre Spéciale',
-        fontSizePct: 4.5,
+        fontSizePct: 4.0,
         fontWeight: 'black',
         align: 'center',
         color: textHex,
@@ -829,11 +1570,11 @@ export async function decomposeRasterFourPass(
         role: 'price_badge',
         label: 'Badge Promo / Prix',
         xPct: 62,
-        yPct: 70,
+        yPct: 72,
         wPct: 30,
-        hPct: 8,
+        hPct: 7.5,
         text: 'PROMO -30%',
-        fontSizePct: 3.0,
+        fontSizePct: 2.8,
         fontWeight: 'black',
         align: 'center',
         color: '#0f172a',
@@ -846,11 +1587,11 @@ export async function decomposeRasterFourPass(
         role: 'cta_button',
         label: 'Bouton d’action',
         xPct: 18,
-        yPct: 82,
+        yPct: 84,
         wPct: 64,
-        hPct: 8,
+        hPct: 7.5,
         text: 'Commander maintenant',
-        fontSizePct: 2.8,
+        fontSizePct: 2.6,
         fontWeight: 'bold',
         align: 'center',
         color: '#ffffff',
@@ -859,9 +1600,11 @@ export async function decomposeRasterFourPass(
         zIndex: 23,
       }
     );
-  } else if (options?.cleanTextFromPlate !== false && boxesToClean.length > 0) {
-    // Pass 3 & 4: Clean detected texts off the background plate cleanly via Telea + Texture Inpainting
-    inpaintTextBoxesLocal(rgb, width, height, boxesToClean);
+  }
+  if (options?.cleanTextFromPlate !== false && ocrBoxes.length > 0) {
+    // Pass 3 & 4: Clean detected upright texts off the background plate cleanly via Telea + Texture Inpainting
+    const textBoxesOnly = ocrBoxes.map((b) => ({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 }));
+    inpaintTextBoxesLocal(rgb, width, height, textBoxesOnly);
     cleanPlateGenerated = true;
   }
 
@@ -982,6 +1725,169 @@ export async function decomposeSvgBufferLocal(rawBuffer: Buffer): Promise<{
     });
   }
 
+  // Extract top-level visual objects/groups (<g>, <rect>, <circle>, <ellipse>, <polygon>, <path>, <image>) outside background
+  const innerSvgMatch = svgText.match(/<svg\b[^>]*>([\s\S]*)<\/svg>/i);
+  const svgInner = innerSvgMatch ? innerSvgMatch[1] : '';
+  const defsMatches = svgInner.match(/<(?:defs|style)\b[\s\S]*?<\/(?:defs|style)>/gi) || [];
+  const defsMarkup = defsMatches.join('\n');
+
+  const extractTopLevelNodes = (body: string): Array<{ tag: string; full: string; start: number; end: number }> => {
+    const out: Array<{ tag: string; full: string; start: number; end: number }> = [];
+    const voidTags = new Set(['path', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'line', 'image', 'use']);
+    let pos = 0;
+    while (pos < body.length) {
+      const lt = body.indexOf('<', pos);
+      if (lt < 0) break;
+      if (body.startsWith('<!--', lt)) {
+        const endC = body.indexOf('-->', lt + 4);
+        pos = endC >= 0 ? endC + 3 : body.length;
+        continue;
+      }
+      if (body[lt + 1] === '/' || body[lt + 1] === '?' || body[lt + 1] === '!') {
+        const gt = body.indexOf('>', lt);
+        pos = gt >= 0 ? gt + 1 : body.length;
+        continue;
+      }
+      const tagM = body.slice(lt).match(/^<([a-zA-Z0-9:_-]+)/);
+      if (!tagM) {
+        pos = lt + 1;
+        continue;
+      }
+      const tag = tagM[1].toLowerCase();
+      const openEnd = body.indexOf('>', lt);
+      if (openEnd < 0) break;
+      const isSelfClosing = body[openEnd - 1] === '/';
+      if (isSelfClosing) {
+        out.push({ tag, full: body.slice(lt, openEnd + 1), start: lt, end: openEnd + 1 });
+        pos = openEnd + 1;
+        continue;
+      }
+      // Find matching closing tag
+      let depth = 1;
+      let scan = openEnd + 1;
+      const openRe = new RegExp(`<${tag}\\b`, 'gi');
+      const closeRe = new RegExp(`</${tag}\\s*>`, 'gi');
+      let endIdx = body.length;
+      while (scan < body.length && depth > 0) {
+        openRe.lastIndex = scan;
+        closeRe.lastIndex = scan;
+        const no = openRe.exec(body);
+        const nc = closeRe.exec(body);
+        if (!nc) break;
+        if (no && no.index < nc.index) {
+          const gt2 = body.indexOf('>', no.index);
+          if (gt2 >= 0 && body[gt2 - 1] !== '/') {
+            depth++;
+          }
+          scan = (gt2 >= 0 ? gt2 : no.index) + 1;
+        } else {
+          depth--;
+          if (depth === 0) {
+            endIdx = nc.index + nc[0].length;
+            break;
+          }
+          scan = nc.index + nc[0].length;
+        }
+      }
+      out.push({ tag, full: body.slice(lt, endIdx), start: lt, end: endIdx });
+      pos = endIdx;
+      void voidTags;
+    }
+    return out;
+  };
+
+  let cleanSvgBody = svgInner.replace(/<text\b[^>]*>[\s\S]*?<\/text>/gi, '');
+  cleanSvgBody = cleanSvgBody.replace(
+    /<g\b[^>]*id\s*=\s*["'][^"']*(?:logo|brand|placeholder|product)[^"']*["'][^>]*>[\s\S]*?<\/g>/gi,
+    ''
+  );
+
+  const visualTags = new Set(['g', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'path', 'image']);
+  const topNodes = extractTopLevelNodes(cleanSvgBody).filter((n) => visualTags.has(n.tag));
+  const snippetsToStrip: string[] = [];
+  let svgObjCount = 0;
+
+  for (const node of topNodes) {
+    if (svgObjCount >= 10) break;
+    const idAttr = node.full.match(/\bid\s*=\s*["']([^"']+)["']/i)?.[1] || '';
+    if (/^(?:bg|background|fond|backdrop|canvas)$/i.test(idAttr)) continue;
+
+    // Quick geometry check for full-canvas background <rect>
+    if (node.tag === 'rect') {
+      const rwAttr = node.full.match(/\bwidth\s*=\s*["']([^"']+)["']/i)?.[1] || '';
+      const rhAttr = node.full.match(/\bheight\s*=\s*["']([^"']+)["']/i)?.[1] || '';
+      const isFullW = rwAttr.trim() === '100%' || Number(rwAttr) >= vbW * 0.86;
+      const isFullH = rhAttr.trim() === '100%' || Number(rhAttr) >= vbH * 0.86;
+      if (isFullW && isFullH) continue;
+    }
+
+    const isoSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vbX} ${vbY} ${vbW} ${vbH}" width="${outW}" height="${outH}">${defsMarkup}${node.full}</svg>`;
+    try {
+      const isoPng = new Resvg(isoSvg, { fitTo: { mode: 'width', value: outW } }).render().asPng();
+      const { data: isoRaw, info: isoInfo } = await sharp(isoPng)
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      let minX = isoInfo.width;
+      let minY = isoInfo.height;
+      let maxX = -1;
+      let maxY = -1;
+      let solidPx = 0;
+      for (let y = 0; y < isoInfo.height; y++) {
+        for (let x = 0; x < isoInfo.width; x++) {
+          const a = isoRaw[(y * isoInfo.width + x) * 4 + 3];
+          if (a > 12) {
+            solidPx++;
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (solidPx < 36 || maxX <= minX || maxY <= minY) continue;
+
+      const bw = maxX - minX + 1;
+      const bh = maxY - minY + 1;
+      const wRatio = bw / isoInfo.width;
+      const hRatio = bh / isoInfo.height;
+      if (wRatio >= 0.86 && hRatio >= 0.86) continue; // Full-canvas background group/rect -> keep on plate
+
+      const spriteBuf = await sharp(isoRaw, {
+        raw: { width: isoInfo.width, height: isoInfo.height, channels: 4 },
+      })
+        .extract({ left: minX, top: minY, width: bw, height: bh })
+        .resize(520, 520, { fit: 'inside', withoutEnlargement: true })
+        .png({ compressionLevel: 8 })
+        .toBuffer();
+
+      svgObjCount++;
+      layers.push({
+        id: `svg_obj_${svgObjCount}`,
+        role: 'object_slot',
+        label: idAttr ? idAttr.replace(/[_-]+/g, ' ').slice(0, 32) : `Élément vectoriel #${svgObjCount}`,
+        xPct: Math.round((minX / isoInfo.width) * 1000) / 10,
+        yPct: Math.round((minY / isoInfo.height) * 1000) / 10,
+        wPct: Math.round((bw / isoInfo.width) * 1000) / 10,
+        hPct: Math.round((bh / isoInfo.height) * 1000) / 10,
+        assetDataUrl: `data:image/png;base64,${spriteBuf.toString('base64')}`,
+        removable: true,
+        zIndex: 13 + svgObjCount,
+      });
+      snippetsToStrip.push(node.full);
+    } catch {
+      // Ignore unrenderable individual SVG node
+    }
+  }
+
+  for (const snip of snippetsToStrip) {
+    cleanSvgBody = cleanSvgBody.replace(snip, '');
+  }
+
+  const svgOpenTag = svgText.match(/<svg\b[^>]*>/i)?.[0] || `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vbX} ${vbY} ${vbW} ${vbH}">`;
+  const cleanSvgText = `${svgOpenTag}${cleanSvgBody}</svg>`;
+
   // Always include a clean product slot & logo slot
   layers.unshift({
     id: 'svg_product_slot',
@@ -1015,11 +1921,6 @@ export async function decomposeSvgBufferLocal(rawBuffer: Buffer): Promise<{
     .jpeg({ quality: 88, mozjpeg: true })
     .toBuffer();
 
-  // Strip <text> elements and logo placeholder groups to render clean background plate
-  const cleanSvgText = svgText
-    .replace(/<text\b[^>]*>[\s\S]*?<\/text>/gi, '')
-    .replace(/<g\b[^>]*id\s*=\s*["'][^"']*(?:logo|brand|placeholder|product)[^"']*["'][^>]*>[\s\S]*?<\/g>/gi, '');
-
   const cleanResvg = new Resvg(cleanSvgText, {
     fitTo: { mode: 'width', value: outW },
   });
@@ -1041,7 +1942,7 @@ export async function decomposeSvgBufferLocal(rawBuffer: Buffer): Promise<{
       aspectRatio: inferAspectRatioFromDimensions(outW, outH),
       originalBytes,
       optimizedBytes: cleanPlateBuffer.byteLength,
-      cleanPlateGenerated: idx > 0,
+      cleanPlateGenerated: idx > 0 || svgObjCount > 0,
       layers: sanitizeStudioEditableLayers(layers),
     },
   };

@@ -1232,6 +1232,40 @@ export function LiveStudioStagePreview({
         </div>
       )}
 
+      {/* 1-Click Layer Switcher Strip so overlapping/stacked decomposed elements are always directly selectable */}
+      {mode === 'single' && hasDecomposedScene && decomposedLayers && decomposedLayers.length > 0 && (
+        <div className="w-full max-w-[520px] flex flex-wrap items-center gap-1 px-1">
+          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mr-1">
+            Éléments ({editableCustomCount}) :
+          </span>
+          {decomposedLayers
+            .filter((l) => !l.locked)
+            .map((l) => {
+              const meta = STUDIO_LAYER_ROLE_META[l.role];
+              const isSelected = selectedCustomLayerId === l.id;
+              return (
+                <button
+                  key={`chip_${l.id}`}
+                  type="button"
+                  onClick={() => setSelectedCustomLayerId(isSelected ? null : l.id)}
+                  title={`Sélectionner : ${l.label}`}
+                  className={`px-2 py-1 rounded-md border text-[10px] font-bold flex items-center gap-1.5 transition-colors max-w-[160px] ${
+                    isSelected
+                      ? 'bg-emerald-500/20 border-emerald-400 text-white shadow-xs'
+                      : 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: meta.accentHex }}
+                  />
+                  <span className="truncate">{l.label || meta.shortFr}</span>
+                </button>
+              );
+            })}
+        </div>
+      )}
+
       <input
         ref={logoInputRef}
         type="file"
@@ -1795,13 +1829,13 @@ export function LiveStudioStagePreview({
                                 draggable={false}
                                 className="w-full h-full object-contain pointer-events-none"
                               />
-                            ) : (
+                            ) : showFrame ? (
                               <span className="text-[9px] font-bold text-white px-1.5 py-0.5 rounded bg-slate-950/70 whitespace-nowrap">
                                 + Logo
                               </span>
-                            ))}
+                            ) : null)}
 
-                          {layer.role === 'product_slot' && !authorizedProductSrc && (
+                          {layer.role === 'product_slot' && !authorizedProductSrc && showFrame && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1815,7 +1849,7 @@ export function LiveStudioStagePreview({
                             </button>
                           )}
 
-                          {layer.role === 'screen_slot' && !layer.assetDataUrl && (
+                          {layer.role === 'screen_slot' && !layer.assetDataUrl && showFrame && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1837,11 +1871,11 @@ export function LiveStudioStagePreview({
                                 draggable={false}
                                 className="w-full h-full object-contain pointer-events-none"
                               />
-                            ) : (
+                            ) : showFrame ? (
                               <span className="text-[9px] font-bold text-white px-1.5 py-0.5 rounded bg-slate-950/70 whitespace-nowrap">
                                 Remplacer objet
                               </span>
-                            ))}
+                            ) : null)}
 
                           {/* 360° Rotate Handle & Corner Resize Handle when layer is selected */}
                           {isSelected && !isLocked && onChangeDecomposedLayers && (

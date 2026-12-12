@@ -380,7 +380,7 @@ export function AnimatedTemplatePreview<T extends AnimatedTemplateItem>({
         ? 'aspect-video max-w-[480px] w-full'
         : 'aspect-video w-full max-w-[235px]'
       : isStage
-      ? 'aspect-[9/16] max-h-[420px] w-auto'
+      ? 'aspect-[9/16] w-full max-w-[236px]'
       : 'aspect-[9/16] h-[204px] w-auto';
 
   const bgMotionClass =

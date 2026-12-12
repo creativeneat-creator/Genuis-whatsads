@@ -1089,7 +1089,7 @@ export function LiveStudioStagePreview({
       ? 'aspect-square max-w-[380px] w-full'
       : aspectRatio === '16:9'
       ? 'aspect-video max-w-[520px] w-full'
-      : 'aspect-[9/16] max-h-[460px] w-auto max-w-[270px]';
+      : 'aspect-[9/16] w-full max-w-[260px]';
 
   const isLandscape = aspectRatio === '16:9';
 

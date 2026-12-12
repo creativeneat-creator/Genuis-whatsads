@@ -4835,9 +4835,9 @@ aiStudioRouter.post('/admin/backdrops/preview', authenticateSession, requireRole
     });
 
     if (!fluxRes.buffer) {
-      res.status(400).json({
-        error: fluxRes.error || 'Impossible de générer l’aperçu par FLUX. Vérifiez la clé FAL_KEY côté serveur.',
-      });
+      const msg = fluxRes.error || 'Impossible de générer l’aperçu par FLUX. Vérifiez la clé FAL_KEY côté serveur.';
+      console.warn('[AI Studio Admin Preview] Échec FLUX:', msg);
+      res.status(400).json({ error: msg });
       return;
     }
 
@@ -4859,7 +4859,13 @@ aiStudioRouter.post('/admin/backdrops/preview', authenticateSession, requireRole
       destination: destMode || resolvedBackdropCat,
     });
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur génération aperçu décor IA.' });
+    const rawMsg = err instanceof Error ? err.message : '';
+    console.warn('[AI Studio Admin Preview] Erreur inattendue:', rawMsg || err);
+    res.status(400).json({
+      error: rawMsg
+        ? `Erreur génération aperçu décor IA : ${rawMsg}`
+        : 'Erreur génération aperçu décor IA.',
+    });
   }
 });
 

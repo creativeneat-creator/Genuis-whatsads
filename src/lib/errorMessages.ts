@@ -215,8 +215,8 @@ export function toFrenchErrorMessage(
     return 'Impossible de contacter le service externe (SMTP/SMS/API). Veuillez réessayer plus tard.';
   }
 
-  // If it's already in French, preserve the exact message
-  if (containsFrenchAccentOrWord(raw)) {
+  // If it's already in French or is an explicit provider diagnostic (e.g. FLUX HTTP 422 ...), preserve it
+  if (containsFrenchAccentOrWord(raw) || /^(?:flux|wan|gemini|ffmpeg|imagemagick)\b/i.test(raw)) {
     return raw;
   }
 

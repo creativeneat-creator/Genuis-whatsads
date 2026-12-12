@@ -1103,23 +1103,35 @@ Retourne JSON avec:
   }
 }
 
-function sanitizeProviderErrorMessage(err: unknown): string {
+function sanitizeProviderErrorMessage(err: unknown, httpStatus?: number): string {
   const raw = err instanceof Error ? err.message : String(err || 'erreur inconnue');
   const clean = raw
     .replace(/AIza[0-9A-Za-z_-]{16,}/g, '[KEY]')
     .replace(/Key\s+[0-9A-Za-z_:-]{10,}/gi, '[KEY]')
     .replace(/\s+/g, ' ')
     .trim();
-  if (/401|403|permission|unauth|api[_\s]?key/i.test(clean)) {
-    return 'Clé API refusée ou invalide (401/403)';
+  if (/exhausted|balance|top up|billing|insufficient.*credit|payment required/i.test(clean) || httpStatus === 402) {
+    return 'Crédit ou solde fal.ai (FLUX) épuisé : veuillez recharger votre compte fal.ai.';
   }
-  if (/429|quota|rate[_\s]?limit|resource_exhausted/i.test(clean)) {
-    return 'Quota API dépassé (429)';
+  if (httpStatus === 401 || /401|unauth|api[_\s]?key|invalid.*token/i.test(clean)) {
+    return 'Clé API refusée ou invalide (HTTP 401).';
+  }
+  if (httpStatus === 403 || /403|permission|forbidden|user is locked/i.test(clean)) {
+    return 'Accès API refusé ou compte fal.ai restreint (HTTP 403).';
+  }
+  if (httpStatus === 404 || /404|not found/i.test(clean)) {
+    return 'Modèle ou URL FLUX (FLUX_API_ENDPOINT) introuvable (HTTP 404).';
+  }
+  if (httpStatus === 429 || /429|quota|rate[_\s]?limit|resource_exhausted/i.test(clean)) {
+    return 'Quota API dépassé (HTTP 429).';
   }
   if (/timeout|aborted|timed out/i.test(clean)) {
-    return 'Délai d’attente du fournisseur dépassé';
+    return 'Délai d’attente du fournisseur dépassé.';
   }
-  return clean.slice(0, 140) || 'erreur fournisseur';
+  if (httpStatus === 400 || httpStatus === 422) {
+    return `Paramètres refusés par le fournisseur (HTTP ${httpStatus})${clean ? ` : ${clean.slice(0, 140)}` : '.'}`;
+  }
+  return clean ? `Détail fournisseur : ${clean.slice(0, 140)}` : 'erreur fournisseur inconnue';
 }
 
 interface ProviderBufferResult {
@@ -1127,46 +1139,112 @@ interface ProviderBufferResult {
   error?: string;
 }
 
+function normalizeFluxApiKey(raw: string | undefined): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/^(?:Key|Bearer)\s+/i, '')
+    .trim();
+}
+
+function resolveFluxSizePreset(width: number, height: number): {
+  imageSizePreset: 'square_hd' | 'portrait_16_9' | 'landscape_16_9';
+  aspectRatio: '1:1' | '9:16' | '16:9';
+} {
+  if (height > width) {
+    return { imageSizePreset: 'portrait_16_9', aspectRatio: '9:16' };
+  }
+  if (width > height) {
+    return { imageSizePreset: 'landscape_16_9', aspectRatio: '16:9' };
+  }
+  return { imageSizePreset: 'square_hd', aspectRatio: '1:1' };
+}
+
 export async function tryGenerateFluxBackdropBuffer(params: {
   prompt: string;
   width: number;
   height: number;
 }): Promise<ProviderBufferResult> {
-  const fluxKey = process.env.FAL_KEY?.trim() || process.env.FLUX_API_KEY?.trim();
-  if (!fluxKey) return { buffer: null, error: 'FAL_KEY non configurée' };
+  const fluxKey = normalizeFluxApiKey(process.env.FAL_KEY) || normalizeFluxApiKey(process.env.FLUX_API_KEY);
+  if (!fluxKey) return { buffer: null, error: 'FAL_KEY non configurée côté serveur.' };
   const endpoint = process.env.FLUX_API_ENDPOINT?.trim() || 'https://fal.run/fal-ai/flux/schnell';
+  const fullPrompt = `${params.prompt}, commercial product photography background, studio lighting, ultra clean composition, no overlaid text, no watermark`;
+  const safeW = Math.max(256, Math.min(1024, Math.round(params.width / 32) * 32));
+  const safeH = Math.max(256, Math.min(1024, Math.round(params.height / 32) * 32));
+  const { imageSizePreset, aspectRatio } = resolveFluxSizePreset(safeW, safeH);
+
+  const isUltraOrProV11 = /flux-pro\/v1\.1-ultra|flux-2/i.test(endpoint);
+  const isSchnell = /schnell/i.test(endpoint);
+
+  const payloads: Array<Record<string, unknown>> = isUltraOrProV11
+    ? [
+        { prompt: fullPrompt, aspect_ratio: aspectRatio, num_images: 1 },
+        { prompt: fullPrompt, image_size: imageSizePreset, num_images: 1 },
+      ]
+    : [
+        {
+          prompt: fullPrompt,
+          image_size: { width: safeW, height: safeH },
+          ...(isSchnell ? { num_inference_steps: 4 } : {}),
+          num_images: 1,
+        },
+        {
+          prompt: fullPrompt,
+          image_size: imageSizePreset,
+          num_images: 1,
+        },
+      ];
+
+  let lastError = 'Échec génération FLUX.';
   try {
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Key ${fluxKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        prompt: `${params.prompt}, commercial product photography background, studio lighting, ultra clean composition, no overlaid text, no watermark`,
-        image_size: { width: Math.min(1024, params.width), height: Math.min(1024, params.height) },
-        num_inference_steps: 4,
-        num_images: 1,
-      }),
-      signal: AbortSignal.timeout(40_000),
-    });
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      return {
-        buffer: null,
-        error: `FLUX HTTP ${resp.status}${errText ? ` (${sanitizeProviderErrorMessage(errText)})` : ''}`,
+    for (let attempt = 0; attempt < payloads.length; attempt++) {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Key ${fluxKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payloads[attempt]),
+        signal: AbortSignal.timeout(40_000),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        lastError = `Échec FLUX HTTP ${resp.status} — ${sanitizeProviderErrorMessage(errText, resp.status)}`;
+        if ((resp.status === 400 || resp.status === 422) && attempt + 1 < payloads.length) {
+          continue;
+        }
+        return { buffer: null, error: lastError };
+      }
+
+      const data = (await resp.json()) as {
+        images?: Array<{ url?: string }>;
+        image?: { url?: string };
+        request_id?: string;
       };
+      const imageUrl = data?.images?.[0]?.url || data?.image?.url;
+      if (!imageUrl) {
+        if (data?.request_id && /queue\.fal\.run/i.test(endpoint)) {
+          return {
+            buffer: null,
+            error: 'FLUX_API_ENDPOINT pointe vers queue.fal.run (asynchrone). Utilisez https://fal.run/fal-ai/flux/schnell.',
+          };
+        }
+        return { buffer: null, error: 'Réponse FLUX invalide : aucune image retournée.' };
+      }
+      if (imageUrl.startsWith('data:image/')) {
+        const b64 = imageUrl.split(',')[1] || '';
+        if (!b64) return { buffer: null, error: 'Image base64 FLUX vide.' };
+        return { buffer: Buffer.from(b64, 'base64') };
+      }
+      const imgResp = await fetch(imageUrl, { signal: AbortSignal.timeout(15_000) });
+      if (!imgResp.ok) {
+        return { buffer: null, error: `Échec téléchargement image FLUX (HTTP ${imgResp.status}).` };
+      }
+      return { buffer: Buffer.from(await imgResp.arrayBuffer()) };
     }
-    const data = (await resp.json()) as { images?: Array<{ url?: string }> };
-    const imageUrl = data?.images?.[0]?.url;
-    if (!imageUrl) return { buffer: null, error: 'FLUX n’a renvoyé aucune image' };
-    const imgResp = await fetch(imageUrl, { signal: AbortSignal.timeout(15_000) });
-    if (!imgResp.ok) {
-      return { buffer: null, error: `Téléchargement image FLUX HTTP ${imgResp.status}` };
-    }
-    return { buffer: Buffer.from(await imgResp.arrayBuffer()) };
+    return { buffer: null, error: lastError };
   } catch (err) {
-    return { buffer: null, error: `FLUX : ${sanitizeProviderErrorMessage(err)}` };
+    return { buffer: null, error: `Échec connexion FLUX : ${sanitizeProviderErrorMessage(err)}` };
   }
 }
 

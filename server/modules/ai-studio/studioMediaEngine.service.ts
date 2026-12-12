@@ -1148,7 +1148,7 @@ export async function tryGenerateFluxBackdropBuffer(params: {
         num_inference_steps: 4,
         num_images: 1,
       }),
-      signal: AbortSignal.timeout(22_000),
+      signal: AbortSignal.timeout(40_000),
     });
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');

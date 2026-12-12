@@ -4779,11 +4779,31 @@ aiStudioRouter.post('/admin/backdrops/preview', authenticateSession, requireRole
       aspectRatio,
     } = req.body ?? {};
 
-    const cleanPrompt = String(prompt || '').trim();
-    if (!cleanPrompt) {
+    const rawPrompt = String(prompt || '').trim();
+    if (!rawPrompt) {
       res.status(400).json({ error: 'Prompt requis pour générer un aperçu.' });
       return;
     }
+
+    const arMatch = rawPrompt.match(/--ar\s+(16:9|9:16|1:1|4:5|3:4)/i);
+    const cleanedPrompt = rawPrompt
+      .replace(/--(?:ar|v|version|style|stylize|s|q|quality|chaos|c|weird|w|seed)\s+[^\s]+/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    if (!cleanedPrompt) {
+      res.status(400).json({ error: 'Décrivez la scène en texte avant les options (ex: minimalist marble podium...).' });
+      return;
+    }
+
+    const resolvedRatio =
+      aspectRatio === '16:9' || aspectRatio === '9:16' || aspectRatio === '1:1'
+        ? aspectRatio
+        : arMatch?.[1] === '16:9'
+        ? '16:9'
+        : arMatch?.[1] === '9:16' || arMatch?.[1] === '4:5' || arMatch?.[1] === '3:4'
+        ? '9:16'
+        : '1:1';
 
     const destMode =
       destination === 'mannequin' || destination === 'catalog' || destination === 'template' || destination === 'backdrop'
@@ -4805,11 +4825,11 @@ aiStudioRouter.post('/admin/backdrops/preview', authenticateSession, requireRole
         ? 'minimalist architectural e-commerce catalog backdrop, subtle smooth surface gradient with clean negative space margins for product cards'
         : 'professional commercial advertising studio plate, high-end editorial decor, clean podium space in center';
 
-    const width = destMode === 'template' && aspectRatio === '9:16' ? 576 : 1024;
-    const height = destMode === 'template' && aspectRatio === '16:9' ? 576 : 1024;
+    const width = resolvedRatio === '9:16' ? 576 : 1024;
+    const height = resolvedRatio === '16:9' ? 576 : 1024;
 
     const fluxRes = await tryGenerateFluxBackdropBuffer({
-      prompt: `${cleanPrompt}, ${promptGuide}, zero watermark, zero logos, sharp focus, 8k commercial photography`,
+      prompt: `${cleanedPrompt}, ${promptGuide}, zero watermark, zero logos, sharp focus, 8k commercial photography`,
       width,
       height,
     });
@@ -4834,7 +4854,8 @@ aiStudioRouter.post('/admin/backdrops/preview', authenticateSession, requireRole
     res.json({
       previewDataBase64: prepared.dataUrl,
       palette: prepared.palette,
-      promptUsed: cleanPrompt,
+      promptUsed: cleanedPrompt,
+      aspectRatio: resolvedRatio,
       destination: destMode || resolvedBackdropCat,
     });
   } catch (err: unknown) {

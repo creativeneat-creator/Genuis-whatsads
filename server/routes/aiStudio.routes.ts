@@ -90,7 +90,10 @@ import {
   decomposeSvgBufferLocal,
   decomposeVectorAiOrEpsBuffer,
 } from '../modules/ai-studio/localAssetDecomposer.service.ts';
-import { sanitizeStudioEditableLayers } from '../../src/types/studioLayers.ts';
+import {
+  sanitizeStudioEditableLayers,
+  sanitizeStudioSceneColorSettings,
+} from '../../src/types/studioLayers.ts';
 import type { StudioColorOverrides } from '../modules/ai-studio/studioBackdropRenderer.service.ts';
 import {
   AUDIO_MOOD_METADATA,
@@ -1397,6 +1400,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
             offsetY: Math.max(-50, Math.min(50, Number(body.productTransform.offsetY ?? 0) || 0)),
             scale: Math.max(0.4, Math.min(2.0, Number(body.productTransform.scale ?? 1) || 1)),
             fitMode: (body.productTransform.fitMode === 'cover' ? 'cover' : 'contain') as 'contain' | 'cover',
+            rotationDeg: Math.max(-180, Math.min(180, Number(body.productTransform.rotationDeg ?? 0) || 0)),
           }
         : undefined;
 
@@ -1420,6 +1424,9 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
               body.customLayerOverrides.logoImageBase64.startsWith('data:image/')
                 ? body.customLayerOverrides.logoImageBase64.slice(0, 2_200_000)
                 : null,
+            sceneColorSettings: body.customLayerOverrides.sceneColorSettings
+              ? sanitizeStudioSceneColorSettings(body.customLayerOverrides.sceneColorSettings)
+              : null,
           }
         : undefined;
 

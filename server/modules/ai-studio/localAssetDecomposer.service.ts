@@ -8,6 +8,7 @@ import sharp from 'sharp';
 import { createWorker, PSM, type Worker } from 'tesseract.js';
 import {
   classifyTextLayerRole,
+  defaultQuadForBox,
   inferAspectRatioFromDimensions,
   sanitizeStudioEditableLayers,
   type StudioDecomposedSceneMeta,
@@ -113,13 +114,17 @@ async function runMultiContrastOcrLines(
                 .replace(/\s+/g, ' ')
                 .trim();
               const cleanChars = rawText.replace(/[^A-Za-z0-9À-ÿ%$€]/g, '');
+              const alphaNumOnly = rawText.replace(/[^A-Za-z0-9À-ÿ]/g, '');
+              const conf = Number(line.confidence || 0);
               if (cleanChars.length < 2) continue;
-              if (Number(line.confidence || 0) < 35) continue;
+              if (conf < 44) continue;
+              if (alphaNumOnly.length < 4 && conf < 78) continue;
+              if (/[^\wÀ-ÿ%$€\s.,+-]/.test(rawText) && conf < 70) continue;
               const bb = line.bbox;
               if (!bb || bb.x1 <= bb.x0 + 6 || bb.y1 <= bb.y0 + 6) continue;
               collected.push({
                 text: rawText.slice(0, 120),
-                confidence: Number(line.confidence || 0),
+                confidence: conf,
                 x0: bb.x0,
                 y0: bb.y0,
                 x1: bb.x1,
@@ -615,6 +620,111 @@ export async function decomposeRasterFourPass(
     boxesToClean.push(pxBox);
   }
 
+  // Pass 1B: If upright OCR found < 2 clean boxes, check tilted angles (-28° / +28°) for slanted phone/card mockups
+  let detectedMockupFromTilt = false;
+  if (ocrBoxes.length < 2) {
+    const mockupPattern =
+      /maquette|votre[\s_-]*design|your[\s_-]*design|t[eé]l[eé]phone|telephone|portable|screen|mockup|place[\s_-]*here/i;
+    for (const testAngle of [-28, 28, -18, 18]) {
+      try {
+        const rotInfo = await sharp(ocrPngA)
+          .rotate(testAngle, { background: '#ffffff' })
+          .png()
+          .toBuffer({ resolveWithObject: true });
+        const rotNeg = await sharp(ocrPngB)
+          .rotate(testAngle, { background: '#000000' })
+          .png()
+          .toBuffer();
+        const tiltedBoxes = await runMultiContrastOcrLines(rotInfo.data, rotNeg);
+        const strongTilted = tiltedBoxes.filter(
+          (b) => b.confidence >= 52 && b.text.replace(/[^A-Za-z0-9À-ÿ]/g, '').length >= 4
+        );
+        if (strongTilted.length >= 2 || strongTilted.some((b) => mockupPattern.test(b.text))) {
+          const rotW = rotInfo.info.width || width;
+          const rotH = rotInfo.info.height || height;
+          const invRad = (-testAngle * Math.PI) / 180;
+          const cosA = Math.cos(invRad);
+          const sinA = Math.sin(invRad);
+          const mapRotPointToPct = (px: number, py: number) => {
+            const dx = px - rotW / 2;
+            const dy = py - rotH / 2;
+            const ox = width / 2 + dx * cosA - dy * sinA;
+            const oy = height / 2 + dx * sinA + dy * cosA;
+            return {
+              xPct: Math.max(1, Math.min(99, Math.round((ox / width) * 1000) / 10)),
+              yPct: Math.max(1, Math.min(99, Math.round((oy / height) * 1000) / 10)),
+            };
+          };
+
+          const mockupTilted = strongTilted.filter((b) => mockupPattern.test(b.text));
+          const cluster = mockupTilted.length > 0 ? strongTilted : [];
+          if (cluster.length > 0 && !layers.some((l) => l.role === 'screen_slot')) {
+            const minRx = Math.min(...cluster.map((b) => b.x0));
+            const minRy = Math.min(...cluster.map((b) => b.y0));
+            const maxRx = Math.max(...cluster.map((b) => b.x1));
+            const maxRy = Math.max(...cluster.map((b) => b.y1));
+            const cw = Math.max(40, maxRx - minRx);
+            const ch = Math.max(40, maxRy - minRy);
+            const padX = Math.max(cw * 0.24, width * 0.04);
+            const padTop = Math.max(ch * 0.16, height * 0.04);
+            const padBot = Math.max(ch * 0.22, height * 0.05);
+
+            const qTL = mapRotPointToPct(minRx - padX, minRy - padTop);
+            const qTR = mapRotPointToPct(maxRx + padX, minRy - padTop);
+            const qBR = mapRotPointToPct(maxRx + padX, maxRy + padBot);
+            const qBL = mapRotPointToPct(minRx - padX, maxRy + padBot);
+
+            const xs = [qTL.xPct, qTR.xPct, qBR.xPct, qBL.xPct];
+            const ys = [qTL.yPct, qTR.yPct, qBR.yPct, qBL.yPct];
+            const bx = Math.max(2, Math.min(...xs));
+            const by = Math.max(2, Math.min(...ys));
+            const bw = Math.max(18, Math.min(98 - bx, Math.max(...xs) - bx));
+            const bh = Math.max(20, Math.min(98 - by, Math.max(...ys) - by));
+
+            layers.push({
+              id: 'zone_screen_mockup',
+              role: 'screen_slot',
+              label: 'Écran Mockup (4 coins)',
+              xPct: Math.round(bx * 10) / 10,
+              yPct: Math.round(by * 10) / 10,
+              wPct: Math.round(bw * 10) / 10,
+              hPct: Math.round(bh * 10) / 10,
+              perspectiveQuad: [qTL, qTR, qBR, qBL],
+              borderRadiusPct: 7,
+              glassSheen: true,
+              opacity: 1,
+              locked: false,
+              removable: true,
+              zIndex: 18,
+            });
+            // Remove noisy upright OCR fragments inside the detected tilted screen box
+            for (let li = layers.length - 1; li >= 0; li--) {
+              const candidate = layers[li];
+              if (!candidate.id.startsWith('ocr_')) continue;
+              const cx = candidate.xPct + candidate.wPct / 2;
+              const cy = candidate.yPct + candidate.hPct / 2;
+              if (cx >= bx && cx <= bx + bw && cy >= by && cy <= by + bh) {
+                layers.splice(li, 1);
+              }
+            }
+            for (let bi = boxesToClean.length - 1; bi >= 0; bi--) {
+              const b = boxesToClean[bi];
+              const bcx = (((b.x0 + b.x1) / 2) / width) * 100;
+              const bcy = (((b.y0 + b.y1) / 2) / height) * 100;
+              if (bcx >= bx && bcx <= bx + bw && bcy >= by && bcy <= by + bh) {
+                boxesToClean.splice(bi, 1);
+              }
+            }
+            detectedMockupFromTilt = true;
+          }
+          break;
+        }
+      } catch {
+        // Ignore single angle pass error
+      }
+    }
+  }
+
   // Pass 2: Calm product placement zone + corner logo slot
   const calmScan = findCalmProductZoneAndCornerLogo(rgb, width, height, boxesToClean);
   const hasProductSlot = layers.some((l) => l.role === 'product_slot');
@@ -649,6 +759,40 @@ export async function decomposeRasterFourPass(
       zIndex: 15,
     });
   }
+
+  // Detect upright mockup screen placeholder cues (e.g. "MAQUETTE", "VOTRE DESIGN", "YOUR DESIGN", "SCREEN")
+  const mockupTextLayers = layers.filter(
+    (l) =>
+      l.text &&
+      /\b(maquette|votre[\s_-]*design|your[\s_-]*design|t[eé]l[eé]phone|telephone|portable|screen|mockup|place[\s_-]*here)\b/i.test(
+        l.text
+      )
+  );
+  if (mockupTextLayers.length > 0 && !layers.some((l) => l.role === 'screen_slot')) {
+    const minX = Math.max(4, Math.min(...mockupTextLayers.map((l) => l.xPct)) - 4);
+    const minY = Math.max(4, Math.min(...mockupTextLayers.map((l) => l.yPct)) - 6);
+    const maxX = Math.min(96, Math.max(...mockupTextLayers.map((l) => l.xPct + l.wPct)) + 4);
+    const maxY = Math.min(96, Math.max(...mockupTextLayers.map((l) => l.yPct + l.hPct)) + 8);
+    const sw = Math.max(22, maxX - minX);
+    const sh = Math.max(24, maxY - minY);
+    layers.push({
+      id: 'zone_screen_mockup',
+      role: 'screen_slot',
+      label: 'Écran Mockup (4 coins)',
+      xPct: minX,
+      yPct: minY,
+      wPct: sw,
+      hPct: sh,
+      perspectiveQuad: defaultQuadForBox(minX, minY, sw, sh),
+      borderRadiusPct: 6,
+      glassSheen: true,
+      opacity: 1,
+      locked: false,
+      removable: true,
+      zIndex: 18,
+    });
+  }
+  void detectedMockupFromTilt;
 
   // If zero text detected (clean empty backdrop photo), add smart negative-space editable zones without altering plate pixels!
   const hasAnyTextLayer = layers.some(

@@ -73,7 +73,12 @@ import {
   type VideoFitMode,
 } from '../lib/studioMotionCatalog.ts';
 import type { AiStudioCampaignContext, AiStudioCampaignReturnPayload } from '../types/whatsads.ts';
-import type { StudioDecomposedSceneMeta, StudioEditableLayer } from '../types/studioLayers.ts';
+import {
+  DEFAULT_STUDIO_SCENE_COLOR_SETTINGS,
+  type StudioDecomposedSceneMeta,
+  type StudioEditableLayer,
+  type StudioSceneColorSettings,
+} from '../types/studioLayers.ts';
 import { AnimatedTemplatePreview } from './AnimatedTemplatePreview.tsx';
 import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
 import {
@@ -1511,6 +1516,96 @@ export function AIStudioWorkspace({
   >([]);
   const [customEditableLayers, setCustomEditableLayers] = useState<StudioEditableLayer[]>([]);
   const [advertiserLogoBase64, setAdvertiserLogoBase64] = useState<string>('');
+  const [sceneColorSettings, setSceneColorSettings] = useState<StudioSceneColorSettings>(
+    DEFAULT_STUDIO_SCENE_COLOR_SETTINGS
+  );
+
+  interface SceneSnapshot {
+    layers: StudioEditableLayer[];
+    logo: string;
+    colorSettings: StudioSceneColorSettings;
+    productTransform: StudioProductTransform;
+  }
+
+  const initialBackdropLayersRef = useRef<StudioEditableLayer[]>([]);
+  const undoStackRef = useRef<SceneSnapshot[]>([]);
+  const redoStackRef = useRef<SceneSnapshot[]>([]);
+  const lastUndoPushAtRef = useRef<number>(0);
+  const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
+
+  const cloneLayers = (list: StudioEditableLayer[]): StudioEditableLayer[] =>
+    list.map((l) => ({
+      ...l,
+      ...(l.perspectiveQuad
+        ? {
+            perspectiveQuad: [
+              { ...l.perspectiveQuad[0] },
+              { ...l.perspectiveQuad[1] },
+              { ...l.perspectiveQuad[2] },
+              { ...l.perspectiveQuad[3] },
+            ],
+          }
+        : {}),
+    }));
+
+  const captureSnapshot = (): SceneSnapshot => ({
+    layers: cloneLayers(customEditableLayers),
+    logo: advertiserLogoBase64,
+    colorSettings: { ...sceneColorSettings },
+    productTransform: { ...productTransform },
+  });
+
+  const pushUndoCheckpoint = (force = false) => {
+    const now = Date.now();
+    if (force || now - lastUndoPushAtRef.current > 650) {
+      undoStackRef.current.push(captureSnapshot());
+      if (undoStackRef.current.length > 40) {
+        undoStackRef.current.shift();
+      }
+      redoStackRef.current = [];
+      setHistoryCounts({
+        undo: undoStackRef.current.length,
+        redo: 0,
+      });
+    }
+    lastUndoPushAtRef.current = now;
+  };
+
+  const applySnapshot = (snap: SceneSnapshot) => {
+    setCustomEditableLayers(cloneLayers(snap.layers));
+    setAdvertiserLogoBase64(snap.logo);
+    setSceneColorSettings({ ...snap.colorSettings });
+    setProductTransform({ ...snap.productTransform });
+    setHasPendingVisualChanges(true);
+    setStageViewMode('live');
+  };
+
+  const handleUndoScene = () => {
+    const prev = undoStackRef.current.pop();
+    if (!prev) return;
+    redoStackRef.current.push(captureSnapshot());
+    applySnapshot(prev);
+    lastUndoPushAtRef.current = 0;
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+  };
+
+  const handleRedoScene = () => {
+    const next = redoStackRef.current.pop();
+    if (!next) return;
+    undoStackRef.current.push(captureSnapshot());
+    applySnapshot(next);
+    lastUndoPushAtRef.current = 0;
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+  };
 
   const allBackdropOptions = useMemo(() => {
     const customList = customBackdrops.map((cb) => ({
@@ -1574,13 +1669,21 @@ export function AIStudioWorkspace({
       setCatalogLayout(customMatch.catalogLayout);
     }
     if (customMatch?.sceneMeta?.layers?.length) {
-      setCustomEditableLayers(customMatch.sceneMeta.layers.map((l) => ({ ...l })));
+      const cloned = cloneLayers(customMatch.sceneMeta.layers);
+      initialBackdropLayersRef.current = cloneLayers(cloned);
+      setCustomEditableLayers(cloned);
       if (customMatch.sceneMeta.aspectRatio) {
         setAspectRatio(customMatch.sceneMeta.aspectRatio);
       }
     } else {
+      initialBackdropLayersRef.current = [];
       setCustomEditableLayers([]);
     }
+    setSceneColorSettings({ ...DEFAULT_STUDIO_SCENE_COLOR_SETTINGS });
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    lastUndoPushAtRef.current = 0;
+    setHistoryCounts({ undo: 0, redo: 0 });
     if (!hasManualProductTransformRef.current) {
       if (customMatch) {
         setProductTransform((prev) => ({
@@ -1588,6 +1691,7 @@ export function AIStudioWorkspace({
           scale: Math.max(0.4, Math.min(2.0, customMatch.defaultScale || 1)),
           offsetX: Math.max(-45, Math.min(45, Math.round(customMatch.anchorX || 0))),
           offsetY: Math.max(-45, Math.min(45, Math.round(customMatch.anchorY || 0))),
+          rotationDeg: 0,
         }));
       } else {
         setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);
@@ -1602,13 +1706,46 @@ export function AIStudioWorkspace({
   };
 
   const handleChangeDecomposedLayers = (next: StudioEditableLayer[]) => {
+    pushUndoCheckpoint();
     setCustomEditableLayers(next);
+    setHasPendingVisualChanges(true);
+    setStageViewMode('live');
+  };
+
+  const handleChangeSceneColorSettings = (next: StudioSceneColorSettings) => {
+    pushUndoCheckpoint();
+    setSceneColorSettings(next);
+    setHasPendingVisualChanges(true);
+    setStageViewMode('live');
+  };
+
+  const handleResetSceneEdits = () => {
+    pushUndoCheckpoint(true);
+    const activeCustom = customBackdrops.find((cb) => cb.id === backdropStyle);
+    if (initialBackdropLayersRef.current.length > 0) {
+      setCustomEditableLayers(cloneLayers(initialBackdropLayersRef.current));
+    } else if (activeCustom?.sceneMeta?.layers?.length) {
+      setCustomEditableLayers(cloneLayers(activeCustom.sceneMeta.layers));
+    }
+    setSceneColorSettings({ ...DEFAULT_STUDIO_SCENE_COLOR_SETTINGS });
+    if (activeCustom) {
+      setProductTransform({
+        ...DEFAULT_STUDIO_PRODUCT_TRANSFORM,
+        scale: Math.max(0.4, Math.min(2.0, activeCustom.defaultScale || 1)),
+        offsetX: Math.max(-45, Math.min(45, Math.round(activeCustom.anchorX || 0))),
+        offsetY: Math.max(-45, Math.min(45, Math.round(activeCustom.anchorY || 0))),
+        rotationDeg: 0,
+      });
+    } else {
+      setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);
+    }
     setHasPendingVisualChanges(true);
     setStageViewMode('live');
   };
 
   const handleSyncCampaignFieldsToLayers = () => {
     if (customEditableLayers.length === 0) return;
+    pushUndoCheckpoint();
     setCustomEditableLayers((prev) =>
       prev.map((layer) => {
         if (layer.locked) return layer;
@@ -2343,10 +2480,17 @@ export function AIStudioWorkspace({
           textStyle: hideTextOverlay ? undefined : textStyle,
           overlayPositions: hideTextOverlay ? undefined : layerPositions,
           customLayerOverrides:
-            !hideTextOverlay && customEditableLayers.length > 0
+            (!hideTextOverlay && customEditableLayers.length > 0) ||
+            Boolean(sceneColorSettings.backdropTintColor) ||
+            (sceneColorSettings.preset && sceneColorSettings.preset !== 'original') ||
+            (sceneColorSettings.brightnessPct ?? 100) !== 100 ||
+            (sceneColorSettings.contrastPct ?? 100) !== 100 ||
+            (sceneColorSettings.saturatePct ?? 100) !== 100 ||
+            (sceneColorSettings.warmthPct ?? 0) !== 0
               ? {
-                  layers: customEditableLayers,
+                  layers: !hideTextOverlay ? customEditableLayers : [],
                   logoImageBase64: advertiserLogoBase64 || null,
+                  sceneColorSettings,
                 }
               : undefined,
           catalogLayout: modeToSend === 'catalog' ? catalogLayout : undefined,
@@ -8011,10 +8155,12 @@ export function AIStudioWorkspace({
                   onChangeDecomposedLayers={handleChangeDecomposedLayers}
                   advertiserLogoBase64={advertiserLogoBase64 || undefined}
                   onUploadAdvertiserLogo={(dataUrl) => {
+                    pushUndoCheckpoint();
                     setAdvertiserLogoBase64(dataUrl);
                     setHasPendingVisualChanges(true);
                   }}
                   onExtractLogoDominantColor={(hex) => {
+                    pushUndoCheckpoint();
                     applyColorPalettePatch({ accentColor: hex, ctaBgColor: hex });
                     setCustomEditableLayers((prev) =>
                       prev.map((l) =>
@@ -8024,6 +8170,13 @@ export function AIStudioWorkspace({
                   }}
                   onTriggerProductUpload={() => productFileInputRef.current?.click()}
                   onSyncCampaignFieldsToLayers={handleSyncCampaignFieldsToLayers}
+                  sceneColorSettings={sceneColorSettings}
+                  onChangeSceneColorSettings={handleChangeSceneColorSettings}
+                  canUndo={historyCounts.undo > 0}
+                  canRedo={historyCounts.redo > 0}
+                  onUndo={handleUndoScene}
+                  onRedo={handleRedoScene}
+                  onResetSceneEdits={handleResetSceneEdits}
                   productImageBase64={
                     activeTab === 'video' && selectedVideoSourceIsExistingAsset && reusableImageAsset
                       ? reusableImageAsset.thumbnailPreviewDataUrl || reusableImageAsset.previewUrl || undefined
@@ -8031,11 +8184,13 @@ export function AIStudioWorkspace({
                   }
                   productTransform={productTransform}
                   onProductTransformChange={(nextTransform) => {
+                    pushUndoCheckpoint();
                     hasManualProductTransformRef.current = true;
                     setProductTransform(nextTransform);
                     setHasPendingVisualChanges(true);
                   }}
                   onResetProductTransform={() => {
+                    pushUndoCheckpoint();
                     hasManualProductTransformRef.current = false;
                     const activeCustom = customBackdrops.find((cb) => cb.id === backdropStyle);
                     if (activeCustom) {
@@ -8044,6 +8199,7 @@ export function AIStudioWorkspace({
                         scale: Math.max(0.4, Math.min(2.0, activeCustom.defaultScale || 1)),
                         offsetX: Math.max(-45, Math.min(45, Math.round(activeCustom.anchorX || 0))),
                         offsetY: Math.max(-45, Math.min(45, Math.round(activeCustom.anchorY || 0))),
+                        rotationDeg: 0,
                       });
                     } else {
                       setProductTransform(DEFAULT_STUDIO_PRODUCT_TRANSFORM);

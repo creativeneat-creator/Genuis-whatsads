@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
+import sharp from 'sharp';
 import type { StudioAspectRatio, StudioBackdropStyle, StudioVertical } from './studioMediaEngine.service.ts';
 import { getCustomBackdropRowSync } from './studioCustomBackdrops.service.ts';
 import {
@@ -16,7 +17,10 @@ import {
   type StudioLayerPositions,
   type StudioTextStyleConfig,
 } from '../../../src/lib/studioMotionCatalog.ts';
-import type { StudioEditableLayer } from '../../../src/types/studioLayers.ts';
+import type {
+  StudioEditableLayer,
+  StudioSceneColorSettings,
+} from '../../../src/types/studioLayers.ts';
 
 const FONT_FILES = [
   '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
@@ -1810,13 +1814,25 @@ export function renderDecomposedLayersOverlayPng(params: {
   const elements: string[] = [];
 
   for (const layer of sorted) {
-    if (layer.role === 'logo_slot' || layer.role === 'product_slot' || layer.role === 'decor_image') {
-      continue; // Raster assets (logo / product / sprite) composited cleanly by sharp
+    if (
+      layer.role === 'logo_slot' ||
+      layer.role === 'product_slot' ||
+      layer.role === 'decor_image' ||
+      layer.role === 'screen_slot' ||
+      layer.role === 'object_slot'
+    ) {
+      continue; // Raster/perspective/object assets composited cleanly by sharp / ImageMagick
     }
     const x = (layer.xPct / 100) * width;
     const y = (layer.yPct / 100) * height;
     const w = Math.max(16, (layer.wPct / 100) * width);
     const h = Math.max(12, (layer.hPct / 100) * height);
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const rotDeg =
+      typeof layer.rotationDeg === 'number' && Number.isFinite(layer.rotationDeg)
+        ? layer.rotationDeg
+        : 0;
     const opacity = typeof layer.opacity === 'number' ? Math.max(0.05, Math.min(1, layer.opacity)) : 1;
     const rx =
       typeof layer.borderRadiusPct === 'number'
@@ -1825,8 +1841,10 @@ export function renderDecomposedLayersOverlayPng(params: {
         ? Math.min(18, h * 0.35)
         : 6;
 
+    const layerParts: string[] = [];
+
     if (layer.bgColor && /^#[0-9a-fA-F]{6}$/.test(layer.bgColor)) {
-      elements.push(
+      layerParts.push(
         `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(
           1
         )}" rx="${rx.toFixed(1)}" fill="${layer.bgColor}" fill-opacity="${opacity.toFixed(2)}" ${
@@ -1835,60 +1853,75 @@ export function renderDecomposedLayersOverlayPng(params: {
       );
     }
 
-    if (layer.role === 'accent_shape') continue;
+    if (layer.role !== 'accent_shape') {
+      const rawText = (layer.text || '').trim();
+      if (rawText) {
+        const rawFontSize = Math.max(
+          11,
+          Math.min(height * 0.22, ((layer.fontSizePct ?? (layer.role === 'title' ? 4.5 : 2.8)) / 100) * height)
+        );
+        const align = layer.align === 'left' || layer.align === 'right' ? layer.align : 'center';
+        const textAnchor = align === 'left' ? 'start' : align === 'right' ? 'end' : 'middle';
+        const textX =
+          align === 'left'
+            ? x + Math.min(12, w * 0.05)
+            : align === 'right'
+            ? x + w - Math.min(12, w * 0.05)
+            : x + w / 2;
 
-    const rawText = (layer.text || '').trim();
-    if (!rawText) continue;
+        // Word-wrap conservatively to fit within layer width
+        const approxCharW = rawFontSize * 0.56;
+        const maxCharsPerLine = Math.max(6, Math.floor((w - 12) / approxCharW));
+        const words = rawText.split(/\s+/);
+        const lines: string[] = [];
+        let current = '';
+        for (const word of words) {
+          if (!current) {
+            current = word;
+          } else if ((current + ' ' + word).length <= maxCharsPerLine) {
+            current += ' ' + word;
+          } else {
+            lines.push(current);
+            current = word;
+            if (lines.length >= 3) break;
+          }
+        }
+        if (current && lines.length < 3) lines.push(current);
 
-    const rawFontSize = Math.max(
-      11,
-      Math.min(height * 0.22, ((layer.fontSizePct ?? (layer.role === 'title' ? 4.5 : 2.8)) / 100) * height)
-    );
-    const align = layer.align === 'left' || layer.align === 'right' ? layer.align : 'center';
-    const textAnchor = align === 'left' ? 'start' : align === 'right' ? 'end' : 'middle';
-    const textX = align === 'left' ? x + Math.min(12, w * 0.05) : align === 'right' ? x + w - Math.min(12, w * 0.05) : x + w / 2;
+        // Shrink font slightly if multi-line height exceeds container box
+        let fontSize = rawFontSize;
+        const lineHeight = fontSize * 1.18;
+        if (lines.length * lineHeight > h * 1.05 && h > 20) {
+          fontSize = Math.max(10, Math.floor((h * 0.92) / (lines.length * 1.18)));
+        }
+        const finalLineH = fontSize * 1.18;
+        const blockH = lines.length * finalLineH;
+        const startY = y + Math.max(fontSize, (h - blockH) / 2 + fontSize * 0.84);
 
-    // Word-wrap conservatively to fit within layer width
-    const approxCharW = rawFontSize * 0.56;
-    const maxCharsPerLine = Math.max(6, Math.floor((w - 12) / approxCharW));
-    const words = rawText.split(/\s+/);
-    const lines: string[] = [];
-    let current = '';
-    for (const word of words) {
-      if (!current) {
-        current = word;
-      } else if ((current + ' ' + word).length <= maxCharsPerLine) {
-        current += ' ' + word;
-      } else {
-        lines.push(current);
-        current = word;
-        if (lines.length >= 3) break;
+        const fill = layer.color && /^#[0-9a-fA-F]{6}$/.test(layer.color) ? layer.color : '#ffffff';
+        const fontWeight = layer.fontWeight === 'normal' ? 'normal' : 'bold';
+        const filterAttr = !layer.bgColor ? 'filter="url(#waTextShadow)"' : '';
+
+        lines.forEach((line, idx) => {
+          const ly = startY + idx * finalLineH;
+          layerParts.push(
+            `<text x="${textX.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${textAnchor}" font-family="Liberation Sans" font-weight="${fontWeight}" font-size="${fontSize.toFixed(
+              1
+            )}" fill="${fill}" fill-opacity="${opacity.toFixed(2)}" ${filterAttr}>${escapeXml(line)}</text>`
+          );
+        });
       }
     }
-    if (current && lines.length < 3) lines.push(current);
 
-    // Shrink font slightly if multi-line height exceeds container box
-    let fontSize = rawFontSize;
-    const lineHeight = fontSize * 1.18;
-    if (lines.length * lineHeight > h * 1.05 && h > 20) {
-      fontSize = Math.max(10, Math.floor((h * 0.92) / (lines.length * 1.18)));
+    if (layerParts.length > 0) {
+      if (Math.abs(rotDeg) >= 0.5) {
+        elements.push(
+          `<g transform="rotate(${rotDeg.toFixed(1)} ${cx.toFixed(1)} ${cy.toFixed(1)})">${layerParts.join('\n')}</g>`
+        );
+      } else {
+        elements.push(layerParts.join('\n'));
+      }
     }
-    const finalLineH = fontSize * 1.18;
-    const blockH = lines.length * finalLineH;
-    const startY = y + Math.max(fontSize, (h - blockH) / 2 + fontSize * 0.84);
-
-    const fill = layer.color && /^#[0-9a-fA-F]{6}$/.test(layer.color) ? layer.color : '#ffffff';
-    const fontWeight = layer.fontWeight === 'normal' ? 'normal' : 'bold';
-    const filterAttr = !layer.bgColor ? 'filter="url(#waTextShadow)"' : '';
-
-    lines.forEach((line, idx) => {
-      const ly = startY + idx * finalLineH;
-      elements.push(
-        `<text x="${textX.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${textAnchor}" font-family="Liberation Sans" font-weight="${fontWeight}" font-size="${fontSize.toFixed(
-          1
-        )}" fill="${fill}" fill-opacity="${opacity.toFixed(2)}" ${filterAttr}>${escapeXml(line)}</text>`
-      );
-    });
   }
 
   const svg = `
@@ -1913,4 +1946,179 @@ export function renderDecomposedLayersOverlayPng(params: {
     },
   });
   return resvg.render().asPng();
+}
+
+/**
+ * Luminance-preserving perimeter flood-fill backdrop recoloring on server HD export,
+ * matching live browser preview behavior without altering foreground objects or shadows.
+ */
+export async function recolorStudioBackdropBuffer(
+  buf: Buffer,
+  tintHex: string,
+  strengthPct = 78
+): Promise<Buffer> {
+  const cleanHex = sanitizeHex(tintHex, '#10b981').replace('#', '');
+  const tr = parseInt(cleanHex.slice(0, 2), 16);
+  const tg = parseInt(cleanHex.slice(2, 4), 16);
+  const tb = parseInt(cleanHex.slice(4, 6), 16);
+  const strength = Math.max(0.1, Math.min(1, strengthPct / 100));
+
+  const { data, info } = await sharp(buf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const w = info.width;
+  const h = info.height;
+  const px = Buffer.from(data);
+
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let count = 0;
+  const step = Math.max(2, Math.floor(Math.min(w, h) / 60));
+  for (let x = 0; x < w; x += step) {
+    for (const y of [2, Math.max(0, h - 3)]) {
+      const i = (y * w + x) * 4;
+      sumR += px[i];
+      sumG += px[i + 1];
+      sumB += px[i + 2];
+      count++;
+    }
+  }
+  for (let y = 0; y < h; y += step) {
+    for (const x of [2, Math.max(0, w - 3)]) {
+      const i = (y * w + x) * 4;
+      sumR += px[i];
+      sumG += px[i + 1];
+      sumB += px[i + 2];
+      count++;
+    }
+  }
+
+  const bgR = sumR / Math.max(1, count);
+  const bgG = sumG / Math.max(1, count);
+  const bgB = sumB / Math.max(1, count);
+  const bgLum = Math.max(24, bgR * 0.299 + bgG * 0.587 + bgB * 0.114);
+
+  const visited = new Uint8Array(w * h);
+  const queue = new Int32Array(w * h);
+  let head = 0;
+  let tail = 0;
+  const maxDistSq = 72 * 72;
+
+  const trySeed = (x: number, y: number) => {
+    const idx = y * w + x;
+    if (visited[idx]) return;
+    const i4 = idx * 4;
+    const dr = px[i4] - bgR;
+    const dg = px[i4 + 1] - bgG;
+    const db = px[i4 + 2] - bgB;
+    if (dr * dr + dg * dg + db * db <= maxDistSq) {
+      visited[idx] = 1;
+      queue[tail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < w; x++) {
+    trySeed(x, 0);
+    trySeed(x, h - 1);
+  }
+  for (let y = 0; y < h; y++) {
+    trySeed(0, y);
+    trySeed(w - 1, y);
+  }
+
+  while (head < tail) {
+    const cur = queue[head++];
+    const cx = cur % w;
+    const cy = (cur - cx) / w;
+    const c4 = cur * 4;
+    const cr = px[c4];
+    const cg = px[c4 + 1];
+    const cb = px[c4 + 2];
+
+    const neighbors = [
+      cx > 0 ? cur - 1 : -1,
+      cx < w - 1 ? cur + 1 : -1,
+      cy > 0 ? cur - w : -1,
+      cy < h - 1 ? cur + w : -1,
+    ];
+    for (const n of neighbors) {
+      if (n < 0 || visited[n]) continue;
+      const n4 = n * 4;
+      const dr = px[n4] - cr;
+      const dg = px[n4 + 1] - cg;
+      const db = px[n4 + 2] - cb;
+      const dBgR = px[n4] - bgR;
+      const dBgG = px[n4 + 1] - bgG;
+      const dBgB = px[n4 + 2] - bgB;
+      if (dr * dr + dg * dg + db * db <= 28 * 28 && dBgR * dBgR + dBgG * dBgG + dBgB * dBgB <= 95 * 95) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+  }
+
+  for (let idx = 0; idx < w * h; idx++) {
+    if (!visited[idx]) continue;
+    const i4 = idx * 4;
+    const r = px[i4];
+    const g = px[i4 + 1];
+    const b = px[i4 + 2];
+    const pixLum = r * 0.299 + g * 0.587 + b * 0.114;
+    const shadeRatio = Math.max(0.55, Math.min(1.28, pixLum / bgLum));
+    const reR = Math.min(255, Math.round(tr * shadeRatio));
+    const reG = Math.min(255, Math.round(tg * shadeRatio));
+    const reB = Math.min(255, Math.round(tb * shadeRatio));
+
+    px[i4] = Math.round(r * (1 - strength) + reR * strength);
+    px[i4 + 1] = Math.round(g * (1 - strength) + reG * strength);
+    px[i4 + 2] = Math.round(b * (1 - strength) + reB * strength);
+  }
+
+  return sharp(px, { raw: { width: w, height: h, channels: 4 } })
+    .png()
+    .toBuffer();
+}
+
+/**
+ * Applies unified global Studio Pro color grading (brightness, contrast, saturation, warmth)
+ * to the composited HD output so background and added elements share cohesive studio finishing.
+ */
+export async function applyGlobalColorGradeBuffer(
+  buf: Buffer,
+  settings: StudioSceneColorSettings
+): Promise<Buffer> {
+  const b = Math.max(0.7, Math.min(1.3, (settings.brightnessPct ?? 100) / 100));
+  const c = Math.max(0.7, Math.min(1.4, (settings.contrastPct ?? 100) / 100));
+  const s = Math.max(0.4, Math.min(1.6, (settings.saturatePct ?? 100) / 100));
+  const w = Math.max(-30, Math.min(30, settings.warmthPct ?? 0));
+
+  let pipe = sharp(buf);
+  if (Math.abs(b - 1) > 0.005 || Math.abs(s - 1) > 0.005) {
+    pipe = pipe.modulate({ brightness: b, saturation: s });
+  }
+  if (Math.abs(c - 1) > 0.005) {
+    pipe = pipe.linear(c, -(128 * c) + 128);
+  }
+  if (Math.abs(w) >= 2) {
+    const meta = await sharp(buf).metadata();
+    const width = meta.width || 720;
+    const height = meta.height || 720;
+    const tintColor = w > 0 ? { r: 245, g: 158, b: 11 } : { r: 56, g: 189, b: 248 };
+    const alpha = Math.min(0.14, Math.abs(w) * 0.0042);
+    const tintOverlay = await sharp({
+      create: {
+        width,
+        height,
+        channels: 4,
+        background: { r: tintColor.r, g: tintColor.g, b: tintColor.b, alpha },
+      },
+    })
+      .png()
+      .toBuffer();
+    const graded = await pipe.png().toBuffer();
+    return sharp(graded)
+      .composite([{ input: tintOverlay, blend: 'over' }])
+      .png()
+      .toBuffer();
+  }
+  return pipe.png().toBuffer();
 }

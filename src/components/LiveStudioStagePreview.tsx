@@ -7,9 +7,14 @@ import {
   Minimize2,
   Move,
   Palette,
+  Plus,
+  Redo2,
   RotateCcw,
+  RotateCw,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   Wand2,
   X,
@@ -33,8 +38,20 @@ import {
   removeWhiteBackgroundFromLogo,
 } from '../lib/logoProcessor.ts';
 import {
+  BACKDROP_TINT_SWATCHES,
+  buildCssFilterFromColorSettings,
+  COLOR_GRADE_PRESETS,
+  recolorBackdropPlateInBrowser,
+  warpImageToPerspectiveQuadDataUrl,
+} from '../lib/studioImageEffects.ts';
+import { STUDIO_OBJECT_PRESETS } from '../lib/studioObjectPresets.ts';
+import {
+  DEFAULT_STUDIO_SCENE_COLOR_SETTINGS,
+  defaultQuadForBox,
   STUDIO_LAYER_ROLE_META,
   type StudioEditableLayer,
+  type StudioPerspectivePoint,
+  type StudioSceneColorSettings,
 } from '../types/studioLayers.ts';
 
 export type CatalogLayoutStyle =
@@ -50,6 +67,7 @@ export interface StudioProductTransform {
   offsetY: number; // -45 .. +45 (% of stage height)
   scale: number; // 0.4 .. 2.0 (1 = 100%)
   fitMode: 'contain' | 'cover';
+  rotationDeg?: number; // -180 .. 180
 }
 
 export const DEFAULT_STUDIO_PRODUCT_TRANSFORM: StudioProductTransform = {
@@ -57,6 +75,7 @@ export const DEFAULT_STUDIO_PRODUCT_TRANSFORM: StudioProductTransform = {
   offsetY: 0,
   scale: 1,
   fitMode: 'contain',
+  rotationDeg: 0,
 };
 
 export interface LiveCatalogPreviewItem {
@@ -107,6 +126,51 @@ interface LiveStudioStagePreviewProps {
   onExtractLogoDominantColor?: (hex: string) => void;
   onTriggerProductUpload?: () => void;
   onSyncCampaignFieldsToLayers?: () => void;
+  sceneColorSettings?: StudioSceneColorSettings;
+  onChangeSceneColorSettings?: (next: StudioSceneColorSettings) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onResetSceneEdits?: () => void;
+}
+
+function fileToOptimizedLayerDataUrl(file: File, maxSide = 720): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve('');
+    reader.onload = () => {
+      const raw = typeof reader.result === 'string' ? reader.result : '';
+      if (!raw) {
+        resolve('');
+        return;
+      }
+      if (file.type === 'image/svg+xml') {
+        resolve(raw);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(16, Math.round((img.width || 1) * scale));
+        const h = Math.max(16, Math.round((img.height || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(raw);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const keepAlpha = file.type === 'image/png' || file.type === 'image/webp';
+        resolve(canvas.toDataURL(keepAlpha ? 'image/png' : 'image/jpeg', 0.88));
+      };
+      img.onerror = () => resolve(raw);
+      img.src = raw;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 function hexWithOpacity(hex: string, opacityPct: number): string {
@@ -177,15 +241,27 @@ export function LiveStudioStagePreview({
   onExtractLogoDominantColor,
   onTriggerProductUpload,
   onSyncCampaignFieldsToLayers,
+  sceneColorSettings = DEFAULT_STUDIO_SCENE_COLOR_SETTINGS,
+  onChangeSceneColorSettings,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onResetSceneEdits,
 }: LiveStudioStagePreviewProps) {
   const authorizedProductSrc = useAuthorizedMediaSrc(productImageBase64);
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const productBoxRef = useRef<HTMLDivElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const screenAssetInputRef = useRef<HTMLInputElement | null>(null);
+  const objectAssetInputRef = useRef<HTMLInputElement | null>(null);
   const [isDraggingProduct, setIsDraggingProduct] = useState(false);
   const [draggingLayer, setDraggingLayer] = useState<DraggableTextRole | null>(null);
   const [spotlightActive, setSpotlightActive] = useState(true);
   const [selectedCustomLayerId, setSelectedCustomLayerId] = useState<string | null>(null);
+  const [showColorProPanel, setShowColorProPanel] = useState(false);
+  const [recoloredBackdropSrc, setRecoloredBackdropSrc] = useState<string | null>(null);
+  const [warpedScreensMap, setWarpedScreensMap] = useState<Record<string, string>>({});
   const [stageDims, setStageDims] = useState<{ width: number; height: number }>({ width: 340, height: 340 });
 
   const hasDecomposedScene = Boolean(
@@ -206,6 +282,25 @@ export function LiveStudioStagePreview({
     moved: boolean;
   } | null>(null);
 
+  const customResizeRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    origW: number;
+    origH: number;
+  } | null>(null);
+
+  const customRotateRef = useRef<{
+    id: string;
+    centerX: number;
+    centerY: number;
+  } | null>(null);
+
+  const customQuadPinRef = useRef<{
+    id: string;
+    cornerIdx: 0 | 1 | 2 | 3;
+  } | null>(null);
+
   const transformRef = useRef<StudioProductTransform>(productTransform);
   transformRef.current = productTransform;
   const onTransformChangeRef = useRef(onProductTransformChange);
@@ -213,12 +308,221 @@ export function LiveStudioStagePreview({
   const layerPosRef = useRef<StudioLayerPositions>(layerPositions);
   layerPosRef.current = layerPositions;
 
+  const stageCssFilter = buildCssFilterFromColorSettings(sceneColorSettings);
+  const effectiveBackdropSrc =
+    sceneColorSettings?.backdropTintColor && recoloredBackdropSrc
+      ? recoloredBackdropSrc
+      : backdropImage;
+
+  useEffect(() => {
+    const tint = sceneColorSettings?.backdropTintColor;
+    if (!backdropImage || !tint) {
+      setRecoloredBackdropSrc(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      recolorBackdropPlateInBrowser(
+        backdropImage,
+        tint,
+        sceneColorSettings?.backdropTintStrength ?? 78
+      )
+        .then((res) => {
+          if (!cancelled) setRecoloredBackdropSrc(res);
+        })
+        .catch(() => {
+          if (!cancelled) setRecoloredBackdropSrc(null);
+        });
+    }, 80);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [backdropImage, sceneColorSettings?.backdropTintColor, sceneColorSettings?.backdropTintStrength]);
+
+  useEffect(() => {
+    if (!decomposedLayers || decomposedLayers.length === 0) {
+      setWarpedScreensMap({});
+      return;
+    }
+    const screenLayers = decomposedLayers.filter(
+      (l) => l.role === 'screen_slot' && l.assetDataUrl && l.perspectiveQuad?.length === 4
+    );
+    if (screenLayers.length === 0) {
+      setWarpedScreensMap({});
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const nextMap: Record<string, string> = {};
+      for (const sl of screenLayers) {
+        if (!sl.assetDataUrl || !sl.perspectiveQuad) continue;
+        try {
+          const warped = await warpImageToPerspectiveQuadDataUrl({
+            src: sl.assetDataUrl,
+            width: Math.max(240, Math.round(stageDims.width * 1.4)),
+            height: Math.max(240, Math.round(stageDims.height * 1.4)),
+            quad: sl.perspectiveQuad,
+            borderRadiusPct: sl.borderRadiusPct ?? 4,
+            glassSheen: sl.glassSheen,
+          });
+          nextMap[sl.id] = warped;
+        } catch {
+          // fallback ignored
+        }
+      }
+      if (!cancelled) {
+        setWarpedScreensMap(nextMap);
+      }
+    }, 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [decomposedLayers, stageDims.width, stageDims.height]);
+
   const updateCustomLayer = (id: string, patch: Partial<StudioEditableLayer>) => {
     if (!decomposedLayers || !onChangeDecomposedLayers) return;
     onChangeDecomposedLayers(
-      decomposedLayers.map((l) => (l.id === id ? { ...l, ...patch } : l))
+      decomposedLayers.map((l) => {
+        if (l.id !== id) return l;
+        let nextLayer = { ...l, ...patch };
+        if (
+          l.role === 'screen_slot' &&
+          typeof patch.rotationDeg === 'number' &&
+          !patch.perspectiveQuad &&
+          l.perspectiveQuad?.length === 4
+        ) {
+          const prevRot = l.rotationDeg ?? 0;
+          const deltaDeg = patch.rotationDeg - prevRot;
+          if (Math.abs(deltaDeg) >= 0.1) {
+            const rad = (deltaDeg * Math.PI) / 180;
+            const cos = Math.cos(rad);
+            const sin = Math.sin(rad);
+            const q = l.perspectiveQuad;
+            const cx = (q[0].xPct + q[1].xPct + q[2].xPct + q[3].xPct) / 4;
+            const cy = (q[0].yPct + q[1].yPct + q[2].yPct + q[3].yPct) / 4;
+            const aspect = Math.max(0.3, stageDims.width / Math.max(1, stageDims.height));
+            const rotatedQuad = q.map((pt) => {
+              const dx = (pt.xPct - cx) * aspect;
+              const dy = pt.yPct - cy;
+              const rx = dx * cos - dy * sin;
+              const ry = dx * sin + dy * cos;
+              return {
+                xPct: Math.round((cx + rx / aspect) * 100) / 100,
+                yPct: Math.round((cy + ry) * 100) / 100,
+              };
+            }) as [
+              StudioPerspectivePoint,
+              StudioPerspectivePoint,
+              StudioPerspectivePoint,
+              StudioPerspectivePoint
+            ];
+            nextLayer = { ...nextLayer, perspectiveQuad: rotatedQuad };
+          }
+        }
+        return nextLayer;
+      })
     );
   };
+
+  const deleteCustomLayer = (id: string) => {
+    if (!decomposedLayers || !onChangeDecomposedLayers) return;
+    const target = decomposedLayers.find((l) => l.id === id);
+    if (!target || target.removable === false || target.locked) return;
+    onChangeDecomposedLayers(decomposedLayers.filter((l) => l.id !== id));
+    if (selectedCustomLayerId === id) {
+      setSelectedCustomLayerId(null);
+    }
+  };
+
+  const addCustomTextLayer = () => {
+    if (!decomposedLayers || !onChangeDecomposedLayers) return;
+    const newId = `txt_${Date.now().toString(36)}`;
+    const nextLayer: StudioEditableLayer = {
+      id: newId,
+      role: 'subtitle',
+      label: 'Nouveau texte',
+      text: 'Offre Spéciale',
+      xPct: 18,
+      yPct: 44,
+      wPct: 64,
+      hPct: 11,
+      rotationDeg: 0,
+      fontSizePct: 3.4,
+      fontWeight: 'bold',
+      align: 'center',
+      color: '#ffffff',
+      bgColor: null,
+      opacity: 1,
+      removable: true,
+      zIndex: (decomposedLayers.length || 1) + 12,
+    };
+    onChangeDecomposedLayers([...decomposedLayers, nextLayer]);
+    setSelectedCustomLayerId(newId);
+    setSpotlightActive(true);
+  };
+
+  const addCustomObjectLayer = () => {
+    if (!decomposedLayers || !onChangeDecomposedLayers) return;
+    const preset = STUDIO_OBJECT_PRESETS[0];
+    const newId = `obj_${Date.now().toString(36)}`;
+    const nextLayer: StudioEditableLayer = {
+      id: newId,
+      role: 'object_slot',
+      label: preset.label,
+      xPct: 30,
+      yPct: 26,
+      wPct: 40,
+      hPct: 42,
+      rotationDeg: 0,
+      opacity: 1,
+      hueRotateDeg: 0,
+      brightnessPct: 100,
+      saturatePct: 100,
+      blendMode: 'normal',
+      assetDataUrl: preset.dataUrl,
+      removable: true,
+      zIndex: (decomposedLayers.length || 1) + 10,
+    };
+    onChangeDecomposedLayers([...decomposedLayers, nextLayer]);
+    setSelectedCustomLayerId(newId);
+    setSpotlightActive(true);
+  };
+
+  useEffect(() => {
+    if (mode !== 'single') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (!isInput && canUndo && onUndo) {
+          e.preventDefault();
+          onUndo();
+        }
+      } else if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        if (!isInput && canRedo && onRedo) {
+          e.preventDefault();
+          onRedo();
+        }
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && !isInput && selectedCustomLayer) {
+        if (selectedCustomLayer.removable !== false && !selectedCustomLayer.locked) {
+          e.preventDefault();
+          deleteCustomLayer(selectedCustomLayer.id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, canUndo, canRedo, onUndo, onRedo, selectedCustomLayer, decomposedLayers]);
 
   const handleCustomLayerPointerDown =
     (layer: StudioEditableLayer) => (e: React.PointerEvent<HTMLDivElement>) => {
@@ -258,15 +562,172 @@ export function LiveStudioStagePreview({
     const dyPct = (dyPx / rect.height) * 100;
     const target = decomposedLayers.find((l) => l.id === st.id);
     if (!target) return;
-    const nextX = Math.max(0, Math.min(100 - target.wPct, Math.round((st.origX + dxPct) * 10) / 10));
-    const nextY = Math.max(0, Math.min(100 - target.hPct, Math.round((st.origY + dyPct) * 10) / 10));
-    updateCustomLayer(st.id, { xPct: nextX, yPct: nextY });
+    const nextX = Math.max(-10, Math.min(100 - target.wPct * 0.4, Math.round((st.origX + dxPct) * 10) / 10));
+    const nextY = Math.max(-10, Math.min(100 - target.hPct * 0.4, Math.round((st.origY + dyPct) * 10) / 10));
+    if (target.role === 'screen_slot' && target.perspectiveQuad?.length === 4) {
+      const deltaX = nextX - target.xPct;
+      const deltaY = nextY - target.yPct;
+      const shiftedQuad = target.perspectiveQuad.map((p) => ({
+        xPct: Math.round((p.xPct + deltaX) * 100) / 100,
+        yPct: Math.round((p.yPct + deltaY) * 100) / 100,
+      })) as [StudioPerspectivePoint, StudioPerspectivePoint, StudioPerspectivePoint, StudioPerspectivePoint];
+      updateCustomLayer(st.id, { xPct: nextX, yPct: nextY, perspectiveQuad: shiftedQuad });
+    } else {
+      updateCustomLayer(st.id, { xPct: nextX, yPct: nextY });
+    }
   };
 
   const handleCustomLayerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const st = customDragRef.current;
     if (!st) return;
     customDragRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRotateHandlePointerDown =
+    (layer: StudioEditableLayer) => (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const stage = stageBoxRef.current;
+      if (!stage) return;
+      const rect = stage.getBoundingClientRect();
+      const centerX = rect.left + ((layer.xPct + layer.wPct / 2) / 100) * rect.width;
+      const centerY = rect.top + ((layer.yPct + layer.hPct / 2) / 100) * rect.height;
+      customRotateRef.current = { id: layer.id, centerX, centerY };
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    };
+
+  const handleRotateHandlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const st = customRotateRef.current;
+    if (!st) return;
+    e.stopPropagation();
+    const rad = Math.atan2(e.clientY - st.centerY, e.clientX - st.centerX);
+    let deg = Math.round((rad * 180) / Math.PI + 90);
+    while (deg > 180) deg -= 360;
+    while (deg < -180) deg += 360;
+    updateCustomLayer(st.id, { rotationDeg: deg });
+  };
+
+  const handleRotateHandlePointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!customRotateRef.current) return;
+    customRotateRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResizeHandlePointerDown =
+    (layer: StudioEditableLayer) => (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      customResizeRef.current = {
+        id: layer.id,
+        startX: e.clientX,
+        startY: e.clientY,
+        origW: layer.wPct,
+        origH: layer.hPct,
+      };
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    };
+
+  const handleResizeHandlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = customResizeRef.current;
+    const stage = stageBoxRef.current;
+    if (!st || !stage) return;
+    e.stopPropagation();
+    const rect = stage.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+    const dxPct = ((e.clientX - st.startX) / rect.width) * 100;
+    const dyPct = ((e.clientY - st.startY) / rect.height) * 100;
+    const nextW = Math.max(6, Math.min(100, Math.round((st.origW + dxPct) * 10) / 10));
+    const nextH = Math.max(4, Math.min(100, Math.round((st.origH + dyPct) * 10) / 10));
+    const target = decomposedLayers?.find((l) => l.id === st.id);
+    if (target?.role === 'screen_slot' && target.perspectiveQuad?.length === 4 && target.wPct > 1 && target.hPct > 1) {
+      const sx = nextW / target.wPct;
+      const sy = nextH / target.hPct;
+      const scaledQuad = target.perspectiveQuad.map((p) => ({
+        xPct: Math.round((target.xPct + (p.xPct - target.xPct) * sx) * 100) / 100,
+        yPct: Math.round((target.yPct + (p.yPct - target.yPct) * sy) * 100) / 100,
+      })) as [StudioPerspectivePoint, StudioPerspectivePoint, StudioPerspectivePoint, StudioPerspectivePoint];
+      updateCustomLayer(st.id, {
+        wPct: nextW,
+        hPct: nextH,
+        perspectiveQuad: scaledQuad,
+      });
+    } else {
+      updateCustomLayer(st.id, {
+        wPct: nextW,
+        hPct: nextH,
+      });
+    }
+  };
+
+  const handleResizeHandlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!customResizeRef.current) return;
+    customResizeRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleQuadPinPointerDown =
+    (layerId: string, cornerIdx: 0 | 1 | 2 | 3) => (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      customQuadPinRef.current = { id: layerId, cornerIdx };
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    };
+
+  const handleQuadPinPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const st = customQuadPinRef.current;
+    const stage = stageBoxRef.current;
+    if (!st || !stage || !decomposedLayers) return;
+    e.stopPropagation();
+    const rect = stage.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+    const xPct = Math.max(-5, Math.min(105, Math.round((((e.clientX - rect.left) / rect.width) * 100) * 10) / 10));
+    const yPct = Math.max(-5, Math.min(105, Math.round((((e.clientY - rect.top) / rect.height) * 100) * 10) / 10));
+    const layer = decomposedLayers.find((l) => l.id === st.id);
+    if (!layer) return;
+    const baseQuad =
+      layer.perspectiveQuad && layer.perspectiveQuad.length === 4
+        ? [...layer.perspectiveQuad]
+        : defaultQuadForBox(layer.xPct, layer.yPct, layer.wPct, layer.hPct);
+    baseQuad[st.cornerIdx] = { xPct, yPct };
+    updateCustomLayer(st.id, {
+      perspectiveQuad: [baseQuad[0], baseQuad[1], baseQuad[2], baseQuad[3]],
+    });
+  };
+
+  const handleQuadPinPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!customQuadPinRef.current) return;
+    customQuadPinRef.current = null;
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -294,6 +755,34 @@ export function LiveStudioStagePreview({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleScreenFileInput = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedCustomLayer || selectedCustomLayer.role !== 'screen_slot') return;
+    const dataUrl = await fileToOptimizedLayerDataUrl(file, 760);
+    if (!dataUrl) return;
+    updateCustomLayer(selectedCustomLayer.id, {
+      assetDataUrl: dataUrl,
+      perspectiveQuad:
+        selectedCustomLayer.perspectiveQuad ||
+        defaultQuadForBox(
+          selectedCustomLayer.xPct,
+          selectedCustomLayer.yPct,
+          selectedCustomLayer.wPct,
+          selectedCustomLayer.hPct
+        ),
+    });
+  };
+
+  const handleObjectFileInput = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedCustomLayer) return;
+    const dataUrl = await fileToOptimizedLayerDataUrl(file, 680);
+    if (!dataUrl) return;
+    updateCustomLayer(selectedCustomLayer.id, { assetDataUrl: dataUrl });
   };
 
   useEffect(() => {
@@ -482,12 +971,19 @@ export function LiveStudioStagePreview({
   const resolvedCtaBg = textStyle.ctaBgColor || colors.ctaBgColor;
   const resolvedCtaText = textStyle.ctaTextColor || colors.ctaTextColor;
 
-  const clampTransform = (t: StudioProductTransform): StudioProductTransform => ({
-    offsetX: Math.max(-45, Math.min(45, Math.round(t.offsetX))),
-    offsetY: Math.max(-45, Math.min(45, Math.round(t.offsetY))),
-    scale: Math.max(0.4, Math.min(2.0, Math.round(t.scale * 100) / 100)),
-    fitMode: t.fitMode === 'cover' ? 'cover' : 'contain',
-  });
+  const clampTransform = (t: StudioProductTransform): StudioProductTransform => {
+    const rawRot = Number(t.rotationDeg ?? 0);
+    const clampedRot = Number.isFinite(rawRot)
+      ? Math.max(-180, Math.min(180, Math.round(rawRot)))
+      : 0;
+    return {
+      offsetX: Math.max(-45, Math.min(45, Math.round(t.offsetX))),
+      offsetY: Math.max(-45, Math.min(45, Math.round(t.offsetY))),
+      scale: Math.max(0.4, Math.min(2.0, Math.round(t.scale * 100) / 100)),
+      fitMode: t.fitMode === 'cover' ? 'cover' : 'contain',
+      rotationDeg: clampedRot,
+    };
+  };
 
   useEffect(() => {
     const el = productBoxRef.current;
@@ -632,32 +1128,107 @@ export function LiveStudioStagePreview({
       onContextMenu={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
     >
-      {/* Click-to-Edit Spotlight Toolbar for Decomposed Custom Templates */}
-      {hasDecomposedScene && (
-        <div className="w-full max-w-[520px] flex flex-wrap items-center justify-between gap-2 px-1">
-          <button
-            type="button"
-            onClick={() => setSpotlightActive((v) => !v)}
-            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-              spotlightActive
-                ? 'bg-emerald-600/20 border-emerald-400/60 text-emerald-200'
-                : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            {spotlightActive ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            Surbrillance zones ({editableCustomCount})
-          </button>
-          {onSyncCampaignFieldsToLayers && (
-            <button
-              type="button"
-              onClick={onSyncCampaignFieldsToLayers}
-              className="px-2.5 py-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              title="Injecter votre Titre, Prix, Sous-titre et Bouton dans les zones cliquables"
-            >
-              <Wand2 className="w-3.5 h-3.5" />
-              Remplir avec mon annonce
-            </button>
-          )}
+      {/* Pro Studio Toolbar: Undo/Redo, Reset, Spotlight, Add Layer & Color Grading */}
+      {mode === 'single' && (
+        <div className="w-full max-w-[520px] flex flex-wrap items-center justify-between gap-1.5 px-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onUndo && (
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                title="Annuler la dernière action (Ctrl+Z)"
+                className="px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                Annuler
+              </button>
+            )}
+            {onRedo && (
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                title="Rétablir (Ctrl+Y)"
+                className="px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onResetSceneEdits && (
+              <button
+                type="button"
+                onClick={onResetSceneEdits}
+                title="Réinitialiser les modifications du décor"
+                className="px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Réinit.
+              </button>
+            )}
+            {hasDecomposedScene && (
+              <button
+                type="button"
+                onClick={() => setSpotlightActive((v) => !v)}
+                className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap ${
+                  spotlightActive
+                    ? 'bg-emerald-600/20 border-emerald-400/60 text-emerald-200'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {spotlightActive ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                Zones ({editableCustomCount})
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {hasDecomposedScene && onChangeDecomposedLayers && (
+              <>
+                <button
+                  type="button"
+                  onClick={addCustomTextLayer}
+                  className="px-2 py-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Plus className="w-3 h-3" />
+                  Texte
+                </button>
+                <button
+                  type="button"
+                  onClick={addCustomObjectLayer}
+                  className="px-2 py-1.5 rounded-lg border border-pink-400/40 bg-pink-500/15 hover:bg-pink-500/25 text-pink-200 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Plus className="w-3 h-3" />
+                  Objet
+                </button>
+              </>
+            )}
+            {hasDecomposedScene && onSyncCampaignFieldsToLayers && (
+              <button
+                type="button"
+                onClick={onSyncCampaignFieldsToLayers}
+                className="px-2 py-1.5 rounded-lg border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+                title="Injecter votre Titre, Prix, Sous-titre et Bouton dans les zones cliquables"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                Remplir
+              </button>
+            )}
+            {onChangeSceneColorSettings && (
+              <button
+                type="button"
+                onClick={() => setShowColorProPanel((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap ${
+                  showColorProPanel || sceneColorSettings.backdropTintColor || sceneColorSettings.preset !== 'original'
+                    ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                    : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                Couleurs & Pro
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -666,6 +1237,20 @@ export function LiveStudioStagePreview({
         type="file"
         accept="image/png,image/jpeg,image/webp,image/svg+xml"
         onChange={handleLogoFileInput}
+        className="hidden"
+      />
+      <input
+        ref={screenAssetInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+        onChange={handleScreenFileInput}
+        className="hidden"
+      />
+      <input
+        ref={objectAssetInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+        onChange={handleObjectFileInput}
         className="hidden"
       />
 
@@ -682,22 +1267,24 @@ export function LiveStudioStagePreview({
           WebkitTouchCallout: 'none',
         }}
       >
-        {/* Photorealistic Backdrop Plate + Color Tinting Overlay */}
-        {backdropImage && (
+        {/* Photorealistic Backdrop Plate + Color Tinting Overlay + Global Color Grade Filter */}
+        {effectiveBackdropSrc && (
           <>
             <img
-              src={backdropImage}
+              src={effectiveBackdropSrc}
               alt=""
               draggable={false}
               className={`absolute inset-0 w-full h-full object-cover pointer-events-none select-none ${
                 hasDecomposedScene ? 'opacity-100' : 'opacity-55'
               }`}
+              style={{ filter: stageCssFilter }}
             />
             {!hasDecomposedScene && (
               <div
                 className="absolute inset-0 pointer-events-none"
                 style={{
                   background: `linear-gradient(180deg, ${colors.primaryColor}b8 0%, ${colors.primaryColor}55 48%, ${colors.secondaryColor}e0 100%)`,
+                  filter: stageCssFilter,
                 }}
               />
             )}
@@ -710,6 +1297,7 @@ export function LiveStudioStagePreview({
             className="absolute inset-0 pointer-events-none"
             style={{
               background: `radial-gradient(circle at ${defaultAnchorX}% 36%, ${colors.accentColor}2e 0%, transparent 60%)`,
+              filter: stageCssFilter,
             }}
           />
         )}
@@ -991,7 +1579,8 @@ export function LiveStudioStagePreview({
                   top: `${productTopPct}%`,
                   width: `${productWidthPct}%`,
                   height: `${productHeightPct}%`,
-                  transform: 'translate(-50%, -50%)',
+                  transform: `translate(-50%, -50%) rotate(${productTransform.rotationDeg || 0}deg)`,
+                  filter: stageCssFilter,
                 }}
               >
                 {/* Grounded studio contact shadow directly under subject */}
@@ -1048,9 +1637,30 @@ export function LiveStudioStagePreview({
               </div>
             ) : null}
 
-            {/* Layer 2A: Click-to-Edit Spotlight Decomposed Layers (when custom decomposed backdrop is active) */}
+            {/* Layer 2A: Click-to-Edit Spotlight Decomposed Layers + 4-Corner Perspective Screens + Objects */}
             {hasDecomposedScene && !hideTextOverlay && decomposedLayers && (
-              <div className="absolute inset-0 z-25 pointer-events-none">
+              <div
+                className="absolute inset-0 z-25 pointer-events-none"
+                style={{ filter: stageCssFilter }}
+              >
+                {/* Rendered Perspective Warped Screens (full-stage transparent quads) */}
+                {decomposedLayers
+                  .filter((l) => l.role === 'screen_slot' && warpedScreensMap[l.id])
+                  .sort((a, b) => (a.zIndex ?? 10) - (b.zIndex ?? 10))
+                  .map((sl) => (
+                    <img
+                      key={`warped_${sl.id}`}
+                      src={warpedScreensMap[sl.id]}
+                      alt=""
+                      draggable={false}
+                      className="absolute inset-0 w-full h-full object-fill pointer-events-none select-none"
+                      style={{
+                        opacity: sl.opacity ?? 1,
+                        zIndex: sl.zIndex ?? 16,
+                      }}
+                    />
+                  ))}
+
                 {[...decomposedLayers]
                   .sort((a, b) => (a.zIndex ?? 10) - (b.zIndex ?? 10))
                   .map((layer) => {
@@ -1069,128 +1679,234 @@ export function LiveStudioStagePreview({
                     const showFrame = !isLocked && (spotlightActive || isSelected);
                     const slotLogoSrc =
                       layer.role === 'logo_slot' ? advertiserLogoBase64 || layer.assetDataUrl : undefined;
+                    const hasPerLayerColorFilter =
+                      (layer.hueRotateDeg ?? 0) !== 0 ||
+                      (layer.brightnessPct ?? 100) !== 100 ||
+                      (layer.saturatePct ?? 100) !== 100;
+                    const perLayerCssFilter = hasPerLayerColorFilter
+                      ? `hue-rotate(${layer.hueRotateDeg ?? 0}deg) brightness(${((layer.brightnessPct ?? 100) / 100).toFixed(2)}) saturate(${((layer.saturatePct ?? 100) / 100).toFixed(2)})`
+                      : undefined;
 
                     if (layer.role === 'product_slot' && authorizedProductSrc && !showFrame) {
                       return null;
                     }
 
+                    const activeQuad =
+                      layer.role === 'screen_slot'
+                        ? layer.perspectiveQuad || defaultQuadForBox(layer.xPct, layer.yPct, layer.wPct, layer.hPct)
+                        : null;
+
                     return (
-                      <div
-                        key={layer.id}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (!isLocked) {
-                            setSelectedCustomLayerId(layer.id);
-                          }
-                        }}
-                        onPointerDown={handleCustomLayerPointerDown(layer)}
-                        onPointerMove={handleCustomLayerPointerMove}
-                        onPointerUp={handleCustomLayerPointerUp}
-                        onPointerCancel={handleCustomLayerPointerUp}
-                        title={isLocked ? undefined : `Cliquez ou glissez pour modifier : ${layer.label}`}
-                        className={`group absolute flex items-center justify-center transition-shadow ${
-                          isLocked ? 'pointer-events-none' : 'pointer-events-auto cursor-pointer touch-none'
-                        }`}
-                        style={{
-                          left: `${layer.xPct}%`,
-                          top: `${layer.yPct}%`,
-                          width: `${layer.wPct}%`,
-                          height: `${layer.hPct}%`,
-                          opacity: layer.opacity ?? 1,
-                          zIndex: isSelected ? 40 : layer.zIndex ?? 20,
-                          backgroundColor:
-                            isTextRole || layer.role === 'accent_shape'
-                              ? layer.bgColor || 'transparent'
-                              : undefined,
-                          borderRadius:
-                            layer.borderRadiusPct !== undefined
-                              ? `${Math.min(20, layer.borderRadiusPct)}%`
-                              : layer.role === 'cta_button' || layer.role === 'price_badge'
-                              ? '10px'
-                              : '6px',
-                          outline: showFrame
-                            ? isSelected
-                              ? `2px solid ${meta.accentHex}`
-                              : `1.5px dashed ${meta.accentHex}cc`
-                            : 'none',
-                          outlineOffset: '1px',
-                          backgroundImage:
-                            showFrame && !isTextRole && !slotLogoSrc && layer.role !== 'accent_shape'
-                              ? `linear-gradient(135deg, ${meta.accentHex}24 0%, ${meta.accentHex}10 100%)`
-                              : undefined,
-                        }}
-                      >
-                        {showFrame && (
-                          <span
-                            className={`pointer-events-none absolute -top-3.5 left-0 px-1.5 py-0.5 rounded text-[8px] font-bold leading-none whitespace-nowrap shadow ${
-                              isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                            } transition-opacity`}
-                            style={{
-                              backgroundColor: meta.accentHex,
-                              color: '#ffffff',
-                            }}
-                          >
-                            {meta.shortFr}
-                          </span>
-                        )}
-
-                        {isTextRole && (
-                          <div
-                            className="w-full h-full px-1 flex items-center overflow-hidden leading-tight"
-                            style={{
-                              justifyContent:
-                                layer.align === 'left'
-                                  ? 'flex-start'
-                                  : layer.align === 'right'
-                                  ? 'flex-end'
-                                  : 'center',
-                              textAlign: layer.align || 'center',
-                              color: layer.color || '#ffffff',
-                              fontSize: `${fontPx}px`,
-                              fontWeight: layer.fontWeight === 'normal' ? 500 : 800,
-                              fontFamily: textFontCss,
-                              textShadow: !layer.bgColor ? '0 1px 4px rgba(0,0,0,0.65)' : undefined,
-                            }}
-                          >
-                            <span className="line-clamp-3 break-words w-full">{layer.text || layer.label}</span>
-                          </div>
-                        )}
-
-                        {layer.role === 'logo_slot' &&
-                          (slotLogoSrc ? (
-                            <img
-                              src={slotLogoSrc}
-                              alt="Logo"
-                              draggable={false}
-                              className="w-full h-full object-contain pointer-events-none"
-                            />
-                          ) : (
-                            <span className="text-[9px] font-bold text-white px-1.5 py-0.5 rounded bg-slate-950/70 whitespace-nowrap">
-                              + Logo
-                            </span>
-                          ))}
-
-                        {layer.role === 'product_slot' && !authorizedProductSrc && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
+                      <div key={layer.id}>
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!isLocked) {
                               setSelectedCustomLayerId(layer.id);
-                              onTriggerProductUpload?.();
-                            }}
-                            className="px-2 py-1 rounded-lg bg-slate-950/75 border border-emerald-400/70 text-[9px] font-bold text-emerald-200 hover:bg-slate-900 whitespace-nowrap"
-                          >
-                            + Importer Produit
-                          </button>
-                        )}
+                            }
+                          }}
+                          onPointerDown={handleCustomLayerPointerDown(layer)}
+                          onPointerMove={handleCustomLayerPointerMove}
+                          onPointerUp={handleCustomLayerPointerUp}
+                          onPointerCancel={handleCustomLayerPointerUp}
+                          title={isLocked ? undefined : `Cliquez, glissez ou pivotez : ${layer.label}`}
+                          className={`group absolute flex items-center justify-center transition-shadow ${
+                            isLocked ? 'pointer-events-none' : 'pointer-events-auto cursor-pointer touch-none'
+                          }`}
+                          style={{
+                            left: `${layer.xPct}%`,
+                            top: `${layer.yPct}%`,
+                            width: `${layer.wPct}%`,
+                            height: `${layer.hPct}%`,
+                            transform: layer.rotationDeg ? `rotate(${layer.rotationDeg}deg)` : undefined,
+                            transformOrigin: 'center center',
+                            opacity: layer.opacity ?? 1,
+                            mixBlendMode: layer.blendMode || 'normal',
+                            filter: perLayerCssFilter,
+                            zIndex: isSelected ? 40 : layer.zIndex ?? 20,
+                            backgroundColor:
+                              isTextRole || layer.role === 'accent_shape'
+                                ? layer.bgColor || 'transparent'
+                                : undefined,
+                            borderRadius:
+                              layer.borderRadiusPct !== undefined
+                                ? `${Math.min(24, layer.borderRadiusPct)}%`
+                                : layer.role === 'cta_button' || layer.role === 'price_badge'
+                                ? '10px'
+                                : '6px',
+                            outline: showFrame
+                              ? isSelected
+                                ? `2px solid ${meta.accentHex}`
+                                : `1.5px dashed ${meta.accentHex}cc`
+                              : 'none',
+                            outlineOffset: '1px',
+                            backgroundImage:
+                              showFrame &&
+                              !isTextRole &&
+                              !slotLogoSrc &&
+                              !layer.assetDataUrl &&
+                              layer.role !== 'accent_shape'
+                                ? `linear-gradient(135deg, ${meta.accentHex}24 0%, ${meta.accentHex}10 100%)`
+                                : undefined,
+                          }}
+                        >
+                          {showFrame && (
+                            <span
+                              className={`pointer-events-none absolute -top-4 left-0 px-1.5 py-0.5 rounded text-[8px] font-bold leading-none whitespace-nowrap shadow ${
+                                isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                              } transition-opacity`}
+                              style={{
+                                backgroundColor: meta.accentHex,
+                                color: '#ffffff',
+                              }}
+                            >
+                              {meta.shortFr}
+                              {layer.rotationDeg ? ` · ${Math.round(layer.rotationDeg)}°` : ''}
+                            </span>
+                          )}
 
-                        {layer.role === 'decor_image' && layer.assetDataUrl && (
-                          <img
-                            src={layer.assetDataUrl}
-                            alt={layer.label}
-                            draggable={false}
-                            className="w-full h-full object-contain pointer-events-none"
-                          />
+                          {isTextRole && (
+                            <div
+                              className="w-full h-full px-1 flex items-center overflow-hidden leading-tight"
+                              style={{
+                                justifyContent:
+                                  layer.align === 'left'
+                                    ? 'flex-start'
+                                    : layer.align === 'right'
+                                    ? 'flex-end'
+                                    : 'center',
+                                textAlign: layer.align || 'center',
+                                color: layer.color || '#ffffff',
+                                fontSize: `${fontPx}px`,
+                                fontWeight: layer.fontWeight === 'normal' ? 500 : 800,
+                                fontFamily: textFontCss,
+                                textShadow: !layer.bgColor ? '0 1px 4px rgba(0,0,0,0.65)' : undefined,
+                              }}
+                            >
+                              <span className="line-clamp-3 break-words w-full">{layer.text || layer.label}</span>
+                            </div>
+                          )}
+
+                          {layer.role === 'logo_slot' &&
+                            (slotLogoSrc ? (
+                              <img
+                                src={slotLogoSrc}
+                                alt="Logo"
+                                draggable={false}
+                                className="w-full h-full object-contain pointer-events-none"
+                              />
+                            ) : (
+                              <span className="text-[9px] font-bold text-white px-1.5 py-0.5 rounded bg-slate-950/70 whitespace-nowrap">
+                                + Logo
+                              </span>
+                            ))}
+
+                          {layer.role === 'product_slot' && !authorizedProductSrc && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCustomLayerId(layer.id);
+                                onTriggerProductUpload?.();
+                              }}
+                              className="px-2 py-1 rounded-lg bg-slate-950/75 border border-emerald-400/70 text-[9px] font-bold text-emerald-200 hover:bg-slate-900 whitespace-nowrap"
+                            >
+                              + Importer Produit
+                            </button>
+                          )}
+
+                          {layer.role === 'screen_slot' && !layer.assetDataUrl && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCustomLayerId(layer.id);
+                                screenAssetInputRef.current?.click();
+                              }}
+                              className="px-2 py-1 rounded-lg bg-slate-950/80 border border-cyan-400/70 text-[9px] font-bold text-cyan-200 hover:bg-slate-900 whitespace-nowrap"
+                            >
+                              + Remplacer Écran
+                            </button>
+                          )}
+
+                          {(layer.role === 'decor_image' || layer.role === 'object_slot') &&
+                            (layer.assetDataUrl ? (
+                              <img
+                                src={layer.assetDataUrl}
+                                alt={layer.label}
+                                draggable={false}
+                                className="w-full h-full object-contain pointer-events-none"
+                              />
+                            ) : (
+                              <span className="text-[9px] font-bold text-white px-1.5 py-0.5 rounded bg-slate-950/70 whitespace-nowrap">
+                                Remplacer objet
+                              </span>
+                            ))}
+
+                          {/* 360° Rotate Handle & Corner Resize Handle when layer is selected */}
+                          {isSelected && !isLocked && onChangeDecomposedLayers && (
+                            <>
+                              <button
+                                type="button"
+                                onPointerDown={handleRotateHandlePointerDown(layer)}
+                                onPointerMove={handleRotateHandlePointerMove}
+                                onPointerUp={handleRotateHandlePointerUp}
+                                onPointerCancel={handleRotateHandlePointerUp}
+                                onClick={(e) => e.stopPropagation()}
+                                title="Glissez pour pivoter à 360°"
+                                className="absolute -top-6 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-slate-950 border border-emerald-400 text-emerald-300 flex items-center justify-center shadow-lg cursor-grab active:cursor-grabbing"
+                              >
+                                <RotateCw className="w-2.5 h-2.5" />
+                              </button>
+                              <div
+                                onPointerDown={handleResizeHandlePointerDown(layer)}
+                                onPointerMove={handleResizeHandlePointerMove}
+                                onPointerUp={handleResizeHandlePointerUp}
+                                onPointerCancel={handleResizeHandlePointerUp}
+                                onClick={(e) => e.stopPropagation()}
+                                title="Glissez pour redimensionner"
+                                className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 rounded-sm bg-white border-2 border-emerald-500 shadow cursor-nwse-resize"
+                              />
+                            </>
+                          )}
+                        </div>
+
+                        {/* 4-Corner Perspective Quad Pins for selected screen_slot */}
+                        {isSelected && activeQuad && !isLocked && onChangeDecomposedLayers && (
+                          <>
+                            <svg
+                              viewBox="0 0 100 100"
+                              preserveAspectRatio="none"
+                              className="absolute inset-0 w-full h-full pointer-events-none z-45"
+                            >
+                              <polygon
+                                points={activeQuad.map((p) => `${p.xPct},${p.yPct}`).join(' ')}
+                                fill="rgba(6, 182, 212, 0.10)"
+                                stroke="#22d3ee"
+                                strokeWidth="0.7"
+                                strokeDasharray="1.8 1.2"
+                              />
+                            </svg>
+                            {([0, 1, 2, 3] as const).map((cIdx) => (
+                              <button
+                                key={`pin_${layer.id}_${cIdx}`}
+                                type="button"
+                                onPointerDown={handleQuadPinPointerDown(layer.id, cIdx)}
+                                onPointerMove={handleQuadPinPointerMove}
+                                onPointerUp={handleQuadPinPointerUp}
+                                onPointerCancel={handleQuadPinPointerUp}
+                                onClick={(e) => e.stopPropagation()}
+                                title={`Coin perspective ${cIdx + 1} — glissez pour caler sur l'écran`}
+                                className="pointer-events-auto absolute z-50 w-4 h-4 -ml-2 -mt-2 rounded-full bg-cyan-500 border-2 border-white text-[8px] font-black text-slate-950 flex items-center justify-center shadow-lg cursor-move touch-none"
+                                style={{
+                                  left: `${activeQuad[cIdx].xPct}%`,
+                                  top: `${activeQuad[cIdx].yPct}%`,
+                                }}
+                              >
+                                {cIdx + 1}
+                              </button>
+                            ))}
+                          </>
                         )}
                       </div>
                     );
@@ -1504,7 +2220,7 @@ export function LiveStudioStagePreview({
         )}
       </div>
 
-      {/* Direct Click-to-Edit Layer Inspector Dock (appears when advertiser clicks a highlighted zone) */}
+      {/* Direct Click-to-Edit Layer Inspector Dock */}
       {hasDecomposedScene && selectedCustomLayer && onChangeDecomposedLayers && (
         <div className="w-full max-w-[520px] rounded-xl bg-slate-900/95 border border-emerald-500/40 p-3 space-y-2.5 text-slate-100">
           <div className="flex items-center justify-between gap-2">
@@ -1515,13 +2231,53 @@ export function LiveStudioStagePreview({
               />
               <span>Édition directe : {selectedCustomLayer.label}</span>
             </div>
+            <div className="flex items-center gap-1.5">
+              {selectedCustomLayer.removable !== false && !selectedCustomLayer.locked && (
+                <button
+                  type="button"
+                  onClick={() => deleteCustomLayer(selectedCustomLayer.id)}
+                  className="px-2 py-1 rounded-lg border border-rose-500/40 bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 text-[10px] font-bold flex items-center gap-1"
+                  title="Supprimer cet élément (Suppr)"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Supprimer
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedCustomLayerId(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                aria-label="Fermer l'éditeur de zone"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* 360° Free Rotation Control (all elements) */}
+          <div className="flex items-center gap-2 text-[11px] bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <RotateCw className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="text-slate-300 font-semibold whitespace-nowrap">Rotation 360°</span>
+            <input
+              type="range"
+              min={-180}
+              max={180}
+              step={1}
+              value={Math.round(selectedCustomLayer.rotationDeg ?? 0)}
+              onChange={(e) =>
+                updateCustomLayer(selectedCustomLayer.id, { rotationDeg: Number(e.target.value) })
+              }
+              className="flex-1 accent-emerald-500 h-1.5"
+            />
+            <span className="font-mono text-emerald-300 tabular-nums w-10 text-right">
+              {Math.round(selectedCustomLayer.rotationDeg ?? 0)}°
+            </span>
             <button
               type="button"
-              onClick={() => setSelectedCustomLayerId(null)}
-              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
-              aria-label="Fermer l'éditeur de zone"
+              onClick={() => updateCustomLayer(selectedCustomLayer.id, { rotationDeg: 0 })}
+              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300"
             >
-              <X className="w-3.5 h-3.5" />
+              0°
             </button>
           </div>
 
@@ -1614,6 +2370,128 @@ export function LiveStudioStagePreview({
             </div>
           )}
 
+          {selectedCustomLayer.role === 'screen_slot' && (
+            <div className="space-y-2 text-[11px]">
+              <p className="text-slate-300">
+                Déplacez les <strong className="text-cyan-300">4 points (1–4)</strong> sur la scène pour épouser l’angle de l’écran, puis importez votre visuel.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => screenAssetInputRef.current?.click()}
+                  className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {selectedCustomLayer.assetDataUrl ? 'Changer visuel écran' : 'Importer visuel écran'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateCustomLayer(selectedCustomLayer.id, { glassSheen: !selectedCustomLayer.glassSheen })
+                  }
+                  className={`px-2.5 py-1.5 rounded-lg border font-semibold whitespace-nowrap ${
+                    selectedCustomLayer.glassSheen
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  Reflet vitré {selectedCustomLayer.glassSheen ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateCustomLayer(selectedCustomLayer.id, {
+                      perspectiveQuad: defaultQuadForBox(
+                        selectedCustomLayer.xPct,
+                        selectedCustomLayer.yPct,
+                        selectedCustomLayer.wPct,
+                        selectedCustomLayer.hPct
+                      ),
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold whitespace-nowrap"
+                >
+                  Réinit. 4 coins
+                </button>
+                {selectedCustomLayer.assetDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => updateCustomLayer(selectedCustomLayer.id, { assetDataUrl: undefined })}
+                    className="px-2 py-1.5 rounded-lg border border-rose-500/40 bg-rose-950/50 text-rose-200 font-semibold whitespace-nowrap"
+                  >
+                    Effacer écran
+                  </button>
+                )}
+              </div>
+              <label className="flex items-center gap-2 text-slate-300">
+                <span>Coins arrondis</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={20}
+                  value={selectedCustomLayer.borderRadiusPct ?? 4}
+                  onChange={(e) =>
+                    updateCustomLayer(selectedCustomLayer.id, { borderRadiusPct: Number(e.target.value) })
+                  }
+                  className="flex-1 accent-cyan-400 h-1.5"
+                />
+                <span className="font-mono tabular-nums">{selectedCustomLayer.borderRadiusPct ?? 4}%</span>
+              </label>
+            </div>
+          )}
+
+          {selectedCustomLayer.role === 'object_slot' && (
+            <div className="space-y-2.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {STUDIO_OBJECT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      updateCustomLayer(selectedCustomLayer.id, {
+                        assetDataUrl: preset.dataUrl,
+                        label: preset.label,
+                      })
+                    }
+                    className={`px-2 py-1.5 rounded-lg border flex items-center gap-1.5 transition-colors ${
+                      selectedCustomLayer.assetDataUrl === preset.dataUrl
+                        ? 'bg-pink-600/25 border-pink-400 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <img src={preset.dataUrl} alt="" className="w-4 h-4 object-contain" />
+                    <span className="font-semibold whitespace-nowrap">{preset.label}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => objectAssetInputRef.current?.click()}
+                  className="px-3 py-1.5 rounded-lg bg-pink-600 hover:bg-pink-500 text-white font-bold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Importer mon objet (PNG/JPG)
+                </button>
+                {selectedCustomLayer.assetDataUrl &&
+                  !selectedCustomLayer.assetDataUrl.startsWith('data:image/svg') && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!selectedCustomLayer.assetDataUrl) return;
+                        const clean = await removeWhiteBackgroundFromLogo(selectedCustomLayer.assetDataUrl);
+                        updateCustomLayer(selectedCustomLayer.id, { assetDataUrl: clean });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3 h-3 text-emerald-400" />
+                      Retirer fond blanc
+                    </button>
+                  )}
+              </div>
+            </div>
+          )}
+
           {selectedCustomLayer.role === 'logo_slot' && (
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
               <button
@@ -1682,8 +2560,11 @@ export function LiveStudioStagePreview({
             </div>
           )}
 
-          {(selectedCustomLayer.role === 'accent_shape' || selectedCustomLayer.role === 'decor_image') && (
-            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+          {(selectedCustomLayer.role === 'accent_shape' ||
+            selectedCustomLayer.role === 'decor_image' ||
+            selectedCustomLayer.role === 'object_slot' ||
+            selectedCustomLayer.role === 'logo_slot') && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] pt-1 border-t border-slate-800">
               {selectedCustomLayer.role === 'accent_shape' && (
                 <label className="flex items-center gap-1.5 text-slate-300">
                   <span>Couleur forme</span>
@@ -1695,7 +2576,45 @@ export function LiveStudioStagePreview({
                   />
                 </label>
               )}
-              <label className="flex items-center gap-2 flex-1 min-w-[140px] text-slate-300">
+              {(selectedCustomLayer.role === 'object_slot' ||
+                selectedCustomLayer.role === 'decor_image' ||
+                selectedCustomLayer.role === 'logo_slot') && (
+                <>
+                  <label className="flex items-center gap-2 text-slate-300">
+                    <span>Teinte</span>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      value={selectedCustomLayer.hueRotateDeg ?? 0}
+                      onChange={(e) =>
+                        updateCustomLayer(selectedCustomLayer.id, { hueRotateDeg: Number(e.target.value) })
+                      }
+                      className="flex-1 accent-pink-400 h-1.5"
+                    />
+                    <span className="font-mono tabular-nums w-9 text-right">
+                      {selectedCustomLayer.hueRotateDeg ?? 0}°
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-2 text-slate-300">
+                    <span>Lumière</span>
+                    <input
+                      type="range"
+                      min={60}
+                      max={140}
+                      value={selectedCustomLayer.brightnessPct ?? 100}
+                      onChange={(e) =>
+                        updateCustomLayer(selectedCustomLayer.id, { brightnessPct: Number(e.target.value) })
+                      }
+                      className="flex-1 accent-amber-400 h-1.5"
+                    />
+                    <span className="font-mono tabular-nums w-9 text-right">
+                      {selectedCustomLayer.brightnessPct ?? 100}%
+                    </span>
+                  </label>
+                </>
+              )}
+              <label className="flex items-center gap-2 text-slate-300">
                 <span>Opacité</span>
                 <input
                   type="range"
@@ -1711,6 +2630,230 @@ export function LiveStudioStagePreview({
               </label>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Global Studio Color Grading + Luminance-Preserving Backdrop Recoloring Drawer */}
+      {mode === 'single' && showColorProPanel && onChangeSceneColorSettings && (
+        <div className="w-full max-w-[520px] rounded-xl bg-slate-900/95 border border-amber-500/40 p-3 space-y-3 text-slate-100">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold text-amber-200 flex items-center gap-1.5">
+              <Palette className="w-3.5 h-3.5" />
+              Couleur d’arrière-plan & Amélioration Studio Pro
+            </span>
+            <button
+              type="button"
+              onClick={() => onChangeSceneColorSettings({ ...DEFAULT_STUDIO_SCENE_COLOR_SETTINGS })}
+              className="text-[10px] font-bold text-slate-300 hover:text-white px-2 py-1 rounded bg-slate-800 border border-slate-700"
+            >
+              Réinitialiser couleurs
+            </button>
+          </div>
+
+          {backdropImage && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-300 font-semibold">
+                <span>Recolorer le fond du décor (garde les ombres intactes)</span>
+                {sceneColorSettings.backdropTintColor && (
+                  <span className="font-mono text-amber-300 tabular-nums">
+                    {sceneColorSettings.backdropTintStrength ?? 78}%
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {BACKDROP_TINT_SWATCHES.map((sw) => {
+                  const active =
+                    (sceneColorSettings.backdropTintColor || null) === sw.hex;
+                  return (
+                    <button
+                      key={sw.label}
+                      type="button"
+                      onClick={() =>
+                        onChangeSceneColorSettings({
+                          ...sceneColorSettings,
+                          backdropTintColor: sw.hex,
+                        })
+                      }
+                      className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${
+                        active
+                          ? 'border-amber-400 bg-amber-500/20 text-white'
+                          : 'border-slate-700 bg-slate-950 text-slate-300'
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-full border border-white/30"
+                        style={{
+                          background: sw.hex || 'linear-gradient(135deg,#64748b,#0f172a)',
+                        }}
+                      />
+                      {sw.label}
+                    </button>
+                  );
+                })}
+                <label className="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 text-[10px] font-bold cursor-pointer">
+                  <span>Libre</span>
+                  <input
+                    type="color"
+                    value={sceneColorSettings.backdropTintColor || '#10b981'}
+                    onChange={(e) =>
+                      onChangeSceneColorSettings({
+                        ...sceneColorSettings,
+                        backdropTintColor: e.target.value,
+                      })
+                    }
+                    className="w-4 h-4 bg-transparent border-0 cursor-pointer"
+                  />
+                </label>
+              </div>
+              {sceneColorSettings.backdropTintColor && (
+                <label className="flex items-center gap-2 text-[10px] text-slate-300">
+                  <span>Intensité teinte</span>
+                  <input
+                    type="range"
+                    min={15}
+                    max={100}
+                    value={sceneColorSettings.backdropTintStrength ?? 78}
+                    onChange={(e) =>
+                      onChangeSceneColorSettings({
+                        ...sceneColorSettings,
+                        backdropTintStrength: Number(e.target.value),
+                      })
+                    }
+                    className="flex-1 accent-amber-400 h-1.5"
+                  />
+                </label>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-2 pt-2 border-t border-slate-800">
+            <div className="text-[11px] text-slate-300 font-semibold">
+              Étalonnage global (décor + objets ajoutés)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {COLOR_GRADE_PRESETS.map((pr) => (
+                <button
+                  key={pr.id}
+                  type="button"
+                  onClick={() =>
+                    onChangeSceneColorSettings({
+                      ...sceneColorSettings,
+                      preset: pr.id,
+                      brightnessPct: pr.brightnessPct,
+                      contrastPct: pr.contrastPct,
+                      saturatePct: pr.saturatePct,
+                      warmthPct: pr.warmthPct,
+                    })
+                  }
+                  className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold ${
+                    sceneColorSettings.preset === pr.id
+                      ? 'bg-emerald-600 border-emerald-400 text-white'
+                      : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  {pr.label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[10px]">
+              <label className="space-y-0.5">
+                <div className="flex justify-between text-slate-400">
+                  <span>Luminosité</span>
+                  <span className="font-mono tabular-nums text-slate-200">{sceneColorSettings.brightnessPct ?? 100}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={75}
+                  max={125}
+                  value={sceneColorSettings.brightnessPct ?? 100}
+                  onChange={(e) =>
+                    onChangeSceneColorSettings({
+                      ...sceneColorSettings,
+                      preset: 'studio_pro',
+                      brightnessPct: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-emerald-500 h-1.5"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <div className="flex justify-between text-slate-400">
+                  <span>Contraste</span>
+                  <span className="font-mono tabular-nums text-slate-200">{sceneColorSettings.contrastPct ?? 100}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={80}
+                  max={135}
+                  value={sceneColorSettings.contrastPct ?? 100}
+                  onChange={(e) =>
+                    onChangeSceneColorSettings({
+                      ...sceneColorSettings,
+                      preset: 'studio_pro',
+                      contrastPct: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-emerald-500 h-1.5"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <div className="flex justify-between text-slate-400">
+                  <span>Saturation</span>
+                  <span className="font-mono tabular-nums text-slate-200">{sceneColorSettings.saturatePct ?? 100}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={50}
+                  max={150}
+                  value={sceneColorSettings.saturatePct ?? 100}
+                  onChange={(e) =>
+                    onChangeSceneColorSettings({
+                      ...sceneColorSettings,
+                      preset: 'studio_pro',
+                      saturatePct: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-emerald-500 h-1.5"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <div className="flex justify-between text-slate-400">
+                  <span>Chaleur</span>
+                  <span className="font-mono tabular-nums text-slate-200">
+                    {(sceneColorSettings.warmthPct ?? 0) > 0 ? `+${sceneColorSettings.warmthPct}` : sceneColorSettings.warmthPct ?? 0}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-25}
+                  max={25}
+                  value={sceneColorSettings.warmthPct ?? 0}
+                  onChange={(e) =>
+                    onChangeSceneColorSettings({
+                      ...sceneColorSettings,
+                      preset: 'luxe_warm',
+                      warmthPct: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-amber-400 h-1.5"
+                />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-[11px] text-slate-300 pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sceneColorSettings.autoHarmonizeAddedAssets !== false}
+                onChange={(e) =>
+                  onChangeSceneColorSettings({
+                    ...sceneColorSettings,
+                    autoHarmonizeAddedAssets: e.target.checked,
+                  })
+                }
+                className="accent-emerald-500 rounded"
+              />
+              <span>Harmoniser automatiquement l’éclairage des produits et objets importés avec le décor</span>
+            </label>
+          </div>
         </div>
       )}
 
@@ -1782,7 +2925,7 @@ export function LiveStudioStagePreview({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-center">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-center">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -1869,6 +3012,28 @@ export function LiveStudioStagePreview({
                 onChange={(e) =>
                   onProductTransformChange(
                     clampTransform({ ...productTransform, offsetY: Number(e.target.value) })
+                  )
+                }
+                className="w-full accent-emerald-500 h-1.5"
+              />
+            </label>
+
+            <label className="block text-[10px] font-semibold">
+              <div className="flex justify-between text-slate-400 mb-0.5">
+                <span>Rotation 360°</span>
+                <span className="font-mono text-emerald-300 tabular-nums">
+                  {Math.round(productTransform.rotationDeg ?? 0)}°
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-180}
+                max={180}
+                step={1}
+                value={Math.round(productTransform.rotationDeg ?? 0)}
+                onChange={(e) =>
+                  onProductTransformChange(
+                    clampTransform({ ...productTransform, rotationDeg: Number(e.target.value) })
                   )
                 }
                 className="w-full accent-emerald-500 h-1.5"

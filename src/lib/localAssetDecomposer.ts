@@ -1,6 +1,7 @@
 import type { Layer } from 'ag-psd';
 import {
   classifyTextLayerRole,
+  defaultQuadForBox,
   inferAspectRatioFromDimensions,
   sanitizeStudioEditableLayers,
   type StudioDecomposedSceneMeta,
@@ -92,13 +93,31 @@ function autoTrimSpriteCanvas(srcCanvas: HTMLCanvasElement, maxDim = 320): strin
   return canvasToCompactWebpDataUrl(out, 0.84);
 }
 
-function isPlaceholderSlotName(name: string): 'logo_slot' | 'product_slot' | null {
+function isPlaceholderSlotName(
+  name: string
+): 'logo_slot' | 'screen_slot' | 'object_slot' | 'product_slot' | null {
   const lower = name.toLowerCase();
+  if (/\b(screen|ecran|écran|display|smart[\s_-]?object|insert[\s_-]?design|your[\s_-]?screen)\b/.test(lower)) {
+    return 'screen_slot';
+  }
   if (/\b(logo|brand|marque|enseigne|emblem|icon)\b/.test(lower)) return 'logo_slot';
+  if (/\b(phone|smartphone|laptop|tablet|device|podium|bottle|watch|cup|mug|object|objet|box|pack)\b/.test(lower)) {
+    return 'object_slot';
+  }
   if (/\b(product|produit|mockup|placeholder|your[\s_-]?design|put[\s_-]?image|insert|packshot|item|article)\b/.test(lower)) {
     return 'product_slot';
   }
   return null;
+}
+
+function isDetachedObjectLayerCandidate(layer: Layer, docW: number, docH: number): boolean {
+  if (!layer.canvas) return false;
+  const lower = (layer.name || '').toLowerCase();
+  if (/\b(bg|background|fond|shadow|ombre|glow|light|lumi[eè]re|texture|gradient|wall|floor|sol)\b/.test(lower)) {
+    return false;
+  }
+  const areaRatio = (layer.canvas.width * layer.canvas.height) / Math.max(1, docW * docH);
+  return areaRatio >= 0.03 && areaRatio <= 0.68;
 }
 
 function getLayerBoundsPct(
@@ -242,22 +261,57 @@ async function decomposePsdInBrowser(file: File, suggestedLabel: string): Promis
         continue; // Do NOT paint text onto clean plate!
       }
 
-      // 2) Named placeholder layer (Logo / Product mockup)
+      // 2) Named placeholder layer (Screen / Logo / Object / Product mockup)
       const namedSlot = isPlaceholderSlotName(layer.name || '');
       if (namedSlot) {
         const bounds = getLayerBoundsPct(layer, docW, docH);
+        const spriteUrl =
+          namedSlot === 'object_slot' && layer.canvas ? autoTrimSpriteCanvas(layer.canvas, 480) : undefined;
         layers.push({
           id: `psd_slot_${layers.length + 1}`,
           role: namedSlot,
-          label: namedSlot === 'logo_slot' ? 'Votre Logo' : 'Votre Produit / Visuel',
+          label:
+            namedSlot === 'screen_slot'
+              ? 'Écran / Cadre en perspective'
+              : namedSlot === 'logo_slot'
+              ? 'Votre Logo'
+              : namedSlot === 'object_slot'
+              ? layer.name?.trim().slice(0, 36) || 'Objet du décor'
+              : 'Votre Produit / Visuel',
           ...bounds,
+          ...(namedSlot === 'screen_slot'
+            ? {
+                perspectiveQuad: defaultQuadForBox(bounds.xPct, bounds.yPct, bounds.wPct, bounds.hPct),
+                borderRadiusPct: 6,
+                glassSheen: true,
+              }
+            : {}),
+          ...(spriteUrl ? { assetDataUrl: spriteUrl } : {}),
           opacity,
-          zIndex: 12 + layers.length,
+          zIndex: namedSlot === 'screen_slot' ? 22 + layers.length : 12 + layers.length,
         });
-        continue; // Skip placeholder mockup content from clean plate!
+        continue; // Skip placeholder / detached replaceable object from clean plate!
       }
 
-      // 3) Background / non-text visual layer -> draw onto Clean Plate!
+      // 3) Detached transparent graphic / device / podium layer -> extract as movable, 360°-rotatable & replaceable object_slot!
+      if (layer.canvas && isDetachedObjectLayerCandidate(layer, docW, docH)) {
+        const spriteUrl = autoTrimSpriteCanvas(layer.canvas, 480);
+        if (spriteUrl) {
+          const bounds = getLayerBoundsPct(layer, docW, docH);
+          layers.push({
+            id: `psd_obj_${layers.length + 1}`,
+            role: 'object_slot',
+            label: layer.name?.trim().slice(0, 36) || 'Élément du décor',
+            ...bounds,
+            assetDataUrl: spriteUrl,
+            opacity,
+            zIndex: 14 + layers.length,
+          });
+          continue;
+        }
+      }
+
+      // 4) Background / ambient visual layer -> draw onto Clean Plate!
       if (layer.canvas) {
         renderedNonTextCount++;
         cleanCtx.save();
@@ -333,8 +387,10 @@ async function decomposePsdInBrowser(file: File, suggestedLabel: string): Promis
     });
   }
 
-  // If PSD had 0 text layers (flattened PSD without editable text), send compact shrunk plate to server 4-pass OCR/inpaint!
-  if (textLayerCount === 0) {
+  // If PSD had 0 text layers and 0 extracted screen/object layers (flattened PSD), send compact plate to server 4-pass OCR/inpaint!
+  const hasExtractedElements =
+    textLayerCount > 0 || layers.some((l) => l.role === 'screen_slot' || l.role === 'object_slot');
+  if (!hasExtractedElements) {
     return {
       mode: 'server_decompose',
       sourceFormat: 'psd',
@@ -500,11 +556,19 @@ async function decomposeSvgInBrowser(file: File, suggestedLabel: string): Promis
       layers.push({
         id: `svg_slot_${layers.length + 1}`,
         role: slot,
-        label: slot === 'logo_slot' ? 'Votre Logo' : 'Votre Produit / Visuel',
+        label:
+          slot === 'logo_slot'
+            ? 'Votre Logo'
+            : slot === 'screen_slot'
+            ? 'Écran en perspective'
+            : slot === 'object_slot'
+            ? 'Objet du décor'
+            : 'Votre Produit / Visuel',
         xPct: slot === 'logo_slot' ? 6 : 20,
         yPct: slot === 'logo_slot' ? 5 : 24,
         wPct: slot === 'logo_slot' ? 18 : 60,
         hPct: slot === 'logo_slot' ? 10 : 46,
+        ...(slot === 'screen_slot' ? { perspectiveQuad: defaultQuadForBox(20, 24, 60, 46), glassSheen: true } : {}),
         zIndex: 14,
       });
       g.remove();

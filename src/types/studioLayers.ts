@@ -23,8 +23,15 @@ export type StudioLayerRole =
   | 'cta_button'
   | 'logo_slot'
   | 'product_slot'
+  | 'screen_slot'
+  | 'object_slot'
   | 'accent_shape'
   | 'decor_image';
+
+export interface StudioPerspectivePoint {
+  xPct: number;
+  yPct: number;
+}
 
 export interface StudioEditableLayer {
   id: string;
@@ -34,7 +41,7 @@ export interface StudioEditableLayer {
   yPct: number; // 0..100 (top edge % of canvas)
   wPct: number; // 4..100 (% width)
   hPct: number; // 3..100 (% height)
-  rotationDeg?: number;
+  rotationDeg?: number; // -180..360 free 360 rotation
   text?: string;
   fontFamily?: string;
   fontSizePct?: number; // % of canvas height
@@ -44,12 +51,53 @@ export interface StudioEditableLayer {
   bgColor?: string | null; // #hex optional container fill
   borderRadiusPct?: number;
   opacity?: number; // 0.1..1
+  hueRotateDeg?: number; // -180..180 per-element hue shift
+  brightnessPct?: number; // 60..140 per-element brightness
+  saturatePct?: number; // 0..200 per-element saturation
+  blendMode?: 'normal' | 'multiply' | 'screen';
+  /** 4 corner points [TopLeft, TopRight, BottomRight, BottomLeft] in canvas % for perspective screen mockups */
+  perspectiveQuad?: [
+    StudioPerspectivePoint,
+    StudioPerspectivePoint,
+    StudioPerspectivePoint,
+    StudioPerspectivePoint,
+  ];
+  glassSheen?: boolean;
   locked?: boolean;
   removable?: boolean;
-  /** Optional small auto-trimmed transparent graphic sprite (WebP/PNG data URL or API URL) */
+  /** Optional small auto-trimmed transparent graphic sprite or replaced object/screen asset */
   assetDataUrl?: string;
   zIndex?: number;
 }
+
+export type StudioColorGradePresetId =
+  | 'original'
+  | 'studio_pro'
+  | 'luxe_warm'
+  | 'pop_vivid'
+  | 'high_contrast';
+
+export interface StudioSceneColorSettings {
+  backdropTintColor?: string | null; // #rrggbb luminance-preserving backdrop recolor
+  backdropTintStrength?: number; // 0..100
+  preset?: StudioColorGradePresetId;
+  brightnessPct?: number; // 70..130 (default 100)
+  contrastPct?: number; // 70..140 (default 100)
+  saturatePct?: number; // 40..160 (default 100)
+  warmthPct?: number; // -30..30 (default 0)
+  autoHarmonizeAddedAssets?: boolean; // default true
+}
+
+export const DEFAULT_STUDIO_SCENE_COLOR_SETTINGS: StudioSceneColorSettings = {
+  backdropTintColor: null,
+  backdropTintStrength: 78,
+  preset: 'original',
+  brightnessPct: 100,
+  contrastPct: 100,
+  saturatePct: 100,
+  warmthPct: 0,
+  autoHarmonizeAddedAssets: true,
+};
 
 export interface StudioDecomposedSceneMeta {
   sourceFormat: StudioSourceFormat;
@@ -115,6 +163,20 @@ export const STUDIO_LAYER_ROLE_META: Record<
     badgeBgClass: 'bg-emerald-500 text-slate-950',
     accentHex: '#10b981',
   },
+  screen_slot: {
+    labelFr: 'Écran / Cadre perspective',
+    shortFr: 'Écran',
+    borderClass: 'border-cyan-400',
+    badgeBgClass: 'bg-cyan-500 text-slate-950',
+    accentHex: '#06b6d4',
+  },
+  object_slot: {
+    labelFr: 'Objet du décor remplaçable',
+    shortFr: 'Objet',
+    borderClass: 'border-pink-400',
+    badgeBgClass: 'bg-pink-500 text-white',
+    accentHex: '#ec4899',
+  },
   accent_shape: {
     labelFr: 'Forme / Bandeau couleur',
     shortFr: 'Forme',
@@ -149,6 +211,7 @@ export function classifyTextLayerRole(
   const clean = text.trim();
   const lowerText = clean.toLowerCase();
 
+  if (/\b(screen|ecran|écran|display|mockup)\b/.test(lowerName)) return 'screen_slot';
   if (/\b(logo|brand|marque|enseigne)\b/.test(lowerName)) return 'logo_slot';
   if (/\b(cta|button|bouton|action)\b/.test(lowerName)) return 'cta_button';
   if (/\b(price|prix|promo|discount|badge|off|solde|tarif)\b/.test(lowerName)) return 'price_badge';
@@ -175,6 +238,20 @@ export function classifyTextLayerRole(
   return 'subtitle';
 }
 
+export function defaultQuadForBox(
+  xPct: number,
+  yPct: number,
+  wPct: number,
+  hPct: number
+): [StudioPerspectivePoint, StudioPerspectivePoint, StudioPerspectivePoint, StudioPerspectivePoint] {
+  return [
+    { xPct: Math.round(xPct * 100) / 100, yPct: Math.round(yPct * 100) / 100 },
+    { xPct: Math.round((xPct + wPct) * 100) / 100, yPct: Math.round(yPct * 100) / 100 },
+    { xPct: Math.round((xPct + wPct) * 100) / 100, yPct: Math.round((yPct + hPct) * 100) / 100 },
+    { xPct: Math.round(xPct * 100) / 100, yPct: Math.round((yPct + hPct) * 100) / 100 },
+  ];
+}
+
 export function sanitizeStudioEditableLayers(raw: unknown): StudioEditableLayer[] {
   if (!Array.isArray(raw)) return [];
   const validRoles = new Set<StudioLayerRole>([
@@ -184,22 +261,44 @@ export function sanitizeStudioEditableLayers(raw: unknown): StudioEditableLayer[
     'cta_button',
     'logo_slot',
     'product_slot',
+    'screen_slot',
+    'object_slot',
     'accent_shape',
     'decor_image',
   ]);
   const out: StudioEditableLayer[] = [];
-  for (let i = 0; i < Math.min(24, raw.length); i++) {
+  for (let i = 0; i < Math.min(28, raw.length); i++) {
     const item = raw[i] as Record<string, unknown> | null;
     if (!item || typeof item !== 'object') continue;
     const role = validRoles.has(item.role as StudioLayerRole) ? (item.role as StudioLayerRole) : 'subtitle';
-    const xPct = Math.max(0, Math.min(96, Number(item.xPct ?? 10) || 0));
-    const yPct = Math.max(0, Math.min(96, Number(item.yPct ?? 10) || 0));
-    const wPct = Math.max(4, Math.min(100 - xPct, Number(item.wPct ?? 30) || 20));
-    const hPct = Math.max(3, Math.min(100 - yPct, Number(item.hPct ?? 10) || 8));
+    const xPct = Math.max(-15, Math.min(98, Number(item.xPct ?? 10) || 0));
+    const yPct = Math.max(-15, Math.min(98, Number(item.yPct ?? 10) || 0));
+    const wPct = Math.max(4, Math.min(115, Number(item.wPct ?? 30) || 20));
+    const hPct = Math.max(3, Math.min(115, Number(item.hPct ?? 10) || 8));
     const safeAssetUrl =
       typeof item.assetDataUrl === 'string' && item.assetDataUrl.startsWith('data:image/')
-        ? item.assetDataUrl.slice(0, 260_000)
+        ? item.assetDataUrl.slice(0, 900_000)
         : undefined;
+
+    let perspectiveQuad: StudioEditableLayer['perspectiveQuad'];
+    if (Array.isArray(item.perspectiveQuad) && item.perspectiveQuad.length === 4) {
+      const pts = item.perspectiveQuad.map((p) => {
+        const rec = (p || {}) as Record<string, unknown>;
+        return {
+          xPct: Math.max(-10, Math.min(110, Math.round((Number(rec.xPct ?? 0) || 0) * 100) / 100)),
+          yPct: Math.max(-10, Math.min(110, Math.round((Number(rec.yPct ?? 0) || 0) * 100) / 100)),
+        };
+      });
+      perspectiveQuad = [pts[0], pts[1], pts[2], pts[3]];
+    } else if (role === 'screen_slot') {
+      perspectiveQuad = defaultQuadForBox(xPct, yPct, wPct, hPct);
+    }
+
+    const rawRot = Number(item.rotationDeg ?? 0);
+    const rotationDeg = Number.isFinite(rawRot)
+      ? Math.max(-360, Math.min(360, Math.round(rawRot * 10) / 10))
+      : 0;
+
     out.push({
       id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 48) : `layer_${i + 1}`,
       role,
@@ -211,10 +310,7 @@ export function sanitizeStudioEditableLayers(raw: unknown): StudioEditableLayer[
       yPct: Math.round(yPct * 100) / 100,
       wPct: Math.round(wPct * 100) / 100,
       hPct: Math.round(hPct * 100) / 100,
-      rotationDeg:
-        typeof item.rotationDeg === 'number' && Number.isFinite(item.rotationDeg)
-          ? Math.max(-180, Math.min(180, Math.round(item.rotationDeg * 10) / 10))
-          : 0,
+      rotationDeg,
       text: typeof item.text === 'string' ? item.text.slice(0, 180) : undefined,
       fontFamily: typeof item.fontFamily === 'string' ? item.fontFamily.slice(0, 64) : undefined,
       fontSizePct:
@@ -244,6 +340,22 @@ export function sanitizeStudioEditableLayers(raw: unknown): StudioEditableLayer[
         typeof item.opacity === 'number' && Number.isFinite(item.opacity)
           ? Math.max(0.1, Math.min(1, Math.round(item.opacity * 100) / 100))
           : 1,
+      hueRotateDeg:
+        typeof item.hueRotateDeg === 'number' && Number.isFinite(item.hueRotateDeg)
+          ? Math.max(-180, Math.min(180, Math.round(item.hueRotateDeg)))
+          : 0,
+      brightnessPct:
+        typeof item.brightnessPct === 'number' && Number.isFinite(item.brightnessPct)
+          ? Math.max(50, Math.min(150, Math.round(item.brightnessPct)))
+          : 100,
+      saturatePct:
+        typeof item.saturatePct === 'number' && Number.isFinite(item.saturatePct)
+          ? Math.max(0, Math.min(200, Math.round(item.saturatePct)))
+          : 100,
+      blendMode:
+        item.blendMode === 'multiply' || item.blendMode === 'screen' ? item.blendMode : 'normal',
+      ...(perspectiveQuad ? { perspectiveQuad } : {}),
+      glassSheen: item.glassSheen === true,
       locked: Boolean(item.locked),
       removable: item.removable !== false,
       ...(safeAssetUrl ? { assetDataUrl: safeAssetUrl } : {}),
@@ -251,4 +363,47 @@ export function sanitizeStudioEditableLayers(raw: unknown): StudioEditableLayer[
     });
   }
   return out;
+}
+
+export function sanitizeStudioSceneColorSettings(raw: unknown): StudioSceneColorSettings {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_STUDIO_SCENE_COLOR_SETTINGS };
+  const rec = raw as Record<string, unknown>;
+  const validPresets = new Set<StudioColorGradePresetId>([
+    'original',
+    'studio_pro',
+    'luxe_warm',
+    'pop_vivid',
+    'high_contrast',
+  ]);
+  const preset = validPresets.has(rec.preset as StudioColorGradePresetId)
+    ? (rec.preset as StudioColorGradePresetId)
+    : 'original';
+  return {
+    backdropTintColor:
+      typeof rec.backdropTintColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.backdropTintColor)
+        ? rec.backdropTintColor
+        : null,
+    backdropTintStrength:
+      typeof rec.backdropTintStrength === 'number' && Number.isFinite(rec.backdropTintStrength)
+        ? Math.max(0, Math.min(100, Math.round(rec.backdropTintStrength)))
+        : 78,
+    preset,
+    brightnessPct:
+      typeof rec.brightnessPct === 'number' && Number.isFinite(rec.brightnessPct)
+        ? Math.max(70, Math.min(130, Math.round(rec.brightnessPct)))
+        : 100,
+    contrastPct:
+      typeof rec.contrastPct === 'number' && Number.isFinite(rec.contrastPct)
+        ? Math.max(70, Math.min(140, Math.round(rec.contrastPct)))
+        : 100,
+    saturatePct:
+      typeof rec.saturatePct === 'number' && Number.isFinite(rec.saturatePct)
+        ? Math.max(40, Math.min(160, Math.round(rec.saturatePct)))
+        : 100,
+    warmthPct:
+      typeof rec.warmthPct === 'number' && Number.isFinite(rec.warmthPct)
+        ? Math.max(-30, Math.min(30, Math.round(rec.warmthPct)))
+        : 0,
+    autoHarmonizeAddedAssets: rec.autoHarmonizeAddedAssets !== false,
+  };
 }

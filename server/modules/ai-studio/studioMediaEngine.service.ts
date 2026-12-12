@@ -35,15 +35,20 @@ import {
   type TemplateCategory,
 } from './studioTemplates.service.ts';
 import {
+  applyGlobalColorGradeBuffer,
   computeSceneQrPlacement,
   getPhotorealisticBackdropPath,
+  recolorStudioBackdropBuffer,
   renderDecomposedLayersOverlayPng,
   renderEditorialCatalogSvgToPng,
   renderEditorialSceneSvgToPng,
   resolveBackdropTheme,
   type StudioColorOverrides,
 } from './studioBackdropRenderer.service.ts';
-import type { StudioEditableLayer } from '../../../src/types/studioLayers.ts';
+import type {
+  StudioEditableLayer,
+  StudioSceneColorSettings,
+} from '../../../src/types/studioLayers.ts';
 import {
   getCustomBackdropRowSync,
   resolveCustomBackdropBuffer,
@@ -149,6 +154,7 @@ export interface StudioProductTransform {
   offsetY?: number;
   scale?: number;
   fitMode?: 'contain' | 'cover';
+  rotationDeg?: number;
 }
 
 export interface StudioGenerateInput {
@@ -188,6 +194,7 @@ export interface StudioGenerateInput {
   customLayerOverrides?: {
     layers: StudioEditableLayer[];
     logoImageBase64?: string | null;
+    sceneColorSettings?: StudioSceneColorSettings | null;
   } | null;
 }
 
@@ -332,6 +339,137 @@ function decodeBase64ImageBuffer(rawData: string): Buffer {
     throw new Error('Format d’image non reconnu. Importez un fichier PNG, JPG ou WebP.');
   }
   return buf;
+}
+
+async function decodeLayerSpriteBuffer(rawData: string): Promise<Buffer> {
+  if (rawData.startsWith('data:image/svg+xml')) {
+    const commaIdx = rawData.indexOf(',');
+    if (commaIdx === -1) throw new Error('SVG invalide.');
+    const meta = rawData.slice(0, commaIdx).toLowerCase();
+    const payload = rawData.slice(commaIdx + 1);
+    const svgText = meta.includes(';base64')
+      ? Buffer.from(payload, 'base64').toString('utf8')
+      : decodeURIComponent(payload);
+    if (!svgText.includes('<svg') || /<script|on[a-z]+\s*=/i.test(svgText)) {
+      throw new Error('SVG non autorisé.');
+    }
+    return sharp(Buffer.from(svgText, 'utf8'), { density: 144 }).png().toBuffer();
+  }
+  return decodeBase64ImageBuffer(rawData);
+}
+
+async function warpLayerScreenQuadPng(params: {
+  spriteBuffer: Buffer;
+  width: number;
+  height: number;
+  quad: NonNullable<StudioEditableLayer['perspectiveQuad']>;
+  borderRadiusPct?: number;
+  glassSheen?: boolean;
+  opacity?: number;
+  workDir: string;
+  tag: string;
+}): Promise<Buffer> {
+  const { width, height, quad, workDir, tag } = params;
+  const srcPath = path.join(workDir, `${tag}_screen_src.png`);
+  const warpedPath = path.join(workDir, `${tag}_screen_warped.png`);
+
+  const srcPng = await sharp(params.spriteBuffer)
+    .rotate()
+    .resize(720, 720, { fit: 'inside', withoutEnlargement: false })
+    .ensureAlpha()
+    .png()
+    .toBuffer();
+  const srcMeta = await sharp(srcPng).metadata();
+  const sw = srcMeta.width || 400;
+  const sh = srcMeta.height || 400;
+  fs.writeFileSync(srcPath, srcPng);
+
+  const pts = quad.map((p) => ({
+    x: (p.xPct / 100) * width,
+    y: (p.yPct / 100) * height,
+  }));
+  const distortSpec = [
+    `0,0 ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`,
+    `${sw},0 ${pts[1].x.toFixed(1)},${pts[1].y.toFixed(1)}`,
+    `${sw},${sh} ${pts[2].x.toFixed(1)},${pts[2].y.toFixed(1)}`,
+    `0,${sh} ${pts[3].x.toFixed(1)},${pts[3].y.toFixed(1)}`,
+  ].join(' ');
+
+  await execMediaBin(
+    CONVERT_BIN,
+    [
+      srcPath,
+      '-alpha',
+      'set',
+      '-virtual-pixel',
+      'transparent',
+      '-background',
+      'none',
+      '-define',
+      `distort:viewport=${width}x${height}+0+0`,
+      '-distort',
+      'Perspective',
+      distortSpec,
+      '+repage',
+      warpedPath,
+    ],
+    { timeout: 20_000 }
+  );
+
+  // Build rounded-corner quad clip SVG mask
+  const r = Math.max(0, Math.min(0.22, ((params.borderRadiusPct ?? 4) / 100) * 0.85));
+  const pathCmds: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    const prev = pts[(i + 3) % 4];
+    const curr = pts[i];
+    const next = pts[(i + 1) % 4];
+    const p1x = curr.x + (prev.x - curr.x) * r;
+    const p1y = curr.y + (prev.y - curr.y) * r;
+    const p2x = curr.x + (next.x - curr.x) * r;
+    const p2y = curr.y + (next.y - curr.y) * r;
+    if (i === 0) {
+      pathCmds.push(`M ${p1x.toFixed(1)} ${p1y.toFixed(1)}`);
+    } else {
+      pathCmds.push(`L ${p1x.toFixed(1)} ${p1y.toFixed(1)}`);
+    }
+    pathCmds.push(`Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`);
+  }
+  pathCmds.push('Z');
+  const quadPathD = pathCmds.join(' ');
+  const op = typeof params.opacity === 'number' ? Math.max(0.05, Math.min(1, params.opacity)) : 1;
+
+  const maskSvg = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
+      `<path d="${quadPathD}" fill="#ffffff" fill-opacity="${op.toFixed(2)}"/>` +
+      `</svg>`
+  );
+
+  let maskedBuf = await sharp(warpedPath)
+    .ensureAlpha()
+    .composite([{ input: maskSvg, blend: 'dest-in' }])
+    .png()
+    .toBuffer();
+
+  if (params.glassSheen) {
+    const sheenSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
+        `<defs><clipPath id="scClip"><path d="${quadPathD}"/></clipPath>` +
+        `<linearGradient id="scSheen" x1="0" y1="0" x2="1" y2="1">` +
+        `<stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>` +
+        `<stop offset="36%" stop-color="#ffffff" stop-opacity="0.06"/>` +
+        `<stop offset="37%" stop-color="#ffffff" stop-opacity="0"/>` +
+        `<stop offset="100%" stop-color="#ffffff" stop-opacity="0.04"/>` +
+        `</linearGradient></defs>` +
+        `<rect x="0" y="0" width="${width}" height="${height}" fill="url(#scSheen)" clip-path="url(#scClip)"/>` +
+        `</svg>`
+    );
+    maskedBuf = await sharp(maskedBuf)
+      .composite([{ input: sheenSvg, blend: 'over' }])
+      .png()
+      .toBuffer();
+  }
+
+  return maskedBuf;
 }
 
 function getVerticalPalette(
@@ -1821,6 +1959,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       const tOffsetY = Math.max(-50, Math.min(50, Number(rawT.offsetY ?? customAnchorY) || 0));
       const tScale = Math.max(0.4, Math.min(2.0, Number(rawT.scale ?? customScale) || 1));
       const tFitMode: 'contain' | 'cover' = rawT.fitMode === 'cover' ? 'cover' : 'contain';
+      const tRotDeg = Math.max(-180, Math.min(180, Number(rawT.rotationDeg ?? 0) || 0));
 
       const isLandscape = ratio === '16:9' || width > height;
       const baseBoxW = isLandscape
@@ -1862,6 +2001,14 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           fitMode: tFitMode,
           allowUpscale: tScale > 1.01 || tFitMode === 'cover',
         });
+
+        if (Math.abs(tRotDeg) >= 0.5) {
+          const rotatedProd = await sharp(preparedProductPath)
+            .rotate(tRotDeg, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
+            .png()
+            .toBuffer();
+          fs.writeFileSync(preparedProductPath, rotatedProd);
+        }
 
         const prodMeta = await sharp(preparedProductPath).metadata();
         prodW = prodMeta.width || stageBoxW;
@@ -1999,16 +2146,30 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         fs.writeFileSync(baseScenePath, backdropPng);
       }
 
+      const sceneColors = input.customLayerOverrides?.sceneColorSettings || null;
+      if (sceneColors?.backdropTintColor && fs.existsSync(baseScenePath)) {
+        const recoloredBg = await recolorStudioBackdropBuffer(
+          fs.readFileSync(baseScenePath),
+          sceneColors.backdropTintColor,
+          sceneColors.backdropTintStrength ?? 78
+        );
+        fs.writeFileSync(baseScenePath, recoloredBg);
+      }
+
       const stagedWithProductPath = path.join(workDir, 'staged_product.png');
       if (preparedProductPath && !aiStagedFullImageBuffer) {
         const compX = Math.round(prodCenterX - prodW / 2);
         const compY = Math.round(prodCenterY - prodH / 2);
 
-        if (hasScenicBackdrop && preparedProductPath) {
+        if (
+          hasScenicBackdrop &&
+          preparedProductPath &&
+          sceneColors?.autoHarmonizeAddedAssets !== false
+        ) {
           const harmonizedBuf = await harmonizeProductCutoutWithScene({
             productPngBuffer: fs.readFileSync(preparedProductPath),
             accentHex: themeSpec.accent,
-            bgTopHex: themeSpec.bgTop,
+            bgTopHex: sceneColors?.backdropTintColor || themeSpec.bgTop,
             isLightScene: themeSpec.isLight,
             preserveProductPixels: input.preserveProductPixels !== false,
           });
@@ -2105,39 +2266,129 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       if (input.hideTextOverlay) {
         fs.copyFileSync(stagedWithProductPath, cleanOutputPath);
       } else if (hasCustomLayers && input.customLayerOverrides?.layers) {
-        const customLayers = input.customLayerOverrides.layers;
+        const customLayers = [...input.customLayerOverrides.layers].sort(
+          (a, b) => (a.zIndex ?? 10) - (b.zIndex ?? 10)
+        );
         const layerComposites: OverlayOptions[] = [];
 
-        // 1) Composite any raster sprites / advertiser logo inside logo_slot or decor_image
-        for (const layer of customLayers) {
+        // 1) Composite perspective-warped screens, replaceable objects, logos, and decor sprites
+        for (let lIdx = 0; lIdx < customLayers.length; lIdx++) {
+          const layer = customLayers[lIdx];
+          if (
+            layer.role === 'screen_slot' &&
+            layer.assetDataUrl &&
+            layer.perspectiveQuad?.length === 4
+          ) {
+            try {
+              const rawScreenBuf = await decodeLayerSpriteBuffer(layer.assetDataUrl);
+              const warpedBuf = await warpLayerScreenQuadPng({
+                spriteBuffer: rawScreenBuf,
+                width,
+                height,
+                quad: layer.perspectiveQuad,
+                borderRadiusPct: layer.borderRadiusPct,
+                glassSheen: layer.glassSheen,
+                opacity: layer.opacity,
+                workDir,
+                tag: `layer_${lIdx}`,
+              });
+              layerComposites.push({ input: warpedBuf, left: 0, top: 0 });
+            } catch {
+              // Skip malformed screen sprite gracefully
+            }
+            continue;
+          }
+
           const spriteSrc =
             layer.role === 'logo_slot'
               ? input.customLayerOverrides.logoImageBase64 || layer.assetDataUrl
-              : layer.role === 'decor_image'
+              : layer.role === 'decor_image' || layer.role === 'object_slot'
               ? layer.assetDataUrl
               : undefined;
           if (!spriteSrc || !spriteSrc.startsWith('data:image/')) continue;
           try {
-            const rawSpriteBuf = decodeBase64ImageBuffer(spriteSrc);
+            const rawSpriteBuf = await decodeLayerSpriteBuffer(spriteSrc);
             const targetW = Math.max(24, Math.round((layer.wPct / 100) * width));
             const targetH = Math.max(24, Math.round((layer.hPct / 100) * height));
-            const resizedSprite = await sharp(rawSpriteBuf)
+            let spritePipe = sharp(rawSpriteBuf)
               .rotate()
               .resize(targetW, targetH, {
                 fit: 'contain',
                 background: { r: 0, g: 0, b: 0, alpha: 0 },
-              })
-              .png()
-              .toBuffer();
-            const left = Math.max(0, Math.min(width - targetW, Math.round((layer.xPct / 100) * width)));
-            const top = Math.max(0, Math.min(height - targetH, Math.round((layer.yPct / 100) * height)));
-            layerComposites.push({ input: resizedSprite, left, top });
+              });
+
+            const hue = layer.hueRotateDeg ?? 0;
+            const bright = (layer.brightnessPct ?? 100) / 100;
+            const sat = (layer.saturatePct ?? 100) / 100;
+            if (hue !== 0 || Math.abs(bright - 1) > 0.01 || Math.abs(sat - 1) > 0.01) {
+              spritePipe = spritePipe.modulate({
+                hue,
+                brightness: bright,
+                saturation: sat,
+              });
+            }
+
+            let spritePng: Buffer = await spritePipe.ensureAlpha().png().toBuffer();
+
+            if (layer.role === 'object_slot' && sceneColors?.autoHarmonizeAddedAssets !== false) {
+              spritePng = await harmonizeProductCutoutWithScene({
+                productPngBuffer: spritePng,
+                accentHex: themeSpec.accent,
+                bgTopHex: sceneColors?.backdropTintColor || themeSpec.bgTop,
+                isLightScene: themeSpec.isLight,
+                preserveProductPixels: true,
+              });
+            }
+
+            const rotDeg =
+              typeof layer.rotationDeg === 'number' && Number.isFinite(layer.rotationDeg)
+                ? layer.rotationDeg
+                : 0;
+            if (Math.abs(rotDeg) >= 0.5) {
+              spritePng = await sharp(spritePng)
+                .rotate(rotDeg, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
+                .png()
+                .toBuffer();
+            }
+
+            const sMeta = await sharp(spritePng).metadata();
+            const sw = sMeta.width || targetW;
+            const sh = sMeta.height || targetH;
+            const boxCx = (layer.xPct / 100) * width + targetW / 2;
+            const boxCy = (layer.yPct / 100) * height + targetH / 2;
+            const rawLeft = Math.round(boxCx - sw / 2);
+            const rawTop = Math.round(boxCy - sh / 2);
+
+            const srcX = Math.max(0, -rawLeft);
+            const srcY = Math.max(0, -rawTop);
+            const destX = Math.max(0, rawLeft);
+            const destY = Math.max(0, rawTop);
+            const visW = Math.min(sw - srcX, width - destX);
+            const visH = Math.min(sh - srcY, height - destY);
+
+            if (visW > 4 && visH > 4) {
+              const cropped = await sharp(spritePng)
+                .extract({ left: srcX, top: srcY, width: visW, height: visH })
+                .png()
+                .toBuffer();
+              layerComposites.push({
+                input: cropped,
+                left: destX,
+                top: destY,
+                blend:
+                  layer.blendMode === 'multiply'
+                    ? 'multiply'
+                    : layer.blendMode === 'screen'
+                    ? 'screen'
+                    : 'over',
+              });
+            }
           } catch {
             // Skip malformed sprite gracefully
           }
         }
 
-        // 2) Render all text, badge, CTA, and accent shape layers via crisp SVG
+        // 2) Render all rotated text, badge, CTA, and accent shape layers via crisp SVG
         const customOverlayPng = renderDecomposedLayersOverlayPng({
           width,
           height,
@@ -2205,6 +2456,19 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         singleCompArgs.push('-strip', cleanOutputPath);
 
         await execMediaBin(CONVERT_BIN, singleCompArgs, { timeout: 20_000 });
+      }
+      if (
+        sceneColors &&
+        ((sceneColors.brightnessPct ?? 100) !== 100 ||
+          (sceneColors.contrastPct ?? 100) !== 100 ||
+          (sceneColors.saturatePct ?? 100) !== 100 ||
+          (sceneColors.warmthPct ?? 0) !== 0)
+      ) {
+        const gradedBuf = await applyGlobalColorGradeBuffer(
+          fs.readFileSync(cleanOutputPath),
+          sceneColors
+        );
+        fs.writeFileSync(cleanOutputPath, gradedBuf);
       }
     }
 

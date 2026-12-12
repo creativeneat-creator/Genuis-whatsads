@@ -9,6 +9,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import {
+  defaultQuadForBox,
   STUDIO_LAYER_ROLE_META,
   type StudioDecomposedSceneMeta,
   type StudioEditableLayer,
@@ -55,6 +56,11 @@ export function AdminDecomposedStageCalibrator({
     origY: number;
   } | null>(null);
 
+  const cornerDragRef = useRef<{
+    id: string;
+    cornerIdx: number;
+  } | null>(null);
+
   const selectedLayer =
     sceneMeta.layers.find((l) => l.id === selectedLayerId) || sceneMeta.layers[0] || null;
 
@@ -82,6 +88,16 @@ export function AdminDecomposedStageCalibrator({
       cta_button: { xPct: 20, yPct: 83, wPct: 60, hPct: 8, text: 'Commander', fontSizePct: 2.8, color: '#ffffff', bgColor: '#10b981', borderRadiusPct: 16 },
       logo_slot: { xPct: 6, yPct: 5, wPct: 18, hPct: 10 },
       product_slot: { xPct: 20, yPct: 26, wPct: 60, hPct: 44 },
+      screen_slot: {
+        xPct: 24,
+        yPct: 16,
+        wPct: 52,
+        hPct: 46,
+        perspectiveQuad: defaultQuadForBox(24, 16, 52, 46),
+        borderRadiusPct: 6,
+        glassSheen: true,
+      },
+      object_slot: { xPct: 28, yPct: 26, wPct: 44, hPct: 44 },
       accent_shape: { xPct: 8, yPct: 78, wPct: 84, hPct: 12, bgColor: '#0f172a', borderRadiusPct: 12 },
       decor_image: { xPct: 10, yPct: 10, wPct: 25, hPct: 25 },
     };
@@ -93,6 +109,7 @@ export function AdminDecomposedStageCalibrator({
       yPct: 15,
       wPct: 40,
       hPct: 12,
+      rotationDeg: 0,
       fontWeight: 'bold',
       align: 'center',
       opacity: 1,
@@ -136,11 +153,62 @@ export function AdminDecomposedStageCalibrator({
     if (!target) return;
     const nextX = Math.max(0, Math.min(100 - target.wPct, Math.round((st.origX + dxPct) * 10) / 10));
     const nextY = Math.max(0, Math.min(100 - target.hPct, Math.round((st.origY + dyPct) * 10) / 10));
-    updateLayer(st.id, { xPct: nextX, yPct: nextY });
+    const shiftX = nextX - target.xPct;
+    const shiftY = nextY - target.yPct;
+    if (target.role === 'screen_slot' && target.perspectiveQuad) {
+      updateLayer(st.id, {
+        xPct: nextX,
+        yPct: nextY,
+        perspectiveQuad: target.perspectiveQuad.map((p) => ({
+          xPct: Math.round((p.xPct + shiftX) * 10) / 10,
+          yPct: Math.round((p.yPct + shiftY) * 10) / 10,
+        })) as StudioEditableLayer['perspectiveQuad'],
+      });
+    } else {
+      updateLayer(st.id, { xPct: nextX, yPct: nextY });
+    }
   };
 
   const handleZonePointerUp = () => {
     dragRef.current = null;
+  };
+
+  const handleCornerPointerDown = (layerId: string, cornerIdx: number) => (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    cornerDragRef.current = { id: layerId, cornerIdx };
+  };
+
+  const handleCornerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = cornerDragRef.current;
+    const stage = stageRef.current;
+    if (!st || !stage) return;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+    const xPct = Math.max(0, Math.min(100, Math.round(((e.clientX - rect.left) / rect.width) * 1000) / 10));
+    const yPct = Math.max(0, Math.min(100, Math.round(((e.clientY - rect.top) / rect.height) * 1000) / 10));
+    const target = sceneMeta.layers.find((l) => l.id === st.id);
+    if (!target) return;
+    const quad = [...(target.perspectiveQuad || defaultQuadForBox(target.xPct, target.yPct, target.wPct, target.hPct))];
+    quad[st.cornerIdx] = { xPct, yPct };
+    const xs = quad.map((p) => p.xPct);
+    const ys = quad.map((p) => p.yPct);
+    const minX = Math.min(...xs);
+    const minY = Math.min(...ys);
+    updateLayer(st.id, {
+      perspectiveQuad: quad as StudioEditableLayer['perspectiveQuad'],
+      xPct: minX,
+      yPct: minY,
+      wPct: Math.max(6, Math.max(...xs) - minX),
+      hPct: Math.max(6, Math.max(...ys) - minY),
+    });
+  };
+
+  const handleCornerPointerUp = () => {
+    cornerDragRef.current = null;
   };
 
   const savingsPct =
@@ -246,65 +314,123 @@ export function AdminDecomposedStageCalibrator({
                   layer.role === 'subtitle' ||
                   layer.role === 'price_badge' ||
                   layer.role === 'cta_button';
-                return (
-                  <div
-                    key={layer.id}
-                    onPointerDown={handleZonePointerDown(layer)}
-                    onPointerMove={handleZonePointerMove}
-                    onPointerUp={handleZonePointerUp}
-                    style={{
-                      left: `${layer.xPct}%`,
-                      top: `${layer.yPct}%`,
-                      width: `${layer.wPct}%`,
-                      height: `${layer.hPct}%`,
-                      zIndex: isSelected ? 50 : layer.zIndex || 20,
-                      backgroundColor: layer.bgColor || undefined,
-                      borderRadius: layer.borderRadiusPct ? `${layer.borderRadiusPct}px` : undefined,
-                    }}
-                    className={`absolute cursor-move flex items-center justify-center transition-shadow ${
-                      isSelected
-                        ? `border-2 ${roleMeta.borderClass} ring-2 ring-white/80 shadow-lg`
-                        : `border border-dashed ${roleMeta.borderClass} bg-slate-950/20 hover:bg-slate-950/35`
-                    }`}
-                  >
-                    <span
-                      className={`absolute -top-4 left-0 px-1.5 py-0.5 rounded text-[9px] font-bold leading-none whitespace-nowrap pointer-events-none shadow-xs ${roleMeta.badgeBgClass}`}
+                  return (
+                    <div
+                      key={layer.id}
+                      onPointerDown={handleZonePointerDown(layer)}
+                      onPointerMove={handleZonePointerMove}
+                      onPointerUp={handleZonePointerUp}
+                      style={{
+                        left: `${layer.xPct}%`,
+                        top: `${layer.yPct}%`,
+                        width: `${layer.wPct}%`,
+                        height: `${layer.hPct}%`,
+                        transform: layer.rotationDeg ? `rotate(${layer.rotationDeg}deg)` : undefined,
+                        zIndex: isSelected ? 50 : layer.zIndex || 20,
+                        backgroundColor: layer.bgColor || undefined,
+                        borderRadius: layer.borderRadiusPct ? `${layer.borderRadiusPct}px` : undefined,
+                      }}
+                      className={`absolute cursor-move flex items-center justify-center transition-shadow ${
+                        layer.role === 'screen_slot' && layer.perspectiveQuad
+                          ? 'border-0 bg-transparent'
+                          : isSelected
+                          ? `border-2 ${roleMeta.borderClass} ring-2 ring-white/80 shadow-lg`
+                          : `border border-dashed ${roleMeta.borderClass} bg-slate-950/20 hover:bg-slate-950/35`
+                      }`}
                     >
-                      {roleMeta.shortFr}
-                      {layer.locked ? ' · Verrouillé' : ''}
-                    </span>
-                    {isTextRole && layer.text && (
                       <span
-                        className="px-1 truncate w-full pointer-events-none"
-                        style={{
-                          color: layer.color || '#ffffff',
-                          textAlign: layer.align || 'center',
-                          fontWeight:
-                            layer.fontWeight === 'black'
-                              ? 900
-                              : layer.fontWeight === 'bold'
-                              ? 700
-                              : 600,
-                          fontSize: `${Math.max(9, Math.min(20, (layer.fontSizePct || 3.4) * 3.1))}px`,
-                          textShadow: layer.bgColor ? undefined : '0 1px 4px rgba(0,0,0,0.65)',
-                        }}
+                        className={`absolute -top-4 left-0 px-1.5 py-0.5 rounded text-[9px] font-bold leading-none whitespace-nowrap pointer-events-none shadow-xs ${roleMeta.badgeBgClass}`}
                       >
-                        {layer.text}
+                        {roleMeta.shortFr}
+                        {layer.locked ? ' · Verrouillé' : ''}
                       </span>
-                    )}
-                    {layer.role === 'product_slot' && (
-                      <span className="text-[10px] font-bold text-emerald-200 pointer-events-none flex items-center gap-1">
-                        <Move className="w-3 h-3" /> Zone Produit
-                      </span>
-                    )}
-                    {layer.role === 'logo_slot' && (
-                      <span className="text-[9px] font-bold text-violet-200 pointer-events-none">
-                        Logo
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
+                      {isTextRole && layer.text && (
+                        <span
+                          className="px-1 truncate w-full pointer-events-none"
+                          style={{
+                            color: layer.color || '#ffffff',
+                            textAlign: layer.align || 'center',
+                            fontWeight:
+                              layer.fontWeight === 'black'
+                                ? 900
+                                : layer.fontWeight === 'bold'
+                                ? 700
+                                : 600,
+                            fontSize: `${Math.max(9, Math.min(20, (layer.fontSizePct || 3.4) * 3.1))}px`,
+                            textShadow: layer.bgColor ? undefined : '0 1px 4px rgba(0,0,0,0.65)',
+                          }}
+                        >
+                          {layer.text}
+                        </span>
+                      )}
+                      {layer.role === 'product_slot' && (
+                        <span className="text-[10px] font-bold text-emerald-200 pointer-events-none flex items-center gap-1">
+                          <Move className="w-3 h-3" /> Zone Produit
+                        </span>
+                      )}
+                      {layer.role === 'logo_slot' && (
+                        <span className="text-[9px] font-bold text-violet-200 pointer-events-none">
+                          Logo
+                        </span>
+                      )}
+                      {layer.role === 'object_slot' &&
+                        (layer.assetDataUrl ? (
+                          <img
+                            src={layer.assetDataUrl}
+                            alt={layer.label}
+                            className="w-full h-full object-contain pointer-events-none"
+                          />
+                        ) : (
+                          <span className="text-[9px] font-bold text-pink-200 pointer-events-none">
+                            Objet remplaçable
+                          </span>
+                        ))}
+                    </div>
+                  );
+                })}
+
+            {/* 4-corner perspective screen polygon & draggable pins when screen_slot is selected */}
+            {!showOriginalCompare &&
+              sceneMeta.layers
+                .filter((l) => l.role === 'screen_slot')
+                .map((layer) => {
+                  const quad =
+                    layer.perspectiveQuad ||
+                    defaultQuadForBox(layer.xPct, layer.yPct, layer.wPct, layer.hPct);
+                  const isSel = selectedLayer?.id === layer.id;
+                  const cornerLabels = ['HG', 'HD', 'BD', 'BG'];
+                  return (
+                    <div key={`${layer.id}_quad`} className="pointer-events-none absolute inset-0 z-55">
+                      <svg className="w-full h-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none">
+                        <polygon
+                          points={quad.map((p) => `${p.xPct},${p.yPct}`).join(' ')}
+                          fill="rgba(6, 182, 212, 0.16)"
+                          stroke="#06b6d4"
+                          strokeWidth={isSel ? '0.9' : '0.5'}
+                          strokeDasharray={isSel ? undefined : '2 1.5'}
+                        />
+                      </svg>
+                      {isSel &&
+                        quad.map((pt, idx) => (
+                          <div
+                            key={idx}
+                            onPointerDown={handleCornerPointerDown(layer.id, idx)}
+                            onPointerMove={handleCornerPointerMove}
+                            onPointerUp={handleCornerPointerUp}
+                            style={{
+                              left: `${pt.xPct}%`,
+                              top: `${pt.yPct}%`,
+                              transform: 'translate(-50%, -50%)',
+                            }}
+                            title={`Glisser le coin ${cornerLabels[idx]} de l'écran`}
+                            className="pointer-events-auto absolute w-4 h-4 rounded-full bg-cyan-400 border-2 border-slate-950 shadow-md cursor-crosshair flex items-center justify-center text-[7px] font-black text-slate-950 hover:scale-125 transition-transform"
+                          >
+                            {idx + 1}
+                          </div>
+                        ))}
+                    </div>
+                  );
+                })}
           </div>
         </div>
 
@@ -317,6 +443,8 @@ export function AdminDecomposedStageCalibrator({
                 { role: 'title', label: '+ Titre' },
                 { role: 'price_badge', label: '+ Prix/Promo' },
                 { role: 'cta_button', label: '+ Bouton' },
+                { role: 'screen_slot', label: '+ Écran 4-coins' },
+                { role: 'object_slot', label: '+ Objet' },
                 { role: 'logo_slot', label: '+ Logo' },
                 { role: 'product_slot', label: '+ Produit' },
               ] as Array<{ role: StudioLayerRole; label: string }>
@@ -504,6 +632,63 @@ export function AdminDecomposedStageCalibrator({
                     className="w-full h-8 rounded-lg border border-slate-300 px-2 font-mono tabular-nums"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 items-center pt-1">
+                <div>
+                  <div className="flex justify-between text-[10px] font-bold text-slate-600 mb-0.5">
+                    <span>Rotation 360°</span>
+                    <span className="font-mono tabular-nums">{Math.round(selectedLayer.rotationDeg ?? 0)}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={1}
+                    value={Math.round(selectedLayer.rotationDeg ?? 0)}
+                    onChange={(e) => updateLayer(selectedLayer.id, { rotationDeg: Number(e.target.value) })}
+                    className="w-full accent-emerald-600 h-1.5"
+                  />
+                </div>
+                {selectedLayer.role === 'screen_slot' ? (
+                  <div className="flex items-center justify-between gap-2 pt-2">
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedLayer.glassSheen !== false}
+                        onChange={(e) => updateLayer(selectedLayer.id, { glassSheen: e.target.checked })}
+                        className="accent-cyan-600"
+                      />
+                      Reflet vitré
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateLayer(selectedLayer.id, {
+                          perspectiveQuad: defaultQuadForBox(
+                            selectedLayer.xPct,
+                            selectedLayer.yPct,
+                            selectedLayer.wPct,
+                            selectedLayer.hPct
+                          ),
+                        })
+                      }
+                      className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[10px] font-bold text-slate-700"
+                    >
+                      Réinitialiser 4 coins
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex justify-end pt-2">
+                    <button
+                      type="button"
+                      onClick={() => updateLayer(selectedLayer.id, { rotationDeg: 0 })}
+                      className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[10px] font-bold text-slate-700"
+                    >
+                      Remettre à 0°
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

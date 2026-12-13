@@ -140,6 +140,7 @@ const OPERATIONAL_VERSION_EXPR: Record<string, { pk: string; versionExpr: string
   ai_studio_assets: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(purged_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
   ai_studio_audio_tracks: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
   ai_studio_templates: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(remix_count)::text, '0') || '|' || COUNT(*)::text` },
+  ai_studio_custom_backdrops: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
 };
 
 const BOOLEAN_COLS_BY_TABLE: Record<string, Set<string>> = {
@@ -186,7 +187,8 @@ const BOOLEAN_COLS_BY_TABLE: Record<string, Set<string>> = {
   ai_studio_jobs: new Set(['preserve_product_pixels', 'is_free_trial']),
   ai_studio_assets: new Set(['is_free_preview', 'storage_purged']),
   ai_studio_audio_tracks: new Set(['is_official', 'active']),
-  ai_studio_templates: new Set(['is_community_remix', 'active']),
+  ai_studio_templates: new Set(['is_community_remix', 'is_admin_curated', 'active']),
+  ai_studio_custom_backdrops: new Set(['is_light', 'active']),
 };
 
 const CONFIG_TTL_MS = 25_000;

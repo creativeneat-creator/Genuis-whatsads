@@ -221,6 +221,7 @@ interface AdminCustomTemplate {
 }
 
 interface PendingAdminBackdropPreview {
+  queueId: string;
   dataBase64: string;
   cleanPlateBackupDataUrl?: string;
   originalPreviewDataUrl?: string;
@@ -230,6 +231,7 @@ interface PendingAdminBackdropPreview {
   sceneMeta?: StudioDecomposedSceneMeta | null;
   promptUsed: string;
   fileName?: string;
+  suggestedLabel?: string;
   aspectRatio?: '9:16' | '1:1' | '16:9';
   sourceEngine: 'flux_ai' | 'admin_upload';
   generatedDestination: AdminFactoryDestination;
@@ -307,14 +309,40 @@ export function AdminAiStudioPanel({
   const [bdAnchorY, setBdAnchorY] = useState(4);
   const [bdDefaultScale, setBdDefaultScale] = useState(1);
   const [uploadingBackdrop, setUploadingBackdrop] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; fileName: string } | null>(null);
   const [generatingBackdrop, setGeneratingBackdrop] = useState(false);
-  const [pendingPreview, setPendingPreview] = useState<PendingAdminBackdropPreview | null>(null);
+  const [pendingQueue, setPendingQueue] = useState<PendingAdminBackdropPreview[]>([]);
+  const [activeQueueIndex, setActiveQueueIndex] = useState(0);
   const [recomputingCleanPlate, setRecomputingCleanPlate] = useState(false);
   const [validatingPreview, setValidatingPreview] = useState(false);
   const [factoryError, setFactoryError] = useState<string | null>(null);
   const [factoryMessage, setFactoryMessage] = useState<string | null>(null);
   const backdropFileInputRef = useRef<HTMLInputElement | null>(null);
   const previewZoneRef = useRef<HTMLDivElement | null>(null);
+
+  const safeQueueIndex = pendingQueue.length > 0 ? Math.min(activeQueueIndex, pendingQueue.length - 1) : 0;
+  const pendingPreview = pendingQueue[safeQueueIndex] || null;
+  const setPendingPreview = (
+    updater:
+      | PendingAdminBackdropPreview
+      | null
+      | ((prev: PendingAdminBackdropPreview | null) => PendingAdminBackdropPreview | null)
+  ) => {
+    setPendingQueue((prevQueue) => {
+      const idx = prevQueue.length > 0 ? Math.min(activeQueueIndex, prevQueue.length - 1) : 0;
+      const cur = prevQueue[idx] || null;
+      const next = typeof updater === 'function' ? updater(cur) : updater;
+      if (next === null) {
+        if (!cur) return [];
+        const filtered = prevQueue.filter((_, i) => i !== idx);
+        return filtered;
+      }
+      if (!cur) {
+        return [next];
+      }
+      return prevQueue.map((item, i) => (i === idx ? next : item));
+    });
+  };
 
   const loadAdminStudio = useCallback(async () => {
     setLoading(true);
@@ -498,9 +526,9 @@ export function AdminAiStudioPanel({
     }
   };
 
-  const handleUploadCustomBackdrop = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const processBatchBackdropFiles = async (rawFiles: File[]) => {
+    const files = rawFiles.slice(0, 20);
+    if (files.length === 0) return;
     setUploadingBackdrop(true);
     setFactoryError(null);
     setFactoryMessage(null);
@@ -508,81 +536,105 @@ export function AdminAiStudioPanel({
     setTimeout(() => {
       previewZoneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 60);
+
+    const newItems: PendingAdminBackdropPreview[] = [];
+    const failedFiles: string[] = [];
+
     try {
-      const decomposed = await decomposeAssetInBrowser(file);
-      if (!bdLabel.trim()) {
-        setBdLabel(decomposed.suggestedLabel);
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        setBatchProgress({ current: i + 1, total: files.length, fileName: file.name });
+        try {
+          const decomposed = await decomposeAssetInBrowser(file);
+          if (decomposed.mode === 'ready_preview' && decomposed.sceneMeta) {
+            const aspect = bdDestination === 'template' ? bdTplRatio : decomposed.sceneMeta.aspectRatio;
+            newItems.push({
+              queueId: `q_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
+              dataBase64: decomposed.cleanPlateDataUrl,
+              cleanPlateBackupDataUrl: decomposed.cleanPlateDataUrl,
+              originalPreviewDataUrl: decomposed.originalPreviewDataUrl,
+              sourceFormat: decomposed.sourceFormat,
+              cleanPlateEnabled: decomposed.sceneMeta.cleanPlateGenerated,
+              sceneMeta: decomposed.sceneMeta,
+              promptUsed: '',
+              fileName: file.name,
+              suggestedLabel: decomposed.suggestedLabel,
+              aspectRatio: aspect,
+              sourceEngine: 'admin_upload',
+              generatedDestination: bdDestination,
+            });
+          } else {
+            const res = await apiRequest<{
+              cleanPlateDataUrl: string;
+              originalPreviewDataUrl?: string;
+              sceneMeta: StudioDecomposedSceneMeta;
+            }>('/api/v1/ai-studio/admin/backdrops/decompose', {
+              method: 'POST',
+              body: {
+                fileDataBase64: decomposed.payloadForServer || decomposed.cleanPlateDataUrl,
+                sourceFormat: decomposed.sourceFormat,
+                originalBytes: decomposed.originalBytes,
+                cleanTextFromPlate: true,
+                accentColor: bdAccentColor,
+              },
+            });
+            const aspect = bdDestination === 'template' ? bdTplRatio : res.sceneMeta.aspectRatio;
+            newItems.push({
+              queueId: `q_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 7)}`,
+              dataBase64: res.cleanPlateDataUrl,
+              cleanPlateBackupDataUrl: res.cleanPlateDataUrl,
+              originalPreviewDataUrl: res.originalPreviewDataUrl || decomposed.originalPreviewDataUrl,
+              rawPayloadForRecompute: decomposed.payloadForServer || decomposed.cleanPlateDataUrl,
+              sourceFormat: decomposed.sourceFormat,
+              cleanPlateEnabled: true,
+              sceneMeta: res.sceneMeta,
+              promptUsed: '',
+              fileName: file.name,
+              suggestedLabel: decomposed.suggestedLabel,
+              aspectRatio: aspect,
+              sourceEngine: 'admin_upload',
+              generatedDestination: bdDestination,
+            });
+          }
+        } catch {
+          failedFiles.push(file.name);
+        }
       }
 
-      if (decomposed.mode === 'ready_preview' && decomposed.sceneMeta) {
-        const aspect = bdDestination === 'template' ? bdTplRatio : decomposed.sceneMeta.aspectRatio;
-        setPendingPreview({
-          dataBase64: decomposed.cleanPlateDataUrl,
-          cleanPlateBackupDataUrl: decomposed.cleanPlateDataUrl,
-          originalPreviewDataUrl: decomposed.originalPreviewDataUrl,
-          sourceFormat: decomposed.sourceFormat,
-          cleanPlateEnabled: decomposed.sceneMeta.cleanPlateGenerated,
-          sceneMeta: decomposed.sceneMeta,
-          promptUsed: '',
-          fileName: file.name,
-          aspectRatio: aspect,
-          sourceEngine: 'admin_upload',
-          generatedDestination: bdDestination,
-        });
+      if (newItems.length > 0) {
+        const startIndex = pendingQueue.length;
+        setPendingQueue((prev) => [...prev, ...newItems]);
+        setActiveQueueIndex(startIndex);
+        if (newItems.length === 1 && !bdLabel.trim() && newItems[0].suggestedLabel) {
+          setBdLabel(newItems[0].suggestedLabel);
+        }
+        const totalZones = newItems.reduce((acc, it) => acc + (it.sceneMeta?.layers?.length || 0), 0);
         const msgText =
-          decomposed.sourceFormat === 'psd'
-            ? `PSD décomposé localement : ${decomposed.sceneMeta.layers.length} zones cliquables extraites et poids réduit de ${(
-                decomposed.originalBytes /
-                (1024 * 1024)
-              ).toFixed(1)} Mo à ${Math.round((decomposed.optimizedBytes || 0) / 1024)} Ko (fichier PSD brut non envoyé).`
-            : `Fichier ${decomposed.sourceFormat.toUpperCase()} décomposé localement (${decomposed.sceneMeta.layers.length} zones éditables). Calibrez puis cliquez sur « Valider & Enregistrer dans le stockage ».`;
-        setFactoryMessage(msgText);
-        onMessage?.(msgText);
-      } else {
-        // AI / EPS / PNG / JPG / WebP or flattened PSD -> server ephemeral 4-pass decomposer (0 AI cost)
-        const res = await apiRequest<{
-          cleanPlateDataUrl: string;
-          originalPreviewDataUrl?: string;
-          sceneMeta: StudioDecomposedSceneMeta;
-        }>('/api/v1/ai-studio/admin/backdrops/decompose', {
-          method: 'POST',
-          body: {
-            fileDataBase64: decomposed.payloadForServer || decomposed.cleanPlateDataUrl,
-            sourceFormat: decomposed.sourceFormat,
-            originalBytes: decomposed.originalBytes,
-            cleanTextFromPlate: true,
-            accentColor: bdAccentColor,
-          },
-        });
-        const aspect = bdDestination === 'template' ? bdTplRatio : res.sceneMeta.aspectRatio;
-        setPendingPreview({
-          dataBase64: res.cleanPlateDataUrl,
-          cleanPlateBackupDataUrl: res.cleanPlateDataUrl,
-          originalPreviewDataUrl: res.originalPreviewDataUrl || decomposed.originalPreviewDataUrl,
-          rawPayloadForRecompute: decomposed.payloadForServer || decomposed.cleanPlateDataUrl,
-          sourceFormat: decomposed.sourceFormat,
-          cleanPlateEnabled: true,
-          sceneMeta: res.sceneMeta,
-          promptUsed: '',
-          fileName: file.name,
-          aspectRatio: aspect,
-          sourceEngine: 'admin_upload',
-          generatedDestination: bdDestination,
-        });
-        const msgText = `Décomposition interne terminée (${decomposed.sourceFormat.toUpperCase()} → ${res.sceneMeta.layers.length} zones éditables, ${Math.round(
-          (res.sceneMeta.optimizedBytes || 0) / 1024
-        )} Ko). Ajustez les zones si besoin puis cliquez sur « Valider & Enregistrer dans le stockage ».`;
+          newItems.length === 1
+            ? `Décomposition interne terminée (${newItems[0].sourceFormat?.toUpperCase() || 'IMG'} → ${
+                newItems[0].sceneMeta?.layers.length || 0
+              } zones éditables). Inspectez l’aperçu puis validez pour enregistrer.`
+            : `${newItems.length} fichiers décomposés avec succès (${totalZones} zones cliquables détectées). Inspectez chaque aperçu ci-dessous puis validez ou supprimez les visuels indésirables.`;
         setFactoryMessage(msgText);
         onMessage?.(msgText);
       }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Erreur import et décomposition studio.';
-      setFactoryError(errMsg);
-      onError?.(errMsg);
+
+      if (failedFiles.length > 0) {
+        const errText = `Impossible de décomposer : ${failedFiles.join(', ')}.`;
+        setFactoryError(errText);
+        onError?.(errText);
+      }
     } finally {
       setUploadingBackdrop(false);
+      setBatchProgress(null);
       if (backdropFileInputRef.current) backdropFileInputRef.current.value = '';
     }
+  };
+
+  const handleUploadCustomBackdrop = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    await processBatchBackdropFiles(files);
   };
 
   const handleToggleCleanPlateRecompute = async (cleanTextFromPlate: boolean) => {
@@ -723,14 +775,18 @@ export function AdminAiStudioPanel({
           accentColor: bdAccentColor,
         },
       });
-      setPendingPreview({
-        dataBase64: res.previewDataBase64,
-        promptUsed: res.promptUsed || cleanPrompt,
-        aspectRatio: res.aspectRatio || targetRatio,
-        sourceEngine: 'flux_ai',
-        generatedDestination: bdDestination,
-        palette: res.palette,
-      });
+      setPendingQueue([
+        {
+          queueId: `q_flux_${Date.now()}`,
+          dataBase64: res.previewDataBase64,
+          promptUsed: res.promptUsed || cleanPrompt,
+          aspectRatio: res.aspectRatio || targetRatio,
+          sourceEngine: 'flux_ai',
+          generatedDestination: bdDestination,
+          palette: res.palette,
+        },
+      ]);
+      setActiveQueueIndex(0);
       const msgText =
         'Aperçu généré ! Vérifiez le rendu ci-dessous puis cliquez sur « Valider & Enregistrer dans le stockage » pour le sauvegarder.';
       setFactoryMessage(msgText);
@@ -744,6 +800,55 @@ export function AdminAiStudioPanel({
     }
   };
 
+  const saveOneQueuedPreview = async (item: PendingAdminBackdropPreview, customSingleLabel?: string) => {
+    const fallbackLabel =
+      item.suggestedLabel ||
+      item.fileName?.replace(/\.[^.]+$/, '') ||
+      (bdDestination === 'template'
+        ? 'Template Studio'
+        : bdDestination === 'mannequin'
+        ? 'Mannequin Studio'
+        : bdDestination === 'catalog'
+        ? 'Catalogue Studio'
+        : 'Décor Studio');
+    const resolvedLabel = customSingleLabel?.trim() || fallbackLabel;
+    return apiRequest<{
+      backdrop: AdminCustomBackdrop;
+      template?: AdminCustomTemplate | null;
+      storedInR2: boolean;
+    }>('/api/v1/ai-studio/admin/backdrops/upload', {
+      method: 'POST',
+      body: {
+        dataBase64: item.dataBase64,
+        sourceEngine: item.sourceEngine,
+        promptUsed: item.promptUsed || undefined,
+        promptSkeleton: item.promptUsed || undefined,
+        label: resolvedLabel,
+        destination: bdDestination,
+        category:
+          bdDestination === 'backdrop'
+            ? bdCategory
+            : bdDestination === 'mannequin'
+            ? 'mannequin'
+            : bdDestination === 'catalog'
+            ? 'catalog'
+            : 'studio',
+        catalogLayout: bdDestination === 'catalog' ? bdCatalogLayout : undefined,
+        templateCategory: bdDestination === 'template' ? bdTplCategory : undefined,
+        eventType: bdDestination === 'template' ? bdTplEvent : undefined,
+        aspectRatio: bdDestination === 'template' ? bdTplRatio : undefined,
+        badgeText: bdDestination === 'template' ? bdTplBadge : undefined,
+        ctaLabel: bdDestination === 'template' ? bdTplCta : undefined,
+        motionConfig: bdDestination === 'template' ? bdMotionConfig : undefined,
+        accentColor: bdAccentColor,
+        anchorX: bdAnchorX,
+        anchorY: bdAnchorY,
+        defaultScale: bdDefaultScale,
+        sceneMeta: item.sceneMeta || undefined,
+      },
+    });
+  };
+
   const handleValidatePendingPreview = async () => {
     if (!pendingPreview) return;
     setValidatingPreview(true);
@@ -751,56 +856,17 @@ export function AdminAiStudioPanel({
     setFactoryMessage(null);
     onError?.(null);
     try {
-      const fallbackLabel =
-        pendingPreview.fileName?.replace(/\.[^.]+$/, '') ||
-        (bdDestination === 'template'
-          ? 'Template FLUX Studio'
-          : bdDestination === 'mannequin'
-          ? 'Mannequin FLUX Studio'
-          : bdDestination === 'catalog'
-          ? 'Catalogue FLUX Studio'
-          : 'Décor FLUX Studio');
-      const res = await apiRequest<{
-        backdrop: AdminCustomBackdrop;
-        template?: AdminCustomTemplate | null;
-        storedInR2: boolean;
-      }>('/api/v1/ai-studio/admin/backdrops/upload', {
-        method: 'POST',
-        body: {
-          dataBase64: pendingPreview.dataBase64,
-          sourceEngine: pendingPreview.sourceEngine,
-          promptUsed: pendingPreview.promptUsed || undefined,
-          promptSkeleton: pendingPreview.promptUsed || undefined,
-          label: bdLabel.trim() || fallbackLabel,
-          destination: bdDestination,
-          category:
-            bdDestination === 'backdrop'
-              ? bdCategory
-              : bdDestination === 'mannequin'
-              ? 'mannequin'
-              : bdDestination === 'catalog'
-              ? 'catalog'
-              : 'studio',
-          catalogLayout: bdDestination === 'catalog' ? bdCatalogLayout : undefined,
-          templateCategory: bdDestination === 'template' ? bdTplCategory : undefined,
-          eventType: bdDestination === 'template' ? bdTplEvent : undefined,
-          aspectRatio: bdDestination === 'template' ? bdTplRatio : undefined,
-          badgeText: bdDestination === 'template' ? bdTplBadge : undefined,
-          ctaLabel: bdDestination === 'template' ? bdTplCta : undefined,
-          motionConfig: bdDestination === 'template' ? bdMotionConfig : undefined,
-          accentColor: bdAccentColor,
-          anchorX: bdAnchorX,
-          anchorY: bdAnchorY,
-          defaultScale: bdDefaultScale,
-          sceneMeta: pendingPreview.sceneMeta || undefined,
-        },
-      });
-      setPendingPreview(null);
-      setBdPrompt('');
-      setBdLabel('');
+      const target = pendingPreview;
+      const res = await saveOneQueuedPreview(target, pendingQueue.length === 1 ? bdLabel : undefined);
+      setPendingQueue((prev) => prev.filter((it) => it.queueId !== target.queueId));
+      setActiveQueueIndex((idx) => Math.max(0, Math.min(idx, pendingQueue.length - 2)));
+      if (pendingQueue.length <= 1) {
+        setBdPrompt('');
+        setBdLabel('');
+      }
       const okMsg = res.template
-        ? `Template complet « ${res.template.title} » validé et enregistré dans le stockage (${res.storedInR2 ? 'Cloudflare R2 + BDD' : 'BDD'}) !`
-        : `Visuel « ${res.backdrop.label} » validé et enregistré dans le stockage (${res.storedInR2 ? 'Cloudflare R2 + BDD' : 'BDD'}) pour ${bdDestination}.`;
+        ? `Template complet « ${res.template.title} » validé et enregistré (${res.storedInR2 ? 'Cloudflare R2 + BDD' : 'BDD'}) !`
+        : `Visuel « ${res.backdrop.label} » validé et enregistré (${res.storedInR2 ? 'Cloudflare R2 + BDD' : 'BDD'}).`;
       setFactoryMessage(okMsg);
       onMessage?.(okMsg);
       await loadAdminStudio();
@@ -810,6 +876,51 @@ export function AdminAiStudioPanel({
       onError?.(errMsg);
     } finally {
       setValidatingPreview(false);
+    }
+  };
+
+  const handleValidateAllPendingQueue = async () => {
+    if (pendingQueue.length === 0) return;
+    setValidatingPreview(true);
+    setFactoryError(null);
+    setFactoryMessage(null);
+    onError?.(null);
+    let savedCount = 0;
+    const savedIds = new Set<string>();
+    const failedNames: string[] = [];
+    try {
+      for (let i = 0; i < pendingQueue.length; i++) {
+        const item = pendingQueue[i];
+        setBatchProgress({
+          current: i + 1,
+          total: pendingQueue.length,
+          fileName: item.suggestedLabel || item.fileName || `Visuel ${i + 1}`,
+        });
+        try {
+          await saveOneQueuedPreview(item, pendingQueue.length === 1 ? bdLabel : undefined);
+          savedCount++;
+          savedIds.add(item.queueId);
+        } catch {
+          failedNames.push(item.fileName || item.suggestedLabel || `Visuel ${i + 1}`);
+        }
+      }
+      setPendingQueue((prev) => prev.filter((it) => !savedIds.has(it.queueId)));
+      setActiveQueueIndex(0);
+      if (failedNames.length === 0) {
+        setBdPrompt('');
+        setBdLabel('');
+      } else {
+        setFactoryError(`Échec sur : ${failedNames.join(', ')}`);
+      }
+      if (savedCount > 0) {
+        const okMsg = `${savedCount} visuel(s) décomposé(s) et enregistré(s) dans le stockage !`;
+        setFactoryMessage(okMsg);
+        onMessage?.(okMsg);
+        await loadAdminStudio();
+      }
+    } finally {
+      setValidatingPreview(false);
+      setBatchProgress(null);
     }
   };
 
@@ -2418,35 +2529,49 @@ export function AdminAiStudioPanel({
 
         {/* 3. Deux méthodes de création raccordées à la MÊME destination */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 flex flex-col justify-between gap-2.5">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (uploadingBackdrop || generatingBackdrop || validatingPreview) return;
+              const dropped = Array.from(e.dataTransfer.files || []);
+              if (dropped.length > 0) void processBatchBackdropFiles(dropped);
+            }}
+            className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 flex flex-col justify-between gap-2.5"
+          >
             <div>
               <div className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
                 <Upload className="w-3.5 h-3.5 text-emerald-600" />
-                Méthode A : Importer &amp; Décomposer (PSD, SVG, AI, EPS, PNG, JPG)
+                Méthode A : Import Multiple &amp; Décomposition (PSD, SVG, AI, EPS, PNG, JPG)
               </div>
               <p className="text-[11px] text-slate-600 mt-1">
-                Décomposition 100 % interne sans IA externe. Les fichiers PSD/AI/EPS lourds ne sont jamais stockés : seule l’image compressée + zones cliquables sont enregistrées.
+                Sélectionnez ou déposez 1 à 20 fichiers à la fois. Chaque image affiche son aperçu et ses zones découpées : vous gardez uniquement celles souhaitées avant enregistrement.
               </p>
             </div>
             <input
               ref={backdropFileInputRef}
               type="file"
+              multiple
               accept=".psd,.svg,.ai,.eps,.png,.jpg,.jpeg,.webp,image/jpeg,image/png,image/webp,image/svg+xml"
               onChange={handleUploadCustomBackdrop}
               className="hidden"
             />
-              <button
-                type="button"
-                disabled={uploadingBackdrop || generatingBackdrop || validatingPreview}
-                onClick={() => backdropFileInputRef.current?.click()}
-                className="w-full h-10 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                {uploadingBackdrop
-                  ? 'Décomposition locale en cours...'
-                  : 'Importer PSD / SVG / AI / EPS / PNG / JPG'}
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={uploadingBackdrop || generatingBackdrop || validatingPreview}
+              onClick={() => backdropFileInputRef.current?.click()}
+              className="w-full h-10 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {uploadingBackdrop && batchProgress
+                ? `Décomposition ${batchProgress.current}/${batchProgress.total}...`
+                : uploadingBackdrop
+                ? 'Décomposition locale en cours...'
+                : 'Importer 1 ou plusieurs fichiers (PSD, SVG, AI, EPS, PNG, JPG)'}
+            </button>
+          </div>
 
           <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2533,31 +2658,116 @@ export function AdminAiStudioPanel({
             <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-6 flex flex-col items-center justify-center gap-2 text-center">
               <RefreshCw className="w-6 h-6 text-emerald-600 animate-spin" />
               <div className="text-xs font-extrabold text-slate-900">
-                {uploadingBackdrop
+                {uploadingBackdrop && batchProgress
+                  ? `Décomposition locale (${batchProgress.current}/${batchProgress.total}) : ${batchProgress.fileName}`
+                  : uploadingBackdrop
                   ? 'Décomposition locale multi-calques & compression en cours...'
                   : 'Génération de l’aperçu FLUX en cours...'}
               </div>
               <div className="text-[11px] text-slate-500">
-                Rien n’est enregistré dans le stockage tant que vous n’avez pas cliqué sur « Valider ».
+                Rien n’est enregistré dans le stockage tant que vous n’avez pas validé.
               </div>
             </div>
           ) : pendingPreview ? (
             <div className="rounded-2xl border-2 border-amber-400 bg-amber-50/60 p-4 sm:p-5 space-y-4">
+              {pendingQueue.length > 1 && (
+                <div className="space-y-2 pb-3 border-b border-amber-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-slate-900">
+                      File d’aperçus ({pendingQueue.length} visuels prêts) · Cliquez sur un aperçu pour inspecter ses formes ou le retirer avant enregistrement
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={validatingPreview || recomputingCleanPlate}
+                        onClick={handleValidateAllPendingQueue}
+                        className="px-3.5 h-9 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {validatingPreview && batchProgress
+                          ? `Enregistrement ${batchProgress.current}/${batchProgress.total}...`
+                          : `Tout valider & Enregistrer (${pendingQueue.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={validatingPreview}
+                        onClick={() => {
+                          setPendingQueue([]);
+                          setActiveQueueIndex(0);
+                          setFactoryMessage(null);
+                        }}
+                        className="px-3 h-9 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-50 text-rose-700 text-xs font-semibold whitespace-nowrap"
+                      >
+                        Tout vider
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {pendingQueue.map((item, idx) => {
+                      const isActive = idx === safeQueueIndex;
+                      const zonesCount = item.sceneMeta?.layers?.length || 0;
+                      const objectsCount =
+                        item.sceneMeta?.layers?.filter((l) => l.role === 'object_slot').length || 0;
+                      return (
+                        <div
+                          key={item.queueId}
+                          className={`relative shrink-0 w-36 rounded-xl border p-1.5 bg-white transition-all ${
+                            isActive
+                              ? 'border-emerald-600 ring-2 ring-emerald-500/30'
+                              : 'border-slate-200 hover:border-slate-300'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setActiveQueueIndex(idx)}
+                            className="w-full text-left space-y-1"
+                          >
+                            <div className="w-full h-20 rounded-lg overflow-hidden bg-slate-100">
+                              <img
+                                src={item.originalPreviewDataUrl || item.dataBase64}
+                                alt={item.fileName || `Aperçu ${idx + 1}`}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                            <div className="text-[11px] font-bold text-slate-900 truncate pr-4">
+                              {item.suggestedLabel || item.fileName || `Visuel ${idx + 1}`}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {zonesCount} zones · {objectsCount} objets
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={validatingPreview}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPendingQueue((prev) => prev.filter((q) => q.queueId !== item.queueId));
+                              setActiveQueueIndex((curIdx) =>
+                                curIdx >= idx && curIdx > 0 ? curIdx - 1 : curIdx
+                              );
+                            }}
+                            title="Retirer cet aperçu (ne sera pas enregistré)"
+                            className="absolute top-1 right-1 w-5 h-5 rounded-md bg-slate-900/75 hover:bg-rose-600 text-white flex items-center justify-center"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-black uppercase tracking-wider">
-                    Aperçu — Non enregistré
-                  </span>
-                  <span className="text-xs font-extrabold text-slate-900">
-                    Destination :{' '}
-                    {bdDestination === 'template'
-                      ? 'Template Animé Complet'
-                      : bdDestination === 'mannequin'
-                      ? 'Scène Mannequinat'
-                      : bdDestination === 'catalog'
-                      ? 'Vitrine Catalogue'
-                      : 'Décor Studio & Retouche'}
-                  </span>
+                <div className="text-xs font-bold text-slate-800">
+                  Aperçu non enregistré {pendingQueue.length > 1 ? `(${safeQueueIndex + 1}/${pendingQueue.length})` : ''} · Destination :{' '}
+                  {bdDestination === 'template'
+                    ? 'Template Animé Complet'
+                    : bdDestination === 'mannequin'
+                    ? 'Scène Mannequinat'
+                    : bdDestination === 'catalog'
+                    ? 'Vitrine Catalogue'
+                    : 'Décor Studio & Retouche'}
                 </div>
                 <button
                   type="button"
@@ -2570,7 +2780,7 @@ export function AdminAiStudioPanel({
                   title="Rejeter cet aperçu sans enregistrer"
                 >
                   <X className="w-3.5 h-3.5" />
-                  Annuler
+                  Retirer cet aperçu
                 </button>
               </div>
 
@@ -2589,9 +2799,14 @@ export function AdminAiStudioPanel({
                   />
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-amber-200/80 text-xs">
                     <div className="text-[11px] text-slate-700">
-                      <strong>{bdLabel.trim() || pendingPreview.fileName || 'Visuel décomposé'}</strong>
+                      <strong>
+                        {(pendingQueue.length === 1 ? bdLabel.trim() : '') ||
+                          pendingPreview.suggestedLabel ||
+                          pendingPreview.fileName ||
+                          'Visuel décomposé'}
+                      </strong>
                       {' · '}
-                      Aperçu temporaire uniquement : cliquez sur Valider pour enregistrer l’image optimisée et les zones cliquables.
+                      Aperçu temporaire : cliquez sur Valider pour enregistrer uniquement ce qui vous convient.
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -2603,6 +2818,8 @@ export function AdminAiStudioPanel({
                         <CheckCircle2 className="w-4 h-4" />
                         {validatingPreview
                           ? 'Enregistrement dans le stockage...'
+                          : pendingQueue.length > 1
+                          ? 'Valider cet aperçu'
                           : 'Valider & Enregistrer dans le stockage'}
                       </button>
                       <button
@@ -2612,7 +2829,7 @@ export function AdminAiStudioPanel({
                         className="px-3.5 h-10 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
                       >
                         <Upload className="w-3.5 h-3.5" />
-                        Changer de fichier
+                        Ajouter des fichiers
                       </button>
                       <button
                         type="button"
@@ -2804,6 +3021,8 @@ export function AdminAiStudioPanel({
                         <CheckCircle2 className="w-4 h-4" />
                         {validatingPreview
                           ? 'Enregistrement dans le stockage...'
+                          : pendingQueue.length > 1
+                          ? 'Valider cet aperçu'
                           : 'Valider & Enregistrer dans le stockage'}
                       </button>
                       <button

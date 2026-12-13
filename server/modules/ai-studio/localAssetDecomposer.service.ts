@@ -623,22 +623,51 @@ async function segmentForegroundObjectsLocal(
   excludeBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }>,
   screenBoxPct?: { xPct: number; yPct: number; wPct: number; hPct: number } | null
 ): Promise<SegmentedObjectLayerResult> {
-  const maxGridSide = 340;
+  const maxGridSide = 360;
   const scale = Math.min(1, maxGridSide / Math.max(width, height));
   const sw = Math.max(64, Math.round(width * scale));
   const sh = Math.max(64, Math.round(height * scale));
   const N = sw * sh;
 
   const sRgb = new Uint8Array(N * 3);
+  const sLum = new Float32Array(N);
   for (let y = 0; y < sh; y++) {
     const sy = Math.min(height - 1, Math.floor((y / sh) * height));
     for (let x = 0; x < sw; x++) {
       const sx = Math.min(width - 1, Math.floor((x / sw) * width));
       const si = (sy * width + sx) * 3;
-      const di = (y * sw + x) * 3;
-      sRgb[di] = rgb[si];
-      sRgb[di + 1] = rgb[si + 1];
-      sRgb[di + 2] = rgb[si + 2];
+      const p = y * sw + x;
+      const di = p * 3;
+      const r = rgb[si];
+      const g = rgb[si + 1];
+      const b = rgb[si + 2];
+      sRgb[di] = r;
+      sRgb[di + 1] = g;
+      sRgb[di + 2] = b;
+      sLum[p] = 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+  }
+
+  // Sobel edge magnitude across the grid for sharp boundary enforcement & anti-junk filtering
+  const edgeMag = new Float32Array(N);
+  for (let y = 1; y < sh - 1; y++) {
+    for (let x = 1; x < sw - 1; x++) {
+      const p = y * sw + x;
+      const gx =
+        -sLum[p - sw - 1] +
+        sLum[p - sw + 1] -
+        2 * sLum[p - 1] +
+        2 * sLum[p + 1] -
+        sLum[p + sw - 1] +
+        sLum[p + sw + 1];
+      const gy =
+        -sLum[p - sw - 1] -
+        2 * sLum[p - sw] -
+        sLum[p - sw + 1] +
+        sLum[p + sw - 1] +
+        2 * sLum[p + sw] +
+        sLum[p + sw + 1];
+      edgeMag[p] = Math.min(255, Math.sqrt(gx * gx + gy * gy) * 0.25);
     }
   }
 
@@ -669,106 +698,148 @@ async function segmentForegroundObjectsLocal(
   for (let i = 0; i < borderR.length; i++) {
     const d = Math.sqrt(colorDistSq(borderR[i], borderG[i], borderB[i], globBgR, globBgG, globBgB));
     dists.push(d);
-    if (d < 42) cleanBorderCount++;
+    if (d < 44) cleanBorderCount++;
   }
   const cleanBorderRatio = cleanBorderCount / Math.max(1, borderR.length);
-  if (cleanBorderRatio < 0.45) {
-    // Full-bleed complex outdoor/collage scene with no studio perimeter: skip object cutout safely
-    return { objectLayers: [], extractedPixelBoxes: [], plateCleaned: false };
-  }
   dists.sort((a, b) => a - b);
   const bgMad = dists[Math.floor(dists.length * 0.5)] ?? 4;
 
-  // 2) Build per-row interpolated edge background field
-  const rowLeft = new Float32Array(sh * 3);
-  const rowRight = new Float32Array(sh * 3);
-  for (let y = 0; y < sh; y++) {
-    let lr = 0;
-    let lg = 0;
-    let lb = 0;
-    let lc = 0;
-    let rr = 0;
-    let rg = 0;
-    let rb = 0;
-    let rc = 0;
-    for (let dx = 0; dx < 5; dx++) {
-      const li = (y * sw + dx) * 3;
-      if (colorDistSq(sRgb[li], sRgb[li + 1], sRgb[li + 2], globBgR, globBgG, globBgB) < 2200) {
-        lr += sRgb[li];
-        lg += sRgb[li + 1];
-        lb += sRgb[li + 2];
-        lc++;
-      }
-      const ri = (y * sw + (sw - 1 - dx)) * 3;
-      if (colorDistSq(sRgb[ri], sRgb[ri + 1], sRgb[ri + 2], globBgR, globBgG, globBgB) < 2200) {
-        rr += sRgb[ri];
-        rg += sRgb[ri + 1];
-        rb += sRgb[ri + 2];
-        rc++;
-      }
-    }
-    rowLeft[y * 3] = lc > 0 ? lr / lc : globBgR;
-    rowLeft[y * 3 + 1] = lc > 0 ? lg / lc : globBgG;
-    rowLeft[y * 3 + 2] = lc > 0 ? lb / lc : globBgB;
-    rowRight[y * 3] = rc > 0 ? rr / rc : rowLeft[y * 3];
-    rowRight[y * 3 + 1] = rc > 0 ? rg / rc : rowLeft[y * 3 + 1];
-    rowRight[y * 3 + 2] = rc > 0 ? rb / rc : rowLeft[y * 3 + 2];
-  }
-
-  // Smooth edge profiles vertically (radius 6)
-  const smoothLeft = new Float32Array(sh * 3);
-  const smoothRight = new Float32Array(sh * 3);
-  for (let y = 0; y < sh; y++) {
-    let slr = 0;
-    let slg = 0;
-    let slb = 0;
-    let srr = 0;
-    let srg = 0;
-    let srb = 0;
-    let cnt = 0;
-    for (let dy = -6; dy <= 6; dy++) {
-      const yy = Math.max(0, Math.min(sh - 1, y + dy));
-      slr += rowLeft[yy * 3];
-      slg += rowLeft[yy * 3 + 1];
-      slb += rowLeft[yy * 3 + 2];
-      srr += rowRight[yy * 3];
-      srg += rowRight[yy * 3 + 1];
-      srb += rowRight[yy * 3 + 2];
-      cnt++;
-    }
-    smoothLeft[y * 3] = slr / cnt;
-    smoothLeft[y * 3 + 1] = slg / cnt;
-    smoothLeft[y * 3 + 2] = slb / cnt;
-    smoothRight[y * 3] = srr / cnt;
-    smoothRight[y * 3 + 1] = srg / cnt;
-    smoothRight[y * 3 + 2] = srb / cnt;
-  }
-
-  // 3) Foreground mask on sw x sh grid
-  const fgThreshSq = Math.max(380, Math.min(1850, 380 + bgMad * 24));
+  const isStudioBackdrop = cleanBorderRatio >= 0.36;
   const rawFg = new Uint8Array(N);
-  for (let y = 0; y < sh; y++) {
-    const lR = smoothLeft[y * 3];
-    const lG = smoothLeft[y * 3 + 1];
-    const lB = smoothLeft[y * 3 + 2];
-    const rR = smoothRight[y * 3];
-    const rG = smoothRight[y * 3 + 1];
-    const rB = smoothRight[y * 3 + 2];
-    for (let x = 0; x < sw; x++) {
-      const tx = x / Math.max(1, sw - 1);
-      const bgR = lR * (1 - tx) + rR * tx;
-      const bgG = lG * (1 - tx) + rG * tx;
-      const bgB = lB * (1 - tx) + rB * tx;
-      const p = y * sw + x;
-      const pi = p * 3;
-      const dSq = colorDistSq(sRgb[pi], sRgb[pi + 1], sRgb[pi + 2], bgR, bgG, bgB);
-      if (dSq > fgThreshSq) {
-        rawFg[p] = 1;
+
+  if (isStudioBackdrop) {
+    // 2A) Studio / Gradient Background Model: per-row interpolated edge background field
+    const rowLeft = new Float32Array(sh * 3);
+    const rowRight = new Float32Array(sh * 3);
+    for (let y = 0; y < sh; y++) {
+      let lr = 0;
+      let lg = 0;
+      let lb = 0;
+      let lc = 0;
+      let rr = 0;
+      let rg = 0;
+      let rb = 0;
+      let rc = 0;
+      for (let dx = 0; dx < 5; dx++) {
+        const li = (y * sw + dx) * 3;
+        if (colorDistSq(sRgb[li], sRgb[li + 1], sRgb[li + 2], globBgR, globBgG, globBgB) < 2400) {
+          lr += sRgb[li];
+          lg += sRgb[li + 1];
+          lb += sRgb[li + 2];
+          lc++;
+        }
+        const ri = (y * sw + (sw - 1 - dx)) * 3;
+        if (colorDistSq(sRgb[ri], sRgb[ri + 1], sRgb[ri + 2], globBgR, globBgG, globBgB) < 2400) {
+          rr += sRgb[ri];
+          rg += sRgb[ri + 1];
+          rb += sRgb[ri + 2];
+          rc++;
+        }
+      }
+      rowLeft[y * 3] = lc > 0 ? lr / lc : globBgR;
+      rowLeft[y * 3 + 1] = lc > 0 ? lg / lc : globBgG;
+      rowLeft[y * 3 + 2] = lc > 0 ? lb / lc : globBgB;
+      rowRight[y * 3] = rc > 0 ? rr / rc : rowLeft[y * 3];
+      rowRight[y * 3 + 1] = rc > 0 ? rg / rc : rowLeft[y * 3 + 1];
+      rowRight[y * 3 + 2] = rc > 0 ? rb / rc : rowLeft[y * 3 + 2];
+    }
+
+    const smoothLeft = new Float32Array(sh * 3);
+    const smoothRight = new Float32Array(sh * 3);
+    for (let y = 0; y < sh; y++) {
+      let slr = 0;
+      let slg = 0;
+      let slb = 0;
+      let srr = 0;
+      let srg = 0;
+      let srb = 0;
+      let cnt = 0;
+      for (let dy = -6; dy <= 6; dy++) {
+        const yy = Math.max(0, Math.min(sh - 1, y + dy));
+        slr += rowLeft[yy * 3];
+        slg += rowLeft[yy * 3 + 1];
+        slb += rowLeft[yy * 3 + 2];
+        srr += rowRight[yy * 3];
+        srg += rowRight[yy * 3 + 1];
+        srb += rowRight[yy * 3 + 2];
+        cnt++;
+      }
+      smoothLeft[y * 3] = slr / cnt;
+      smoothLeft[y * 3 + 1] = slg / cnt;
+      smoothLeft[y * 3 + 2] = slb / cnt;
+      smoothRight[y * 3] = srr / cnt;
+      smoothRight[y * 3 + 1] = srg / cnt;
+      smoothRight[y * 3 + 2] = srb / cnt;
+    }
+
+    const fgThreshSq = Math.max(360, Math.min(1850, 360 + bgMad * 24));
+    for (let y = 0; y < sh; y++) {
+      const lR = smoothLeft[y * 3];
+      const lG = smoothLeft[y * 3 + 1];
+      const lB = smoothLeft[y * 3 + 2];
+      const rR = smoothRight[y * 3];
+      const rG = smoothRight[y * 3 + 1];
+      const rB = smoothRight[y * 3 + 2];
+      for (let x = 0; x < sw; x++) {
+        const tx = x / Math.max(1, sw - 1);
+        const bgR = lR * (1 - tx) + rR * tx;
+        const bgG = lG * (1 - tx) + rG * tx;
+        const bgB = lB * (1 - tx) + rB * tx;
+        const p = y * sw + x;
+        const pi = p * 3;
+        const pr = sRgb[pi];
+        const pg = sRgb[pi + 1];
+        const pb = sRgb[pi + 2];
+        const dSq = colorDistSq(pr, pg, pb, bgR, bgG, bgB);
+        if (dSq > fgThreshSq || edgeMag[p] >= 30) {
+          // Filter out soft monotone floor drop shadows (darker version of studio background with matching chroma & soft edge)
+          const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+          const pxLum = sLum[p];
+          if (bgLum > 60 && pxLum < bgLum && pxLum > bgLum * 0.58 && edgeMag[p] < 22) {
+            const rr = pr / Math.max(1, bgR);
+            const rg = pg / Math.max(1, bgG);
+            const rb = pb / Math.max(1, bgB);
+            const chromaSpread = Math.max(rr, rg, rb) - Math.min(rr, rg, rb);
+            if (chromaSpread < 0.09 && dSq < 4200) {
+              continue;
+            }
+          }
+          rawFg[p] = 1;
+        }
+      }
+    }
+  } else {
+    // 2B) Complex / Full-Scene / Patterned Backdrop Mode:
+    // Local coarse neighborhood contrast + crisp Sobel-bounded shape detection
+    const rad = 10;
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let cnt = 0;
+        for (let dy = -rad; dy <= rad; dy += 5) {
+          const yy = Math.max(0, Math.min(sh - 1, y + dy));
+          for (let dx = -rad; dx <= rad; dx += 5) {
+            const xx = Math.max(0, Math.min(sw - 1, x + dx));
+            const ni = (yy * sw + xx) * 3;
+            sumR += sRgb[ni];
+            sumG += sRgb[ni + 1];
+            sumB += sRgb[ni + 2];
+            cnt++;
+          }
+        }
+        const p = y * sw + x;
+        const pi = p * 3;
+        const localDistSq = colorDistSq(sRgb[pi], sRgb[pi + 1], sRgb[pi + 2], sumR / cnt, sumG / cnt, sumB / cnt);
+        if (localDistSq > 540 || edgeMag[p] >= 26) {
+          rawFg[p] = 1;
+        }
       }
     }
   }
 
-  // Exclude small isolated upright OCR text boxes (so single words on backdrop don't turn into sprites)
+  // Exclude small isolated upright OCR text boxes (so single words on backdrop don't turn into junk sprites)
   for (const box of excludeBoxes) {
     const bx0 = Math.max(0, Math.floor((box.x0 / width) * sw) - 1);
     const by0 = Math.max(0, Math.floor((box.y0 / height) * sh) - 1);
@@ -781,7 +852,7 @@ async function segmentForegroundObjectsLocal(
     }
   }
 
-  // 3x3 majority smoothing (erode isolated 1px speckles, fill 1px pinholes)
+  // 3x3 majority smoothing (erode 1px speckles, close crisp pinholes)
   const fgMask = new Uint8Array(N);
   for (let y = 1; y < sh - 1; y++) {
     for (let x = 1; x < sw - 1; x++) {
@@ -796,7 +867,7 @@ async function segmentForegroundObjectsLocal(
     }
   }
 
-  // 4) Color-coherent sub-region growing + touching-object watershed merging
+  // 4) Color-coherent sub-region growing + edge-aware touching-object separation
   const subId = new Int32Array(N).fill(-1);
   interface SubRegion {
     id: number;
@@ -805,6 +876,13 @@ async function segmentForegroundObjectsLocal(
     sumG: number;
     sumB: number;
     perim: number;
+    edgePixelCnt: number;
+    outerBorderContacts: number;
+    sumEdge: number;
+    outerSumR: number;
+    outerSumG: number;
+    outerSumB: number;
+    outerCnt: number;
     minX: number;
     minY: number;
     maxX: number;
@@ -848,7 +926,7 @@ async function segmentForegroundObjectsLocal(
       if (cx > maxX) maxX = cx;
       if (cy > maxY) maxY = cy;
 
-      const curLum = 0.299 * sRgb[ci] + 0.587 * sRgb[ci + 1] + 0.114 * sRgb[ci + 2];
+      const curLum = sLum[cur];
       const nCoords = [
         cx > 0 ? cur - 1 : -1,
         cx + 1 < sw ? cur + 1 : -1,
@@ -857,11 +935,14 @@ async function segmentForegroundObjectsLocal(
       ];
       for (const nb of nCoords) {
         if (nb < 0 || fgMask[nb] !== 1 || subId[nb] !== -1) continue;
+        if (!isStudioBackdrop && edgeMag[nb] >= 48) continue;
         const ni = nb * 3;
-        const nbLum = 0.299 * sRgb[ni] + 0.587 * sRgb[ni + 1] + 0.114 * sRgb[ni + 2];
-        if (Math.abs(curLum - nbLum) > 24) continue;
-        if (colorDistSq(sRgb[ci], sRgb[ci + 1], sRgb[ci + 2], sRgb[ni], sRgb[ni + 1], sRgb[ni + 2]) > 420) continue;
-        if (colorDistSq(seedR, seedG, seedB, sRgb[ni], sRgb[ni + 1], sRgb[ni + 2]) > 2800) continue;
+        const stepDist = colorDistSq(sRgb[ci], sRgb[ci + 1], sRgb[ci + 2], sRgb[ni], sRgb[ni + 1], sRgb[ni + 2]);
+        if (isStudioBackdrop && edgeMag[nb] >= 52 && stepDist > 140) continue;
+        const nbLum = sLum[nb];
+        if (Math.abs(curLum - nbLum) > 22) continue;
+        if (stepDist > 380) continue;
+        if (colorDistSq(seedR, seedG, seedB, sRgb[ni], sRgb[ni + 1], sRgb[ni + 2]) > 1450) continue;
         subId[nb] = rid;
         queue[qt++] = nb;
       }
@@ -874,6 +955,13 @@ async function segmentForegroundObjectsLocal(
       sumG,
       sumB,
       perim: 0,
+      edgePixelCnt: 0,
+      outerBorderContacts: 0,
+      sumEdge: 0,
+      outerSumR: 0,
+      outerSumG: 0,
+      outerSumB: 0,
+      outerCnt: 0,
       minX,
       minY,
       maxX,
@@ -886,7 +974,7 @@ async function segmentForegroundObjectsLocal(
     return { objectLayers: [], extractedPixelBoxes: [], plateCleaned: false };
   }
 
-  // Count perimeters and exact shared contact lengths between adjacent sub-regions
+  // Count perimeters, edge crispness, immediate outer color ring, and neighbor adjacency
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
       const p = y * sw + x;
@@ -904,12 +992,24 @@ async function segmentForegroundObjectsLocal(
         const rB = nb >= 0 ? subId[nb] : -1;
         if (rB !== rA) {
           touchesOther = true;
+          regA.perim++;
           if (rB >= 0) {
             regA.neighbors.set(rB, (regA.neighbors.get(rB) || 0) + 1);
+          } else if (nb >= 0) {
+            const ni = nb * 3;
+            regA.outerSumR += sRgb[ni];
+            regA.outerSumG += sRgb[ni + 1];
+            regA.outerSumB += sRgb[ni + 2];
+            regA.outerCnt++;
+          } else {
+            regA.outerBorderContacts++;
           }
         }
       }
-      if (touchesOther) regA.perim++;
+      if (touchesOther) {
+        regA.edgePixelCnt++;
+        regA.sumEdge += edgeMag[p];
+      }
     }
   }
 
@@ -929,7 +1029,6 @@ async function segmentForegroundObjectsLocal(
 
   for (let pass = 0; pass < 5; pass++) {
     let mergedAny = false;
-    // Order smallest regions first so interior screens/text/highlights absorb into parent object cleanly
     const activeIds = Array.from(new Set(regions.map((_, i) => findRoot(i)))).sort(
       (a, b) => regions[a].area - regions[b].area
     );
@@ -939,7 +1038,6 @@ async function segmentForegroundObjectsLocal(
       const regA = regions[rootA];
       if (regA.area <= 0) continue;
 
-      // Aggregate live contact counts to current neighbor roots
       const liveContacts = new Map<number, number>();
       for (const [nbId, cnt] of regA.neighbors.entries()) {
         const rootB = findRoot(nbId);
@@ -950,8 +1048,23 @@ async function segmentForegroundObjectsLocal(
 
       let bestTarget = -1;
       let bestContact = 0;
+      let bestScore = -1;
+      const rAr = regA.sumR / Math.max(1, regA.area);
+      const rAg = regA.sumG / Math.max(1, regA.area);
+      const rAb = regA.sumB / Math.max(1, regA.area);
       for (const [rootB, cnt] of liveContacts.entries()) {
-        if (cnt > bestContact) {
+        const regB = regions[rootB];
+        const cd = colorDistSq(
+          rAr,
+          rAg,
+          rAb,
+          regB.sumR / Math.max(1, regB.area),
+          regB.sumG / Math.max(1, regB.area),
+          regB.sumB / Math.max(1, regB.area)
+        );
+        const score = cnt * (cd < 680 ? 3.2 : cd < 1800 ? 1.6 : 1.0);
+        if (score > bestScore) {
+          bestScore = score;
           bestContact = cnt;
           bestTarget = rootB;
         }
@@ -961,7 +1074,7 @@ async function segmentForegroundObjectsLocal(
       const regB = regions[bestTarget];
       const small = regA.area <= regB.area ? regA : regB;
       const large = small === regA ? regB : regA;
-      const ratio = bestContact / Math.max(1, small.perim);
+      const ratio = Math.min(1, bestContact / Math.max(1, small.perim));
 
       const mAr = small.sumR / Math.max(1, small.area);
       const mAg = small.sumG / Math.max(1, small.area);
@@ -971,17 +1084,42 @@ async function segmentForegroundObjectsLocal(
       const mBb = large.sumB / Math.max(1, large.area);
       const colDist = colorDistSq(mAr, mAg, mAb, mBr, mBg, mBb);
 
-      const isEnclosed = ratio >= 0.44;
-      const isTinyDetail = small.area < 0.0045 * N && ratio >= 0.14;
-      const isSameShadedObject = ratio >= 0.14 && colDist < 720;
+      // Check if both regions sit inside the same detected mockup screen area (so screen reflections stay with phone)
+      const smallCenterInScreen = Boolean(
+        screenBoxPct &&
+          ((small.minX + small.maxX) / 2 / sw) * 100 >= screenBoxPct.xPct &&
+          ((small.minX + small.maxX) / 2 / sw) * 100 <= screenBoxPct.xPct + screenBoxPct.wPct &&
+          ((small.minY + small.maxY) / 2 / sh) * 100 >= screenBoxPct.yPct &&
+          ((small.minY + small.maxY) / 2 / sh) * 100 <= screenBoxPct.yPct + screenBoxPct.hPct
+      );
+      const largeInsideScreen = Boolean(
+        screenBoxPct &&
+          (large.maxX / sw) * 100 >= screenBoxPct.xPct &&
+          (large.minX / sw) * 100 <= screenBoxPct.xPct + screenBoxPct.wPct &&
+          (large.minY / sh) * 100 >= screenBoxPct.yPct - 3 &&
+          (large.maxY / sh) * 100 <= screenBoxPct.yPct + screenBoxPct.hPct + 4
+      );
+
+      const isEnclosed =
+        ratio >= 0.88 ||
+        (ratio >= 0.68 && colDist < 1600) ||
+        (smallCenterInScreen && largeInsideScreen && small.area < 0.03 * N && ratio >= 0.34);
+      const isTinyDetail = small.area < 0.0022 * N && ratio >= 0.24 && colDist < 2200;
+      const isSameShadedObject = ratio >= 0.16 && colDist < 680;
 
       if (isEnclosed || isTinyDetail || isSameShadedObject) {
-        // Merge small into large
         parent[small.id] = large.id;
         large.area += small.area;
         large.sumR += small.sumR;
         large.sumG += small.sumG;
         large.sumB += small.sumB;
+        large.sumEdge += small.sumEdge;
+        large.edgePixelCnt += small.edgePixelCnt;
+        large.outerBorderContacts += small.outerBorderContacts;
+        large.outerSumR += small.outerSumR;
+        large.outerSumG += small.outerSumG;
+        large.outerSumB += small.outerSumB;
+        large.outerCnt += small.outerCnt;
         large.perim = Math.max(1, large.perim + small.perim - 2 * bestContact);
         large.minX = Math.min(large.minX, small.minX);
         large.minY = Math.min(large.minY, small.minY);
@@ -1000,38 +1138,90 @@ async function segmentForegroundObjectsLocal(
     if (!mergedAny) break;
   }
 
-  // Collect qualifying final object clusters
-  const finalRoots = Array.from(new Set(regions.map((_, i) => findRoot(i))))
+  // Strict Anti-Junk Quality Gate: capture small crisp badges/shapes (0.20%+) while discarding soft shadows & fuzzy noise
+  const candidateRoots = Array.from(new Set(regions.map((_, i) => findRoot(i))))
     .map((id) => regions[id])
     .filter((reg) => {
-      if (reg.area < 0.009 * N || reg.area > 0.72 * N) return false;
+      if (reg.area < 0.002 * N || reg.area > 0.72 * N) return false;
       const wPct = ((reg.maxX - reg.minX + 1) / sw) * 100;
       const hPct = ((reg.maxY - reg.minY + 1) / sh) * 100;
-      if (wPct < 5 || hPct < 5) return false;
-      // Reject wide background bands touching >= 3 borders
+      if (wPct < 3.2 || hPct < 3.2) return false;
+
+      const meanBoundaryEdge = reg.sumEdge / Math.max(1, reg.edgePixelCnt || reg.perim);
+      const mR = reg.sumR / Math.max(1, reg.area);
+      const mG = reg.sumG / Math.max(1, reg.area);
+      const mB = reg.sumB / Math.max(1, reg.area);
+      const outerContrast =
+        reg.outerCnt > 0
+          ? Math.sqrt(
+              colorDistSq(
+                mR,
+                mG,
+                mB,
+                reg.outerSumR / reg.outerCnt,
+                reg.outerSumG / reg.outerCnt,
+                reg.outerSumB / reg.outerCnt
+              )
+            )
+          : 30;
+
+      // Reject fuzzy non-object blobs / JPEG artifacts / soft gradient patches
+      if (meanBoundaryEdge < 13 && outerContrast < 26) return false;
+
+      // Reject flat desaturated drop shadows hugging the bottom floor
+      const sat = Math.max(mR, mG, mB) - Math.min(mR, mG, mB);
+      const aspect = wPct / Math.max(0.1, hPct);
+      if (sat < 14 && meanBoundaryEdge < 20 && (aspect > 4.2 || aspect < 0.24)) {
+        return false;
+      }
+
+      // Reject giant outer background bands unless they have crisp graphic edges (like geometric frames)
       let touchesEdges = 0;
       if (reg.minX <= 1) touchesEdges++;
       if (reg.maxX >= sw - 2) touchesEdges++;
       if (reg.minY <= 1) touchesEdges++;
       if (reg.maxY >= sh - 2) touchesEdges++;
-      if (touchesEdges >= 3 && reg.area > 0.35 * N) return false;
+      if (touchesEdges >= 3 && reg.area > 0.36 * N && meanBoundaryEdge < 22) return false;
+      if (!isStudioBackdrop && reg.outerBorderContacts > (sw + sh) * 0.42 && reg.area > 0.24 * N) {
+        return false;
+      }
+
       return true;
     })
-    .sort((a, b) => b.area - a.area)
-    .slice(0, 8)
-    .sort((a, b) => a.minY - b.minY);
+    .sort((a, b) => b.area - a.area);
+
+  // Deduplicate redundant sub-fragments enclosed >= 88% inside a kept region of similar color
+  const finalRoots: SubRegion[] = [];
+  for (const reg of candidateRoots) {
+    if (finalRoots.length >= 18) break;
+    const regAreaBox = Math.max(1, (reg.maxX - reg.minX + 1) * (reg.maxY - reg.minY + 1));
+    const mR = reg.sumR / Math.max(1, reg.area);
+    const mG = reg.sumG / Math.max(1, reg.area);
+    const mB = reg.sumB / Math.max(1, reg.area);
+    const duplicate = finalRoots.some((kept) => {
+      const ix0 = Math.max(reg.minX, kept.minX);
+      const iy0 = Math.max(reg.minY, kept.minY);
+      const ix1 = Math.min(reg.maxX, kept.maxX);
+      const iy1 = Math.min(reg.maxY, kept.maxY);
+      if (ix1 < ix0 || iy1 < iy0) return false;
+      const inter = (ix1 - ix0 + 1) * (iy1 - iy0 + 1);
+      if (inter / regAreaBox < 0.88) return false;
+      const kR = kept.sumR / Math.max(1, kept.area);
+      const kG = kept.sumG / Math.max(1, kept.area);
+      const kB = kept.sumB / Math.max(1, kept.area);
+      return colorDistSq(mR, mG, mB, kR, kG, kB) < 420;
+    });
+    if (!duplicate) {
+      finalRoots.push(reg);
+    }
+  }
+  finalRoots.sort((a, b) => a.minY - b.minY);
 
   if (finalRoots.length === 0) {
     return { objectLayers: [], extractedPixelBoxes: [], plateCleaned: false };
   }
 
-  const rootToObjIdx = new Map<number, number>();
-  finalRoots.forEach((reg, idx) => rootToObjIdx.set(reg.id, idx));
-
-  const objMasksFull = finalRoots.map(() => new Uint8Array(width * height));
   const combinedFullMask = new Uint8Array(width * height);
-
-  // Bilinearly upsample object membership & build full-res RGBA sprite cutouts + combined inpaint mask
   const objectLayers: StudioEditableLayer[] = [];
   const extractedPixelBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
 
@@ -1043,11 +1233,14 @@ async function segmentForegroundObjectsLocal(
     const y1 = Math.min(height - 1, Math.ceil(((reg.maxY + 1) / sh) * height) + 2);
     const bw = x1 - x0 + 1;
     const bh = y1 - y0 + 1;
-    if (bw < 16 || bh < 16) continue;
+    if (bw < 14 || bh < 14) continue;
 
     const rgba = Buffer.alloc(bw * bh * 4);
-    const fullMask = objMasksFull[objIdx];
     let solidPixels = 0;
+    let tightMinX = bw;
+    let tightMinY = bh;
+    let tightMaxX = -1;
+    let tightMaxY = -1;
 
     for (let ly = 0; ly < bh; ly++) {
       const fy = ((y0 + ly) / Math.max(1, height - 1)) * (sh - 1);
@@ -1085,24 +1278,62 @@ async function segmentForegroundObjectsLocal(
 
         if (alpha > 96) {
           solidPixels++;
-          fullMask[gy * width + gx] = 1;
+          if (lx < tightMinX) tightMinX = lx;
+          if (ly < tightMinY) tightMinY = ly;
+          if (lx > tightMaxX) tightMaxX = lx;
+          if (ly > tightMaxY) tightMaxY = ly;
           combinedFullMask[gy * width + gx] = 1;
         }
       }
     }
 
-    if (solidPixels < 64) continue;
+    const meanBoundaryEdge = reg.sumEdge / Math.max(1, reg.edgePixelCnt || reg.perim);
+    const fillDensity = solidPixels / Math.max(1, bw * bh);
+    // Reject wispy anti-aliased border halos (< 8% solid pixels, or < 14% heavily overlapping another solid object)
+    if (
+      solidPixels < 96 ||
+      fillDensity < 0.08 ||
+      (fillDensity < 0.11 && meanBoundaryEdge < 24) ||
+      tightMaxX < tightMinX ||
+      tightMaxY < tightMinY
+    ) {
+      continue;
+    }
+    if (fillDensity < 0.14) {
+      const regBox = {
+        x0: x0 + tightMinX,
+        y0: y0 + tightMinY,
+        x1: x0 + tightMaxX,
+        y1: y0 + tightMaxY,
+      };
+      const hugsSolid = extractedPixelBoxes.some((eb) => {
+        const ix0 = Math.max(regBox.x0, eb.x0);
+        const iy0 = Math.max(regBox.y0, eb.y0);
+        const ix1 = Math.min(regBox.x1, eb.x1);
+        const iy1 = Math.min(regBox.y1, eb.y1);
+        if (ix1 < ix0 || iy1 < iy0) return false;
+        const inter = (ix1 - ix0 + 1) * (iy1 - iy0 + 1);
+        return inter / Math.max(1, (regBox.x1 - regBox.x0 + 1) * (regBox.y1 - regBox.y0 + 1)) >= 0.55;
+      });
+      if (hugsSolid) continue;
+    }
 
-    // Encode compact high-res PNG cutout sprite (capped max 520px to stay light & fast)
+    // Tight-crop transparent margins around the real object/shape
+    const tw = tightMaxX - tightMinX + 1;
+    const th = tightMaxY - tightMinY + 1;
+    const tightLeft = x0 + tightMinX;
+    const tightTop = y0 + tightMinY;
+
     const spriteBuf = await sharp(rgba, { raw: { width: bw, height: bh, channels: 4 } })
+      .extract({ left: tightMinX, top: tightMinY, width: tw, height: th })
       .resize(520, 520, { fit: 'inside', withoutEnlargement: true })
       .png({ compressionLevel: 8 })
       .toBuffer();
 
-    const xPct = Math.round((x0 / width) * 1000) / 10;
-    const yPct = Math.round((y0 / height) * 1000) / 10;
-    const wPct = Math.round((bw / width) * 1000) / 10;
-    const hPct = Math.round((bh / height) * 1000) / 10;
+    const xPct = Math.round((tightLeft / width) * 1000) / 10;
+    const yPct = Math.round((tightTop / height) * 1000) / 10;
+    const wPct = Math.round((tw / width) * 1000) / 10;
+    const hPct = Math.round((th / height) * 1000) / 10;
 
     const overlapsScreen = Boolean(
       screenBoxPct &&
@@ -1112,14 +1343,19 @@ async function segmentForegroundObjectsLocal(
         yPct + hPct >= screenBoxPct.yPct + screenBoxPct.hPct * 0.5
     );
 
+    const idxNum = objectLayers.length + 1;
     const objLabel = overlapsScreen
       ? 'Téléphone / Cadre principal'
       : yPct >= 42 && hPct >= 18
-      ? `Support / Objet #${objectLayers.length + 1}`
-      : `Élément du décor #${objectLayers.length + 1}`;
+      ? `Support / Socle #${idxNum}`
+      : wPct < 22 && hPct < 16
+      ? `Badge / Pastille #${idxNum}`
+      : fillDensity < 0.36
+      ? `Forme / Cadre #${idxNum}`
+      : `Élément / Objet #${idxNum}`;
 
     objectLayers.push({
-      id: `obj_seg_${objectLayers.length + 1}`,
+      id: `obj_seg_${idxNum}`,
       role: 'object_slot',
       label: objLabel,
       xPct,
@@ -1137,7 +1373,12 @@ async function segmentForegroundObjectsLocal(
       locked: false,
       zIndex: overlapsScreen ? 13 : 14 + objectLayers.length,
     });
-    extractedPixelBoxes.push({ x0, y0, x1, y1 });
+    extractedPixelBoxes.push({
+      x0: tightLeft,
+      y0: tightTop,
+      x1: tightLeft + tw - 1,
+      y1: tightTop + th - 1,
+    });
   }
 
   // Clean all segmented objects off the background plate cleanly

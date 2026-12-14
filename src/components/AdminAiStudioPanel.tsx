@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
+  Check,
   CheckCircle2,
+  CheckSquare,
   Cpu,
   Eye,
   HardDrive,
@@ -13,6 +15,7 @@ import {
   Save,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   Video,
@@ -317,6 +320,16 @@ export function AdminAiStudioPanel({
   const [validatingPreview, setValidatingPreview] = useState(false);
   const [factoryError, setFactoryError] = useState<string | null>(null);
   const [factoryMessage, setFactoryMessage] = useState<string | null>(null);
+  const [selectedBackdropIds, setSelectedBackdropIds] = useState<string[]>([]);
+  const [backdropCategoryFilter, setBackdropCategoryFilter] = useState<'all' | 'studio' | 'mannequin' | 'catalog'>('all');
+  const [confirmBulkDeleteBackdrops, setConfirmBulkDeleteBackdrops] = useState(false);
+  const [bulkDeletingBackdrops, setBulkDeletingBackdrops] = useState(false);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
+  const [confirmBulkDeleteTemplates, setConfirmBulkDeleteTemplates] = useState(false);
+  const [bulkDeletingTemplates, setBulkDeletingTemplates] = useState(false);
+  const [selectedTrackIds, setSelectedTrackIds] = useState<string[]>([]);
+  const [confirmBulkDeleteTracks, setConfirmBulkDeleteTracks] = useState(false);
+  const [bulkDeletingTracks, setBulkDeletingTracks] = useState(false);
   const backdropFileInputRef = useRef<HTMLInputElement | null>(null);
   const previewZoneRef = useRef<HTMLDivElement | null>(null);
 
@@ -369,6 +382,15 @@ export function AdminAiStudioPanel({
       setTracks(res.officialTracks || []);
       setCustomBackdrops(res.customBackdrops || []);
       setAdminTemplates(res.adminTemplates || []);
+      setSelectedBackdropIds((prev) =>
+        prev.filter((id) => (res.customBackdrops || []).some((b) => b.id === id))
+      );
+      setSelectedTemplateIds((prev) =>
+        prev.filter((id) => (res.adminTemplates || []).some((t) => t.id === id))
+      );
+      setSelectedTrackIds((prev) =>
+        prev.filter((id) => (res.officialTracks || []).some((tr) => tr.id === id))
+      );
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Erreur chargement configuration Studio Créa.');
     } finally {
@@ -927,6 +949,7 @@ export function AdminAiStudioPanel({
   const handleDeleteCustomBackdrop = async (id: string) => {
     try {
       await apiRequest(`/api/v1/ai-studio/admin/backdrops/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      setSelectedBackdropIds((prev) => prev.filter((item) => item !== id));
       onMessage?.('Décor personnalisé supprimé (R2 + BDD).');
       await loadAdminStudio();
     } catch (err) {
@@ -934,13 +957,74 @@ export function AdminAiStudioPanel({
     }
   };
 
+  const handleBatchDeleteBackdrops = async () => {
+    if (selectedBackdropIds.length === 0 || bulkDeletingBackdrops) return;
+    setBulkDeletingBackdrops(true);
+    onError?.(null);
+    try {
+      const res = await apiRequest<{ deletedCount: number; deletedIds: string[] }>(
+        '/api/v1/ai-studio/admin/backdrops/batch-delete',
+        { method: 'POST', body: { ids: selectedBackdropIds } }
+      );
+      setSelectedBackdropIds([]);
+      setConfirmBulkDeleteBackdrops(false);
+      onMessage?.(`${res.deletedCount} visuel(s) supprimé(s) définitivement (R2 + BDD).`);
+      await loadAdminStudio();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Erreur suppression multiple des décors.');
+    } finally {
+      setBulkDeletingBackdrops(false);
+    }
+  };
+
   const handleDeleteAdminTemplate = async (id: string) => {
     try {
       await apiRequest(`/api/v1/ai-studio/admin/templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      setSelectedTemplateIds((prev) => prev.filter((item) => item !== id));
       onMessage?.('Template personnalisé supprimé.');
       await loadAdminStudio();
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'Erreur suppression template.');
+    }
+  };
+
+  const handleBatchDeleteTemplates = async () => {
+    if (selectedTemplateIds.length === 0 || bulkDeletingTemplates) return;
+    setBulkDeletingTemplates(true);
+    onError?.(null);
+    try {
+      const res = await apiRequest<{ deletedCount: number; deletedIds: string[] }>(
+        '/api/v1/ai-studio/admin/templates/batch-delete',
+        { method: 'POST', body: { ids: selectedTemplateIds } }
+      );
+      setSelectedTemplateIds([]);
+      setConfirmBulkDeleteTemplates(false);
+      onMessage?.(`${res.deletedCount} template(s) supprimé(s) définitivement.`);
+      await loadAdminStudio();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Erreur suppression multiple des templates.');
+    } finally {
+      setBulkDeletingTemplates(false);
+    }
+  };
+
+  const handleBatchDeleteTracks = async () => {
+    if (selectedTrackIds.length === 0 || bulkDeletingTracks) return;
+    setBulkDeletingTracks(true);
+    onError?.(null);
+    try {
+      const res = await apiRequest<{ deletedCount: number; deletedIds: string[] }>(
+        '/api/v1/ai-studio/admin/audio-tracks/batch-delete',
+        { method: 'POST', body: { ids: selectedTrackIds } }
+      );
+      setSelectedTrackIds([]);
+      setConfirmBulkDeleteTracks(false);
+      onMessage?.(`${res.deletedCount} piste(s) audio supprimée(s).`);
+      await loadAdminStudio();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Erreur suppression multiple des pistes.');
+    } finally {
+      setBulkDeletingTracks(false);
     }
   };
 
@@ -2181,11 +2265,98 @@ export function AdminAiStudioPanel({
           </div>
         </div>
 
+        {tracks.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-slate-100">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmBulkDeleteTracks(false);
+                  if (selectedTrackIds.length === tracks.length) {
+                    setSelectedTrackIds([]);
+                  } else {
+                    setSelectedTrackIds(tracks.map((t) => t.id));
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700 flex items-center gap-1.5"
+              >
+                {selectedTrackIds.length === tracks.length ? (
+                  <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Square className="w-3.5 h-3.5 text-slate-400" />
+                )}
+                {selectedTrackIds.length === tracks.length ? 'Tout désélectionner' : `Tout sélectionner (${tracks.length})`}
+              </button>
+              {selectedTrackIds.length > 0 && (
+                <span className="text-[11px] font-bold text-slate-700">
+                  {selectedTrackIds.length} sélectionnée(s)
+                </span>
+              )}
+            </div>
+            {selectedTrackIds.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                {!confirmBulkDeleteTracks ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDeleteTracks(true)}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Supprimer la sélection ({selectedTrackIds.length})
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={bulkDeletingTracks}
+                      onClick={handleBatchDeleteTracks}
+                      className="px-2.5 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-[11px] font-extrabold"
+                    >
+                      {bulkDeletingTracks ? 'Suppression...' : `Confirmer (${selectedTrackIds.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkDeletingTracks}
+                      onClick={() => setConfirmBulkDeleteTracks(false)}
+                      className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700"
+                    >
+                      Annuler
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
           {tracks.map((tr) => {
             const isMusic = (tr.track_type || 'musique') === 'musique';
+            const isChecked = selectedTrackIds.includes(tr.id);
             return (
-              <div key={tr.id} className="p-2.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2 text-xs">
+              <div
+                key={tr.id}
+                className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs transition ${
+                  isChecked ? 'border-rose-400 bg-rose-50/40 ring-1 ring-rose-300' : 'border-slate-200'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmBulkDeleteTracks(false);
+                    setSelectedTrackIds((prev) =>
+                      prev.includes(tr.id) ? prev.filter((x) => x !== tr.id) : [...prev, tr.id]
+                    );
+                  }}
+                  title="Sélectionner pour suppression multiple"
+                  className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 ${
+                    isChecked
+                      ? 'bg-rose-600 border-rose-600 text-white'
+                      : 'bg-white border-slate-300 text-transparent hover:border-slate-400'
+                  }`}
+                >
+                  <Check className="w-3 h-3" />
+                </button>
                 <button
                   type="button"
                   onClick={() => togglePlay(tr)}
@@ -3107,81 +3278,313 @@ export function AdminAiStudioPanel({
           )}
         </div>
 
-        {/* Liste des Templates Personnalisés Admin */}
+        {/* Liste des Templates Personnalisés Admin avec Multi-Sélection */}
         {adminTemplates.length > 0 && (
-          <div className="space-y-2 pt-2 border-t border-slate-100">
-            <div className="text-xs font-extrabold text-indigo-950">
-              Templates Complets Publiés ({adminTemplates.length}) — Visibles en tête de l’onglet Templates
+          <div className="space-y-2.5 pt-3 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold text-indigo-950">
+                Templates Complets Publiés ({adminTemplates.length}) — Visibles en tête de l’onglet Templates
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmBulkDeleteTemplates(false);
+                    if (selectedTemplateIds.length === adminTemplates.length) {
+                      setSelectedTemplateIds([]);
+                    } else {
+                      setSelectedTemplateIds(adminTemplates.map((t) => t.id));
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700 flex items-center gap-1.5"
+                >
+                  {selectedTemplateIds.length === adminTemplates.length ? (
+                    <CheckSquare className="w-3.5 h-3.5 text-indigo-600" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  {selectedTemplateIds.length === adminTemplates.length ? 'Tout désélectionner' : 'Tout sélectionner'}
+                </button>
+                {selectedTemplateIds.length > 0 &&
+                  (!confirmBulkDeleteTemplates ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmBulkDeleteTemplates(true)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Supprimer ({selectedTemplateIds.length})
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={bulkDeletingTemplates}
+                        onClick={handleBatchDeleteTemplates}
+                        className="px-2.5 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-[11px] font-extrabold"
+                      >
+                        {bulkDeletingTemplates ? 'Suppression...' : `Confirmer (${selectedTemplateIds.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkDeletingTemplates}
+                        onClick={() => setConfirmBulkDeleteTemplates(false)}
+                        className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700"
+                      >
+                        Annuler
+                      </button>
+                    </>
+                  ))}
+              </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {adminTemplates.map((tpl) => (
-                <div
-                  key={tpl.id}
-                  className="p-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-bold text-slate-900 truncate">{tpl.title}</div>
-                    <div className="text-[10px] text-slate-600 font-mono truncate">
-                      {tpl.aspectRatio} · {tpl.categoryLabel} · {tpl.motionConfig?.atmosphere || 'specular_sweep'} / {tpl.motionConfig?.motionIn || 'slide_up_smooth'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteAdminTemplate(tpl.id)}
-                    className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-rose-600 shrink-0"
-                    title="Supprimer ce template"
+              {adminTemplates.map((tpl) => {
+                const isSelected = selectedTemplateIds.includes(tpl.id);
+                return (
+                  <div
+                    key={tpl.id}
+                    onClick={() => {
+                      setConfirmBulkDeleteTemplates(false);
+                      setSelectedTemplateIds((prev) =>
+                        prev.includes(tpl.id) ? prev.filter((x) => x !== tpl.id) : [...prev, tpl.id]
+                      );
+                    }}
+                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs cursor-pointer transition ${
+                      isSelected
+                        ? 'border-rose-500 bg-rose-50/50 ring-1 ring-rose-400'
+                        : 'border-indigo-200 bg-indigo-50/40 hover:border-indigo-300'
+                    }`}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                          isSelected
+                            ? 'bg-rose-600 border-rose-600 text-white'
+                            : 'bg-white border-slate-300 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3 h-3" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 truncate">{tpl.title}</div>
+                        <div className="text-[10px] text-slate-600 font-mono truncate">
+                          {tpl.aspectRatio} · {tpl.categoryLabel} · {tpl.motionConfig?.atmosphere || 'specular_sweep'} / {tpl.motionConfig?.motionIn || 'slide_up_smooth'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteAdminTemplate(tpl.id);
+                      }}
+                      className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-rose-600 shrink-0"
+                      title="Supprimer ce template"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
 
-        {customBackdrops.length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-            {customBackdrops.map((bd) => (
-              <div
-                key={bd.id}
-                className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50 flex flex-col justify-between"
-              >
-                <div className="relative h-28 bg-slate-900">
-                  <img
-                    src={bd.previewUrl}
-                    alt={bd.label}
-                    className="w-full h-full object-cover"
-                    loading="lazy"
-                  />
-                  <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-slate-950/80 text-white text-[9px] font-bold uppercase tracking-wider">
-                    {bd.category}{bd.catalogLayout ? ` · ${bd.catalogLayout}` : ''}
+        {/* Bibliothèque des Décors, Mannequins, Catalogues & Visuels uploadés avec Multi-Suppression */}
+        {customBackdrops.length > 0 && (() => {
+          const filteredBackdrops =
+            backdropCategoryFilter === 'all'
+              ? customBackdrops
+              : customBackdrops.filter((bd) =>
+                  backdropCategoryFilter === 'mannequin'
+                    ? bd.category === 'mannequin'
+                    : backdropCategoryFilter === 'catalog'
+                    ? bd.category === 'catalog'
+                    : bd.category !== 'mannequin' && bd.category !== 'catalog'
+                );
+          const allFilteredSelected =
+            filteredBackdrops.length > 0 &&
+            filteredBackdrops.every((bd) => selectedBackdropIds.includes(bd.id));
+
+          return (
+            <div className="space-y-3 pt-3 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-extrabold text-slate-900 mr-1">
+                    Visuels enregistrés ({filteredBackdrops.length}/{customBackdrops.length}) :
                   </span>
+                  {(
+                    [
+                      { id: 'all', label: 'Tous' },
+                      { id: 'studio', label: 'Décors Studio' },
+                      { id: 'mannequin', label: 'Mannequins' },
+                      { id: 'catalog', label: 'Catalogues' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setBackdropCategoryFilter(tab.id)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
+                        backdropCategoryFilter === tab.id
+                          ? 'bg-slate-900 border-slate-900 text-white'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => handleDeleteCustomBackdrop(bd.id)}
-                    title="Supprimer ce décor"
-                    className="absolute top-1.5 right-1.5 p-1 rounded bg-white/90 text-slate-600 hover:text-rose-600 shadow-xs"
+                    disabled={filteredBackdrops.length === 0}
+                    onClick={() => {
+                      setConfirmBulkDeleteBackdrops(false);
+                      const targetIds = filteredBackdrops.map((b) => b.id);
+                      if (allFilteredSelected) {
+                        setSelectedBackdropIds((prev) => prev.filter((id) => !targetIds.includes(id)));
+                      } else {
+                        setSelectedBackdropIds((prev) => Array.from(new Set([...prev, ...targetIds])));
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-[11px] font-bold text-slate-700 flex items-center gap-1.5"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {allFilteredSelected ? (
+                      <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Square className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                    {allFilteredSelected ? 'Tout désélectionner' : `Tout sélectionner (${filteredBackdrops.length})`}
                   </button>
-                </div>
-                <div className="p-2.5 flex items-center justify-between gap-2 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-bold text-slate-900 truncate">{bd.label}</div>
-                    <div className="text-[10px] text-slate-500 font-mono truncate">
-                      {bd.sourceEngine === 'flux_ai' ? 'FLUX IA' : 'Import Admin'} · {bd.r2Key ? 'R2' : 'BDD'} · X:{bd.anchorX}% Y:{bd.anchorY}%
-                    </div>
-                  </div>
-                  <span
-                    className="w-4 h-4 rounded-full border border-slate-300 shrink-0"
-                    style={{ backgroundColor: bd.accentColor }}
-                    title={`Accent ${bd.accentColor}`}
-                  />
+
+                  {selectedBackdropIds.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedBackdropIds([]);
+                          setConfirmBulkDeleteBackdrops(false);
+                        }}
+                        className="px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-600"
+                      >
+                        Effacer sélection
+                      </button>
+                      {!confirmBulkDeleteBackdrops ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBulkDeleteBackdrops(true)}
+                          className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold flex items-center gap-1.5 shadow-xs"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Supprimer la sélection ({selectedBackdropIds.length})
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-300 rounded-lg px-2 py-1">
+                          <button
+                            type="button"
+                            disabled={bulkDeletingBackdrops}
+                            onClick={handleBatchDeleteBackdrops}
+                            className="px-2.5 py-1 rounded-md bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-[11px] font-extrabold"
+                          >
+                            {bulkDeletingBackdrops
+                              ? 'Suppression...'
+                              : `Confirmer (${selectedBackdropIds.length})`}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={bulkDeletingBackdrops}
+                            onClick={() => setConfirmBulkDeleteBackdrops(false)}
+                            className="px-2 py-1 rounded-md bg-white border border-slate-300 text-[11px] font-bold text-slate-700"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
-            ))}
-          </div>
-        )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                {filteredBackdrops.map((bd) => {
+                  const isSelected = selectedBackdropIds.includes(bd.id);
+                  return (
+                    <div
+                      key={bd.id}
+                      onClick={() => {
+                        setConfirmBulkDeleteBackdrops(false);
+                        setSelectedBackdropIds((prev) =>
+                          prev.includes(bd.id) ? prev.filter((x) => x !== bd.id) : [...prev, bd.id]
+                        );
+                      }}
+                      className={`rounded-xl border overflow-hidden flex flex-col justify-between cursor-pointer transition-all ${
+                        isSelected
+                          ? 'border-rose-500 bg-rose-50/40 ring-2 ring-rose-500/25'
+                          : 'border-slate-200 bg-slate-50 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="relative h-28 bg-slate-900">
+                        <img
+                          src={bd.previewUrl}
+                          alt={bd.label}
+                          className="w-full h-full object-cover"
+                          loading="lazy"
+                        />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmBulkDeleteBackdrops(false);
+                            setSelectedBackdropIds((prev) =>
+                              prev.includes(bd.id) ? prev.filter((x) => x !== bd.id) : [...prev, bd.id]
+                            );
+                          }}
+                          title="Sélectionner pour suppression multiple"
+                          className={`absolute top-1.5 left-1.5 w-6 h-6 rounded-md border flex items-center justify-center shadow-sm transition ${
+                            isSelected
+                              ? 'bg-rose-600 border-rose-500 text-white'
+                              : 'bg-white/95 border-slate-300 text-transparent hover:border-slate-500'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-slate-950/80 text-white text-[9px] font-bold uppercase tracking-wider">
+                          {bd.category}{bd.catalogLayout ? ` · ${bd.catalogLayout}` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteCustomBackdrop(bd.id);
+                          }}
+                          title="Supprimer ce décor"
+                          className="absolute top-1.5 right-1.5 p-1 rounded bg-white/90 text-slate-600 hover:text-rose-600 shadow-xs"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="p-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">{bd.label}</div>
+                          <div className="text-[10px] text-slate-500 font-mono truncate">
+                            {bd.sourceEngine === 'flux_ai' ? 'FLUX IA' : 'Import Admin'} · {bd.r2Key ? 'R2' : 'BDD'} · X:{bd.anchorX}% Y:{bd.anchorY}%
+                          </div>
+                        </div>
+                        <span
+                          className="w-4 h-4 rounded-full border border-slate-300 shrink-0"
+                          style={{ backgroundColor: bd.accentColor }}
+                          title={`Accent ${bd.accentColor}`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       <div className="text-[11px] text-slate-400 flex items-center gap-1.5">

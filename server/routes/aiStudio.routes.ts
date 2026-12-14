@@ -4634,6 +4634,35 @@ aiStudioRouter.delete('/admin/audio-tracks/:id', authenticateSession, requireRol
   }
 });
 
+aiStudioRouter.post('/admin/audio-tracks/batch-delete', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = Array.from(
+      new Set(rawIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((s) => s.trim()))
+    ).slice(0, 150);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Sélectionnez au moins une piste audio à supprimer.' });
+      return;
+    }
+    const db = getDb();
+    const deletedIds: string[] = [];
+    for (const id of ids) {
+      const existing = db
+        .prepare('SELECT r2_key FROM ai_studio_audio_tracks WHERE id = ?')
+        .get(id) as { r2_key: string | null } | undefined;
+      if (!existing) continue;
+      await deleteFromCloudflareR2(existing.r2_key || `whatsads/studio-audio/${id}.mp3`).catch(() => {});
+      db.prepare('DELETE FROM ai_studio_audio_tracks WHERE id = ?').run(id);
+      await deleteRemotePostgresRow('ai_studio_audio_tracks', id).catch(() => {});
+      deletedIds.push(id);
+    }
+    schedulePostgresTablesSync(['ai_studio_audio_tracks'], 250);
+    res.json({ deletedCount: deletedIds.length, deletedIds });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression multiple pistes.' });
+  }
+});
+
 // 10. Custom Backdrops & Mannequin Scenes Factory (0 FCFA / advertiser usage)
 aiStudioRouter.get('/backdrops', async (_req, res) => {
   try {
@@ -5112,6 +5141,42 @@ aiStudioRouter.delete('/admin/backdrops/:id', authenticateSession, requireRoles(
   }
 });
 
+aiStudioRouter.post('/admin/backdrops/batch-delete', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = Array.from(
+      new Set(rawIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((s) => s.trim()))
+    ).slice(0, 150);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Sélectionnez au moins un décor ou visuel à supprimer.' });
+      return;
+    }
+    const deletedIds: string[] = [];
+    for (const id of ids) {
+      const removed = await deleteCustomBackdropAsset(id);
+      if (removed) {
+        await deleteRemotePostgresRow('ai_studio_custom_backdrops', id).catch(() => {});
+        deletedIds.push(id);
+      }
+    }
+    schedulePostgresTablesSync(['ai_studio_custom_backdrops'], 250);
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'AI_STUDIO_CUSTOM_BACKDROP_BATCH_DELETED',
+      targetType: 'ai_studio_custom_backdrops',
+      targetId: deletedIds[0] || 'batch',
+      details: {
+        deletedCount: deletedIds.length,
+        deletedIds: deletedIds.slice(0, 30),
+      },
+    });
+    res.json({ deletedCount: deletedIds.length, deletedIds });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression multiple décors.' });
+  }
+});
+
 aiStudioRouter.delete('/admin/templates/:id', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
   try {
     const deleted = deleteAdminStudioTemplate(req.params.id);
@@ -5123,6 +5188,41 @@ aiStudioRouter.delete('/admin/templates/:id', authenticateSession, requireRoles(
     res.json({ deleted: true });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression template.' });
+  }
+});
+
+aiStudioRouter.post('/admin/templates/batch-delete', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids = Array.from(
+      new Set(rawIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((s) => s.trim()))
+    ).slice(0, 150);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Sélectionnez au moins un template à supprimer.' });
+      return;
+    }
+    const deletedIds: string[] = [];
+    for (const id of ids) {
+      if (deleteAdminStudioTemplate(id)) {
+        await deleteRemotePostgresRow('ai_studio_templates', id).catch(() => {});
+        deletedIds.push(id);
+      }
+    }
+    schedulePostgresTablesSync(['ai_studio_templates'], 250);
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'AI_STUDIO_TEMPLATE_BATCH_DELETED',
+      targetType: 'ai_studio_templates',
+      targetId: deletedIds[0] || 'batch',
+      details: {
+        deletedCount: deletedIds.length,
+        deletedIds: deletedIds.slice(0, 30),
+      },
+    });
+    res.json({ deletedCount: deletedIds.length, deletedIds });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression multiple templates.' });
   }
 });
 

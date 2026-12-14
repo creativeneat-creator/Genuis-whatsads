@@ -1519,6 +1519,8 @@ export function AIStudioWorkspace({
   const [sceneColorSettings, setSceneColorSettings] = useState<StudioSceneColorSettings>(
     DEFAULT_STUDIO_SCENE_COLOR_SETTINGS
   );
+  const [activeCleanPlateOverride, setActiveCleanPlateOverride] = useState<string | null>(null);
+  const [activeCleanPlateAlphaOverride, setActiveCleanPlateAlphaOverride] = useState<boolean | null>(null);
 
   interface SceneSnapshot {
     layers: StudioEditableLayer[];
@@ -1636,6 +1638,8 @@ export function AIStudioWorkspace({
   };
 
   const applyColorPalettePatch = (patch: Partial<StudioColorPalette>) => {
+    const nextPrimary = patch.primaryColor !== undefined ? patch.primaryColor : primaryColor;
+    const nextSecondary = patch.secondaryColor !== undefined ? patch.secondaryColor : secondaryColor;
     if (patch.primaryColor !== undefined) setPrimaryColor(patch.primaryColor);
     if (patch.secondaryColor !== undefined) setSecondaryColor(patch.secondaryColor);
     if (patch.cardColor !== undefined) setCardColor(patch.cardColor);
@@ -1643,6 +1647,15 @@ export function AIStudioWorkspace({
     if (patch.textColor !== undefined) setTextColor(patch.textColor);
     if (patch.ctaBgColor !== undefined) setCtaBgColor(patch.ctaBgColor);
     if (patch.ctaTextColor !== undefined) setCtaTextColor(patch.ctaTextColor);
+
+    if (patch.primaryColor !== undefined || patch.secondaryColor !== undefined) {
+      setSceneColorSettings((prev) => ({
+        ...prev,
+        backdropTintColor: nextPrimary,
+        backdropTintSecondaryColor: nextSecondary,
+      }));
+    }
+
     setHasPendingVisualChanges(true);
     setStageViewMode('live');
   };
@@ -1663,6 +1676,8 @@ export function AIStudioWorkspace({
 
   const handleSelectBackdrop = (styleId: StudioBackdropStyle, opts?: { keepTemplate?: boolean }) => {
     setBackdropStyle(styleId);
+    setActiveCleanPlateOverride(null);
+    setActiveCleanPlateAlphaOverride(null);
     applyBackdropColorsOnly(styleId);
     const customMatch = customBackdrops.find((cb) => cb.id === styleId);
     if (customMatch?.category === 'catalog' && customMatch.catalogLayout) {
@@ -1715,12 +1730,24 @@ export function AIStudioWorkspace({
   const handleChangeSceneColorSettings = (next: StudioSceneColorSettings) => {
     pushUndoCheckpoint();
     setSceneColorSettings(next);
+    if (next.backdropTintColor && /^#[0-9a-fA-F]{6}$/.test(next.backdropTintColor)) {
+      setPrimaryColor(next.backdropTintColor);
+    }
+    if (
+      next.backdropTintSecondaryColor &&
+      /^#[0-9a-fA-F]{6}$/.test(next.backdropTintSecondaryColor)
+    ) {
+      setSecondaryColor(next.backdropTintSecondaryColor);
+    }
     setHasPendingVisualChanges(true);
     setStageViewMode('live');
   };
 
   const handleResetSceneEdits = () => {
     pushUndoCheckpoint(true);
+    setActiveCleanPlateOverride(null);
+    setActiveCleanPlateAlphaOverride(null);
+    applyBackdropColorsOnly(backdropStyle);
     const activeCustom = customBackdrops.find((cb) => cb.id === backdropStyle);
     if (initialBackdropLayersRef.current.length > 0) {
       setCustomEditableLayers(cloneLayers(initialBackdropLayersRef.current));
@@ -2481,6 +2508,7 @@ export function AIStudioWorkspace({
           overlayPositions: hideTextOverlay ? undefined : layerPositions,
           customLayerOverrides:
             (!hideTextOverlay && customEditableLayers.length > 0) ||
+            Boolean(activeCleanPlateOverride) ||
             Boolean(sceneColorSettings.backdropTintColor) ||
             (sceneColorSettings.preset && sceneColorSettings.preset !== 'original') ||
             (sceneColorSettings.brightnessPct ?? 100) !== 100 ||
@@ -2491,6 +2519,7 @@ export function AIStudioWorkspace({
                   layers: !hideTextOverlay ? customEditableLayers : [],
                   logoImageBase64: advertiserLogoBase64 || null,
                   sceneColorSettings,
+                  cleanPlateOverrideDataUrl: activeCleanPlateOverride || null,
                 }
               : undefined,
           catalogLayout: modeToSend === 'catalog' ? catalogLayout : undefined,
@@ -5281,6 +5310,11 @@ export function AIStudioWorkspace({
                 onChange={applyColorPalettePatch}
                 onResetToBackdrop={() => {
                   applyBackdropColorsOnly(backdropStyle);
+                  setSceneColorSettings((prev) => ({
+                    ...prev,
+                    backdropTintColor: null,
+                    backdropTintSecondaryColor: null,
+                  }));
                   setHasPendingVisualChanges(true);
                   setStageViewMode('live');
                 }}
@@ -7297,6 +7331,11 @@ export function AIStudioWorkspace({
                 onChange={applyColorPalettePatch}
                 onResetToBackdrop={() => {
                   applyBackdropColorsOnly(backdropStyle);
+                  setSceneColorSettings((prev) => ({
+                    ...prev,
+                    backdropTintColor: null,
+                    backdropTintSecondaryColor: null,
+                  }));
                   setHasPendingVisualChanges(true);
                   setStageViewMode('live');
                 }}
@@ -8134,8 +8173,20 @@ export function AIStudioWorkspace({
                 <LiveStudioStagePreview
                   mode={activeTab === 'catalog' ? 'catalog' : 'single'}
                   aspectRatio={aspectRatio}
-                  backdropImage={allBackdropOptions.find((b) => b.id === backdropStyle)?.previewImg}
+                  backdropImage={activeCleanPlateOverride || allBackdropOptions.find((b) => b.id === backdropStyle)?.previewImg}
                   backdropLabel={allBackdropOptions.find((b) => b.id === backdropStyle)?.label}
+                  shadowLayerDataUrl={customBackdrops.find((cb) => cb.id === backdropStyle)?.sceneMeta?.shadowLayerDataUrl}
+                  hasAlphaBackdrop={
+                    activeCleanPlateAlphaOverride ??
+                    customBackdrops.find((cb) => cb.id === backdropStyle)?.sceneMeta?.hasAlphaBackdrop
+                  }
+                  onUpdateCleanPlate={(plate, opts) => {
+                    setActiveCleanPlateOverride(plate);
+                    if (opts?.hasAlphaBackdrop) {
+                      setActiveCleanPlateAlphaOverride(true);
+                    }
+                    setHasPendingVisualChanges(true);
+                  }}
                   colors={currentColorPalette}
                   brandName={brandName}
                   headline={headline}

@@ -42,8 +42,13 @@ import {
   buildCssFilterFromColorSettings,
   COLOR_GRADE_PRESETS,
   recolorBackdropPlateInBrowser,
+  recolorSpriteColorInBrowser,
   warpImageToPerspectiveQuadDataUrl,
 } from '../lib/studioImageEffects.ts';
+import {
+  extractObjectByMagicClick,
+  markBackgroundRegionTransparent,
+} from '../lib/interactiveMagicExtract.ts';
 import { STUDIO_OBJECT_PRESETS } from '../lib/studioObjectPresets.ts';
 import {
   DEFAULT_STUDIO_SCENE_COLOR_SETTINGS,
@@ -91,6 +96,7 @@ interface LiveStudioStagePreviewProps {
   aspectRatio: '9:16' | '1:1' | '16:9';
   backdropImage?: string;
   backdropLabel?: string;
+  shadowLayerDataUrl?: string;
   colors: StudioColorPalette;
   brandName?: string;
   headline?: string;
@@ -133,6 +139,8 @@ interface LiveStudioStagePreviewProps {
   onUndo?: () => void;
   onRedo?: () => void;
   onResetSceneEdits?: () => void;
+  hasAlphaBackdrop?: boolean;
+  onUpdateCleanPlate?: (cleanPlateDataUrl: string, opts?: { hasAlphaBackdrop?: boolean }) => void;
 }
 
 function fileToOptimizedLayerDataUrl(file: File, maxSide = 720): Promise<string> {
@@ -206,6 +214,7 @@ export function LiveStudioStagePreview({
   mode,
   aspectRatio,
   backdropImage,
+  shadowLayerDataUrl,
   colors,
   brandName,
   headline,
@@ -248,6 +257,8 @@ export function LiveStudioStagePreview({
   onUndo,
   onRedo,
   onResetSceneEdits,
+  hasAlphaBackdrop,
+  onUpdateCleanPlate,
 }: LiveStudioStagePreviewProps) {
   const authorizedProductSrc = useAuthorizedMediaSrc(productImageBase64);
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
@@ -260,7 +271,12 @@ export function LiveStudioStagePreview({
   const [spotlightActive, setSpotlightActive] = useState(true);
   const [selectedCustomLayerId, setSelectedCustomLayerId] = useState<string | null>(null);
   const [showColorProPanel, setShowColorProPanel] = useState(false);
+  const [magicWandActive, setMagicWandActive] = useState(false);
+  const [magicWandMode, setMagicWandMode] = useState<'extract' | 'bg_erase'>('extract');
+  const [isWandExtracting, setIsWandExtracting] = useState(false);
+  const [wandFeedback, setWandFeedback] = useState<string | null>(null);
   const [recoloredBackdropSrc, setRecoloredBackdropSrc] = useState<string | null>(null);
+  const [recoloredSpritesMap, setRecoloredSpritesMap] = useState<Record<string, string>>({});
   const [warpedScreensMap, setWarpedScreensMap] = useState<Record<string, string>>({});
   const [stageDims, setStageDims] = useState<{ width: number; height: number }>({ width: 340, height: 340 });
 
@@ -308,11 +324,19 @@ export function LiveStudioStagePreview({
   const layerPosRef = useRef<StudioLayerPositions>(layerPositions);
   layerPosRef.current = layerPositions;
 
+  const effectiveBgTop = sceneColorSettings?.backdropTintColor || colors.primaryColor;
+  const effectiveBgBot = sceneColorSettings?.backdropTintSecondaryColor || colors.secondaryColor;
   const stageCssFilter = buildCssFilterFromColorSettings(sceneColorSettings);
   const effectiveBackdropSrc =
     sceneColorSettings?.backdropTintColor && recoloredBackdropSrc
       ? recoloredBackdropSrc
       : backdropImage;
+
+  useEffect(() => {
+    if (!wandFeedback) return;
+    const t = window.setTimeout(() => setWandFeedback(null), 4200);
+    return () => window.clearTimeout(t);
+  }, [wandFeedback]);
 
   useEffect(() => {
     const tint = sceneColorSettings?.backdropTintColor;
@@ -325,7 +349,8 @@ export function LiveStudioStagePreview({
       recolorBackdropPlateInBrowser(
         backdropImage,
         tint,
-        sceneColorSettings?.backdropTintStrength ?? 78
+        sceneColorSettings?.backdropTintStrength ?? 78,
+        sceneColorSettings?.backdropTintSecondaryColor || colors.secondaryColor
       )
         .then((res) => {
           if (!cancelled) setRecoloredBackdropSrc(res);
@@ -338,7 +363,45 @@ export function LiveStudioStagePreview({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [backdropImage, sceneColorSettings?.backdropTintColor, sceneColorSettings?.backdropTintStrength]);
+  }, [
+    backdropImage,
+    sceneColorSettings?.backdropTintColor,
+    sceneColorSettings?.backdropTintSecondaryColor,
+    sceneColorSettings?.backdropTintStrength,
+    colors.secondaryColor,
+  ]);
+
+  useEffect(() => {
+    if (!decomposedLayers || decomposedLayers.length === 0) {
+      setRecoloredSpritesMap({});
+      return;
+    }
+    const targets = decomposedLayers.filter(
+      (l) => (l.role === 'object_slot' || l.role === 'decor_image') && l.assetDataUrl && l.colorTargetHex
+    );
+    if (targets.length === 0) {
+      setRecoloredSpritesMap({});
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const nextMap: Record<string, string> = {};
+      for (const l of targets) {
+        if (!l.assetDataUrl || !l.colorTargetHex) continue;
+        try {
+          const recolored = await recolorSpriteColorInBrowser(l.assetDataUrl, l.colorTargetHex);
+          nextMap[`${l.id}::${l.colorTargetHex}`] = recolored;
+        } catch {
+          // ignore
+        }
+      }
+      if (!cancelled) setRecoloredSpritesMap(nextMap);
+    }, 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [decomposedLayers]);
 
   useEffect(() => {
     if (!decomposedLayers || decomposedLayers.length === 0) {
@@ -488,6 +551,60 @@ export function LiveStudioStagePreview({
     onChangeDecomposedLayers([...decomposedLayers, nextLayer]);
     setSelectedCustomLayerId(newId);
     setSpotlightActive(true);
+  };
+
+  const handleStagePointerClick = async (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!magicWandActive || !backdropImage || isWandExtracting || !stageBoxRef.current) return;
+    const rect = stageBoxRef.current.getBoundingClientRect();
+    const clickXPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+    const clickYPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+    setIsWandExtracting(true);
+    setWandFeedback(
+      magicWandMode === 'bg_erase'
+        ? 'Rendu du fond transparent...'
+        : 'Découpage de la forme sélectionnée...'
+    );
+    try {
+      if (magicWandMode === 'bg_erase') {
+        const res = await markBackgroundRegionTransparent({
+          plateSrc: backdropImage,
+          clickXPct,
+          clickYPct,
+        });
+        if (!res) {
+          setWandFeedback('Zone non détectée — cliquez directement sur l’arrière-plan à recolorer.');
+          return;
+        }
+        onUpdateCleanPlate?.(res.updatedCleanPlateDataUrl, { hasAlphaBackdrop: true });
+        setWandFeedback(
+          `Fond rendu recolorable (${Math.round(res.punchedRatio * 100)}%) — changez les couleurs à gauche !`
+        );
+        setMagicWandActive(false);
+        return;
+      }
+
+      const res = await extractObjectByMagicClick({
+        plateSrc: backdropImage,
+        clickXPct,
+        clickYPct,
+        existingLayerCount: (decomposedLayers || []).filter((l) => l.role === 'object_slot').length,
+        hasAlphaBackdrop,
+      });
+      if (!res) {
+        setWandFeedback('Zone trop uniforme ou vide. Cliquez bien au centre de la forme.');
+        return;
+      }
+      const nextLayers = [...(decomposedLayers || []), res.layer];
+      onChangeDecomposedLayers?.(nextLayers);
+      setSelectedCustomLayerId(res.layer.id);
+      onUpdateCleanPlate?.(res.updatedCleanPlateDataUrl);
+      setWandFeedback(`Forme « ${res.layer.label} » découpée et sélectionnée !`);
+      setMagicWandActive(false);
+    } catch {
+      setWandFeedback('Impossible d’appliquer la baguette magique à cet endroit.');
+    } finally {
+      setIsWandExtracting(false);
+    }
   };
 
   useEffect(() => {
@@ -1201,6 +1318,19 @@ export function LiveStudioStagePreview({
                   <Plus className="w-3 h-3" />
                   Objet
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setMagicWandActive((v) => !v)}
+                  className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap ${
+                    magicWandActive
+                      ? 'bg-purple-600/30 border-purple-400 text-purple-200 ring-2 ring-purple-400/40 shadow-sm'
+                      : 'border-purple-400/40 bg-purple-500/15 hover:bg-purple-500/25 text-purple-200'
+                  }`}
+                  title="Baguette Magique : cliquez sur n'importe quel élément ou support du décor pour le découper"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {magicWandActive ? 'Cliquez une forme...' : 'Découper'}
+                </button>
               </>
             )}
             {hasDecomposedScene && onSyncCampaignFieldsToLayers && (
@@ -1290,17 +1420,75 @@ export function LiveStudioStagePreview({
 
       <div
         ref={stageBoxRef}
-        onClick={() => {
-          if (hasDecomposedScene) setSelectedCustomLayerId(null);
+        onClick={(e) => {
+          if (magicWandActive) {
+            handleStagePointerClick(e);
+          } else if (hasDecomposedScene) {
+            setSelectedCustomLayerId(null);
+          }
         }}
-        className={`relative mx-auto rounded-2xl overflow-hidden shadow-2xl border flex flex-col justify-between transition-all select-none ${aspectFrameClass}`}
+        className={`relative mx-auto rounded-2xl overflow-hidden shadow-2xl border flex flex-col justify-between transition-all select-none ${aspectFrameClass} ${
+          magicWandActive ? 'cursor-crosshair ring-2 ring-purple-400' : ''
+        }`}
         style={{
-          background: `linear-gradient(155deg, ${colors.primaryColor} 0%, ${colors.secondaryColor} 100%)`,
+          background: `linear-gradient(155deg, ${effectiveBgTop} 0%, ${effectiveBgBot} 100%)`,
           borderColor: `${colors.accentColor}55`,
           color: colors.textColor,
           WebkitTouchCallout: 'none',
         }}
       >
+        {/* Magic Wand Active Notification & Mode Switcher */}
+        {magicWandActive && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-3 inset-x-3 z-50 px-2.5 py-1.5 rounded-xl bg-purple-950/95 border border-purple-400/80 text-purple-100 text-[10px] font-bold flex flex-wrap items-center justify-between gap-1.5 shadow-2xl backdrop-blur-xs pointer-events-auto"
+          >
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setMagicWandMode('extract')}
+                className={`px-2 py-0.5 rounded-md transition ${
+                  magicWandMode === 'extract'
+                    ? 'bg-purple-500 text-white'
+                    : 'bg-purple-900/60 text-purple-200 hover:bg-purple-800'
+                }`}
+              >
+                Extraire forme
+              </button>
+              <button
+                type="button"
+                onClick={() => setMagicWandMode('bg_erase')}
+                className={`px-2 py-0.5 rounded-md transition ${
+                  magicWandMode === 'bg_erase'
+                    ? 'bg-cyan-500 text-slate-950'
+                    : 'bg-purple-900/60 text-purple-200 hover:bg-purple-800'
+                }`}
+              >
+                Fond recolorable
+              </button>
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="truncate opacity-90">
+                {isWandExtracting ? 'Traitement...' : 'Cliquez sur le visuel'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMagicWandActive(false)}
+                className="p-0.5 rounded-md hover:bg-purple-800 text-purple-200"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Temporary Wand Feedback Toast */}
+        {wandFeedback && (
+          <div className="absolute top-12 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-lg bg-slate-900/90 border border-emerald-400/70 text-emerald-200 text-[10px] font-bold shadow-lg animate-fade-in pointer-events-none">
+            {wandFeedback}
+          </div>
+        )}
+
         {/* Photorealistic Backdrop Plate + Color Tinting Overlay + Global Color Grade Filter */}
         {effectiveBackdropSrc && (
           <>
@@ -1313,6 +1501,28 @@ export function LiveStudioStagePreview({
               }`}
               style={{ filter: stageCssFilter }}
             />
+            {shadowLayerDataUrl && (
+              <img
+                src={shadowLayerDataUrl}
+                alt=""
+                draggable={false}
+                className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none mix-blend-multiply opacity-85"
+              />
+            )}
+            {/* Immediate responsive color tint overlay for opaque decomposed backdrops while CIE Lab plate compiles */}
+            {hasDecomposedScene &&
+              !hasAlphaBackdrop &&
+              sceneColorSettings?.backdropTintColor &&
+              !recoloredBackdropSrc && (
+                <div
+                  className="absolute inset-0 pointer-events-none mix-blend-color opacity-80"
+                  style={{
+                    background: `linear-gradient(155deg, ${sceneColorSettings.backdropTintColor} 0%, ${
+                      sceneColorSettings.backdropTintSecondaryColor || sceneColorSettings.backdropTintColor
+                    } 100%)`,
+                  }}
+                />
+              )}
             {!hasDecomposedScene && (
               <div
                 className="absolute inset-0 pointer-events-none"
@@ -1866,7 +2076,11 @@ export function LiveStudioStagePreview({
                           {(layer.role === 'decor_image' || layer.role === 'object_slot') &&
                             (layer.assetDataUrl ? (
                               <img
-                                src={layer.assetDataUrl}
+                                src={
+                                  (layer.colorTargetHex &&
+                                    recoloredSpritesMap[`${layer.id}::${layer.colorTargetHex}`]) ||
+                                  layer.assetDataUrl
+                                }
                                 alt={layer.label}
                                 draggable={false}
                                 className="w-full h-full object-contain pointer-events-none"
@@ -2614,6 +2828,33 @@ export function LiveStudioStagePreview({
                 selectedCustomLayer.role === 'decor_image' ||
                 selectedCustomLayer.role === 'logo_slot') && (
                 <>
+                  {(selectedCustomLayer.role === 'object_slot' || selectedCustomLayer.role === 'decor_image') &&
+                    selectedCustomLayer.assetDataUrl && (
+                      <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 bg-slate-950/60 border border-slate-800 rounded-lg px-2 py-1.5">
+                        <label className="flex items-center gap-2 text-slate-200 font-semibold cursor-pointer">
+                          <span>Couleur exacte</span>
+                          <input
+                            type="color"
+                            value={selectedCustomLayer.colorTargetHex || colors.accentColor}
+                            onChange={(e) =>
+                              updateCustomLayer(selectedCustomLayer.id, { colorTargetHex: e.target.value })
+                            }
+                            className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
+                          />
+                        </label>
+                        {selectedCustomLayer.colorTargetHex && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCustomLayer(selectedCustomLayer.id, { colorTargetHex: null })
+                            }
+                            className="px-2 py-0.5 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-300"
+                          >
+                            Couleur d’origine
+                          </button>
+                        )}
+                      </div>
+                    )}
                   <label className="flex items-center gap-2 text-slate-300">
                     <span>Teinte</span>
                     <input

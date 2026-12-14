@@ -1,13 +1,24 @@
 import { useRef, useState } from 'react';
 import {
+  Eraser,
   Eye,
+  Layers,
   Lock,
+  MousePointer2,
   Move,
   Plus,
+  Scissors,
   Sparkles,
   Trash2,
   Unlock,
+  Wand2,
 } from 'lucide-react';
+import {
+  extractObjectByMagicClick,
+  markBackgroundRegionTransparent,
+  mergeObjectLayers,
+  splitObjectLayerByCut,
+} from '../lib/interactiveMagicExtract.ts';
 import {
   defaultQuadForBox,
   STUDIO_LAYER_ROLE_META,
@@ -21,6 +32,7 @@ interface AdminDecomposedStageCalibratorProps {
   originalPreviewUrl?: string;
   sceneMeta: StudioDecomposedSceneMeta;
   onChangeSceneMeta: (next: StudioDecomposedSceneMeta) => void;
+  onUpdateCleanPlate?: (nextPlateDataUrl: string, options?: { hasAlphaBackdrop?: boolean }) => void;
   onToggleCleanPlateInpaint?: (cleanTextFromPlate: boolean) => void;
   recomputingCleanPlate?: boolean;
   cleanPlateEnabled?: boolean;
@@ -38,6 +50,7 @@ export function AdminDecomposedStageCalibrator({
   originalPreviewUrl,
   sceneMeta,
   onChangeSceneMeta,
+  onUpdateCleanPlate,
   onToggleCleanPlateInpaint,
   recomputingCleanPlate = false,
   cleanPlateEnabled = true,
@@ -47,6 +60,11 @@ export function AdminDecomposedStageCalibrator({
     sceneMeta.layers[0]?.id || null
   );
   const [showOriginalCompare, setShowOriginalCompare] = useState(false);
+  const [toolMode, setToolMode] = useState<'select' | 'wand_extract' | 'wand_bg_erase' | 'split_cut'>('select');
+  const [wandBusy, setWandBusy] = useState(false);
+  const [wandFeedback, setWandFeedback] = useState<string | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState<string>('');
+  const [splitAnchor, setSplitAnchor] = useState<{ x: number; y: number } | null>(null);
 
   const dragRef = useRef<{
     id: string;
@@ -211,6 +229,161 @@ export function AdminDecomposedStageCalibrator({
     cornerDragRef.current = null;
   };
 
+  const handleStageMagicClick = async (e: React.PointerEvent<HTMLDivElement>) => {
+    if (toolMode === 'select' || showOriginalCompare || wandBusy) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const clickXPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+    const clickYPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+    setWandBusy(true);
+    setWandFeedback(null);
+
+    try {
+      if (toolMode === 'wand_extract') {
+        const res = await extractObjectByMagicClick({
+          plateSrc: cleanPlateUrl,
+          clickXPct,
+          clickYPct,
+          existingLayerCount: sceneMeta.layers.filter((l) => l.role === 'object_slot').length,
+          hasAlphaBackdrop: sceneMeta.hasAlphaBackdrop,
+        });
+        if (!res) {
+          setWandFeedback('Zone trop petite ou uniforme — cliquez exactement au centre de la forme à extraire.');
+          return;
+        }
+        onUpdateCleanPlate?.(res.updatedCleanPlateDataUrl);
+        onChangeSceneMeta({
+          ...sceneMeta,
+          cleanPlateGenerated: true,
+          layers: [...sceneMeta.layers, res.layer],
+        });
+        setSelectedLayerId(res.layer.id);
+        setWandFeedback(`Objet « ${res.layer.label} » découpé et retiré du fond !`);
+      } else if (toolMode === 'wand_bg_erase') {
+        const res = await markBackgroundRegionTransparent({
+          plateSrc: cleanPlateUrl,
+          clickXPct,
+          clickYPct,
+        });
+        if (!res) {
+          setWandFeedback('Impossible de percer cette zone — cliquez directement sur le fond uni/dégradé.');
+          return;
+        }
+        onUpdateCleanPlate?.(res.updatedCleanPlateDataUrl, { hasAlphaBackdrop: true });
+        onChangeSceneMeta({
+          ...sceneMeta,
+          cleanPlateGenerated: true,
+          hasAlphaBackdrop: true,
+        });
+        setWandFeedback(
+          `Zone de fond rendue transparente (${Math.round(res.punchedRatio * 100)}%) — la palette recolorera cet arrière-plan !`
+        );
+      } else if (toolMode === 'split_cut') {
+        if (!selectedLayer || selectedLayer.role !== 'object_slot' || !selectedLayer.assetDataUrl) {
+          setWandFeedback('Sélectionnez d’abord un objet avec image avant de tracer la ligne de découpe.');
+          return;
+        }
+        if (!splitAnchor) {
+          setSplitAnchor({ x: clickXPct, y: clickYPct });
+          setWandFeedback('Point de départ placé — cliquez sur le 2e point pour couper l’objet en deux.');
+          return;
+        }
+        const splitRes = await splitObjectLayerByCut({
+          layer: selectedLayer,
+          mode: 'line',
+          cutLineStagePct: {
+            x1: splitAnchor.x,
+            y1: splitAnchor.y,
+            x2: clickXPct,
+            y2: clickYPct,
+          },
+        });
+        setSplitAnchor(null);
+        if (!splitRes) {
+          setWandFeedback('Ligne trop courte ou hors de l’objet. Réessayez à travers la forme.');
+          return;
+        }
+        const nextLayers = sceneMeta.layers.flatMap((l) =>
+          l.id === selectedLayer.id ? [splitRes[0], splitRes[1]] : [l]
+        );
+        onChangeSceneMeta({ ...sceneMeta, layers: nextLayers });
+        setSelectedLayerId(splitRes[0].id);
+        setToolMode('select');
+        setWandFeedback(`Objet divisé en 2 calques distincts : « ${splitRes[0].label} » et « ${splitRes[1].label} ».`);
+      }
+    } catch {
+      setWandFeedback('Erreur lors du traitement interactif sur ce visuel.');
+    } finally {
+      setWandBusy(false);
+    }
+  };
+
+  const handleQuickSplitSelected = async (direction: 'vertical' | 'horizontal') => {
+    if (!selectedLayer || selectedLayer.role !== 'object_slot' || !selectedLayer.assetDataUrl || wandBusy) {
+      return;
+    }
+    setWandBusy(true);
+    setWandFeedback(null);
+    try {
+      const splitRes = await splitObjectLayerByCut({
+        layer: selectedLayer,
+        mode: direction,
+      });
+      if (!splitRes) {
+        setWandFeedback('Impossible de diviser cet objet (image trop petite ou vide).');
+        return;
+      }
+      const nextLayers = sceneMeta.layers.flatMap((l) =>
+        l.id === selectedLayer.id ? [splitRes[0], splitRes[1]] : [l]
+      );
+      onChangeSceneMeta({ ...sceneMeta, layers: nextLayers });
+      setSelectedLayerId(splitRes[0].id);
+      setWandFeedback(`Objet divisé en 2 calques (${direction === 'vertical' ? 'gauche/droite' : 'haut/bas'}).`);
+    } catch {
+      setWandFeedback('Erreur lors de la division de cet objet.');
+    } finally {
+      setWandBusy(false);
+    }
+  };
+
+  const handleMergeSelectedWithTarget = async () => {
+    if (!selectedLayer || selectedLayer.role !== 'object_slot' || !mergeTargetId || wandBusy) return;
+    const targetLayer = sceneMeta.layers.find((l) => l.id === mergeTargetId && l.role === 'object_slot');
+    if (!targetLayer || targetLayer.id === selectedLayer.id) return;
+    setWandBusy(true);
+    setWandFeedback(null);
+    try {
+      const merged = await mergeObjectLayers({
+        layerA: selectedLayer,
+        layerB: targetLayer,
+        canvasWidth: sceneMeta.canvasWidth,
+        canvasHeight: sceneMeta.canvasHeight,
+      });
+      if (!merged) {
+        setWandFeedback('Les deux objets doivent avoir une image extraite pour être fusionnés.');
+        return;
+      }
+      onChangeSceneMeta({
+        ...sceneMeta,
+        layers: sceneMeta.layers
+          .filter((l) => l.id !== targetLayer.id)
+          .map((l) => (l.id === selectedLayer.id ? merged : l)),
+      });
+      setMergeTargetId('');
+      setWandFeedback(`Calques fusionnés en « ${merged.label} ».`);
+    } catch {
+      setWandFeedback('Impossible de fusionner ces deux objets.');
+    } finally {
+      setWandBusy(false);
+    }
+  };
+
   const savingsPct =
     sceneMeta.originalBytes && sceneMeta.optimizedBytes && sceneMeta.originalBytes > sceneMeta.optimizedBytes
       ? Math.round((1 - sceneMeta.optimizedBytes / sceneMeta.originalBytes) * 100)
@@ -286,12 +459,85 @@ export function AdminDecomposedStageCalibrator({
         </div>
       </div>
 
+      {/* Interactive Magic Wand tools bar */}
+      {onUpdateCleanPlate && !showOriginalCompare && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setToolMode('select')}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 border transition ${
+                toolMode === 'select'
+                  ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <MousePointer2 className="w-3.5 h-3.5" />
+              Sélectionner / Déplacer
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolMode(toolMode === 'wand_extract' ? 'select' : 'wand_extract')}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 border transition ${
+                toolMode === 'wand_extract'
+                  ? 'border-amber-500 bg-amber-500 text-slate-950 shadow-xs'
+                  : 'border-slate-300 bg-white text-slate-800 hover:bg-amber-50'
+              }`}
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              Baguette : Extraire objet
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSplitAnchor(null);
+                setToolMode(toolMode === 'wand_bg_erase' ? 'select' : 'wand_bg_erase');
+              }}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 border transition ${
+                toolMode === 'wand_bg_erase'
+                  ? 'border-cyan-500 bg-cyan-500 text-slate-950 shadow-xs'
+                  : 'border-slate-300 bg-white text-slate-800 hover:bg-cyan-50'
+              }`}
+            >
+              <Eraser className="w-3.5 h-3.5" />
+              Baguette : Rendre fond recolorable
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-600 font-medium">
+            {wandBusy
+              ? 'Traitement en cours...'
+              : toolMode === 'wand_extract'
+              ? 'Cliquez sur une forme manquée sur l’aperçu pour la découper en objet.'
+              : toolMode === 'wand_bg_erase'
+              ? 'Cliquez sur une zone du décor de fond pour la rendre transparente & recolorable.'
+              : toolMode === 'split_cut'
+              ? splitAnchor
+                ? 'Cliquez sur le 2e point pour tracer la ligne de coupe sur l’objet.'
+                : 'Cliquez sur le 1er point de la ligne de découpe de l’objet sélectionné.'
+              : sceneMeta.hasAlphaBackdrop
+              ? 'Fond transparent actif : les dégradés s’appliquent derrière les éléments.'
+              : 'Glissez les cadres ou utilisez une Baguette pour affiner.'}
+          </span>
+        </div>
+      )}
+
+      {wandFeedback && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-900">
+          {wandFeedback}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* Interactive calibration canvas */}
         <div className="lg:col-span-6 flex items-center justify-center bg-slate-950 rounded-xl p-3">
           <div
             ref={stageRef}
-            className={`relative overflow-hidden rounded-lg border border-white/20 select-none bg-slate-900 ${
+            onPointerDown={handleStageMagicClick}
+            className={`relative overflow-hidden rounded-lg border border-white/20 select-none ${
+              sceneMeta.hasAlphaBackdrop
+                ? '[background-image:repeating-conic-gradient(#1e293b_0%_25%,#0f172a_0%_50%)] [background-size:16px_16px]'
+                : 'bg-slate-900'
+            } ${toolMode !== 'select' && !showOriginalCompare ? 'cursor-crosshair ring-2 ring-amber-400' : ''} ${
               sceneMeta.aspectRatio === '9:16'
                 ? 'aspect-[9/16] h-[340px] w-auto'
                 : sceneMeta.aspectRatio === '16:9'
@@ -317,9 +563,9 @@ export function AdminDecomposedStageCalibrator({
                   return (
                     <div
                       key={layer.id}
-                      onPointerDown={handleZonePointerDown(layer)}
-                      onPointerMove={handleZonePointerMove}
-                      onPointerUp={handleZonePointerUp}
+                      onPointerDown={toolMode === 'select' ? handleZonePointerDown(layer) : undefined}
+                      onPointerMove={toolMode === 'select' ? handleZonePointerMove : undefined}
+                      onPointerUp={toolMode === 'select' ? handleZonePointerUp : undefined}
                       style={{
                         left: `${layer.xPct}%`,
                         top: `${layer.yPct}%`,
@@ -330,7 +576,9 @@ export function AdminDecomposedStageCalibrator({
                         backgroundColor: layer.bgColor || undefined,
                         borderRadius: layer.borderRadiusPct ? `${layer.borderRadiusPct}px` : undefined,
                       }}
-                      className={`absolute cursor-move flex items-center justify-center transition-shadow ${
+                      className={`absolute flex items-center justify-center transition-shadow ${
+                        toolMode !== 'select' ? 'pointer-events-none opacity-80' : 'cursor-move'
+                      } ${
                         layer.role === 'screen_slot' && layer.perspectiveQuad
                           ? 'border-0 bg-transparent'
                           : isSelected
@@ -431,6 +679,16 @@ export function AdminDecomposedStageCalibrator({
                     </div>
                   );
                 })}
+            {!showOriginalCompare && toolMode === 'split_cut' && splitAnchor && (
+              <div
+                className="pointer-events-none absolute w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-white shadow-md z-60"
+                style={{
+                  left: `${splitAnchor.x}%`,
+                  top: `${splitAnchor.y}%`,
+                  transform: 'translate(-50%, -50%)',
+                }}
+              />
+            )}
           </div>
         </div>
 
@@ -690,6 +948,84 @@ export function AdminDecomposedStageCalibrator({
                   </div>
                 )}
               </div>
+
+              {selectedLayer.role === 'object_slot' && selectedLayer.assetDataUrl && (
+                <div className="pt-2 border-t border-slate-200 space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold text-slate-600 flex items-center gap-1 mr-1">
+                      <Scissors className="w-3 h-3 text-slate-500" />
+                      Diviser l’objet :
+                    </span>
+                    <button
+                      type="button"
+                      disabled={wandBusy}
+                      onClick={() => handleQuickSplitSelected('vertical')}
+                      className="px-2 py-1 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-[10px] font-bold text-slate-800"
+                    >
+                      Gauche / Droite
+                    </button>
+                    <button
+                      type="button"
+                      disabled={wandBusy}
+                      onClick={() => handleQuickSplitSelected('horizontal')}
+                      className="px-2 py-1 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-[10px] font-bold text-slate-800"
+                    >
+                      Haut / Bas
+                    </button>
+                    <button
+                      type="button"
+                      disabled={wandBusy}
+                      onClick={() => {
+                        setSplitAnchor(null);
+                        setToolMode(toolMode === 'split_cut' ? 'select' : 'split_cut');
+                      }}
+                      className={`px-2 py-1 rounded-md border text-[10px] font-bold transition ${
+                        toolMode === 'split_cut'
+                          ? 'border-rose-500 bg-rose-500 text-white'
+                          : 'border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      {toolMode === 'split_cut' ? 'Annuler coupe libre' : 'Couper par ligne (2 clics)'}
+                    </button>
+                  </div>
+
+                  {sceneMeta.layers.some(
+                    (l) => l.id !== selectedLayer.id && l.role === 'object_slot' && Boolean(l.assetDataUrl)
+                  ) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-bold text-slate-600 flex items-center gap-1">
+                        <Layers className="w-3 h-3 text-slate-500" />
+                        Fusionner avec :
+                      </span>
+                      <select
+                        value={mergeTargetId}
+                        onChange={(e) => setMergeTargetId(e.target.value)}
+                        className="flex-1 min-w-[140px] h-7 rounded-lg border border-slate-300 px-2 text-[11px] bg-white"
+                      >
+                        <option value="">Choisir un autre objet…</option>
+                        {sceneMeta.layers
+                          .filter(
+                            (l) =>
+                              l.id !== selectedLayer.id && l.role === 'object_slot' && Boolean(l.assetDataUrl)
+                          )
+                          .map((l) => (
+                            <option key={l.id} value={l.id}>
+                              {l.label}
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!mergeTargetId || wandBusy}
+                        onClick={handleMergeSelectedWithTarget}
+                        className="px-2.5 h-7 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-[11px] font-bold whitespace-nowrap"
+                      >
+                        Fusionner
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -123,6 +123,17 @@ function parseSceneMetaJson(raw: string | null | undefined): StudioDecomposedSce
       originalBytes: typeof parsed.originalBytes === 'number' ? parsed.originalBytes : undefined,
       optimizedBytes: typeof parsed.optimizedBytes === 'number' ? parsed.optimizedBytes : undefined,
       cleanPlateGenerated: Boolean(parsed.cleanPlateGenerated),
+      ...(parsed.hasAlphaBackdrop ? { hasAlphaBackdrop: true } : {}),
+      ...(typeof parsed.shadowLayerDataUrl === 'string' && parsed.shadowLayerDataUrl.startsWith('data:image/')
+        ? { shadowLayerDataUrl: parsed.shadowLayerDataUrl.slice(0, 750_000) }
+        : {}),
+      ...(Array.isArray(parsed.extractedBgColors)
+        ? {
+            extractedBgColors: parsed.extractedBgColors
+              .filter((c): c is string => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c))
+              .slice(0, 4),
+          }
+        : {}),
       layers,
     };
   } catch {
@@ -148,6 +159,17 @@ export function sanitizeSceneMetaInput(
     originalBytes: typeof obj.originalBytes === 'number' && Number.isFinite(obj.originalBytes) ? obj.originalBytes : undefined,
     optimizedBytes: optimizedBytes ?? (typeof obj.optimizedBytes === 'number' ? obj.optimizedBytes : undefined),
     cleanPlateGenerated: Boolean(obj.cleanPlateGenerated),
+    ...(obj.hasAlphaBackdrop === true ? { hasAlphaBackdrop: true } : {}),
+    ...(typeof obj.shadowLayerDataUrl === 'string' && obj.shadowLayerDataUrl.startsWith('data:image/')
+      ? { shadowLayerDataUrl: obj.shadowLayerDataUrl.slice(0, 750_000) }
+      : {}),
+    ...(Array.isArray(obj.extractedBgColors)
+      ? {
+          extractedBgColors: obj.extractedBgColors
+            .filter((c): c is string => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c))
+            .slice(0, 4),
+        }
+      : {}),
     layers,
   };
 }
@@ -214,18 +236,22 @@ export function listCustomBackdrops(options?: { includeInactive?: boolean }): Cu
 
 export async function resolveCustomBackdropBuffer(
   id: string
-): Promise<{ buffer: Buffer; mimeType: string } | null> {
+): Promise<{ buffer: Buffer; mimeType: string; shadowLayerDataUrl?: string | null } | null> {
   const row = getCustomBackdropRowSync(id);
   if (!row) return null;
 
+  const sceneMeta = parseSceneMetaJson(row.scene_meta_json);
+  const shadowLayerDataUrl = sceneMeta?.shadowLayerDataUrl || null;
+
   ensureCacheDir();
   const safeSlug = id.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const cachedPath = path.join(BACKDROP_LOCAL_CACHE_DIR, `${safeSlug}.jpg`);
+  const ext = row.mime_type === 'image/png' ? 'png' : 'jpg';
+  const cachedPath = path.join(BACKDROP_LOCAL_CACHE_DIR, `${safeSlug}.${ext}`);
   if (fs.existsSync(cachedPath)) {
     try {
       const buf = fs.readFileSync(cachedPath);
       if (buf.byteLength > 0) {
-        return { buffer: buf, mimeType: row.mime_type || 'image/jpeg' };
+        return { buffer: buf, mimeType: row.mime_type || 'image/jpeg', shadowLayerDataUrl };
       }
     } catch {}
   }
@@ -248,7 +274,27 @@ export async function resolveCustomBackdropBuffer(
   try {
     fs.writeFileSync(cachedPath, buf);
   } catch {}
-  return { buffer: buf, mimeType: row.mime_type || 'image/jpeg' };
+  return { buffer: buf, mimeType: row.mime_type || 'image/jpeg', shadowLayerDataUrl };
+}
+
+async function detectBufferHasMeaningfulAlpha(rawImageBuffer: Buffer): Promise<boolean> {
+  try {
+    const meta = await sharp(rawImageBuffer).metadata();
+    if (!meta.hasAlpha) return false;
+    const { data } = await sharp(rawImageBuffer)
+      .resize(160, 160, { fit: 'inside', withoutEnlargement: true })
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    let transparent = 0;
+    const total = Math.max(1, Math.floor(data.length / 4));
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 245) transparent++;
+    }
+    return transparent / total >= 0.004;
+  } catch {
+    return false;
+  }
 }
 
 export async function prepareCustomBackdropPreview(
@@ -264,6 +310,8 @@ export async function prepareCustomBackdropPreview(
   }
 ): Promise<{
   optimizedBuffer: Buffer;
+  mimeType: 'image/png' | 'image/jpeg';
+  hasAlpha: boolean;
   dataUrl: string;
   palette: {
     primaryColor: string;
@@ -276,13 +324,17 @@ export async function prepareCustomBackdropPreview(
     isLight: boolean;
   };
 }> {
-  const optimizedBuffer = await sharp(rawImageBuffer)
+  const hasAlpha = await detectBufferHasMeaningfulAlpha(rawImageBuffer);
+  const resizedPipe = sharp(rawImageBuffer)
     .rotate()
-    .resize(1400, 1400, { fit: 'inside', withoutEnlargement: true })
-    .jpeg({ quality: 88, mozjpeg: true })
-    .toBuffer();
+    .resize(1400, 1400, { fit: 'inside', withoutEnlargement: true });
 
-  const stats = await sharp(optimizedBuffer).stats().catch(() => null);
+  const optimizedBuffer = hasAlpha
+    ? await resizedPipe.png({ compressionLevel: 8 }).toBuffer()
+    : await resizedPipe.jpeg({ quality: 88, mozjpeg: true }).toBuffer();
+  const mimeType: 'image/png' | 'image/jpeg' = hasAlpha ? 'image/png' : 'image/jpeg';
+
+  const stats = await sharp(optimizedBuffer).removeAlpha().stats().catch(() => null);
   const avgR = stats?.channels?.[0]?.mean ?? 18;
   const avgG = stats?.channels?.[1]?.mean ?? 24;
   const avgB = stats?.channels?.[2]?.mean ?? 38;
@@ -301,7 +353,9 @@ export async function prepareCustomBackdropPreview(
 
   return {
     optimizedBuffer,
-    dataUrl: `data:image/jpeg;base64,${optimizedBuffer.toString('base64')}`,
+    mimeType,
+    hasAlpha,
+    dataUrl: `data:${mimeType};base64,${optimizedBuffer.toString('base64')}`,
     palette: {
       primaryColor,
       secondaryColor,
@@ -346,6 +400,8 @@ export async function saveCustomBackdropAsset(params: {
     ctaTextColor: params.ctaTextColor,
   });
   const optimizedBuf = prepared.optimizedBuffer;
+  const mimeType = prepared.mimeType;
+  const fileExt = mimeType === 'image/png' ? 'png' : 'jpg';
   const {
     primaryColor,
     isLight,
@@ -357,11 +413,11 @@ export async function saveCustomBackdropAsset(params: {
     ctaTextColor,
   } = prepared.palette;
 
-  const r2Key = `whatsads/studio-backdrops/${params.id}.jpg`;
+  const r2Key = `whatsads/studio-backdrops/${params.id}.${fileExt}`;
   const r2 = await uploadBufferToCloudflareR2({
     key: r2Key,
     buffer: optimizedBuf,
-    contentType: 'image/jpeg',
+    contentType: mimeType,
   }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
 
   const now = new Date().toISOString();
@@ -375,7 +431,13 @@ export async function saveCustomBackdropAsset(params: {
   const anchorX = Math.max(-45, Math.min(45, Math.round(Number(params.anchorX ?? 0) || 0)));
   const anchorY = Math.max(-45, Math.min(45, Math.round(Number(params.anchorY ?? 0) || 0)));
   const defaultScale = Math.max(0.4, Math.min(2.0, Math.round((Number(params.defaultScale ?? 1) || 1) * 100) / 100));
-  const sanitizedSceneMeta = params.sceneMeta ? sanitizeSceneMetaInput(params.sceneMeta, optimizedBuf.byteLength) : null;
+  const rawSceneMeta = params.sceneMeta
+    ? {
+        ...params.sceneMeta,
+        ...(prepared.hasAlpha ? { hasAlphaBackdrop: true } : {}),
+      }
+    : null;
+  const sanitizedSceneMeta = rawSceneMeta ? sanitizeSceneMetaInput(rawSceneMeta, optimizedBuf.byteLength) : null;
   const sceneMetaJson = sanitizedSceneMeta ? JSON.stringify(sanitizedSceneMeta) : null;
 
   const db = getDb();
@@ -385,7 +447,7 @@ export async function saveCustomBackdropAsset(params: {
       text_color, cta_bg_color, cta_text_color, is_light, anchor_x_pct, anchor_y_pct,
       default_scale, source_engine, prompt_used, scene_meta_json, r2_key, data_base64, mime_type,
       active, created_by, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'image/jpeg', 1, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
   `).run(
     params.id,
     cleanLabel,
@@ -407,6 +469,7 @@ export async function saveCustomBackdropAsset(params: {
     sceneMetaJson,
     r2.uploaded ? r2Key : null,
     r2.uploaded ? null : optimizedBuf.toString('base64'),
+    mimeType,
     params.createdBy,
     now
   );
@@ -414,7 +477,7 @@ export async function saveCustomBackdropAsset(params: {
   try {
     ensureCacheDir();
     const safeSlug = params.id.replace(/[^a-zA-Z0-9_-]/g, '_');
-    fs.writeFileSync(path.join(BACKDROP_LOCAL_CACHE_DIR, `${safeSlug}.jpg`), optimizedBuf);
+    fs.writeFileSync(path.join(BACKDROP_LOCAL_CACHE_DIR, `${safeSlug}.${fileExt}`), optimizedBuf);
   } catch {}
 
   schedulePostgresTablesSync(['ai_studio_custom_backdrops'], 250);
@@ -430,8 +493,10 @@ export async function deleteCustomBackdropAsset(id: string): Promise<boolean> {
   }
   try {
     const safeSlug = id.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const cachedPath = path.join(BACKDROP_LOCAL_CACHE_DIR, `${safeSlug}.jpg`);
-    if (fs.existsSync(cachedPath)) fs.unlinkSync(cachedPath);
+    for (const ext of ['jpg', 'png']) {
+      const cachedPath = path.join(BACKDROP_LOCAL_CACHE_DIR, `${safeSlug}.${ext}`);
+      if (fs.existsSync(cachedPath)) fs.unlinkSync(cachedPath);
+    }
   } catch {}
   const db = getDb();
   db.prepare('DELETE FROM ai_studio_custom_backdrops WHERE id = ?').run(id);

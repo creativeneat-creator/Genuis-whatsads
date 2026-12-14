@@ -1427,6 +1427,11 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
             sceneColorSettings: body.customLayerOverrides.sceneColorSettings
               ? sanitizeStudioSceneColorSettings(body.customLayerOverrides.sceneColorSettings)
               : null,
+            cleanPlateOverrideDataUrl:
+              typeof body.customLayerOverrides.cleanPlateOverrideDataUrl === 'string' &&
+              body.customLayerOverrides.cleanPlateOverrideDataUrl.startsWith('data:image/')
+                ? body.customLayerOverrides.cleanPlateOverrideDataUrl.slice(0, 5_500_000)
+                : null,
           }
         : undefined;
 
@@ -4650,6 +4655,8 @@ aiStudioRouter.get('/backdrops/:id/image', async (req, res) => {
     res.setHeader('Content-Type', resolved.mimeType || 'image/jpeg');
     res.setHeader('Content-Length', String(resolved.buffer.byteLength));
     res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(resolved.buffer);
   } catch {
@@ -4833,13 +4840,21 @@ aiStudioRouter.post('/admin/backdrops/decompose', authenticateSession, requireRo
       });
     }
 
+    const extractedBg = decomposed.sceneMeta.extractedBgColors?.[0];
     const prepared = await prepareCustomBackdropPreview(decomposed.cleanPlateBuffer, {
+      ...(extractedBg ? { primaryColor: extractedBg } : {}),
       accentColor: typeof accentColor === 'string' ? accentColor : undefined,
     });
 
+    const isOrigPng =
+      decomposed.originalPreviewBuffer[0] === 0x89 &&
+      decomposed.originalPreviewBuffer[1] === 0x50 &&
+      decomposed.originalPreviewBuffer[2] === 0x4e &&
+      decomposed.originalPreviewBuffer[3] === 0x47;
+
     res.json({
       cleanPlateDataUrl: prepared.dataUrl,
-      originalPreviewDataUrl: `data:image/jpeg;base64,${decomposed.originalPreviewBuffer.toString('base64')}`,
+      originalPreviewDataUrl: `data:${isOrigPng ? 'image/png' : 'image/jpeg'};base64,${decomposed.originalPreviewBuffer.toString('base64')}`,
       palette: prepared.palette,
       sceneMeta: {
         ...decomposed.sceneMeta,

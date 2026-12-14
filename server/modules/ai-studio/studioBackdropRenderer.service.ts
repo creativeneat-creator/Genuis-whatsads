@@ -1952,65 +1952,169 @@ export function renderDecomposedLayersOverlayPng(params: {
  * Luminance-preserving perimeter flood-fill backdrop recoloring on server HD export,
  * matching live browser preview behavior without altering foreground objects or shadows.
  */
+function srgbToLabSrv(r: number, g: number, b: number): [number, number, number] {
+  let sr = r / 255;
+  let sg = g / 255;
+  let sb = b / 255;
+  sr = sr > 0.04045 ? Math.pow((sr + 0.055) / 1.055, 2.4) : sr / 12.92;
+  sg = sg > 0.04045 ? Math.pow((sg + 0.055) / 1.055, 2.4) : sg / 12.92;
+  sb = sb > 0.04045 ? Math.pow((sb + 0.055) / 1.055, 2.4) : sb / 12.92;
+
+  const x = (sr * 0.4124564 + sg * 0.3575761 + sb * 0.1804375) / 0.95047;
+  const y = sr * 0.2126729 + sg * 0.7151522 + sb * 0.072175;
+  const z = (sr * 0.0193339 + sg * 0.119192 + sb * 0.9503041) / 1.08883;
+
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = f(x);
+  const fy = f(y);
+  const fz = f(z);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+function labToSrgbSrv(L: number, a: number, b: number): [number, number, number] {
+  const fy = (L + 16) / 116;
+  const fx = a / 500 + fy;
+  const fz = fy - b / 200;
+
+  const inv = (t: number) => (t * t * t > 0.008856 ? t * t * t : (t - 16 / 116) / 7.787);
+  const x = inv(fx) * 0.95047;
+  const y = inv(fy);
+  const z = inv(fz) * 1.08883;
+
+  const sr = x * 3.2404542 + y * -1.5371385 + z * -0.4985314;
+  const sg = x * -0.969266 + y * 1.8760108 + z * 0.041556;
+  const sb = x * 0.0556434 + y * -0.2040259 + z * 1.0572252;
+
+  const gamma = (c: number) => {
+    const clamped = Math.max(0, Math.min(1, c));
+    return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+  };
+  return [
+    Math.round(gamma(sr) * 255),
+    Math.round(gamma(sg) * 255),
+    Math.round(gamma(sb) * 255),
+  ];
+}
+
+function medianBandLabSrv(
+  px: Buffer,
+  w: number,
+  h: number,
+  coords: Array<[number, number]>
+): [number, number, number] {
+  const ls: number[] = [];
+  const as: number[] = [];
+  const bs: number[] = [];
+  for (const [x, y] of coords) {
+    const i4 = (Math.max(0, Math.min(h - 1, y)) * w + Math.max(0, Math.min(w - 1, x))) * 4;
+    if (px[i4 + 3] < 200) continue;
+    const [L, a, b] = srgbToLabSrv(px[i4], px[i4 + 1], px[i4 + 2]);
+    ls.push(L);
+    as.push(a);
+    bs.push(b);
+  }
+  if (ls.length === 0) return [50, 0, 0];
+  ls.sort((u, v) => u - v);
+  as.sort((u, v) => u - v);
+  bs.sort((u, v) => u - v);
+  const mid = Math.floor(ls.length / 2);
+  return [ls[mid], as[mid], bs[mid]];
+}
+
 export async function recolorStudioBackdropBuffer(
   buf: Buffer,
   tintHex: string,
-  strengthPct = 78
+  strengthPct = 78,
+  secondaryTintHex?: string | null
 ): Promise<Buffer> {
   const cleanHex = sanitizeHex(tintHex, '#10b981').replace('#', '');
-  const tr = parseInt(cleanHex.slice(0, 2), 16);
-  const tg = parseInt(cleanHex.slice(2, 4), 16);
-  const tb = parseInt(cleanHex.slice(4, 6), 16);
+  const tr1 = parseInt(cleanHex.slice(0, 2), 16);
+  const tg1 = parseInt(cleanHex.slice(2, 4), 16);
+  const tb1 = parseInt(cleanHex.slice(4, 6), 16);
+  const cleanHex2 = sanitizeHex(secondaryTintHex || tintHex, `#${cleanHex}`).replace('#', '');
+  const tr2 = parseInt(cleanHex2.slice(0, 2), 16);
+  const tg2 = parseInt(cleanHex2.slice(2, 4), 16);
+  const tb2 = parseInt(cleanHex2.slice(4, 6), 16);
   const strength = Math.max(0.1, Math.min(1, strengthPct / 100));
 
   const { data, info } = await sharp(buf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const w = info.width;
   const h = info.height;
   const px = Buffer.from(data);
+  const N = w * h;
 
-  let sumR = 0;
-  let sumG = 0;
-  let sumB = 0;
-  let count = 0;
-  const step = Math.max(2, Math.floor(Math.min(w, h) / 60));
-  for (let x = 0; x < w; x += step) {
-    for (const y of [2, Math.max(0, h - 3)]) {
-      const i = (y * w + x) * 4;
-      sumR += px[i];
-      sumG += px[i + 1];
-      sumB += px[i + 2];
-      count++;
-    }
+  let transparentCount = 0;
+  for (let i = 3; i < px.length; i += 4) {
+    if (px[i] < 240) transparentCount++;
   }
-  for (let y = 0; y < h; y += step) {
-    for (const x of [2, Math.max(0, w - 3)]) {
-      const i = (y * w + x) * 4;
-      sumR += px[i];
-      sumG += px[i + 1];
-      sumB += px[i + 2];
-      count++;
-    }
+  if (transparentCount / Math.max(1, N) >= 0.45) {
+    return buf;
   }
 
-  const bgR = sumR / Math.max(1, count);
-  const bgG = sumG / Math.max(1, count);
-  const bgB = sumB / Math.max(1, count);
-  const bgLum = Math.max(24, bgR * 0.299 + bgG * 0.587 + bgB * 0.114);
+  const labL = new Float32Array(N);
+  const labA = new Float32Array(N);
+  const labB = new Float32Array(N);
+  for (let p = 0; p < N; p++) {
+    const i4 = p * 4;
+    const [L, a, b] = srgbToLabSrv(px[i4], px[i4 + 1], px[i4 + 2]);
+    labL[p] = L;
+    labA[p] = a;
+    labB[p] = b;
+  }
 
-  const visited = new Uint8Array(w * h);
-  const queue = new Int32Array(w * h);
+  const edge = new Float32Array(N);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      const dx =
+        Math.abs(labL[p + 1] - labL[p - 1]) +
+        Math.abs(labA[p + 1] - labA[p - 1]) * 0.7 +
+        Math.abs(labB[p + 1] - labB[p - 1]) * 0.7;
+      const dy =
+        Math.abs(labL[p + w] - labL[p - w]) +
+        Math.abs(labA[p + w] - labA[p - w]) * 0.7 +
+        Math.abs(labB[p + w] - labB[p - w]) * 0.7;
+      edge[p] = dx + dy;
+    }
+  }
+
+  const topCoords: Array<[number, number]> = [];
+  const botCoords: Array<[number, number]> = [];
+  const stepX = Math.max(2, Math.floor(w / 60));
+  for (let x = 0; x < w; x += stepX) {
+    topCoords.push([x, 2], [x, 5]);
+    botCoords.push([x, h - 3], [x, h - 6]);
+  }
+  const topLab = medianBandLabSrv(px, w, h, topCoords);
+  const botLab = medianBandLabSrv(px, w, h, botCoords);
+
+  const refLabAtY = (y: number): [number, number, number] => {
+    const t = h > 1 ? y / (h - 1) : 0;
+    return [
+      topLab[0] * (1 - t) + botLab[0] * t,
+      topLab[1] * (1 - t) + botLab[1] * t,
+      topLab[2] * (1 - t) + botLab[2] * t,
+    ];
+  };
+
+  const visited = new Uint8Array(N);
+  const queue = new Int32Array(N);
   let head = 0;
   let tail = 0;
-  const maxDistSq = 72 * 72;
 
   const trySeed = (x: number, y: number) => {
     const idx = y * w + x;
-    if (visited[idx]) return;
-    const i4 = idx * 4;
-    const dr = px[i4] - bgR;
-    const dg = px[i4 + 1] - bgG;
-    const db = px[i4 + 2] - bgB;
-    if (dr * dr + dg * dg + db * db <= maxDistSq) {
+    if (visited[idx] || px[idx * 4 + 3] < 160 || edge[idx] > 28) return;
+    const [rL, rA, rB] = refLabAtY(y);
+    const dL = labL[idx] - rL;
+    const dA = labA[idx] - rA;
+    const dB = labB[idx] - rB;
+    const dTop =
+      (labL[idx] - topLab[0]) ** 2 + (labA[idx] - topLab[1]) ** 2 + (labB[idx] - topLab[2]) ** 2;
+    const dBot =
+      (labL[idx] - botLab[0]) ** 2 + (labA[idx] - botLab[1]) ** 2 + (labB[idx] - botLab[2]) ** 2;
+    const minRefSq = Math.min(dL * dL + dA * dA + dB * dB, dTop, dBot);
+    if (minRefSq <= 26 * 26) {
       visited[idx] = 1;
       queue[tail++] = idx;
     }
@@ -2029,51 +2133,139 @@ export async function recolorStudioBackdropBuffer(
     const cur = queue[head++];
     const cx = cur % w;
     const cy = (cur - cx) / w;
-    const c4 = cur * 4;
-    const cr = px[c4];
-    const cg = px[c4 + 1];
-    const cb = px[c4 + 2];
+    const cL = labL[cur];
+    const cA = labA[cur];
+    const cB = labB[cur];
 
     const neighbors = [
       cx > 0 ? cur - 1 : -1,
-      cx < w - 1 ? cur + 1 : -1,
+      cx + 1 < w ? cur + 1 : -1,
       cy > 0 ? cur - w : -1,
-      cy < h - 1 ? cur + w : -1,
+      cy + 1 < h ? cur + w : -1,
     ];
     for (const n of neighbors) {
-      if (n < 0 || visited[n]) continue;
-      const n4 = n * 4;
-      const dr = px[n4] - cr;
-      const dg = px[n4 + 1] - cg;
-      const db = px[n4 + 2] - cb;
-      const dBgR = px[n4] - bgR;
-      const dBgG = px[n4 + 1] - bgG;
-      const dBgB = px[n4 + 2] - bgB;
-      if (dr * dr + dg * dg + db * db <= 28 * 28 && dBgR * dBgR + dBgG * dBgG + dBgB * dBgB <= 95 * 95) {
+      if (n < 0 || visited[n] || px[n * 4 + 3] < 160) continue;
+      if (edge[n] > 32) continue;
+      const stepSq = (labL[n] - cL) ** 2 + (labA[n] - cA) ** 2 + (labB[n] - cB) ** 2;
+      if (stepSq <= 11.5 * 11.5) {
+        visited[n] = 1;
+        queue[tail++] = n;
+        continue;
+      }
+      const ny = (n - (n % w)) / w;
+      const [rL, rA, rB] = refLabAtY(ny);
+      const refSq = (labL[n] - rL) ** 2 + (labA[n] - rA) ** 2 + (labB[n] - rB) ** 2;
+      if (stepSq <= 18 * 18 && refSq <= 24 * 24) {
         visited[n] = 1;
         queue[tail++] = n;
       }
     }
   }
 
-  for (let idx = 0; idx < w * h; idx++) {
-    if (!visited[idx]) continue;
-    const i4 = idx * 4;
-    const r = px[i4];
-    const g = px[i4 + 1];
-    const b = px[i4 + 2];
-    const pixLum = r * 0.299 + g * 0.587 + b * 0.114;
-    const shadeRatio = Math.max(0.55, Math.min(1.28, pixLum / bgLum));
-    const reR = Math.min(255, Math.round(tr * shadeRatio));
-    const reG = Math.min(255, Math.round(tg * shadeRatio));
-    const reB = Math.min(255, Math.round(tb * shadeRatio));
+  // Robust fallback for split walls/floors, vignettes, framed borders, or studio gradients
+  if (tail < N * 0.22) {
+    for (let p = 0; p < N; p++) {
+      if (visited[p] || px[p * 4 + 3] < 160 || edge[p] > 26) continue;
+      const py = (p - (p % w)) / w;
+      const [rL, rA, rB] = refLabAtY(py);
+      const refSq = (labL[p] - rL) ** 2 + (labA[p] - rA) ** 2 + (labB[p] - rB) ** 2;
+      const dTop = (labL[p] - topLab[0]) ** 2 + (labA[p] - topLab[1]) ** 2 + (labB[p] - topLab[2]) ** 2;
+      const dBot = (labL[p] - botLab[0]) ** 2 + (labA[p] - botLab[1]) ** 2 + (labB[p] - botLab[2]) ** 2;
+      if (refSq <= 34 * 34 || dTop <= 28 * 28 || dBot <= 28 * 28) {
+        visited[p] = 1;
+      }
+    }
+  }
 
-    px[i4] = Math.round(r * (1 - strength) + reR * strength);
-    px[i4 + 1] = Math.round(g * (1 - strength) + reG * strength);
-    px[i4 + 2] = Math.round(b * (1 - strength) + reB * strength);
+  const bgWeight = new Float32Array(N);
+  for (let p = 0; p < N; p++) bgWeight[p] = visited[p];
+  for (let pass = 0; pass < 2; pass++) {
+    const next = new Float32Array(bgWeight);
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const p = y * w + x;
+        if (visited[p] === 1 && edge[p] < 14) continue;
+        next[p] =
+          (bgWeight[p] * 2 +
+            bgWeight[p - 1] +
+            bgWeight[p + 1] +
+            bgWeight[p - w] +
+            bgWeight[p + w]) /
+          6;
+      }
+    }
+    bgWeight.set(next);
+  }
+
+  const target1 = srgbToLabSrv(tr1, tg1, tb1);
+  const target2 = srgbToLabSrv(tr2, tg2, tb2);
+
+  for (let y = 0; y < h; y++) {
+    const ty = h > 1 ? y / (h - 1) : 0;
+    const tL = target1[0] * (1 - ty) + target2[0] * ty;
+    const tA = target1[1] * (1 - ty) + target2[1] * ty;
+    const tB = target1[2] * (1 - ty) + target2[2] * ty;
+    const [refL] = refLabAtY(y);
+
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      const bw = bgWeight[idx];
+      if (bw <= 0.04) continue;
+      const i4 = idx * 4;
+      if (px[i4 + 3] < 40) continue;
+
+      const devL = labL[idx] - refL;
+      const newL = Math.max(2, Math.min(98, tL + devL * 0.65));
+      const [reR, reG, reB] = labToSrgbSrv(newL, tA, tB);
+      const mix = strength * bw;
+
+      px[i4] = Math.round(px[i4] * (1 - mix) + reR * mix);
+      px[i4 + 1] = Math.round(px[i4 + 1] * (1 - mix) + reG * mix);
+      px[i4 + 2] = Math.round(px[i4 + 2] * (1 - mix) + reB * mix);
+    }
   }
 
   return sharp(px, { raw: { width: w, height: h, channels: 4 } })
+    .png()
+    .toBuffer();
+}
+
+export async function recolorObjectSpriteBuffer(
+  buf: Buffer,
+  targetHex: string
+): Promise<Buffer> {
+  const cleanHex = sanitizeHex(targetHex, '#10b981').replace('#', '');
+  const tr = parseInt(cleanHex.slice(0, 2), 16);
+  const tg = parseInt(cleanHex.slice(2, 4), 16);
+  const tb = parseInt(cleanHex.slice(4, 6), 16);
+
+  const { data, info } = await sharp(buf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const px = Buffer.from(data);
+
+  const lumSamples: number[] = [];
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] < 40) continue;
+    const [L] = srgbToLabSrv(px[i], px[i + 1], px[i + 2]);
+    lumSamples.push(L);
+  }
+  if (lumSamples.length === 0) return buf;
+  lumSamples.sort((a, b) => a - b);
+  const medianL = lumSamples[Math.floor(lumSamples.length / 2)];
+  const [tL, tA, tB] = srgbToLabSrv(tr, tg, tb);
+
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] < 10) continue;
+    const [pL] = srgbToLabSrv(px[i], px[i + 1], px[i + 2]);
+    const devL = pL - medianL;
+    const highlightDamp = pL > 86 ? Math.max(0.25, 1 - (pL - 86) / 14) : 1;
+    const newL = Math.max(2, Math.min(98, tL + devL * 0.78));
+    const [reR, reG, reB] = labToSrgbSrv(newL, tA * highlightDamp, tB * highlightDamp);
+    px[i] = reR;
+    px[i + 1] = reG;
+    px[i + 2] = reB;
+  }
+
+  return sharp(px, { raw: { width: info.width, height: info.height, channels: 4 } })
     .png()
     .toBuffer();
 }

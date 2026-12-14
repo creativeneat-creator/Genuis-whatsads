@@ -507,7 +507,12 @@ function sanitizeClientSvg(raw: string): string {
     .trim();
 }
 
-async function rasterizeSvgStringToJpegDataUrl(svgString: string, outW: number, outH: number): Promise<string> {
+async function rasterizeSvgStringToDataUrl(
+  svgString: string,
+  outW: number,
+  outH: number,
+  options: { preserveAlpha?: boolean } = {}
+): Promise<string> {
   const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   try {
@@ -521,9 +526,16 @@ async function rasterizeSvgStringToJpegDataUrl(svgString: string, outW: number, 
     canvas.width = outW;
     canvas.height = outH;
     const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, outW, outH);
+    if (!options.preserveAlpha) {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, outW, outH);
+    } else {
+      ctx.clearRect(0, 0, outW, outH);
+    }
     ctx.drawImage(img, 0, 0, outW, outH);
+    if (options.preserveAlpha) {
+      return canvas.toDataURL('image/png');
+    }
     return canvasToCompactJpegDataUrl(canvas, 0.88);
   } finally {
     URL.revokeObjectURL(url);
@@ -647,7 +659,8 @@ async function decomposeSvgInBrowser(file: File, suggestedLabel: string): Promis
     }
   });
 
-  // Extract all non-background SVG shapes/groups as individual transparent PNG object_slot sprites
+  // Extract full-canvas background fill colors and unwrap nested Illustrator/Figma wrapper <g> groups
+  const extractedBgColors: string[] = [];
   let svgObjCount = 0;
   const defsMarkup = Array.from(svgEl.querySelectorAll('defs, style'))
     .map((d) => serializer.serializeToString(d))
@@ -660,18 +673,41 @@ async function decomposeSvgInBrowser(file: File, suggestedLabel: string): Promis
       const tag = child.tagName.toLowerCase();
       if (!svgVisualSelector.has(tag)) continue;
       const cid = (child.getAttribute('id') || '').toLowerCase();
-      if (/^(?:bg|background|fond|backdrop|canvas)$/.test(cid)) continue;
+      if (/^(?:bg|background|fond|backdrop|canvas)$/.test(cid)) {
+        const bgFill = child.getAttribute('fill') || (child as HTMLElement).style?.fill || '';
+        if (/^#[0-9a-fA-F]{6}$/.test(bgFill)) extractedBgColors.push(bgFill);
+        child.remove();
+        continue;
+      }
       out.push(child);
     }
     return out;
   };
 
   let candidates = collectCandidateNodes(svgEl);
-  // If entire SVG is wrapped inside 1 giant <g> layer, descend one level into its children
-  if (candidates.length === 1 && candidates[0].tagName.toLowerCase() === 'g') {
-    const innerKids = collectCandidateNodes(candidates[0]);
-    if (innerKids.length >= 2) {
-      candidates = innerKids;
+  // Recursively unwrap up to 4 levels of single/dual wrapper <g> containers (common in Illustrator/Figma SVGs)
+  for (let depth = 0; depth < 4; depth++) {
+    if (candidates.length <= 2 && candidates.some((c) => c.tagName.toLowerCase() === 'g')) {
+      let unwrappedAny = false;
+      const expanded: Element[] = [];
+      for (const c of candidates) {
+        if (c.tagName.toLowerCase() === 'g') {
+          const kids = collectCandidateNodes(c);
+          if (kids.length > 0) {
+            expanded.push(...kids);
+            unwrappedAny = true;
+            continue;
+          }
+        }
+        expanded.push(c);
+      }
+      if (unwrappedAny) {
+        candidates = expanded;
+      } else {
+        break;
+      }
+    } else {
+      break;
     }
   }
 
@@ -685,7 +721,7 @@ async function decomposeSvgInBrowser(file: File, suggestedLabel: string): Promis
 
   try {
     for (const el of candidates) {
-      if (svgObjCount >= 12) break;
+      if (svgObjCount >= 18) break;
       const cloneForMeasure = el.cloneNode(true) as SVGGraphicsElement;
       measureHost.replaceChildren(cloneForMeasure);
       let bbox: DOMRect | null = null;
@@ -695,8 +731,18 @@ async function decomposeSvgInBrowser(file: File, suggestedLabel: string): Promis
         bbox = null;
       }
       if (!bbox || bbox.width <= 0 || bbox.height <= 0) continue;
-      if (bbox.width >= vbW * 0.86 && bbox.height >= vbH * 0.86) continue; // Full-canvas background shape
-      if ((bbox.width / vbW) * 100 < 3 || (bbox.height / vbH) * 100 < 3) continue;
+      if (bbox.width >= vbW * 0.86 && bbox.height >= vbH * 0.86) {
+        // Full-canvas background rect/path: capture its fill color and strip so background is live-recolorable
+        const fillVal = el.getAttribute('fill') || (el as HTMLElement).style?.fill || '';
+        if (/^#[0-9a-fA-F]{6}$/.test(fillVal) && !extractedBgColors.includes(fillVal)) {
+          extractedBgColors.push(fillVal);
+        }
+        if (el.tagName.toLowerCase() === 'rect' || el.tagName.toLowerCase() === 'path') {
+          el.remove();
+        }
+        continue;
+      }
+      if ((bbox.width / vbW) * 100 < 2.2 || (bbox.height / vbH) * 100 < 2.2) continue;
 
       const padX = Math.max(2, bbox.width * 0.04);
       const padY = Math.max(2, bbox.height * 0.04);
@@ -780,8 +826,8 @@ async function decomposeSvgInBrowser(file: File, suggestedLabel: string): Promis
   }
 
   const cleanSvgString = serializer.serializeToString(svgEl);
-  const originalPreviewDataUrl = await rasterizeSvgStringToJpegDataUrl(origSvgString, outW, outH);
-  const cleanPlateDataUrl = await rasterizeSvgStringToJpegDataUrl(cleanSvgString, outW, outH);
+  const originalPreviewDataUrl = await rasterizeSvgStringToDataUrl(origSvgString, outW, outH, { preserveAlpha: false });
+  const cleanPlateDataUrl = await rasterizeSvgStringToDataUrl(cleanSvgString, outW, outH, { preserveAlpha: true });
   const optimizedBytes = estimateDataUrlBytes(cleanPlateDataUrl);
 
   return {
@@ -799,7 +845,9 @@ async function decomposeSvgInBrowser(file: File, suggestedLabel: string): Promis
       aspectRatio: inferAspectRatioFromDimensions(outW, outH),
       originalBytes: file.size,
       optimizedBytes,
-      cleanPlateGenerated: txtIdx > 0 || svgObjCount > 0,
+      cleanPlateGenerated: txtIdx > 0 || svgObjCount > 0 || extractedBgColors.length > 0,
+      hasAlphaBackdrop: true,
+      ...(extractedBgColors.length > 0 ? { extractedBgColors } : {}),
       layers: sanitizeStudioEditableLayers(layers),
     },
     suggestedLabel,
@@ -822,8 +870,29 @@ async function downscaleRasterForTransport(file: File): Promise<string> {
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
-    return canvasToCompactJpegDataUrl(canvas, 0.90);
+
+    // Preserve alpha transparency natively for PNG/WebP instead of turning transparency black via JPEG
+    const isAlphaCandidate =
+      file.type === 'image/png' ||
+      file.type === 'image/webp' ||
+      /\.(?:png|webp)$/i.test(file.name);
+    if (isAlphaCandidate) {
+      const px = ctx.getImageData(0, 0, w, h).data;
+      let transparentSamples = 0;
+      let totalSamples = 0;
+      const step = Math.max(4, Math.floor((w * h) / 6000));
+      for (let i = 3; i < px.length; i += 4 * step) {
+        totalSamples++;
+        if (px[i] < 245) transparentSamples++;
+      }
+      if (totalSamples > 0 && transparentSamples / totalSamples >= 0.004) {
+        return canvas.toDataURL('image/png');
+      }
+    }
+
+    return canvasToCompactJpegDataUrl(canvas, 0.91);
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

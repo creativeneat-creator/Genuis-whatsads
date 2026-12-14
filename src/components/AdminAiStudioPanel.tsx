@@ -2793,6 +2793,22 @@ export function AdminAiStudioPanel({
                     onChangeSceneMeta={(nextMeta) =>
                       setPendingPreview((prev) => (prev ? { ...prev, sceneMeta: nextMeta } : null))
                     }
+                    onUpdateCleanPlate={(nextDataUrl, opts) =>
+                      setPendingPreview((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              dataBase64: nextDataUrl,
+                              sceneMeta: prev.sceneMeta
+                                ? {
+                                    ...prev.sceneMeta,
+                                    ...(opts?.hasAlphaBackdrop ? { hasAlphaBackdrop: true } : {}),
+                                  }
+                                : prev.sceneMeta,
+                            }
+                          : null
+                      )
+                    }
                     onToggleCleanPlateInpaint={handleToggleCleanPlateRecompute}
                     recomputingCleanPlate={recomputingCleanPlate}
                     cleanPlateEnabled={pendingPreview.cleanPlateEnabled !== false}

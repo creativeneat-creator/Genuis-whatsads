@@ -38,6 +38,7 @@ import {
   applyGlobalColorGradeBuffer,
   computeSceneQrPlacement,
   getPhotorealisticBackdropPath,
+  recolorObjectSpriteBuffer,
   recolorStudioBackdropBuffer,
   renderDecomposedLayersOverlayPng,
   renderEditorialCatalogSvgToPng,
@@ -195,6 +196,7 @@ export interface StudioGenerateInput {
     layers: StudioEditableLayer[];
     logoImageBase64?: string | null;
     sceneColorSettings?: StudioSceneColorSettings | null;
+    cleanPlateOverrideDataUrl?: string | null;
   } | null;
 }
 
@@ -2032,11 +2034,31 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
 
       const baseScenePath = path.join(workDir, 'base_scene.png');
       let photoBackdropPath = getPhotorealisticBackdropPath(backdrop);
+      let customBackdropMime = 'image/jpeg';
+      let customBackdropShadowDataUrl: string | null = null;
+      const customOverrideDataUrl = input.customLayerOverrides?.cleanPlateOverrideDataUrl;
+      if (customOverrideDataUrl && customOverrideDataUrl.startsWith('data:image/')) {
+        const match = customOverrideDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+        if (match) {
+          customBackdropMime = match[1].includes('png') ? 'image/png' : 'image/jpeg';
+          const ext = customBackdropMime === 'image/png' ? 'png' : 'jpg';
+          photoBackdropPath = path.join(workDir, `custom_override_plate.${ext}`);
+          fs.writeFileSync(photoBackdropPath, Buffer.from(match[2], 'base64'));
+        }
+      }
       if (!photoBackdropPath) {
         const customBackdrop = await resolveCustomBackdropBuffer(backdrop);
         if (customBackdrop) {
-          photoBackdropPath = path.join(workDir, 'custom_backdrop_plate.jpg');
+          customBackdropMime = customBackdrop.mimeType || 'image/jpeg';
+          customBackdropShadowDataUrl = customBackdrop.shadowLayerDataUrl || null;
+          const ext = customBackdropMime === 'image/png' ? 'png' : 'jpg';
+          photoBackdropPath = path.join(workDir, `custom_backdrop_plate.${ext}`);
           fs.writeFileSync(photoBackdropPath, customBackdrop.buffer);
+        }
+      } else if (customOverrideDataUrl && !customBackdropShadowDataUrl) {
+        const customBackdropMeta = await resolveCustomBackdropBuffer(backdrop).catch(() => null);
+        if (customBackdropMeta?.shadowLayerDataUrl) {
+          customBackdropShadowDataUrl = customBackdropMeta.shadowLayerDataUrl;
         }
       }
       const themeSpec = resolveBackdropTheme(
@@ -2050,6 +2072,8 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
       const hasScenicBackdrop = Boolean(hasAiBackground || photoBackdropPath);
 
       const hasCustomLayers = Boolean(input.customLayerOverrides?.layers?.length);
+      const sceneColors = input.customLayerOverrides?.sceneColorSettings || null;
+      let compositedAlphaBackdropWithGradient = false;
 
       if (aiStagedFullImageBuffer || aiBackdropBuffer) {
         const bgSource = aiStagedFullImageBuffer || aiBackdropBuffer!;
@@ -2072,21 +2096,54 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         );
       } else if (photoBackdropPath) {
         const photoSceneRaw = path.join(workDir, 'photo_bg_sized.png');
-        const convertArgs = [
-          photoBackdropPath,
-          '-auto-orient',
-          '-resize',
-          `${width}x${height}^`,
-          '-gravity',
-          'center',
-          '-extent',
-          `${width}x${height}`,
-        ];
-        if (!hasCustomLayers && themeSpec.photoTintHex) {
-          convertArgs.push('-fill', themeSpec.photoTintHex, '-colorize', '22%');
+        const resizedPlateBuf = await sharp(photoBackdropPath)
+          .rotate()
+          .resize(width, height, { fit: 'cover', position: 'center' })
+          .ensureAlpha()
+          .png()
+          .toBuffer();
+
+        // Check if custom plate has native transparency (transparent PNG, SVG, or pngalpha EPS/AI)
+        const plateRaw = await sharp(resizedPlateBuf).raw().toBuffer({ resolveWithObject: true });
+        let alphaHoleCount = 0;
+        if (customBackdropMime === 'image/png' || plateRaw.info.channels === 4) {
+          for (let i = 3; i < plateRaw.data.length; i += 4) {
+            if (plateRaw.data[i] < 245) alphaHoleCount++;
+          }
         }
-        convertArgs.push(photoSceneRaw);
-        await execMediaBin(CONVERT_BIN, convertArgs, { timeout: 20_000 });
+        const hasPlateAlpha = alphaHoleCount / Math.max(1, width * height) >= 0.015;
+
+        if (hasPlateAlpha) {
+          const gradTop = sceneColors?.backdropTintColor || themeSpec.bgTop;
+          const gradBot = sceneColors?.backdropTintSecondaryColor || themeSpec.bgBottom;
+          const gradSvg = Buffer.from(
+            `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
+              `<defs><linearGradient id="bgGrad" x1="0%" y1="0%" x2="35%" y2="100%">` +
+              `<stop offset="0%" stop-color="${gradTop}"/>` +
+              `<stop offset="100%" stop-color="${gradBot}"/>` +
+              `</linearGradient></defs>` +
+              `<rect width="100%" height="100%" fill="url(#bgGrad)"/>` +
+              `</svg>`
+          );
+          await sharp(gradSvg)
+            .resize(width, height)
+            .composite([{ input: resizedPlateBuf, left: 0, top: 0, blend: 'over' }])
+            .png()
+            .toFile(photoSceneRaw);
+          compositedAlphaBackdropWithGradient = true;
+        } else {
+          if (!hasCustomLayers && themeSpec.photoTintHex) {
+            const tintedPlate = await recolorStudioBackdropBuffer(
+              resizedPlateBuf,
+              themeSpec.photoTintHex,
+              32,
+              themeSpec.bgBottom
+            );
+            fs.writeFileSync(photoSceneRaw, tintedPlate);
+          } else {
+            fs.writeFileSync(photoSceneRaw, resizedPlateBuf);
+          }
+        }
 
         if (!hasProductPhoto && !hasCustomLayers) {
           const emblemOverlay = renderEditorialSceneSvgToPng({
@@ -2147,14 +2204,35 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         fs.writeFileSync(baseScenePath, backdropPng);
       }
 
-      const sceneColors = input.customLayerOverrides?.sceneColorSettings || null;
-      if (sceneColors?.backdropTintColor && fs.existsSync(baseScenePath)) {
+      if (sceneColors?.backdropTintColor && fs.existsSync(baseScenePath) && !compositedAlphaBackdropWithGradient) {
         const recoloredBg = await recolorStudioBackdropBuffer(
           fs.readFileSync(baseScenePath),
           sceneColors.backdropTintColor,
-          sceneColors.backdropTintStrength ?? 78
+          sceneColors.backdropTintStrength ?? 78,
+          sceneColors.backdropTintSecondaryColor || themeSpec.bgBottom
         );
         fs.writeFileSync(baseScenePath, recoloredBg);
+      }
+
+      if (customBackdropShadowDataUrl && customBackdropShadowDataUrl.startsWith('data:image/') && fs.existsSync(baseScenePath)) {
+        try {
+          const commaIdx = customBackdropShadowDataUrl.indexOf(',');
+          if (commaIdx > 0) {
+            const shadowRawBuf = Buffer.from(customBackdropShadowDataUrl.slice(commaIdx + 1), 'base64');
+            const resizedShadow = await sharp(shadowRawBuf)
+              .resize(width, height, { fit: 'cover', position: 'center' })
+              .ensureAlpha(0.85)
+              .png()
+              .toBuffer();
+            const shadowedScene = await sharp(fs.readFileSync(baseScenePath))
+              .composite([{ input: resizedShadow, left: 0, top: 0, blend: 'multiply' }])
+              .png()
+              .toBuffer();
+            fs.writeFileSync(baseScenePath, shadowedScene);
+          }
+        } catch {
+          // Non-fatal: continue with clean plate
+        }
       }
 
       const stagedWithProductPath = path.join(workDir, 'staged_product.png');
@@ -2331,9 +2409,16 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
 
             let spritePng: Buffer = await spritePipe.ensureAlpha().png().toBuffer();
 
+            if (layer.colorTargetHex) {
+              spritePng = await recolorObjectSpriteBuffer(spritePng, layer.colorTargetHex);
+            }
+
             const isExtractedSceneObject =
               layer.id.startsWith('obj_seg_') ||
+              layer.id.startsWith('obj_alpha_') ||
+              layer.id.startsWith('obj_wand_') ||
               layer.id.startsWith('obj_svg_') ||
+              layer.id.startsWith('svg_obj_') ||
               layer.id.startsWith('psd_layer_');
 
             if (
@@ -2378,10 +2463,24 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
             const visH = Math.min(sh - srcY, height - destY);
 
             if (visW > 4 && visH > 4) {
-              const cropped = await sharp(spritePng)
+              let cropped = await sharp(spritePng)
                 .extract({ left: srcX, top: srcY, width: visW, height: visH })
+                .ensureAlpha()
                 .png()
                 .toBuffer();
+              if (typeof layer.opacity === 'number' && layer.opacity < 0.99) {
+                const alphaScale = Math.max(0.05, Math.min(1, layer.opacity));
+                const rawCrop = await sharp(cropped).raw().toBuffer({ resolveWithObject: true });
+                const scaled = Buffer.from(rawCrop.data);
+                for (let ai = 3; ai < scaled.length; ai += 4) {
+                  scaled[ai] = Math.round(scaled[ai] * alphaScale);
+                }
+                cropped = await sharp(scaled, {
+                  raw: { width: rawCrop.info.width, height: rawCrop.info.height, channels: 4 },
+                })
+                  .png()
+                  .toBuffer();
+              }
               layerComposites.push({
                 input: cropped,
                 left: destX,

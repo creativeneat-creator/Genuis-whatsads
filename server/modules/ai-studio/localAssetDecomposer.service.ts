@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { removeBackground as imglyRemoveBackground } from '@imgly/background-removal-node';
 import { Resvg } from '@resvg/resvg-js';
 import sharp from 'sharp';
 import { createWorker, PSM, type Worker } from 'tesseract.js';
@@ -18,6 +20,15 @@ import {
 } from '../../../src/types/studioLayers.ts';
 
 const execFileAsync = promisify(execFile);
+
+function resolveLocalImglyPublicPath(): string | undefined {
+  const distDir = path.resolve(process.cwd(), 'node_modules/@imgly/background-removal-node/dist');
+  if (fs.existsSync(path.join(distDir, 'resources.json'))) {
+    return `${pathToFileURL(distDir).href}/`;
+  }
+  return undefined;
+}
+const DECOMPOSER_IMGLY_PUBLIC_PATH = resolveLocalImglyPublicPath();
 
 const TESSDATA_CACHE_DIR = path.resolve(process.cwd(), 'data', 'tessdata');
 let textOcrWorker: Worker | null = null;
@@ -66,6 +77,92 @@ function colorDistSq(r1: number, g1: number, b1: number, r2: number, g2: number,
   const dg = g1 - g2;
   const db = b1 - b2;
   return dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11;
+}
+
+function rgbToLabFast(r: number, g: number, b: number): [number, number, number] {
+  let rl = r / 255;
+  let gl = g / 255;
+  let bl = b / 255;
+  rl = rl > 0.04045 ? Math.pow((rl + 0.055) / 1.055, 2.4) : rl / 12.92;
+  gl = gl > 0.04045 ? Math.pow((gl + 0.055) / 1.055, 2.4) : gl / 12.92;
+  bl = bl > 0.04045 ? Math.pow((bl + 0.055) / 1.055, 2.4) : bl / 12.92;
+  const x = (rl * 0.4124 + gl * 0.3576 + bl * 0.1805) / 0.95047;
+  const y = rl * 0.2126 + gl * 0.7152 + bl * 0.0722;
+  const z = (rl * 0.0193 + gl * 0.1192 + bl * 0.9505) / 1.08883;
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = f(x);
+  const fy = f(y);
+  const fz = f(z);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+function canRunDecomposerOnnxSafely(): boolean {
+  if (process.env.STUDIO_FORCE_SERVER_ONNX === 'true') return true;
+  if (process.env.STUDIO_SERVER_ONNX_CUTOUT === 'false') return false;
+  if (!DECOMPOSER_IMGLY_PUBLIC_PATH) return false;
+  const totalOsMb = Math.round(os.totalmem() / (1024 * 1024));
+  let cgroupMb = 0;
+  try {
+    for (const p of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+      if (fs.existsSync(p)) {
+        const raw = fs.readFileSync(p, 'utf8').trim();
+        if (raw && raw !== 'max') {
+          const parsed = Number(raw);
+          if (Number.isFinite(parsed) && parsed > 0 && parsed < 1024 * 1024 * 1024 * 512) {
+            cgroupMb = Math.round(parsed / (1024 * 1024));
+            break;
+          }
+        }
+      }
+    }
+  } catch {}
+  const effectiveMb = cgroupMb ? Math.min(totalOsMb, cgroupMb) : totalOsMb;
+  const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+  return effectiveMb > 1450 && effectiveMb - rssMb >= 480;
+}
+
+async function tryRunImglySubjectMask(
+  rgb: Uint8Array,
+  width: number,
+  height: number,
+  targetW: number,
+  targetH: number
+): Promise<Float32Array | null> {
+  if (!canRunDecomposerOnnxSafely()) return null;
+  try {
+    const pngInput = await sharp(rgb, { raw: { width, height, channels: 3 } })
+      .resize(448, 448, { fit: 'inside', withoutEnlargement: true })
+      .png()
+      .toBuffer();
+    const blobInput = new Blob([new Uint8Array(pngInput)], { type: 'image/png' });
+    const resultBlob = await Promise.race([
+      imglyRemoveBackground(blobInput, {
+        publicPath: DECOMPOSER_IMGLY_PUBLIC_PATH,
+        model: 'small',
+        output: { format: 'image/png', quality: 1 },
+      }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('imgly timeout')), 6500)),
+    ]);
+    const outPng = Buffer.from(await resultBlob.arrayBuffer());
+    const { data: alphaRgba } = await sharp(outPng)
+      .resize(targetW, targetH, { fit: 'fill' })
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    const out = new Float32Array(targetW * targetH);
+    let active = 0;
+    for (let i = 0; i < out.length; i++) {
+      const v = alphaRgba[i * 4 + 3] / 255;
+      out[i] = v;
+      if (v > 0.35) active++;
+    }
+    const coverage = active / Math.max(1, out.length);
+    if (coverage < 0.015 || coverage > 0.94) return null;
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 function boxIou(
@@ -631,6 +728,7 @@ async function segmentForegroundObjectsLocal(
 
   const sRgb = new Uint8Array(N * 3);
   const sLum = new Float32Array(N);
+  const sLab = new Float32Array(N * 3);
   for (let y = 0; y < sh; y++) {
     const sy = Math.min(height - 1, Math.floor((y / sh) * height));
     for (let x = 0; x < sw; x++) {
@@ -645,6 +743,10 @@ async function segmentForegroundObjectsLocal(
       sRgb[di + 1] = g;
       sRgb[di + 2] = b;
       sLum[p] = 0.299 * r + 0.587 * g + 0.114 * b;
+      const [L, A, B] = rgbToLabFast(r, g, b);
+      sLab[di] = L;
+      sLab[di + 1] = A;
+      sLab[di + 2] = B;
     }
   }
 
@@ -671,7 +773,10 @@ async function segmentForegroundObjectsLocal(
     }
   }
 
-  // 1) Estimate global border median + MAD noise level
+  // Optional local neural hero salience map (fails safe to null if constrained RAM / timeout)
+  const neuralMask = await tryRunImglySubjectMask(rgb, width, height, sw, sh);
+
+  // 1) Estimate border stats (for flat/gradient studio detection & shadow distinction)
   const borderR: number[] = [];
   const borderG: number[] = [];
   const borderB: number[] = [];
@@ -694,160 +799,369 @@ async function segmentForegroundObjectsLocal(
   const globBgB = sB[midIdx] ?? 128;
 
   let cleanBorderCount = 0;
-  const dists: number[] = [];
   for (let i = 0; i < borderR.length; i++) {
     const d = Math.sqrt(colorDistSq(borderR[i], borderG[i], borderB[i], globBgR, globBgG, globBgB));
-    dists.push(d);
-    if (d < 44) cleanBorderCount++;
+    if (d < 46) cleanBorderCount++;
   }
-  const cleanBorderRatio = cleanBorderCount / Math.max(1, borderR.length);
-  dists.sort((a, b) => a - b);
-  const bgMad = dists[Math.floor(dists.length * 0.5)] ?? 4;
+  const isStudioBackdrop = cleanBorderCount / Math.max(1, borderR.length) >= 0.34;
 
-  const isStudioBackdrop = cleanBorderRatio >= 0.36;
-  const rawFg = new Uint8Array(N);
+  // 2) Fast SLIC Superpixels (~440 compact Lab+XY cells) so solid shapes are NEVER hollowed out
+  const spStep = Math.max(8, Math.round(Math.sqrt(N / 440)));
+  interface SuperpixelSeed {
+    x: number;
+    y: number;
+    L: number;
+    A: number;
+    B: number;
+  }
+  const spSeeds: SuperpixelSeed[] = [];
+  for (let cy = Math.floor(spStep * 0.5); cy < sh; cy += spStep) {
+    for (let cx = Math.floor(spStep * 0.5); cx < sw; cx += spStep) {
+      // Perturb seed 1px to lowest edge magnitude in 3x3 neighborhood
+      let bestX = cx;
+      let bestY = cy;
+      let bestE = Infinity;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = Math.max(0, Math.min(sh - 1, cy + dy));
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = Math.max(0, Math.min(sw - 1, cx + dx));
+          const e = edgeMag[yy * sw + xx];
+          if (e < bestE) {
+            bestE = e;
+            bestX = xx;
+            bestY = yy;
+          }
+        }
+      }
+      const p3 = (bestY * sw + bestX) * 3;
+      spSeeds.push({
+        x: bestX,
+        y: bestY,
+        L: sLab[p3],
+        A: sLab[p3 + 1],
+        B: sLab[p3 + 2],
+      });
+    }
+  }
 
+  const spLabel = new Int32Array(N).fill(-1);
+  const spDist = new Float32Array(N);
+  const K = spSeeds.length;
+  const spatialWeight = 220 / Math.max(1, spStep * spStep);
+
+  for (let iter = 0; iter < 4; iter++) {
+    spDist.fill(Infinity);
+    const searchRad = Math.ceil(spStep * 1.45);
+    for (let k = 0; k < K; k++) {
+      const seed = spSeeds[k];
+      const y0 = Math.max(0, Math.floor(seed.y - searchRad));
+      const y1 = Math.min(sh - 1, Math.ceil(seed.y + searchRad));
+      const x0 = Math.max(0, Math.floor(seed.x - searchRad));
+      const x1 = Math.min(sw - 1, Math.ceil(seed.x + searchRad));
+      for (let y = y0; y <= y1; y++) {
+        const dy = y - seed.y;
+        const dy2 = dy * dy;
+        for (let x = x0; x <= x1; x++) {
+          const dx = x - seed.x;
+          const p = y * sw + x;
+          const p3 = p * 3;
+          const dL = sLab[p3] - seed.L;
+          const dA = sLab[p3 + 1] - seed.A;
+          const dB = sLab[p3 + 2] - seed.B;
+          const d = dL * dL + dA * dA + dB * dB + (dx * dx + dy2) * spatialWeight;
+          if (d < spDist[p]) {
+            spDist[p] = d;
+            spLabel[p] = k;
+          }
+        }
+      }
+    }
+    // Recompute SLIC cluster centers
+    const accL = new Float64Array(K);
+    const accA = new Float64Array(K);
+    const accB = new Float64Array(K);
+    const accX = new Float64Array(K);
+    const accY = new Float64Array(K);
+    const accCnt = new Int32Array(K);
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const p = y * sw + x;
+        const k = spLabel[p];
+        if (k < 0) continue;
+        const p3 = p * 3;
+        accL[k] += sLab[p3];
+        accA[k] += sLab[p3 + 1];
+        accB[k] += sLab[p3 + 2];
+        accX[k] += x;
+        accY[k] += y;
+        accCnt[k]++;
+      }
+    }
+    for (let k = 0; k < K; k++) {
+      if (accCnt[k] > 0) {
+        spSeeds[k].L = accL[k] / accCnt[k];
+        spSeeds[k].A = accA[k] / accCnt[k];
+        spSeeds[k].B = accB[k] / accCnt[k];
+        spSeeds[k].x = accX[k] / accCnt[k];
+        spSeeds[k].y = accY[k] / accCnt[k];
+      }
+    }
+  }
+
+  // Assign any rare orphan pixels to nearest neighbor superpixel
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const p = y * sw + x;
+      if (spLabel[p] >= 0) continue;
+      if (x > 0 && spLabel[p - 1] >= 0) spLabel[p] = spLabel[p - 1];
+      else if (y > 0 && spLabel[p - sw] >= 0) spLabel[p] = spLabel[p - sw];
+      else spLabel[p] = 0;
+    }
+  }
+
+  // Compute per-superpixel statistics & adjacency graph with boundary Sobel edge magnitude
+  interface SpNode {
+    area: number;
+    sumR: number;
+    sumG: number;
+    sumB: number;
+    sumL: number;
+    sumA: number;
+    sumB_lab: number;
+    sumNeural: number;
+    borderPx: number;
+    cx: number;
+    cy: number;
+    adjEdgeSum: Map<number, number>;
+    adjBorderLen: Map<number, number>;
+  }
+  const spNodes: SpNode[] = Array.from({ length: K }, () => ({
+    area: 0,
+    sumR: 0,
+    sumG: 0,
+    sumB: 0,
+    sumL: 0,
+    sumA: 0,
+    sumB_lab: 0,
+    sumNeural: 0,
+    borderPx: 0,
+    cx: 0,
+    cy: 0,
+    adjEdgeSum: new Map(),
+    adjBorderLen: new Map(),
+  }));
+
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      const p = y * sw + x;
+      const k = spLabel[p];
+      const node = spNodes[k];
+      const p3 = p * 3;
+      node.area++;
+      node.sumR += sRgb[p3];
+      node.sumG += sRgb[p3 + 1];
+      node.sumB += sRgb[p3 + 2];
+      node.sumL += sLab[p3];
+      node.sumA += sLab[p3 + 1];
+      node.sumB_lab += sLab[p3 + 2];
+      if (neuralMask) node.sumNeural += neuralMask[p];
+      node.cx += x;
+      node.cy += y;
+      if (x <= 1 || x >= sw - 2 || y <= 1 || y >= sh - 2) {
+        node.borderPx++;
+      }
+      if (x + 1 < sw) {
+        const kR = spLabel[p + 1];
+        if (kR !== k) {
+          const e = Math.max(edgeMag[p], edgeMag[p + 1]);
+          node.adjEdgeSum.set(kR, (node.adjEdgeSum.get(kR) || 0) + e);
+          node.adjBorderLen.set(kR, (node.adjBorderLen.get(kR) || 0) + 1);
+          spNodes[kR].adjEdgeSum.set(k, (spNodes[kR].adjEdgeSum.get(k) || 0) + e);
+          spNodes[kR].adjBorderLen.set(k, (spNodes[kR].adjBorderLen.get(k) || 0) + 1);
+        }
+      }
+      if (y + 1 < sh) {
+        const kD = spLabel[p + sw];
+        if (kD !== k) {
+          const e = Math.max(edgeMag[p], edgeMag[p + sw]);
+          node.adjEdgeSum.set(kD, (node.adjEdgeSum.get(kD) || 0) + e);
+          node.adjBorderLen.set(kD, (node.adjBorderLen.get(kD) || 0) + 1);
+          spNodes[kD].adjEdgeSum.set(k, (spNodes[kD].adjEdgeSum.get(k) || 0) + e);
+          spNodes[kD].adjBorderLen.set(k, (spNodes[kD].adjBorderLen.get(k) || 0) + 1);
+        }
+      }
+    }
+  }
+
+  // Edge-Barrier Superpixel Background Graph Flood: handles two-tone wall+floor, gradients, & solid interiors
+  const isBgSp = new Uint8Array(K);
+  const bgSeedRef = new Int32Array(K).fill(-1);
+  const spQueue: number[] = [];
+
+  for (let k = 0; k < K; k++) {
+    const node = spNodes[k];
+    if (node.area === 0 || node.borderPx === 0) continue;
+    const meanNeural = neuralMask ? node.sumNeural / node.area : 0;
+    const cxPct = (node.cx / node.area / sw) * 100;
+    const cyPct = (node.cy / node.area / sh) * 100;
+    const insideScreen = Boolean(
+      screenBoxPct &&
+        cxPct >= screenBoxPct.xPct &&
+        cxPct <= screenBoxPct.xPct + screenBoxPct.wPct &&
+        cyPct >= screenBoxPct.yPct &&
+        cyPct <= screenBoxPct.yPct + screenBoxPct.hPct
+    );
+    if (meanNeural >= 0.45 || insideScreen) continue;
+
+    // Do NOT treat a high-contrast pedestal, button, or graphic shape touching the border as background!
+    const mR = node.sumR / Math.max(1, node.area);
+    const mG = node.sumG / Math.max(1, node.area);
+    const mB = node.sumB / Math.max(1, node.area);
+    const distToGlobBg = colorDistSq(mR, mG, mB, globBgR, globBgG, globBgB);
+    if (distToGlobBg > 720 && node.borderPx < node.area * 0.55) {
+      continue;
+    }
+
+    isBgSp[k] = 1;
+    bgSeedRef[k] = k;
+    spQueue.push(k);
+  }
+
+  let spHead = 0;
+  while (spHead < spQueue.length) {
+    const curK = spQueue[spHead++];
+    const cur = spNodes[curK];
+    const seedNode = spNodes[bgSeedRef[curK] >= 0 ? bgSeedRef[curK] : curK];
+    const curL = cur.sumL / cur.area;
+    const curA = cur.sumA / cur.area;
+    const curB = cur.sumB_lab / cur.area;
+    const sL = seedNode.sumL / seedNode.area;
+    const sA = seedNode.sumA / seedNode.area;
+    const sB = seedNode.sumB_lab / seedNode.area;
+
+    for (const [nbK, len] of cur.adjBorderLen.entries()) {
+      if (isBgSp[nbK] === 1) continue;
+      const nb = spNodes[nbK];
+      if (nb.area === 0) continue;
+      const nbNeural = neuralMask ? nb.sumNeural / nb.area : 0;
+      if (nbNeural >= 0.56) continue;
+
+      const meanBoundaryEdge = (cur.adjEdgeSum.get(nbK) || 0) / Math.max(1, len);
+      const nbL = nb.sumL / nb.area;
+      const nbA = nb.sumA / nb.area;
+      const nbB = nb.sumB_lab / nb.area;
+      const stepDeltaE = Math.sqrt((curL - nbL) ** 2 + (curA - nbA) ** 2 + (curB - nbB) ** 2);
+      const seedDeltaE = Math.sqrt((sL - nbL) ** 2 + (sA - nbA) ** 2 + (sB - nbB) ** 2);
+
+      // Strong Sobel boundary contour stops the background flood dead in its tracks!
+      if (meanBoundaryEdge >= 22) continue;
+      // Smooth continuous gradient OR same color family within Lab ΔE tolerance
+      const smoothGrad = stepDeltaE < 7.5 && meanBoundaryEdge < 11 && nbNeural < 0.34;
+      if (!smoothGrad && (stepDeltaE >= 13.5 || seedDeltaE >= 26)) continue;
+
+      isBgSp[nbK] = 1;
+      bgSeedRef[nbK] = bgSeedRef[curK];
+      spQueue.push(nbK);
+    }
+  }
+
+  // Also absorb soft monotone floor drop shadows adjacent to background into the clean plate (extracted into Multiply Shadow Map!)
   if (isStudioBackdrop) {
-    // 2A) Studio / Gradient Background Model: per-row interpolated edge background field
-    const rowLeft = new Float32Array(sh * 3);
-    const rowRight = new Float32Array(sh * 3);
-    for (let y = 0; y < sh; y++) {
-      let lr = 0;
-      let lg = 0;
-      let lb = 0;
-      let lc = 0;
-      let rr = 0;
-      let rg = 0;
-      let rb = 0;
-      let rc = 0;
-      for (let dx = 0; dx < 5; dx++) {
-        const li = (y * sw + dx) * 3;
-        if (colorDistSq(sRgb[li], sRgb[li + 1], sRgb[li + 2], globBgR, globBgG, globBgB) < 2400) {
-          lr += sRgb[li];
-          lg += sRgb[li + 1];
-          lb += sRgb[li + 2];
-          lc++;
+    let changed = true;
+    let shadowPasses = 2;
+    while (changed && shadowPasses-- > 0) {
+      changed = false;
+      for (let k = 0; k < K; k++) {
+        if (isBgSp[k] === 1) continue;
+        const sp = spNodes[k];
+        if (sp.area === 0) continue;
+        if (neuralMask && sp.sumNeural / sp.area >= 0.34) continue;
+        const mR = sp.sumR / sp.area;
+        const mG = sp.sumG / sp.area;
+        const mB = sp.sumB / sp.area;
+        const mLum = 0.299 * mR + 0.587 * mG + 0.114 * mB;
+        let bgNbrWeight = 0;
+        let maxEdge = 0;
+        let bgR = 0;
+        let bgG = 0;
+        let bgB = 0;
+        let bgTotalArea = 0;
+        for (const [nbK, len] of sp.adjBorderLen.entries()) {
+          if (isBgSp[nbK] !== 1) continue;
+          const nb = spNodes[nbK];
+          bgNbrWeight += len;
+          maxEdge = Math.max(maxEdge, (sp.adjEdgeSum.get(nbK) || 0) / Math.max(1, len));
+          bgR += nb.sumR;
+          bgG += nb.sumG;
+          bgB += nb.sumB;
+          bgTotalArea += nb.area;
         }
-        const ri = (y * sw + (sw - 1 - dx)) * 3;
-        if (colorDistSq(sRgb[ri], sRgb[ri + 1], sRgb[ri + 2], globBgR, globBgG, globBgB) < 2400) {
-          rr += sRgb[ri];
-          rg += sRgb[ri + 1];
-          rb += sRgb[ri + 2];
-          rc++;
-        }
-      }
-      rowLeft[y * 3] = lc > 0 ? lr / lc : globBgR;
-      rowLeft[y * 3 + 1] = lc > 0 ? lg / lc : globBgG;
-      rowLeft[y * 3 + 2] = lc > 0 ? lb / lc : globBgB;
-      rowRight[y * 3] = rc > 0 ? rr / rc : rowLeft[y * 3];
-      rowRight[y * 3 + 1] = rc > 0 ? rg / rc : rowLeft[y * 3 + 1];
-      rowRight[y * 3 + 2] = rc > 0 ? rb / rc : rowLeft[y * 3 + 2];
-    }
-
-    const smoothLeft = new Float32Array(sh * 3);
-    const smoothRight = new Float32Array(sh * 3);
-    for (let y = 0; y < sh; y++) {
-      let slr = 0;
-      let slg = 0;
-      let slb = 0;
-      let srr = 0;
-      let srg = 0;
-      let srb = 0;
-      let cnt = 0;
-      for (let dy = -6; dy <= 6; dy++) {
-        const yy = Math.max(0, Math.min(sh - 1, y + dy));
-        slr += rowLeft[yy * 3];
-        slg += rowLeft[yy * 3 + 1];
-        slb += rowLeft[yy * 3 + 2];
-        srr += rowRight[yy * 3];
-        srg += rowRight[yy * 3 + 1];
-        srb += rowRight[yy * 3 + 2];
-        cnt++;
-      }
-      smoothLeft[y * 3] = slr / cnt;
-      smoothLeft[y * 3 + 1] = slg / cnt;
-      smoothLeft[y * 3 + 2] = slb / cnt;
-      smoothRight[y * 3] = srr / cnt;
-      smoothRight[y * 3 + 1] = srg / cnt;
-      smoothRight[y * 3 + 2] = srb / cnt;
-    }
-
-    const fgThreshSq = Math.max(360, Math.min(1850, 360 + bgMad * 24));
-    for (let y = 0; y < sh; y++) {
-      const lR = smoothLeft[y * 3];
-      const lG = smoothLeft[y * 3 + 1];
-      const lB = smoothLeft[y * 3 + 2];
-      const rR = smoothRight[y * 3];
-      const rG = smoothRight[y * 3 + 1];
-      const rB = smoothRight[y * 3 + 2];
-      for (let x = 0; x < sw; x++) {
-        const tx = x / Math.max(1, sw - 1);
-        const bgR = lR * (1 - tx) + rR * tx;
-        const bgG = lG * (1 - tx) + rG * tx;
-        const bgB = lB * (1 - tx) + rB * tx;
-        const p = y * sw + x;
-        const pi = p * 3;
-        const pr = sRgb[pi];
-        const pg = sRgb[pi + 1];
-        const pb = sRgb[pi + 2];
-        const dSq = colorDistSq(pr, pg, pb, bgR, bgG, bgB);
-        if (dSq > fgThreshSq || edgeMag[p] >= 30) {
-          // Filter out soft monotone floor drop shadows (darker version of studio background with matching chroma & soft edge)
-          const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
-          const pxLum = sLum[p];
-          if (bgLum > 60 && pxLum < bgLum && pxLum > bgLum * 0.58 && edgeMag[p] < 22) {
-            const rr = pr / Math.max(1, bgR);
-            const rg = pg / Math.max(1, bgG);
-            const rb = pb / Math.max(1, bgB);
-            const chromaSpread = Math.max(rr, rg, rb) - Math.min(rr, rg, rb);
-            if (chromaSpread < 0.09 && dSq < 4200) {
-              continue;
-            }
-          }
-          rawFg[p] = 1;
-        }
-      }
-    }
-  } else {
-    // 2B) Complex / Full-Scene / Patterned Backdrop Mode:
-    // Local coarse neighborhood contrast + crisp Sobel-bounded shape detection
-    const rad = 10;
-    for (let y = 0; y < sh; y++) {
-      for (let x = 0; x < sw; x++) {
-        let sumR = 0;
-        let sumG = 0;
-        let sumB = 0;
-        let cnt = 0;
-        for (let dy = -rad; dy <= rad; dy += 5) {
-          const yy = Math.max(0, Math.min(sh - 1, y + dy));
-          for (let dx = -rad; dx <= rad; dx += 5) {
-            const xx = Math.max(0, Math.min(sw - 1, x + dx));
-            const ni = (yy * sw + xx) * 3;
-            sumR += sRgb[ni];
-            sumG += sRgb[ni + 1];
-            sumB += sRgb[ni + 2];
-            cnt++;
-          }
-        }
-        const p = y * sw + x;
-        const pi = p * 3;
-        const localDistSq = colorDistSq(sRgb[pi], sRgb[pi + 1], sRgb[pi + 2], sumR / cnt, sumG / cnt, sumB / cnt);
-        if (localDistSq > 540 || edgeMag[p] >= 26) {
-          rawFg[p] = 1;
+        if (bgNbrWeight === 0 || bgTotalArea === 0) continue;
+        const refR = bgR / bgTotalArea;
+        const refG = bgG / bgTotalArea;
+        const refB = bgB / bgTotalArea;
+        const refLum = 0.299 * refR + 0.587 * refG + 0.114 * refB;
+        const [, spA, spB_lab] = rgbToLabFast(mR, mG, mB);
+        const [, refA, refB_lab] = rgbToLabFast(refR, refG, refB);
+        const shadowChromaShift = Math.hypot(spA - refA, spB_lab - refB_lab);
+        if (maxEdge < 21 && refLum > 55 && mLum < refLum * 0.94 && mLum > refLum * 0.42 && shadowChromaShift < 18) {
+          isBgSp[k] = 1;
+          changed = true;
         }
       }
     }
   }
 
-  // Exclude small isolated upright OCR text boxes (so single words on backdrop don't turn into junk sprites)
+  // 3) Build pixel-accurate rawFg from non-background superpixels + crisp local graphic/neural rescue
+  const rawFg = new Uint8Array(N);
+  for (let p = 0; p < N; p++) {
+    const k = spLabel[p];
+    if (isBgSp[k] !== 1) {
+      rawFg[p] = 1;
+    } else if (neuralMask && neuralMask[p] >= 0.65) {
+      rawFg[p] = 1;
+    }
+  }
+
+  // Catch crisp tiny isolated graphic badges/icons inside a larger background superpixel via local Lab contrast + edgeMag
+  for (let y = 2; y < sh - 2; y++) {
+    for (let x = 2; x < sw - 2; x++) {
+      const p = y * sw + x;
+      if (rawFg[p] === 1) continue;
+      if (edgeMag[p] < 28) continue;
+      const k = spLabel[p];
+      const sp = spNodes[k];
+      if (sp.area === 0) continue;
+      const p3 = p * 3;
+      const dE = Math.sqrt(
+        (sLab[p3] - sp.sumL / sp.area) ** 2 +
+          (sLab[p3 + 1] - sp.sumA / sp.area) ** 2 +
+          (sLab[p3 + 2] - sp.sumB_lab / sp.area) ** 2
+      );
+      if (dE >= 18) {
+        rawFg[p] = 1;
+      }
+    }
+  }
+
+  // Exclude small isolated upright OCR text boxes directly on backdrop (without destroying underlying solid pedestals/cards)
   for (const box of excludeBoxes) {
     const bx0 = Math.max(0, Math.floor((box.x0 / width) * sw) - 1);
     const by0 = Math.max(0, Math.floor((box.y0 / height) * sh) - 1);
     const bx1 = Math.min(sw - 1, Math.ceil((box.x1 / width) * sw) + 1);
     const by1 = Math.min(sh - 1, Math.ceil((box.y1 / height) * sh) + 1);
+    const boxPixelArea = (bx1 - bx0 + 1) * (by1 - by0 + 1);
+    // If the box is large relative to the screen (like a major title or headline covering a pedestal), don't wipe it out blindly
+    const isTinyLabel = boxPixelArea <= N * 0.035;
+
     for (let y = by0; y <= by1; y++) {
       for (let x = bx0; x <= bx1; x++) {
-        rawFg[y * sw + x] = 0;
+        const p = y * sw + x;
+        const k = spLabel[p];
+        const isSolidFgSp = k >= 0 && isBgSp[k] !== 1 && spNodes[k].area >= 18;
+        // Keep underlying solid pedestals, CTA button pills, and 3D stands intact
+        if (isSolidFgSp && !isTinyLabel) continue;
+        rawFg[p] = 0;
       }
     }
   }
@@ -1100,12 +1414,20 @@ async function segmentForegroundObjectsLocal(
           (large.maxY / sh) * 100 <= screenBoxPct.yPct + screenBoxPct.hPct + 4
       );
 
+      const [lA, aA, bA] = rgbToLabFast(mAr, mAg, mAb);
+      const [lB, aB, bB] = rgbToLabFast(mBr, mBg, mBb);
+      const chromaDist = Math.hypot(aA - aB, bA - bB);
+      const dLum = Math.abs(lA - lB);
+
       const isEnclosed =
         ratio >= 0.88 ||
         (ratio >= 0.68 && colDist < 1600) ||
         (smallCenterInScreen && largeInsideScreen && small.area < 0.03 * N && ratio >= 0.34);
       const isTinyDetail = small.area < 0.0022 * N && ratio >= 0.24 && colDist < 2200;
-      const isSameShadedObject = ratio >= 0.16 && colDist < 680;
+      // Merge 3D shaded faces of the same pedestal/object (same hue/chroma, different lighting) while keeping distinct objects separate
+      const isSameShadedObject =
+        (ratio >= 0.14 && colDist < 780) ||
+        (ratio >= 0.11 && chromaDist < 22 && dLum < 56 && smallCenterInScreen === largeInsideScreen);
 
       if (isEnclosed || isTinyDetail || isSameShadedObject) {
         parent[small.id] = large.id;
@@ -1168,11 +1490,24 @@ async function segmentForegroundObjectsLocal(
       // Reject fuzzy non-object blobs / JPEG artifacts / soft gradient patches
       if (meanBoundaryEdge < 13 && outerContrast < 26) return false;
 
-      // Reject flat desaturated drop shadows hugging the bottom floor
+      // Reject soft floor/wall drop shadows (both gray & colored studio shadows matching floor hue, lower luminance, elongated/soft)
       const sat = Math.max(mR, mG, mB) - Math.min(mR, mG, mB);
       const aspect = wPct / Math.max(0.1, hPct);
       if (sat < 14 && meanBoundaryEdge < 20 && (aspect > 4.2 || aspect < 0.24)) {
         return false;
+      }
+      if (reg.outerCnt > 0 && meanBoundaryEdge < 24 && (aspect > 3.4 || aspect < 0.28)) {
+        const oR = reg.outerSumR / reg.outerCnt;
+        const oG = reg.outerSumG / reg.outerCnt;
+        const oB = reg.outerSumB / reg.outerCnt;
+        const mLum = 0.299 * mR + 0.587 * mG + 0.114 * mB;
+        const oLum = 0.299 * oR + 0.587 * oG + 0.114 * oB;
+        const [, mA, mB_lab] = rgbToLabFast(mR, mG, mB);
+        const [, oA, oB_lab] = rgbToLabFast(oR, oG, oB);
+        const outerChromaShift = Math.hypot(mA - oA, mB_lab - oB_lab);
+        if (oLum > 55 && mLum < oLum * 0.94 && mLum > oLum * 0.35 && outerChromaShift < 20) {
+          return false;
+        }
       }
 
       // Reject giant outer background bands unless they have crisp graphic edges (like geometric frames)
@@ -1193,7 +1528,7 @@ async function segmentForegroundObjectsLocal(
   // Deduplicate redundant sub-fragments enclosed >= 88% inside a kept region of similar color
   const finalRoots: SubRegion[] = [];
   for (const reg of candidateRoots) {
-    if (finalRoots.length >= 18) break;
+    if (finalRoots.length >= 24) break;
     const regAreaBox = Math.max(1, (reg.maxX - reg.minX + 1) * (reg.maxY - reg.minY + 1));
     const mR = reg.sumR / Math.max(1, reg.area);
     const mG = reg.sumG / Math.max(1, reg.area);
@@ -1381,14 +1716,153 @@ async function segmentForegroundObjectsLocal(
     });
   }
 
-  // Clean all segmented objects off the background plate cleanly
-  const plateCleaned = objectLayers.length > 0 ? inpaintFullMaskMultiScale(rgb, width, height, combinedFullMask) : false;
-
   return {
     objectLayers,
     extractedPixelBoxes,
-    plateCleaned,
+    plateCleaned: objectLayers.length > 0 ? inpaintFullMaskMultiScale(rgb, width, height, combinedFullMask) : false,
   };
+}
+
+/**
+ * Extracts soft neutral contact/floor shadows from the cleaned opaque plate into a dedicated
+ * Multiply grayscale PNG (`shadowLayerDataUrl`) and gently lifts them off `rgb` so live
+ * background recoloring stays luminous & natural while keeping real studio contact shadows.
+ */
+async function extractStudioShadowLayer(
+  rgb: Uint8Array,
+  width: number,
+  height: number
+): Promise<string | undefined> {
+  const gw = 28;
+  const gh = 28;
+  const envR = new Float32Array(gw * gh);
+  const envG = new Float32Array(gw * gh);
+  const envB = new Float32Array(gw * gh);
+
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = Math.floor((gy / gh) * height);
+    const y1 = Math.min(height - 1, Math.floor(((gy + 1) / gh) * height));
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = Math.floor((gx / gw) * width);
+      const x1 = Math.min(width - 1, Math.floor(((gx + 1) / gw) * width));
+      const samples: Array<{ l: number; r: number; g: number; b: number }> = [];
+      const stepY = Math.max(1, Math.floor((y1 - y0) / 5));
+      const stepX = Math.max(1, Math.floor((x1 - x0) / 5));
+      for (let y = y0; y <= y1; y += stepY) {
+        for (let x = x0; x <= x1; x += stepX) {
+          const i = (y * width + x) * 3;
+          const r = rgb[i];
+          const g = rgb[i + 1];
+          const b = rgb[i + 2];
+          samples.push({ l: 0.299 * r + 0.587 * g + 0.114 * b, r, g, b });
+        }
+      }
+      samples.sort((a, b) => a.l - b.l);
+      const p78 = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.78))];
+      const gi = gy * gw + gx;
+      envR[gi] = p78?.r ?? 128;
+      envG[gi] = p78?.g ?? 128;
+      envB[gi] = p78?.b ?? 128;
+    }
+  }
+
+  // Smooth the illumination envelope across neighboring cells
+  const smoothEnvR = new Float32Array(gw * gh);
+  const smoothEnvG = new Float32Array(gw * gh);
+  const smoothEnvB = new Float32Array(gw * gh);
+  for (let gy = 0; gy < gh; gy++) {
+    for (let gx = 0; gx < gw; gx++) {
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let cnt = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = Math.max(0, Math.min(gh - 1, gy + dy));
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = Math.max(0, Math.min(gw - 1, gx + dx));
+          const gi = yy * gw + xx;
+          sr += envR[gi];
+          sg += envG[gi];
+          sb += envB[gi];
+          cnt++;
+        }
+      }
+      const gi = gy * gw + gx;
+      smoothEnvR[gi] = sr / cnt;
+      smoothEnvG[gi] = sg / cnt;
+      smoothEnvB[gi] = sb / cnt;
+    }
+  }
+
+  const shadowMapFull = new Uint8Array(width * height);
+  shadowMapFull.fill(255);
+  let shadowPixelCount = 0;
+
+  for (let y = 0; y < height; y++) {
+    const fy = (y / Math.max(1, height - 1)) * (gh - 1);
+    const y0 = Math.floor(fy);
+    const y1 = Math.min(gh - 1, y0 + 1);
+    const ty = fy - y0;
+    for (let x = 0; x < width; x++) {
+      const fx = (x / Math.max(1, width - 1)) * (gw - 1);
+      const x0 = Math.floor(fx);
+      const x1 = Math.min(gw - 1, x0 + 1);
+      const tx = fx - x0;
+
+      const i00 = y0 * gw + x0;
+      const i10 = y0 * gw + x1;
+      const i01 = y1 * gw + x0;
+      const i11 = y1 * gw + x1;
+      const w00 = (1 - tx) * (1 - ty);
+      const w10 = tx * (1 - ty);
+      const w01 = (1 - tx) * ty;
+      const w11 = tx * ty;
+
+      const er = smoothEnvR[i00] * w00 + smoothEnvR[i10] * w10 + smoothEnvR[i01] * w01 + smoothEnvR[i11] * w11;
+      const eg = smoothEnvG[i00] * w00 + smoothEnvG[i10] * w10 + smoothEnvG[i01] * w01 + smoothEnvG[i11] * w11;
+      const eb = smoothEnvB[i00] * w00 + smoothEnvB[i10] * w10 + smoothEnvB[i01] * w01 + smoothEnvB[i11] * w11;
+      const envLum = 0.299 * er + 0.587 * eg + 0.114 * eb;
+
+      if (envLum < 52) continue;
+
+      const p = y * width + x;
+      const p3 = p * 3;
+      const pr = rgb[p3];
+      const pg = rgb[p3 + 1];
+      const pb = rgb[p3 + 2];
+      const pxLum = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+
+      if (pxLum < envLum * 0.92 && pxLum > envLum * 0.36) {
+        const [, pA, pB_lab] = rgbToLabFast(pr, pg, pb);
+        const [, eA, eB_lab] = rgbToLabFast(er, eg, eb);
+        const chromaShift = Math.hypot(pA - eA, pB_lab - eB_lab);
+        if (chromaShift < 18) {
+          const ratio = Math.max(0.42, Math.min(0.98, pxLum / envLum));
+          const gray = Math.round(ratio * 255);
+          shadowMapFull[p] = gray;
+          if (gray < 238) shadowPixelCount++;
+
+          // Softly lift the shadow off the clean plate so recoloring doesn't double-darken
+          const lift = Math.min(0.88, (1 - ratio) * 1.45);
+          rgb[p3] = Math.min(255, Math.round(pr + (er - pr) * lift));
+          rgb[p3 + 1] = Math.min(255, Math.round(pg + (eg - pg) * lift));
+          rgb[p3 + 2] = Math.min(255, Math.round(pb + (eb - pb) * lift));
+        }
+      }
+    }
+  }
+
+  if (shadowPixelCount / Math.max(1, width * height) < 0.005) {
+    return undefined;
+  }
+
+  const shadowPng = await sharp(shadowMapFull, { raw: { width, height, channels: 1 } })
+    .resize(640, 640, { fit: 'inside', withoutEnlargement: true })
+    .blur(2.0)
+    .png({ compressionLevel: 9 })
+    .toBuffer();
+
+  return `data:image/png;base64,${shadowPng.toString('base64')}`;
 }
 
 function findCalmProductZoneAndCornerLogo(
@@ -1483,6 +1957,152 @@ function findCalmProductZoneAndCornerLogo(
   };
 }
 
+async function extractAlphaIslandsFromRgba(
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  excludeBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }>
+): Promise<{
+  objectLayers: StudioEditableLayer[];
+  cleanPlateRgba: Uint8Array;
+  extractedPixelBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }>;
+}> {
+  const N = width * height;
+  const labels = new Int32Array(N);
+  const queue = new Int32Array(N);
+  const minArea = Math.max(48, Math.round(N * 0.0008));
+  const maxBoxArea = N * 0.9;
+
+  interface AlphaComp {
+    id: number;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    area: number;
+  }
+  const comps: AlphaComp[] = [];
+  let nextLabel = 0;
+
+  for (let start = 0; start < N; start++) {
+    if (labels[start] !== 0) continue;
+    if (rgba[start * 4 + 3] < 20) continue;
+
+    nextLabel++;
+    let head = 0;
+    let tail = 0;
+    labels[start] = nextLabel;
+    queue[tail++] = start;
+
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    let area = 0;
+
+    while (head < tail) {
+      const p = queue[head++];
+      const x = p % width;
+      const y = (p - x) / width;
+      area++;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      const nbs = [
+        x > 0 ? p - 1 : -1,
+        x + 1 < width ? p + 1 : -1,
+        y > 0 ? p - width : -1,
+        y + 1 < height ? p + width : -1,
+      ];
+      for (const n of nbs) {
+        if (n < 0 || labels[n] !== 0) continue;
+        if (rgba[n * 4 + 3] < 20) continue;
+        labels[n] = nextLabel;
+        queue[tail++] = n;
+      }
+    }
+
+    if (area < minArea) continue;
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    if (bw * bh > maxBoxArea && area > N * 0.84) continue;
+    if ((bw / width) * 100 < 2.2 && (bh / height) * 100 < 2.2) continue;
+
+    const pxBox = { x0: minX, y0: minY, x1: maxX, y1: maxY };
+    // Skip tiny text-only islands already captured as editable OCR layers (keep large cards behind text)
+    const isTextOnlyOverlap = excludeBoxes.some((eb) => {
+      const iou = boxIou(pxBox, eb);
+      const ebArea = Math.max(1, (eb.x1 - eb.x0) * (eb.y1 - eb.y0));
+      return iou > 0.45 && bw * bh <= ebArea * 2.2;
+    });
+    if (isTextOnlyOverlap) continue;
+
+    comps.push({ id: nextLabel, minX, minY, maxX, maxY, area });
+  }
+
+  comps.sort((a, b) => b.area - a.area);
+  const kept = comps.slice(0, 18);
+  const keptIds = new Set(kept.map((c) => c.id));
+
+  const cleanPlateRgba = new Uint8Array(rgba);
+  for (let p = 0; p < N; p++) {
+    if (keptIds.has(labels[p])) {
+      cleanPlateRgba[p * 4 + 3] = 0;
+    }
+  }
+
+  const objectLayers: StudioEditableLayer[] = [];
+  const extractedPixelBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+
+  for (let i = 0; i < kept.length; i++) {
+    const c = kept[i];
+    const pad = 3;
+    const x0 = Math.max(0, c.minX - pad);
+    const y0 = Math.max(0, c.minY - pad);
+    const x1 = Math.min(width - 1, c.maxX + pad);
+    const y1 = Math.min(height - 1, c.maxY + pad);
+    const cw = x1 - x0 + 1;
+    const ch = y1 - y0 + 1;
+    const spriteRaw = Buffer.alloc(cw * ch * 4);
+
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const sp = y * width + x;
+        const dp = ((y - y0) * cw + (x - x0)) * 4;
+        if (labels[sp] === c.id) {
+          spriteRaw[dp] = rgba[sp * 4];
+          spriteRaw[dp + 1] = rgba[sp * 4 + 1];
+          spriteRaw[dp + 2] = rgba[sp * 4 + 2];
+          spriteRaw[dp + 3] = rgba[sp * 4 + 3];
+        }
+      }
+    }
+
+    const spritePng = await sharp(spriteRaw, { raw: { width: cw, height: ch, channels: 4 } })
+      .resize(520, 520, { fit: 'inside', withoutEnlargement: true })
+      .png({ compressionLevel: 8 })
+      .toBuffer();
+
+    objectLayers.push({
+      id: `obj_alpha_${i + 1}`,
+      role: 'object_slot',
+      label: i === 0 ? 'Élément principal' : `Objet transparent #${i + 1}`,
+      xPct: Math.round((x0 / width) * 1000) / 10,
+      yPct: Math.round((y0 / height) * 1000) / 10,
+      wPct: Math.max(4, Math.round((cw / width) * 1000) / 10),
+      hPct: Math.max(3, Math.round((ch / height) * 1000) / 10),
+      assetDataUrl: `data:image/png;base64,${spritePng.toString('base64')}`,
+      removable: true,
+      zIndex: 13 + i,
+    });
+    extractedPixelBoxes.push({ x0, y0, x1, y1 });
+  }
+
+  return { objectLayers, cleanPlateRgba, extractedPixelBoxes };
+}
+
 export async function decomposeRasterFourPass(
   rawBuffer: Buffer,
   options?: {
@@ -1496,19 +2116,39 @@ export async function decomposeRasterFourPass(
   sceneMeta: StudioDecomposedSceneMeta;
 }> {
   const originalBytes = rawBuffer.byteLength;
-  const baseSharp = sharp(rawBuffer)
+  const rawMeta = await sharp(rawBuffer).metadata().catch(() => null);
+  const { data: rgbaRaw, info: rgbaInfo } = await sharp(rawBuffer)
     .rotate()
     .resize(1400, 1400, { fit: 'inside', withoutEnlargement: true })
-    .removeAlpha();
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
 
-  const { data: rgbRaw, info } = await baseSharp.raw().toBuffer({ resolveWithObject: true });
-  const width = info.width;
-  const height = info.height;
-  const rgb = new Uint8Array(rgbRaw);
+  const width = rgbaInfo.width;
+  const height = rgbaInfo.height;
+  const rgba = new Uint8Array(rgbaRaw);
 
-  const originalPreviewBuffer = await sharp(rgb, { raw: { width, height, channels: 3 } })
-    .jpeg({ quality: 88, mozjpeg: true })
-    .toBuffer();
+  // Detect meaningful native transparency (transparent PNG, WebP, or Ghostscript pngalpha EPS/AI)
+  let transparentPxCount = 0;
+  if (rawMeta?.hasAlpha) {
+    for (let i = 3; i < rgba.length; i += 4) {
+      if (rgba[i] < 240) transparentPxCount++;
+    }
+  }
+  const hasNativeAlpha = transparentPxCount / Math.max(1, width * height) >= 0.015;
+
+  // Build RGB working copy (composited over crisp dark-slate studio neutral for OCR & fallback preview)
+  const rgb = new Uint8Array(width * height * 3);
+  for (let p = 0; p < width * height; p++) {
+    const a = rgba[p * 4 + 3] / 255;
+    rgb[p * 3] = Math.round(rgba[p * 4] * a + 15 * (1 - a));
+    rgb[p * 3 + 1] = Math.round(rgba[p * 4 + 1] * a + 23 * (1 - a));
+    rgb[p * 3 + 2] = Math.round(rgba[p * 4 + 2] * a + 42 * (1 - a));
+  }
+
+  const originalPreviewBuffer = hasNativeAlpha
+    ? await sharp(rgba, { raw: { width, height, channels: 4 } }).png({ compressionLevel: 8 }).toBuffer()
+    : await sharp(rgb, { raw: { width, height, channels: 3 } }).jpeg({ quality: 88, mozjpeg: true }).toBuffer();
 
   // Pass 1: Dual-polarity high-contrast PNGs for local Tesseract OCR
   const ocrPngA = await sharp(rgb, { raw: { width, height, channels: 3 } })
@@ -1725,18 +2365,36 @@ export async function decomposeRasterFourPass(
   }
   void detectedMockupFromTilt;
 
-  // Pass 2B: Segment ALL distinct foreground visual objects (pedestals, phones, props, badges) & clean them off plate!
+  // Pass 2B: Extract ALL foreground objects cleanly (Lossless Alpha Islands if transparent, else Hybrid segmentation)
   let extractedObjectsCount = 0;
   let objectPlateCleaned = false;
+  let alphaCleanPlateRgba: Uint8Array | null = null;
+
   if (options?.cleanTextFromPlate !== false && !layers.some((l) => l.role === 'object_slot')) {
-    const screenLayer = layers.find((l) => l.role === 'screen_slot') || null;
-    const segResult = await segmentForegroundObjectsLocal(rgb, width, height, boxesToClean, screenLayer);
-    if (segResult.objectLayers.length > 0) {
-      extractedObjectsCount = segResult.objectLayers.length;
-      objectPlateCleaned = segResult.plateCleaned;
-      layers.push(...segResult.objectLayers);
-      boxesToClean.push(...segResult.extractedPixelBoxes);
+    if (hasNativeAlpha) {
+      const alphaSeg = await extractAlphaIslandsFromRgba(rgba, width, height, boxesToClean);
+      if (alphaSeg.objectLayers.length > 0) {
+        extractedObjectsCount = alphaSeg.objectLayers.length;
+        objectPlateCleaned = true;
+        alphaCleanPlateRgba = alphaSeg.cleanPlateRgba;
+        layers.push(...alphaSeg.objectLayers);
+        boxesToClean.push(...alphaSeg.extractedPixelBoxes);
+      } else {
+        alphaCleanPlateRgba = rgba;
+        objectPlateCleaned = true;
+      }
+    } else {
+      const screenLayer = layers.find((l) => l.role === 'screen_slot') || null;
+      const segResult = await segmentForegroundObjectsLocal(rgb, width, height, boxesToClean, screenLayer);
+      if (segResult.objectLayers.length > 0) {
+        extractedObjectsCount = segResult.objectLayers.length;
+        objectPlateCleaned = segResult.plateCleaned;
+        layers.push(...segResult.objectLayers);
+        boxesToClean.push(...segResult.extractedPixelBoxes);
+      }
     }
+  } else if (hasNativeAlpha) {
+    alphaCleanPlateRgba = rgba;
   }
 
   // Pass 2: Calm product placement zone + corner logo slot (now aware of extracted object footprints!)
@@ -1779,14 +2437,14 @@ export async function decomposeRasterFourPass(
     (l) => l.role === 'title' || l.role === 'subtitle' || l.role === 'price_badge' || l.role === 'cta_button'
   );
   let decompositionMethod: StudioDecomposedSceneMeta['decompositionMethod'] = 'local_4pass_ocr_inpaint';
-  let cleanPlateGenerated = objectPlateCleaned;
+  let cleanPlateGenerated = objectPlateCleaned || hasNativeAlpha;
 
   if (!hasAnyTextLayer) {
-    if (extractedObjectsCount === 0 && !layers.some((l) => l.role === 'screen_slot')) {
+    if (extractedObjectsCount === 0 && !layers.some((l) => l.role === 'screen_slot') && !hasNativeAlpha) {
       decompositionMethod = 'negative_space_zones';
     }
     const centerSample = sampleRingStats(rgb, width, height, Math.floor(width * 0.2), Math.floor(height * 0.05), Math.floor(width * 0.8), Math.floor(height * 0.14));
-    const isLightTop = 0.299 * centerSample.bgR + 0.587 * centerSample.bgG + 0.114 * centerSample.bgB >= 140;
+    const isLightTop = !hasNativeAlpha && 0.299 * centerSample.bgR + 0.587 * centerSample.bgG + 0.114 * centerSample.bgB >= 140;
     const textHex = isLightTop ? '#0f172a' : '#ffffff';
 
     layers.push(
@@ -1842,16 +2500,42 @@ export async function decomposeRasterFourPass(
       }
     );
   }
-  if (options?.cleanTextFromPlate !== false && ocrBoxes.length > 0) {
-    // Pass 3 & 4: Clean detected upright texts off the background plate cleanly via Telea + Texture Inpainting
-    const textBoxesOnly = ocrBoxes.map((b) => ({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 }));
-    inpaintTextBoxesLocal(rgb, width, height, textBoxesOnly);
+  const allTextBoxesToClean = [
+    ...seedBoxes,
+    ...ocrBoxes.map((b) => ({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 })),
+  ];
+  if (options?.cleanTextFromPlate !== false && allTextBoxesToClean.length > 0) {
+    if (alphaCleanPlateRgba) {
+      // Clear vector/OCR text pixels cleanly to transparent alpha=0 on alpha plates
+      for (const box of allTextBoxesToClean) {
+        const rx0 = Math.max(0, Math.floor(box.x0 - 3));
+        const ry0 = Math.max(0, Math.floor(box.y0 - 3));
+        const rx1 = Math.min(width - 1, Math.ceil(box.x1 + 3));
+        const ry1 = Math.min(height - 1, Math.ceil(box.y1 + 3));
+        for (let y = ry0; y <= ry1; y++) {
+          for (let x = rx0; x <= rx1; x++) {
+            alphaCleanPlateRgba[(y * width + x) * 4 + 3] = 0;
+          }
+        }
+      }
+    } else {
+      inpaintTextBoxesLocal(rgb, width, height, allTextBoxesToClean);
+    }
     cleanPlateGenerated = true;
   }
 
-  const cleanPlateBuffer = await sharp(rgb, { raw: { width, height, channels: 3 } })
-    .jpeg({ quality: 88, mozjpeg: true })
-    .toBuffer();
+  let shadowLayerDataUrl: string | undefined;
+  if (!hasNativeAlpha && !alphaCleanPlateRgba && options?.cleanTextFromPlate !== false && extractedObjectsCount > 0) {
+    shadowLayerDataUrl = await extractStudioShadowLayer(rgb, width, height).catch(() => undefined);
+  }
+
+  const cleanPlateBuffer = alphaCleanPlateRgba
+    ? await sharp(alphaCleanPlateRgba, { raw: { width, height, channels: 4 } })
+        .png({ compressionLevel: 8 })
+        .toBuffer()
+    : await sharp(rgb, { raw: { width, height, channels: 3 } })
+        .jpeg({ quality: 88, mozjpeg: true })
+        .toBuffer();
 
   return {
     cleanPlateBuffer,
@@ -1865,6 +2549,8 @@ export async function decomposeRasterFourPass(
       originalBytes,
       optimizedBytes: cleanPlateBuffer.byteLength,
       cleanPlateGenerated,
+      ...(hasNativeAlpha ? { hasAlphaBackdrop: true } : {}),
+      ...(shadowLayerDataUrl ? { shadowLayerDataUrl } : {}),
       layers: sanitizeStudioEditableLayers(layers),
     },
   };
@@ -2044,14 +2730,52 @@ export async function decomposeSvgBufferLocal(rawBuffer: Buffer): Promise<{
   );
 
   const visualTags = new Set(['g', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'path', 'image']);
-  const topNodes = extractTopLevelNodes(cleanSvgBody).filter((n) => visualTags.has(n.tag));
+  const extractedBgColors: string[] = [];
+  let topNodes = extractTopLevelNodes(cleanSvgBody).filter((n) => visualTags.has(n.tag));
+
+  // Unwrap nested wrapper <g> containers (up to 4 levels) for Illustrator/Figma SVGs
+  for (let depth = 0; depth < 4; depth++) {
+    if (topNodes.length <= 2 && topNodes.some((n) => n.tag === 'g')) {
+      let unwrappedAny = false;
+      const expanded: typeof topNodes = [];
+      for (const n of topNodes) {
+        if (n.tag === 'g') {
+          const innerOpenEnd = n.full.indexOf('>');
+          const innerCloseStart = n.full.lastIndexOf('</');
+          if (innerOpenEnd > 0 && innerCloseStart > innerOpenEnd) {
+            const innerBody = n.full.slice(innerOpenEnd + 1, innerCloseStart);
+            const kids = extractTopLevelNodes(innerBody).filter((k) => visualTags.has(k.tag));
+            if (kids.length > 0) {
+              expanded.push(...kids);
+              unwrappedAny = true;
+              continue;
+            }
+          }
+        }
+        expanded.push(n);
+      }
+      if (unwrappedAny) {
+        topNodes = expanded;
+      } else {
+        break;
+      }
+    } else {
+      break;
+    }
+  }
+
   const snippetsToStrip: string[] = [];
   let svgObjCount = 0;
 
   for (const node of topNodes) {
-    if (svgObjCount >= 10) break;
+    if (svgObjCount >= 18) break;
     const idAttr = node.full.match(/\bid\s*=\s*["']([^"']+)["']/i)?.[1] || '';
-    if (/^(?:bg|background|fond|backdrop|canvas)$/i.test(idAttr)) continue;
+    const fillHexMatch = node.full.match(/\bfill\s*[:=]\s*["']?(#[0-9a-fA-F]{6})/i)?.[1];
+    if (/^(?:bg|background|fond|backdrop|canvas)$/i.test(idAttr)) {
+      if (fillHexMatch && !extractedBgColors.includes(fillHexMatch)) extractedBgColors.push(fillHexMatch);
+      snippetsToStrip.push(node.full);
+      continue;
+    }
 
     // Quick geometry check for full-canvas background <rect>
     if (node.tag === 'rect') {
@@ -2059,7 +2783,11 @@ export async function decomposeSvgBufferLocal(rawBuffer: Buffer): Promise<{
       const rhAttr = node.full.match(/\bheight\s*=\s*["']([^"']+)["']/i)?.[1] || '';
       const isFullW = rwAttr.trim() === '100%' || Number(rwAttr) >= vbW * 0.86;
       const isFullH = rhAttr.trim() === '100%' || Number(rhAttr) >= vbH * 0.86;
-      if (isFullW && isFullH) continue;
+      if (isFullW && isFullH) {
+        if (fillHexMatch && !extractedBgColors.includes(fillHexMatch)) extractedBgColors.push(fillHexMatch);
+        snippetsToStrip.push(node.full);
+        continue;
+      }
     }
 
     const isoSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vbX} ${vbY} ${vbW} ${vbH}" width="${outW}" height="${outH}">${defsMarkup}${node.full}</svg>`;
@@ -2093,7 +2821,11 @@ export async function decomposeSvgBufferLocal(rawBuffer: Buffer): Promise<{
       const bh = maxY - minY + 1;
       const wRatio = bw / isoInfo.width;
       const hRatio = bh / isoInfo.height;
-      if (wRatio >= 0.86 && hRatio >= 0.86) continue; // Full-canvas background group/rect -> keep on plate
+      if (wRatio >= 0.86 && hRatio >= 0.86) {
+        if (fillHexMatch && !extractedBgColors.includes(fillHexMatch)) extractedBgColors.push(fillHexMatch);
+        if (node.tag === 'rect' || node.tag === 'path') snippetsToStrip.push(node.full);
+        continue;
+      }
 
       const spriteBuf = await sharp(isoRaw, {
         raw: { width: isoInfo.width, height: isoInfo.height, channels: 4 },
@@ -2162,14 +2894,14 @@ export async function decomposeSvgBufferLocal(rawBuffer: Buffer): Promise<{
     .jpeg({ quality: 88, mozjpeg: true })
     .toBuffer();
 
+  // Keep clean SVG plate as transparent PNG so live background color gradients shine behind SVG shapes!
   const cleanResvg = new Resvg(cleanSvgText, {
     fitTo: { mode: 'width', value: outW },
   });
   const cleanPng = cleanResvg.render().asPng();
   const cleanPlateBuffer = await sharp(cleanPng)
     .resize(1400, 1400, { fit: 'inside', withoutEnlargement: true })
-    .flatten({ background: '#0f172a' })
-    .jpeg({ quality: 88, mozjpeg: true })
+    .png({ compressionLevel: 8 })
     .toBuffer();
 
   return {
@@ -2183,7 +2915,9 @@ export async function decomposeSvgBufferLocal(rawBuffer: Buffer): Promise<{
       aspectRatio: inferAspectRatioFromDimensions(outW, outH),
       originalBytes,
       optimizedBytes: cleanPlateBuffer.byteLength,
-      cleanPlateGenerated: idx > 0 || svgObjCount > 0,
+      cleanPlateGenerated: idx > 0 || svgObjCount > 0 || extractedBgColors.length > 0,
+      hasAlphaBackdrop: true,
+      ...(extractedBgColors.length > 0 ? { extractedBgColors } : {}),
       layers: sanitizeStudioEditableLayers(layers),
     },
   };
@@ -2237,6 +2971,45 @@ export async function decomposeVectorAiOrEpsBuffer(
     const outTxtXmlPath = path.join(tmpDir, 'text.xml');
     fs.writeFileSync(inPath, rawBuffer);
 
+    const fontMapEntries: string[] = [];
+    const sansReg = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
+    const sansBold = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+    const serifReg = '/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf';
+    const serifBold = '/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf';
+    const monoReg = '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf';
+    const monoBold = '/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf';
+    if (fs.existsSync(sansReg)) {
+      for (const name of ['Helvetica', 'Helvetica-Oblique', 'Arial', 'ArialMT', 'NimbusSans-Regular']) {
+        fontMapEntries.push(`/${name} (${sansReg}) ;`);
+      }
+    }
+    if (fs.existsSync(sansBold)) {
+      for (const name of ['Helvetica-Bold', 'Helvetica-BoldOblique', 'Arial-Bold', 'Arial-BoldMT', 'NimbusSans-Bold']) {
+        fontMapEntries.push(`/${name} (${sansBold}) ;`);
+      }
+    }
+    if (fs.existsSync(serifReg)) {
+      for (const name of ['Times-Roman', 'TimesNewRomanPSMT', 'NimbusRoman-Regular']) {
+        fontMapEntries.push(`/${name} (${serifReg}) ;`);
+      }
+    }
+    if (fs.existsSync(serifBold)) {
+      for (const name of ['Times-Bold', 'TimesNewRomanPS-BoldMT', 'NimbusRoman-Bold']) {
+        fontMapEntries.push(`/${name} (${serifBold}) ;`);
+      }
+    }
+    if (fs.existsSync(monoReg)) {
+      fontMapEntries.push(`/Courier (${monoReg}) ;`);
+    }
+    if (fs.existsSync(monoBold)) {
+      fontMapEntries.push(`/Courier-Bold (${monoBold}) ;`);
+    }
+    const gsFontArgs: string[] = [];
+    if (fontMapEntries.length > 0) {
+      fs.writeFileSync(path.join(tmpDir, 'Fontmap'), fontMapEntries.join('\n'), 'utf8');
+      gsFontArgs.push(`-I${tmpDir}`, '-sFONTPATH=/usr/share/fonts/truetype/dejavu:/usr/share/fonts/truetype/noto');
+    }
+
     try {
       await execFileAsync(
         'gs',
@@ -2247,8 +3020,9 @@ export async function decomposeVectorAiOrEpsBuffer(
           '-dFirstPage=1',
           '-dLastPage=1',
           ...(ext === 'eps' ? ['-dEPSCrop'] : []),
-          '-r150',
-          '-sDEVICE=png16m',
+          ...gsFontArgs,
+          '-r180',
+          '-sDEVICE=pngalpha',
           '-dTextAlphaBits=4',
           '-dGraphicsAlphaBits=4',
           `-sOutputFile=${outPngPath}`,
@@ -2282,6 +3056,7 @@ export async function decomposeVectorAiOrEpsBuffer(
           '-dFirstPage=1',
           '-dLastPage=1',
           ...(ext === 'eps' ? ['-dEPSCrop'] : []),
+          ...gsFontArgs,
           '-r150',
           '-sDEVICE=txtwrite',
           '-dTextFormat=2',

@@ -54,6 +54,7 @@ export interface StudioEditableLayer {
   hueRotateDeg?: number; // -180..180 per-element hue shift
   brightnessPct?: number; // 60..140 per-element brightness
   saturatePct?: number; // 0..200 per-element saturation
+  colorTargetHex?: string | null; // #rrggbb exact tint replacement for extracted objects
   blendMode?: 'normal' | 'multiply' | 'screen';
   /** 4 corner points [TopLeft, TopRight, BottomRight, BottomLeft] in canvas % for perspective screen mockups */
   perspectiveQuad?: [
@@ -79,6 +80,7 @@ export type StudioColorGradePresetId =
 
 export interface StudioSceneColorSettings {
   backdropTintColor?: string | null; // #rrggbb luminance-preserving backdrop recolor
+  backdropTintSecondaryColor?: string | null; // #rrggbb optional bottom/gradient secondary tint
   backdropTintStrength?: number; // 0..100
   preset?: StudioColorGradePresetId;
   brightnessPct?: number; // 70..130 (default 100)
@@ -90,6 +92,7 @@ export interface StudioSceneColorSettings {
 
 export const DEFAULT_STUDIO_SCENE_COLOR_SETTINGS: StudioSceneColorSettings = {
   backdropTintColor: null,
+  backdropTintSecondaryColor: null,
   backdropTintStrength: 78,
   preset: 'original',
   brightnessPct: 100,
@@ -108,6 +111,9 @@ export interface StudioDecomposedSceneMeta {
   originalBytes?: number;
   optimizedBytes?: number;
   cleanPlateGenerated: boolean;
+  hasAlphaBackdrop?: boolean;
+  shadowLayerDataUrl?: string;
+  extractedBgColors?: string[];
   layers: StudioEditableLayer[];
 }
 
@@ -352,6 +358,12 @@ export function sanitizeStudioEditableLayers(raw: unknown): StudioEditableLayer[
         typeof item.saturatePct === 'number' && Number.isFinite(item.saturatePct)
           ? Math.max(0, Math.min(200, Math.round(item.saturatePct)))
           : 100,
+      colorTargetHex:
+        typeof item.colorTargetHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.colorTargetHex)
+          ? item.colorTargetHex
+          : item.colorTargetHex === null
+          ? null
+          : undefined,
       blendMode:
         item.blendMode === 'multiply' || item.blendMode === 'screen' ? item.blendMode : 'normal',
       ...(perspectiveQuad ? { perspectiveQuad } : {}),
@@ -382,6 +394,10 @@ export function sanitizeStudioSceneColorSettings(raw: unknown): StudioSceneColor
     backdropTintColor:
       typeof rec.backdropTintColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.backdropTintColor)
         ? rec.backdropTintColor
+        : null,
+    backdropTintSecondaryColor:
+      typeof rec.backdropTintSecondaryColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.backdropTintSecondaryColor)
+        ? rec.backdropTintSecondaryColor
         : null,
     backdropTintStrength:
       typeof rec.backdropTintStrength === 'number' && Number.isFinite(rec.backdropTintStrength)

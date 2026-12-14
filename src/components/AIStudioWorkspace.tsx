@@ -927,10 +927,13 @@ function fileToNormalizedBase64(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, targetW, targetH);
-        const keepPng = file.type === 'image/png' || file.type === 'image/webp';
+        const keepPng =
+          file.type === 'image/png' ||
+          file.type === 'image/webp' ||
+          /\.(?:png|webp)$/i.test(file.name);
         resolve(canvas.toDataURL(keepPng ? 'image/png' : 'image/jpeg', 0.9));
       };
-      img.onerror = () => resolve(dataUrl);
+      img.onerror = () => reject(new Error('Image illisible ou corrompue.'));
       img.src = dataUrl;
     };
     reader.readAsDataURL(file);
@@ -1827,7 +1830,19 @@ export function AIStudioWorkspace({
     setVertical(preset.vertical);
     setCatalogOfferKind(preset.offerKind);
     setBackdropStyle(preset.backdrop);
+    setActiveCleanPlateOverride(null);
+    setActiveCleanPlateAlphaOverride(null);
     applyBackdropColorsOnly(preset.backdrop);
+    const customMatch = customBackdrops.find((cb) => cb.id === preset.backdrop);
+    if (customMatch?.sceneMeta?.layers?.length) {
+      const cloned = cloneLayers(customMatch.sceneMeta.layers);
+      initialBackdropLayersRef.current = cloneLayers(cloned);
+      setCustomEditableLayers(cloned);
+    } else {
+      initialBackdropLayersRef.current = [];
+      setCustomEditableLayers([]);
+    }
+    setSceneColorSettings({ ...DEFAULT_STUDIO_SCENE_COLOR_SETTINGS });
     setCatalogLayout(preset.layout);
     setHeadline(preset.headline);
     setCtaLabel(preset.ctaLabel);
@@ -2507,7 +2522,7 @@ export function AIStudioWorkspace({
           textStyle: hideTextOverlay ? undefined : textStyle,
           overlayPositions: hideTextOverlay ? undefined : layerPositions,
           customLayerOverrides:
-            (!hideTextOverlay && customEditableLayers.length > 0) ||
+            customEditableLayers.length > 0 ||
             Boolean(activeCleanPlateOverride) ||
             Boolean(sceneColorSettings.backdropTintColor) ||
             (sceneColorSettings.preset && sceneColorSettings.preset !== 'original') ||
@@ -2516,7 +2531,15 @@ export function AIStudioWorkspace({
             (sceneColorSettings.saturatePct ?? 100) !== 100 ||
             (sceneColorSettings.warmthPct ?? 0) !== 0
               ? {
-                  layers: !hideTextOverlay ? customEditableLayers : [],
+                  layers: !hideTextOverlay
+                    ? customEditableLayers
+                    : customEditableLayers.filter(
+                        (l) =>
+                          l.role !== 'title' &&
+                          l.role !== 'subtitle' &&
+                          l.role !== 'price_badge' &&
+                          l.role !== 'cta_button'
+                      ),
                   logoImageBase64: advertiserLogoBase64 || null,
                   sceneColorSettings,
                   cleanPlateOverrideDataUrl: activeCleanPlateOverride || null,
@@ -2626,7 +2649,17 @@ export function AIStudioWorkspace({
         : backdropStyle;
     if (tpl.backdropStyle && allBackdropOptions.some((b) => b.id === tpl.backdropStyle)) {
       setBackdropStyle(tpl.backdropStyle);
+      setActiveCleanPlateOverride(null);
+      setActiveCleanPlateAlphaOverride(null);
       const customMatch = customBackdrops.find((cb) => cb.id === tpl.backdropStyle);
+      if (customMatch?.sceneMeta?.layers?.length) {
+        const cloned = cloneLayers(customMatch.sceneMeta.layers);
+        initialBackdropLayersRef.current = cloneLayers(cloned);
+        setCustomEditableLayers(cloned);
+      } else {
+        initialBackdropLayersRef.current = [];
+        setCustomEditableLayers([]);
+      }
       if (customMatch && !hasManualProductTransformRef.current) {
         setProductTransform((prev) => ({
           ...prev,
@@ -2636,6 +2669,7 @@ export function AIStudioWorkspace({
         }));
       }
     }
+    setSceneColorSettings({ ...DEFAULT_STUDIO_SCENE_COLOR_SETTINGS });
     const baseTheme = allBackdropOptions.find((b) => b.id === targetBackdrop);
     setPrimaryColor(tpl.primaryColor);
     setSecondaryColor(baseTheme?.secondaryColor || '#050811');
@@ -4878,6 +4912,9 @@ export function AIStudioWorkspace({
                             src={b.previewImg}
                             alt={b.label}
                             className="w-5 h-5 rounded object-cover shrink-0 border border-white/40"
+                            style={{
+                              background: `linear-gradient(155deg, ${b.primaryColor} 0%, ${b.secondaryColor} 100%)`,
+                            }}
                           />
                         ) : (
                           <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${b.swatch}`} />
@@ -7315,6 +7352,9 @@ export function AIStudioWorkspace({
                           src={b.previewImg}
                           alt={b.label}
                           className="w-7 h-7 rounded-md object-cover shrink-0 border border-white/40"
+                          style={{
+                            background: `linear-gradient(155deg, ${b.primaryColor} 0%, ${b.secondaryColor} 100%)`,
+                          }}
                         />
                       ) : (
                         <span className={`w-5 h-5 rounded-full shrink-0 ${b.swatch}`} />

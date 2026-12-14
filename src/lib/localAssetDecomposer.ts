@@ -873,11 +873,19 @@ async function downscaleRasterForTransport(file: File): Promise<string> {
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
 
-    // Preserve alpha transparency natively for PNG/WebP instead of turning transparency black via JPEG
+    // Preserve PNG losslessly so crisp solid/pastel graphic shapes and native alpha reach the server intact
+    const isPngInput = file.type === 'image/png' || /\.png$/i.test(file.name);
+    if (isPngInput) {
+      const pngUrl = canvas.toDataURL('image/png');
+      if (pngUrl.length <= 6_000_000) {
+        return pngUrl;
+      }
+    }
+
     const isAlphaCandidate =
-      file.type === 'image/png' ||
+      isPngInput ||
       file.type === 'image/webp' ||
-      /\.(?:png|webp)$/i.test(file.name);
+      /\.webp$/i.test(file.name);
     if (isAlphaCandidate) {
       const px = ctx.getImageData(0, 0, w, h).data;
       let transparentSamples = 0;

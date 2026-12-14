@@ -370,16 +370,65 @@ export async function runInternalStudioCutout(options: StudioCutoutOptions): Pro
   const height = info.height;
   const totalPixels = width * height;
 
-  // Check if source already has significant transparency (used when skipIfAlreadyTransparent is enabled)
+  // Check if source already has significant transparency AND isn't a rounded/padded solid-background box
   let nonOpaqueCount = 0;
   for (let i = 3; i < sourceRgba.length; i += 4) {
     if (sourceRgba[i] < 240) nonOpaqueCount++;
   }
   const transparentRatio = nonOpaqueCount / Math.max(1, totalPixels);
 
+  let outerOpaqueWithUniformBg = false;
+  if (transparentRatio > 0.08 && transparentRatio < 0.88) {
+    const bw = Math.max(4, Math.round(Math.min(width, height) * 0.15));
+    let outerTotal = 0;
+    let outerOpaque = 0;
+    const outerRgb: number[] = [];
+    const bins = new Map<string, { sr: number; sg: number; sb: number; cnt: number }>();
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (x < bw || x >= width - bw || y < bw || y >= height - bw) {
+          outerTotal++;
+          const i4 = (y * width + x) * 4;
+          if (sourceRgba[i4 + 3] >= 220) {
+            outerOpaque++;
+            const r = sourceRgba[i4],
+              g = sourceRgba[i4 + 1],
+              b = sourceRgba[i4 + 2];
+            outerRgb.push(r, g, b);
+            const key = `${Math.round(r / 12) * 12}_${Math.round(g / 12) * 12}_${Math.round(b / 12) * 12}`;
+            const cur = bins.get(key);
+            if (cur) {
+              cur.sr += r;
+              cur.sg += g;
+              cur.sb += b;
+              cur.cnt++;
+            } else {
+              bins.set(key, { sr: r, sg: g, sb: b, cnt: 1 });
+            }
+          }
+        }
+      }
+    }
+    const topBin = Array.from(bins.values()).sort((a, b) => b.cnt - a.cnt)[0];
+    if (topBin && outerOpaque / Math.max(1, outerTotal) >= 0.20 && outerRgb.length >= 12) {
+      const mR = topBin.sr / topBin.cnt;
+      const mG = topBin.sg / topBin.cnt;
+      const mB = topBin.sb / topBin.cnt;
+      let matching = 0;
+      for (let k = 0; k < outerRgb.length; k += 3) {
+        const d = Math.hypot(outerRgb[k] - mR, outerRgb[k + 1] - mG, outerRgb[k + 2] - mB);
+        if (d <= 24) matching++;
+      }
+      if (matching / outerOpaque >= 0.68) {
+        outerOpaqueWithUniformBg = true;
+      }
+    }
+  }
+
   if (
     options.skipIfAlreadyTransparent &&
     transparentRatio > 0.08 &&
+    !outerOpaqueWithUniformBg &&
     !options.protectMaskBuffer &&
     !options.eraseMaskBuffer &&
     !options.baseCutoutBuffer

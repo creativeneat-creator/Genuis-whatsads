@@ -340,7 +340,7 @@ export function LiveStudioStagePreview({
 
   useEffect(() => {
     const tint = sceneColorSettings?.backdropTintColor;
-    if (!backdropImage || !tint) {
+    if (!backdropImage || !tint || hasAlphaBackdrop) {
       setRecoloredBackdropSrc(null);
       return;
     }
@@ -349,7 +349,7 @@ export function LiveStudioStagePreview({
       recolorBackdropPlateInBrowser(
         backdropImage,
         tint,
-        sceneColorSettings?.backdropTintStrength ?? 78,
+        sceneColorSettings?.backdropTintStrength ?? 96,
         sceneColorSettings?.backdropTintSecondaryColor || colors.secondaryColor
       )
         .then((res) => {
@@ -358,13 +358,14 @@ export function LiveStudioStagePreview({
         .catch(() => {
           if (!cancelled) setRecoloredBackdropSrc(null);
         });
-    }, 80);
+    }, 25);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
   }, [
     backdropImage,
+    hasAlphaBackdrop,
     sceneColorSettings?.backdropTintColor,
     sceneColorSettings?.backdropTintSecondaryColor,
     sceneColorSettings?.backdropTintStrength,
@@ -858,28 +859,37 @@ export function LiveStudioStagePreview({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !onUploadAdvertiserLogo) return;
-    if (file.size > 5 * 1024 * 1024) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!dataUrl) return;
-      onUploadAdvertiserLogo(dataUrl);
-      if (onExtractLogoDominantColor) {
-        const dominant = await extractDominantBrandColor(dataUrl);
-        if (dominant) {
-          onExtractLogoDominantColor(dominant);
-        }
+    if (file.size > 10 * 1024 * 1024) {
+      setWandFeedback('Logo trop volumineux (max 10 Mo).');
+      return;
+    }
+    const dataUrl = await fileToOptimizedLayerDataUrl(file, 520);
+    if (!dataUrl) {
+      setWandFeedback('Logo illisible ou format non supporté.');
+      return;
+    }
+    onUploadAdvertiserLogo(dataUrl);
+    if (onExtractLogoDominantColor) {
+      const dominant = await extractDominantBrandColor(dataUrl);
+      if (dominant) {
+        onExtractLogoDominantColor(dominant);
       }
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   const handleScreenFileInput = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !selectedCustomLayer || selectedCustomLayer.role !== 'screen_slot') return;
+    if (file.size > 20 * 1024 * 1024) {
+      setWandFeedback('Visuel écran trop volumineux (max 20 Mo).');
+      return;
+    }
     const dataUrl = await fileToOptimizedLayerDataUrl(file, 760);
-    if (!dataUrl) return;
+    if (!dataUrl) {
+      setWandFeedback('Visuel écran illisible ou format non supporté.');
+      return;
+    }
     updateCustomLayer(selectedCustomLayer.id, {
       assetDataUrl: dataUrl,
       perspectiveQuad:
@@ -897,8 +907,15 @@ export function LiveStudioStagePreview({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !selectedCustomLayer) return;
+    if (file.size > 20 * 1024 * 1024) {
+      setWandFeedback('Image objet trop volumineuse (max 20 Mo).');
+      return;
+    }
     const dataUrl = await fileToOptimizedLayerDataUrl(file, 680);
-    if (!dataUrl) return;
+    if (!dataUrl) {
+      setWandFeedback('Image objet illisible ou format non supporté.');
+      return;
+    }
     updateCustomLayer(selectedCustomLayer.id, { assetDataUrl: dataUrl });
   };
 
@@ -1882,7 +1899,7 @@ export function LiveStudioStagePreview({
             ) : null}
 
             {/* Layer 2A: Click-to-Edit Spotlight Decomposed Layers + 4-Corner Perspective Screens + Objects */}
-            {hasDecomposedScene && !hideTextOverlay && decomposedLayers && (
+            {hasDecomposedScene && decomposedLayers && (
               <div
                 className="absolute inset-0 z-25 pointer-events-none"
                 style={{ filter: stageCssFilter }}
@@ -1906,6 +1923,15 @@ export function LiveStudioStagePreview({
                   ))}
 
                 {[...decomposedLayers]
+                  .filter((layer) => {
+                    if (!hideTextOverlay) return true;
+                    return (
+                      layer.role !== 'title' &&
+                      layer.role !== 'subtitle' &&
+                      layer.role !== 'price_badge' &&
+                      layer.role !== 'cta_button'
+                    );
+                  })
                   .sort((a, b) => (a.zIndex ?? 10) - (b.zIndex ?? 10))
                   .map((layer) => {
                     const meta = STUDIO_LAYER_ROLE_META[layer.role];
@@ -2931,7 +2957,7 @@ export function LiveStudioStagePreview({
                 <span>Recolorer le fond du décor (garde les ombres intactes)</span>
                 {sceneColorSettings.backdropTintColor && (
                   <span className="font-mono text-amber-300 tabular-nums">
-                    {sceneColorSettings.backdropTintStrength ?? 78}%
+                    {sceneColorSettings.backdropTintStrength ?? 96}%
                   </span>
                 )}
               </div>
@@ -2987,7 +3013,7 @@ export function LiveStudioStagePreview({
                     type="range"
                     min={15}
                     max={100}
-                    value={sceneColorSettings.backdropTintStrength ?? 78}
+                    value={sceneColorSettings.backdropTintStrength ?? 96}
                     onChange={(e) =>
                       onChangeSceneColorSettings({
                         ...sceneColorSettings,

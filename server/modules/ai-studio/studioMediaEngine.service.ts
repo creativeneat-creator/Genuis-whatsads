@@ -2208,7 +2208,7 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         const recoloredBg = await recolorStudioBackdropBuffer(
           fs.readFileSync(baseScenePath),
           sceneColors.backdropTintColor,
-          sceneColors.backdropTintStrength ?? 78,
+          sceneColors.backdropTintStrength ?? 96,
           sceneColors.backdropTintSecondaryColor || themeSpec.bgBottom
         );
         fs.writeFileSync(baseScenePath, recoloredBg);
@@ -2342,10 +2342,17 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
         fs.copyFileSync(baseScenePath, stagedWithProductPath);
       }
 
-      if (input.hideTextOverlay) {
-        fs.copyFileSync(stagedWithProductPath, cleanOutputPath);
-      } else if (hasCustomLayers && input.customLayerOverrides?.layers) {
-        const customLayers = [...input.customLayerOverrides.layers].sort(
+      if (hasCustomLayers && input.customLayerOverrides?.layers) {
+        const filteredCustomLayers = input.hideTextOverlay
+          ? input.customLayerOverrides.layers.filter(
+              (l) =>
+                l.role !== 'title' &&
+                l.role !== 'subtitle' &&
+                l.role !== 'price_badge' &&
+                l.role !== 'cta_button'
+            )
+          : input.customLayerOverrides.layers;
+        const customLayers = [...filteredCustomLayers].sort(
           (a, b) => (a.zIndex ?? 10) - (b.zIndex ?? 10)
         );
         const layerComposites: OverlayOptions[] = [];
@@ -2498,19 +2505,23 @@ export async function generateStudioVisualAsset(input: StudioGenerateInput): Pro
           }
         }
 
-        // 2) Render all rotated text, badge, CTA, and accent shape layers via crisp SVG
-        const customOverlayPng = renderDecomposedLayersOverlayPng({
-          width,
-          height,
-          layers: customLayers,
-        });
-        layerComposites.push({ input: customOverlayPng, left: 0, top: 0 });
+        // 2) Render all rotated text, badge, CTA, and accent shape layers via crisp SVG (unless hideTextOverlay hides text)
+        if (!input.hideTextOverlay || customLayers.some((l) => l.role === 'accent_shape')) {
+          const customOverlayPng = renderDecomposedLayersOverlayPng({
+            width,
+            height,
+            layers: customLayers,
+          });
+          layerComposites.push({ input: customOverlayPng, left: 0, top: 0 });
+        }
 
         await sharp(stagedWithProductPath)
           .resize(width, height, { fit: 'cover' })
           .composite(layerComposites)
           .png()
           .toFile(cleanOutputPath);
+      } else if (input.hideTextOverlay) {
+        fs.copyFileSync(stagedWithProductPath, cleanOutputPath);
       } else {
         const singleQrSize = ratio === '9:16' ? 60 : 54;
         const singleQrPngPath = path.join(workDir, 'single_qr.png');

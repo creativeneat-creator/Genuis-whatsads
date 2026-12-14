@@ -533,8 +533,17 @@ export function AdminDecomposedStageCalibrator({
           <div
             ref={stageRef}
             onPointerDown={handleStageMagicClick}
+            style={
+              !showOriginalCompare && sceneMeta.hasAlphaBackdrop && sceneMeta.extractedBgColors?.length
+                ? {
+                    background: `linear-gradient(155deg, ${sceneMeta.extractedBgColors[0]} 0%, ${
+                      sceneMeta.extractedBgColors[1] || sceneMeta.extractedBgColors[0]
+                    } 100%)`,
+                  }
+                : undefined
+            }
             className={`relative overflow-hidden rounded-lg border border-white/20 select-none ${
-              sceneMeta.hasAlphaBackdrop
+              sceneMeta.hasAlphaBackdrop && !sceneMeta.extractedBgColors?.length
                 ? '[background-image:repeating-conic-gradient(#1e293b_0%_25%,#0f172a_0%_50%)] [background-size:16px_16px]'
                 : 'bg-slate-900'
             } ${toolMode !== 'select' && !showOriginalCompare ? 'cursor-crosshair ring-2 ring-amber-400' : ''} ${

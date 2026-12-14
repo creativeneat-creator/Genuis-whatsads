@@ -589,6 +589,7 @@ export function AdminAiStudioPanel({
             const res = await apiRequest<{
               cleanPlateDataUrl: string;
               originalPreviewDataUrl?: string;
+              palette?: PendingAdminBackdropPreview['palette'];
               sceneMeta: StudioDecomposedSceneMeta;
             }>('/api/v1/ai-studio/admin/backdrops/decompose', {
               method: 'POST',
@@ -610,6 +611,7 @@ export function AdminAiStudioPanel({
               sourceFormat: decomposed.sourceFormat,
               cleanPlateEnabled: true,
               sceneMeta: res.sceneMeta,
+              palette: res.palette,
               promptUsed: '',
               fileName: file.name,
               suggestedLabel: decomposed.suggestedLabel,
@@ -618,8 +620,9 @@ export function AdminAiStudioPanel({
               generatedDestination: bdDestination,
             });
           }
-        } catch {
-          failedFiles.push(file.name);
+        } catch (err) {
+          const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+          failedFiles.push(`${file.name}${detail}`);
         }
       }
 
@@ -668,6 +671,7 @@ export function AdminAiStudioPanel({
         const res = await apiRequest<{
           cleanPlateDataUrl: string;
           originalPreviewDataUrl?: string;
+          palette?: PendingAdminBackdropPreview['palette'];
           sceneMeta: StudioDecomposedSceneMeta;
         }>('/api/v1/ai-studio/admin/backdrops/decompose', {
           method: 'POST',
@@ -685,6 +689,7 @@ export function AdminAiStudioPanel({
                 ...prev,
                 dataBase64: res.cleanPlateDataUrl,
                 cleanPlateEnabled: cleanTextFromPlate,
+                palette: res.palette || prev.palette,
                 sceneMeta: {
                   ...res.sceneMeta,
                   layers: prev.sceneMeta?.layers?.length ? prev.sceneMeta.layers : res.sceneMeta.layers,
@@ -723,6 +728,7 @@ export function AdminAiStudioPanel({
       const res = await apiRequest<{
         cleanPlateDataUrl: string;
         originalPreviewDataUrl?: string;
+        palette?: PendingAdminBackdropPreview['palette'];
         sceneMeta: StudioDecomposedSceneMeta;
       }>('/api/v1/ai-studio/admin/backdrops/decompose', {
         method: 'POST',
@@ -743,6 +749,7 @@ export function AdminAiStudioPanel({
               rawPayloadForRecompute: prev.dataBase64,
               sourceFormat: 'flux_ai',
               cleanPlateEnabled: true,
+              palette: res.palette || prev.palette,
               sceneMeta: res.sceneMeta,
             }
           : null
@@ -862,7 +869,13 @@ export function AdminAiStudioPanel({
         badgeText: bdDestination === 'template' ? bdTplBadge : undefined,
         ctaLabel: bdDestination === 'template' ? bdTplCta : undefined,
         motionConfig: bdDestination === 'template' ? bdMotionConfig : undefined,
-        accentColor: bdAccentColor,
+        primaryColor: item.palette?.primaryColor || item.sceneMeta?.extractedBgColors?.[0] || undefined,
+        secondaryColor: item.palette?.secondaryColor || item.sceneMeta?.extractedBgColors?.[1] || undefined,
+        cardColor: item.palette?.cardColor || undefined,
+        textColor: item.palette?.textColor || undefined,
+        ctaBgColor: item.palette?.ctaBgColor || undefined,
+        ctaTextColor: item.palette?.ctaTextColor || undefined,
+        accentColor: bdAccentColor || item.palette?.accentColor,
         anchorX: bdAnchorX,
         anchorY: bdAnchorY,
         defaultScale: bdDefaultScale,
@@ -922,8 +935,9 @@ export function AdminAiStudioPanel({
           await saveOneQueuedPreview(item, pendingQueue.length === 1 ? bdLabel : undefined);
           savedCount++;
           savedIds.add(item.queueId);
-        } catch {
-          failedNames.push(item.fileName || item.suggestedLabel || `Visuel ${i + 1}`);
+        } catch (err) {
+          const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+          failedNames.push(`${item.fileName || item.suggestedLabel || `Visuel ${i + 1}`}${detail}`);
         }
       }
       setPendingQueue((prev) => prev.filter((it) => !savedIds.has(it.queueId)));
@@ -3525,7 +3539,16 @@ export function AdminAiStudioPanel({
                           : 'border-slate-200 bg-slate-50 hover:border-slate-300'
                       }`}
                     >
-                      <div className="relative h-28 bg-slate-900">
+                      <div
+                        className="relative h-28 bg-slate-900"
+                        style={
+                          bd.sceneMeta?.hasAlphaBackdrop
+                            ? {
+                                background: `linear-gradient(155deg, ${bd.primaryColor} 0%, ${bd.secondaryColor} 100%)`,
+                              }
+                            : undefined
+                        }
+                      >
                         <img
                           src={bd.previewUrl}
                           alt={bd.label}

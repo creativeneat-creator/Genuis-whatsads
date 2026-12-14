@@ -107,7 +107,9 @@ function decontaminateEdgePixels(rgba: Uint8ClampedArray, width: number, height:
   }
 }
 
-export async function inspectImageTransparencyRatio(dataUrl: string): Promise<number> {
+export async function inspectImageTransparencyStatus(
+  dataUrl: string
+): Promise<{ transparentRatio: number; hasOpaqueSolidBorder: boolean }> {
   try {
     const img = await loadHtmlImage(dataUrl);
     const maxSample = 220;
@@ -118,7 +120,7 @@ export async function inspectImageTransparencyRatio(dataUrl: string): Promise<nu
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return 0;
+    if (!ctx) return { transparentRatio: 0, hasOpaqueSolidBorder: false };
     ctx.drawImage(img, 0, 0, w, h);
     const data = ctx.getImageData(0, 0, w, h).data;
     let nonOpaque = 0;
@@ -126,10 +128,64 @@ export async function inspectImageTransparencyRatio(dataUrl: string): Promise<nu
     for (let i = 3; i < data.length; i += 4) {
       if (data[i] < 240) nonOpaque++;
     }
-    return nonOpaque / Math.max(1, total);
+    const transparentRatio = nonOpaque / Math.max(1, total);
+    let hasOpaqueSolidBorder = false;
+    if (transparentRatio > 0.08 && transparentRatio < 0.88) {
+      const bw = Math.max(4, Math.round(Math.min(w, h) * 0.15));
+      let outerTotal = 0;
+      let outerOpaque = 0;
+      const samples: number[] = [];
+      const bins = new Map<string, { sr: number; sg: number; sb: number; cnt: number }>();
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (x < bw || x >= w - bw || y < bw || y >= h - bw) {
+            outerTotal++;
+            const i4 = (y * w + x) * 4;
+            if (data[i4 + 3] >= 220) {
+              outerOpaque++;
+              const r = data[i4],
+                g = data[i4 + 1],
+                b = data[i4 + 2];
+              samples.push(r, g, b);
+              const key = `${Math.round(r / 12) * 12}_${Math.round(g / 12) * 12}_${Math.round(b / 12) * 12}`;
+              const cur = bins.get(key);
+              if (cur) {
+                cur.sr += r;
+                cur.sg += g;
+                cur.sb += b;
+                cur.cnt++;
+              } else {
+                bins.set(key, { sr: r, sg: g, sb: b, cnt: 1 });
+              }
+            }
+          }
+        }
+      }
+      const topBin = Array.from(bins.values()).sort((a, b) => b.cnt - a.cnt)[0];
+      if (topBin && outerOpaque / Math.max(1, outerTotal) >= 0.20 && samples.length >= 12) {
+        const mR = topBin.sr / topBin.cnt;
+        const mG = topBin.sg / topBin.cnt;
+        const mB = topBin.sb / topBin.cnt;
+        let matching = 0;
+        for (let k = 0; k < samples.length; k += 3) {
+          if (Math.hypot(samples[k] - mR, samples[k + 1] - mG, samples[k + 2] - mB) <= 24) {
+            matching++;
+          }
+        }
+        if (matching / outerOpaque >= 0.68) {
+          hasOpaqueSolidBorder = true;
+        }
+      }
+    }
+    return { transparentRatio, hasOpaqueSolidBorder };
   } catch {
-    return 0;
+    return { transparentRatio: 0, hasOpaqueSolidBorder: false };
   }
+}
+
+export async function inspectImageTransparencyRatio(dataUrl: string): Promise<number> {
+  const { transparentRatio, hasOpaqueSolidBorder } = await inspectImageTransparencyStatus(dataUrl);
+  return hasOpaqueSolidBorder ? 0 : transparentRatio;
 }
 
 /**
@@ -159,10 +215,10 @@ export async function runBrowserNeuralCutout(
   }
 
   try {
-    // Skip neural inference when image is already a clean transparent PNG
+    // Skip neural inference ONLY when image is genuinely pre-cut transparent (not a rounded solid-bg frame)
     if (!options?.forceRun) {
-      const transparentRatio = await inspectImageTransparencyRatio(imageDataUrl);
-      if (transparentRatio > 0.08) {
+      const { transparentRatio, hasOpaqueSolidBorder } = await inspectImageTransparencyStatus(imageDataUrl);
+      if (transparentRatio > 0.08 && !hasOpaqueSolidBorder) {
         const img = await loadHtmlImage(imageDataUrl);
         const result: BrowserCutoutResult = {
           cutoutDataUrl: imageDataUrl,

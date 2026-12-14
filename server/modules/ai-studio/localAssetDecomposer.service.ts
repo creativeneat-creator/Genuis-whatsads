@@ -706,6 +706,9 @@ interface SegmentedObjectLayerResult {
   objectLayers: StudioEditableLayer[];
   extractedPixelBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }>;
   plateCleaned: boolean;
+  isCleanSeparableBg: boolean;
+  bgMaskFullRes?: Uint8Array;
+  extractedBgColors?: string[];
 }
 
 /**
@@ -776,34 +779,88 @@ async function segmentForegroundObjectsLocal(
   // Optional local neural hero salience map (fails safe to null if constrained RAM / timeout)
   const neuralMask = await tryRunImglySubjectMask(rgb, width, height, sw, sh);
 
-  // 1) Estimate border stats (for flat/gradient studio detection & shadow distinction)
-  const borderR: number[] = [];
-  const borderG: number[] = [];
-  const borderB: number[] = [];
+  // 1) Estimate border stats via dominant color clustering (robust against banners/cards touching edges)
+  const borderPixels: Array<{ r: number; g: number; b: number; y: number }> = [];
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x++) {
       if (x < 3 || x >= sw - 3 || y < 3 || y >= sh - 3) {
         const di = (y * sw + x) * 3;
-        borderR.push(sRgb[di]);
-        borderG.push(sRgb[di + 1]);
-        borderB.push(sRgb[di + 2]);
+        borderPixels.push({ r: sRgb[di], g: sRgb[di + 1], b: sRgb[di + 2], y });
       }
     }
   }
-  const sR = [...borderR].sort((a, b) => a - b);
-  const sG = [...borderG].sort((a, b) => a - b);
-  const sB = [...borderB].sort((a, b) => a - b);
-  const midIdx = Math.floor(sR.length / 2);
-  const globBgR = sR[midIdx] ?? 128;
-  const globBgG = sG[midIdx] ?? 128;
-  const globBgB = sB[midIdx] ?? 128;
+  const clusterBorderColors = (pixels: Array<{ r: number; g: number; b: number }>) => {
+    const bins = new Map<string, { sumR: number; sumG: number; sumB: number; count: number }>();
+    for (const px of pixels) {
+      const qr = Math.round(px.r / 8) * 8;
+      const qg = Math.round(px.g / 8) * 8;
+      const qb = Math.round(px.b / 8) * 8;
+      const key = `${qr}_${qg}_${qb}`;
+      const existing = bins.get(key);
+      if (existing) {
+        existing.sumR += px.r;
+        existing.sumG += px.g;
+        existing.sumB += px.b;
+        existing.count++;
+      } else {
+        bins.set(key, { sumR: px.r, sumG: px.g, sumB: px.b, count: 1 });
+      }
+    }
+    const sorted = Array.from(bins.values()).sort((a, b) => b.count - a.count);
+    const topBin = sorted[0];
+    if (!topBin) return { r: 128, g: 128, b: 128, ratio: 0, spread: 999 };
+    const topR = topBin.sumR / topBin.count;
+    const topG = topBin.sumG / topBin.count;
+    const topB = topBin.sumB / topBin.count;
+    let cR = 0;
+    let cG = 0;
+    let cB = 0;
+    let cCnt = 0;
+    let maxDist = 0;
+    for (const px of pixels) {
+      const dist = Math.sqrt(colorDistSq(px.r, px.g, px.b, topR, topG, topB));
+      if (dist <= 20) {
+        cR += px.r;
+        cG += px.g;
+        cB += px.b;
+        cCnt++;
+        if (dist > maxDist) maxDist = dist;
+      }
+    }
+    return {
+      r: cCnt > 0 ? cR / cCnt : topR,
+      g: cCnt > 0 ? cG / cCnt : topG,
+      b: cCnt > 0 ? cB / cCnt : topB,
+      ratio: cCnt / Math.max(1, pixels.length),
+      spread: maxDist,
+    };
+  };
+
+  const domBorder = clusterBorderColors(borderPixels);
+  const globBgR = domBorder.r;
+  const globBgG = domBorder.g;
+  const globBgB = domBorder.b;
+  const [globBgL, globBgA, globBgB_lab] = rgbToLabFast(globBgR, globBgG, globBgB);
+
+  const topStrip = borderPixels.filter((p) => p.y < Math.max(3, Math.floor(sh * 0.06)));
+  const botStrip = borderPixels.filter((p) => p.y >= sh - Math.max(3, Math.floor(sh * 0.06)));
+  const topDom = clusterBorderColors(topStrip.length > 0 ? topStrip : borderPixels);
+  const botDom = clusterBorderColors(botStrip.length > 0 ? botStrip : borderPixels);
 
   let cleanBorderCount = 0;
-  for (let i = 0; i < borderR.length; i++) {
-    const d = Math.sqrt(colorDistSq(borderR[i], borderG[i], borderB[i], globBgR, globBgG, globBgB));
+  for (const px of borderPixels) {
+    const d = Math.sqrt(colorDistSq(px.r, px.g, px.b, globBgR, globBgG, globBgB));
     if (d < 46) cleanBorderCount++;
   }
-  const isStudioBackdrop = cleanBorderCount / Math.max(1, borderR.length) >= 0.34;
+  const topBotDiff = Math.sqrt(colorDistSq(topDom.r, topDom.g, topDom.b, botDom.r, botDom.g, botDom.b));
+  const isPureSolidBg =
+    domBorder.ratio >= 0.36 &&
+    domBorder.spread <= 12 &&
+    (topBotDiff <= 14 || topDom.ratio >= 0.55 || botDom.ratio >= 0.55);
+  const isStudioBackdrop =
+    isPureSolidBg ||
+    cleanBorderCount / Math.max(1, borderPixels.length) >= 0.34 ||
+    (topDom.ratio >= 0.45 && botDom.ratio >= 0.45);
 
   // 2) Fast SLIC Superpixels (~440 compact Lab+XY cells) so solid shapes are NEVER hollowed out
   const spStep = Math.max(8, Math.round(Math.sqrt(N / 440)));
@@ -1018,7 +1075,11 @@ async function segmentForegroundObjectsLocal(
     const mG = node.sumG / Math.max(1, node.area);
     const mB = node.sumB / Math.max(1, node.area);
     const distToGlobBg = colorDistSq(mR, mG, mB, globBgR, globBgG, globBgB);
-    if (distToGlobBg > 720 && node.borderPx < node.area * 0.55) {
+    if (isPureSolidBg) {
+      if (distToGlobBg > 225) {
+        continue;
+      }
+    } else if (distToGlobBg > 720 && node.borderPx < node.area * 0.55) {
       continue;
     }
 
@@ -1053,11 +1114,23 @@ async function segmentForegroundObjectsLocal(
       const stepDeltaE = Math.sqrt((curL - nbL) ** 2 + (curA - nbA) ** 2 + (curB - nbB) ** 2);
       const seedDeltaE = Math.sqrt((sL - nbL) ** 2 + (sA - nbA) ** 2 + (sB - nbB) ** 2);
 
-      // Strong Sobel boundary contour stops the background flood dead in its tracks!
-      if (meanBoundaryEdge >= 22) continue;
-      // Smooth continuous gradient OR same color family within Lab ΔE tolerance
-      const smoothGrad = stepDeltaE < 7.5 && meanBoundaryEdge < 11 && nbNeural < 0.34;
-      if (!smoothGrad && (stepDeltaE >= 13.5 || seedDeltaE >= 26)) continue;
+      if (isPureSolidBg) {
+        const nbR = nb.sumR / nb.area;
+        const nbG = nb.sumG / nb.area;
+        const nbB_rgb = nb.sumB / nb.area;
+        const globDeltaE = Math.sqrt((globBgL - nbL) ** 2 + (globBgA - nbA) ** 2 + (globBgB_lab - nbB) ** 2);
+        const globRgbDist = Math.sqrt(colorDistSq(nbR, nbG, nbB_rgb, globBgR, globBgG, globBgB));
+        // On a solid studio plate, stay strictly inside the solid background color & never swallow pastel/white cards!
+        if (meanBoundaryEdge >= 3.5 || stepDeltaE >= 1.8 || globDeltaE >= 2.4 || globRgbDist >= 6.0) {
+          continue;
+        }
+      } else {
+        // Strong Sobel boundary contour stops the background flood dead in its tracks!
+        if (meanBoundaryEdge >= 22) continue;
+        // Smooth continuous gradient OR same color family within Lab ΔE tolerance
+        const smoothGrad = stepDeltaE < 6.0 && meanBoundaryEdge < 9.5 && nbNeural < 0.34;
+        if (!smoothGrad && (stepDeltaE >= 12.0 || seedDeltaE >= 24)) continue;
+      }
 
       isBgSp[nbK] = 1;
       bgSeedRef[nbK] = bgSeedRef[curK];
@@ -1104,7 +1177,16 @@ async function segmentForegroundObjectsLocal(
         const [, spA, spB_lab] = rgbToLabFast(mR, mG, mB);
         const [, refA, refB_lab] = rgbToLabFast(refR, refG, refB);
         const shadowChromaShift = Math.hypot(spA - refA, spB_lab - refB_lab);
-        if (maxEdge < 21 && refLum > 55 && mLum < refLum * 0.94 && mLum > refLum * 0.42 && shadowChromaShift < 18) {
+        const maxShadowEdge = isPureSolidBg ? 7.5 : 17;
+        const maxLumRatio = isPureSolidBg ? 0.89 : 0.92;
+        const maxShadowChroma = isPureSolidBg ? 7.5 : 14;
+        if (
+          maxEdge < maxShadowEdge &&
+          refLum > 55 &&
+          mLum < refLum * maxLumRatio &&
+          mLum > refLum * 0.42 &&
+          shadowChromaShift < maxShadowChroma
+        ) {
           isBgSp[k] = 1;
           changed = true;
         }
@@ -1284,8 +1366,128 @@ async function segmentForegroundObjectsLocal(
     });
   }
 
+  const buildBackgroundSeparationOutput = (
+    combinedFgMask?: Uint8Array
+  ): {
+    isCleanSeparableBg: boolean;
+    bgMaskFullRes?: Uint8Array;
+    extractedBgColors?: string[];
+  } => {
+    let bgAreaGrid = 0;
+    for (let k = 0; k < K; k++) {
+      if (isBgSp[k] === 1) bgAreaGrid += spNodes[k].area;
+    }
+    const bgGridRatio = bgAreaGrid / Math.max(1, N);
+    if (!isStudioBackdrop || (!isPureSolidBg && bgGridRatio < 0.14)) {
+      return { isCleanSeparableBg: false };
+    }
+
+    const toHex = (r: number, g: number, b: number) =>
+      `#${[r, g, b]
+        .map((n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0'))
+        .join('')}`;
+
+    // Compute accurate top & bottom background hexes directly from background superpixels
+    let topR = 0,
+      topG = 0,
+      topB = 0,
+      topW = 0;
+    let botR = 0,
+      botG = 0,
+      botB = 0,
+      botW = 0;
+    for (let k = 0; k < K; k++) {
+      if (isBgSp[k] !== 1 || spNodes[k].area === 0) continue;
+      const sp = spNodes[k];
+      const cyNorm = sp.cy / sp.area / sh;
+      if (cyNorm <= 0.38) {
+        topR += sp.sumR;
+        topG += sp.sumG;
+        topB += sp.sumB;
+        topW += sp.area;
+      }
+      if (cyNorm >= 0.62) {
+        botR += sp.sumR;
+        botG += sp.sumG;
+        botB += sp.sumB;
+        botW += sp.area;
+      }
+    }
+    const topHex =
+      topW > 0
+        ? toHex(topR / topW, topG / topW, topB / topW)
+        : toHex(topDom.r, topDom.g, topDom.b);
+    const botHex =
+      botW > 0
+        ? toHex(botR / botW, botG / botW, botB / botW)
+        : toHex(botDom.r, botDom.g, botDom.b);
+    const topBotHexDist = Math.sqrt(
+      colorDistSq(
+        topW > 0 ? topR / topW : topDom.r,
+        topW > 0 ? topG / topW : topDom.g,
+        topW > 0 ? topB / topW : topDom.b,
+        botW > 0 ? botR / botW : botDom.r,
+        botW > 0 ? botG / botW : botDom.g,
+        botW > 0 ? botB / botW : botDom.b
+      )
+    );
+    const extractedBgColors = topBotHexDist <= 10 ? [topHex] : [topHex, botHex];
+
+    const bgMaskFullRes = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+      const fy = (y / Math.max(1, height - 1)) * (sh - 1);
+      const sy0 = Math.floor(fy);
+      const sy1 = Math.min(sh - 1, sy0 + 1);
+      const ty = fy - sy0;
+      for (let x = 0; x < width; x++) {
+        const gp = y * width + x;
+        if (combinedFgMask && combinedFgMask[gp] === 1) {
+          bgMaskFullRes[gp] = 1;
+          continue;
+        }
+        const fx = (x / Math.max(1, width - 1)) * (sw - 1);
+        const sx0 = Math.floor(fx);
+        const sx1 = Math.min(sw - 1, sx0 + 1);
+        const tx = fx - sx0;
+        const b00 = isBgSp[spLabel[sy0 * sw + sx0]] === 1 ? 1 : 0;
+        const b10 = isBgSp[spLabel[sy0 * sw + sx1]] === 1 ? 1 : 0;
+        const b01 = isBgSp[spLabel[sy1 * sw + sx0]] === 1 ? 1 : 0;
+        const b11 = isBgSp[spLabel[sy1 * sw + sx1]] === 1 ? 1 : 0;
+        const cov =
+          b00 * (1 - tx) * (1 - ty) +
+          b10 * tx * (1 - ty) +
+          b01 * (1 - tx) * ty +
+          b11 * tx * ty;
+        if (cov >= 0.55) {
+          if (isPureSolidBg) {
+            const gi = gp * 3;
+            const dGlob = colorDistSq(rgb[gi], rgb[gi + 1], rgb[gi + 2], globBgR, globBgG, globBgB);
+            if (dGlob <= 16 * 16) {
+              bgMaskFullRes[gp] = 1;
+            }
+          } else {
+            bgMaskFullRes[gp] = 1;
+          }
+        }
+      }
+    }
+    return {
+      isCleanSeparableBg: true,
+      bgMaskFullRes,
+      extractedBgColors,
+    };
+  };
+
   if (regions.length === 0) {
-    return { objectLayers: [], extractedPixelBoxes: [], plateCleaned: false };
+    const bgSep = buildBackgroundSeparationOutput();
+    return {
+      objectLayers: [],
+      extractedPixelBoxes: [],
+      plateCleaned: bgSep.isCleanSeparableBg,
+      isCleanSeparableBg: bgSep.isCleanSeparableBg,
+      bgMaskFullRes: bgSep.bgMaskFullRes,
+      extractedBgColors: bgSep.extractedBgColors,
+    };
   }
 
   // Count perimeters, edge crispness, immediate outer color ring, and neighbor adjacency
@@ -1486,17 +1688,23 @@ async function segmentForegroundObjectsLocal(
               )
             )
           : 30;
+      const globBgContrast = isPureSolidBg
+        ? Math.sqrt(colorDistSq(mR, mG, mB, globBgR, globBgG, globBgB))
+        : 0;
+      const effectiveContrast = Math.max(outerContrast, globBgContrast);
 
-      // Reject fuzzy non-object blobs / JPEG artifacts / soft gradient patches
-      if (meanBoundaryEdge < 13 && outerContrast < 26) return false;
+      // Reject fuzzy non-object blobs / JPEG artifacts / soft gradient patches, while keeping crisp pastel/white shapes on solid plates
+      const minEdgeGate = isPureSolidBg ? 3.8 : isStudioBackdrop ? 9.5 : 13;
+      const minContrastGate = isPureSolidBg ? 6.2 : isStudioBackdrop ? 18 : 26;
+      if (meanBoundaryEdge < minEdgeGate && effectiveContrast < minContrastGate) return false;
 
       // Reject soft floor/wall drop shadows (both gray & colored studio shadows matching floor hue, lower luminance, elongated/soft)
       const sat = Math.max(mR, mG, mB) - Math.min(mR, mG, mB);
       const aspect = wPct / Math.max(0.1, hPct);
-      if (sat < 14 && meanBoundaryEdge < 20 && (aspect > 4.2 || aspect < 0.24)) {
+      if (sat < 14 && meanBoundaryEdge < (isPureSolidBg ? 8 : 20) && (aspect > 4.2 || aspect < 0.24)) {
         return false;
       }
-      if (reg.outerCnt > 0 && meanBoundaryEdge < 24 && (aspect > 3.4 || aspect < 0.28)) {
+      if (reg.outerCnt > 0 && meanBoundaryEdge < (isPureSolidBg ? 9 : 22) && (aspect > 3.4 || aspect < 0.28)) {
         const oR = reg.outerSumR / reg.outerCnt;
         const oG = reg.outerSumG / reg.outerCnt;
         const oB = reg.outerSumB / reg.outerCnt;
@@ -1505,18 +1713,20 @@ async function segmentForegroundObjectsLocal(
         const [, mA, mB_lab] = rgbToLabFast(mR, mG, mB);
         const [, oA, oB_lab] = rgbToLabFast(oR, oG, oB);
         const outerChromaShift = Math.hypot(mA - oA, mB_lab - oB_lab);
-        if (oLum > 55 && mLum < oLum * 0.94 && mLum > oLum * 0.35 && outerChromaShift < 20) {
+        if (oLum > 55 && mLum < oLum * (isPureSolidBg ? 0.89 : 0.94) && mLum > oLum * 0.35 && outerChromaShift < (isPureSolidBg ? 8 : 18)) {
           return false;
         }
       }
 
-      // Reject giant outer background bands unless they have crisp graphic edges (like geometric frames)
+      // Reject giant outer background bands unless they have crisp graphic edges or sit on a uniform solid studio background
       let touchesEdges = 0;
       if (reg.minX <= 1) touchesEdges++;
       if (reg.maxX >= sw - 2) touchesEdges++;
       if (reg.minY <= 1) touchesEdges++;
       if (reg.maxY >= sh - 2) touchesEdges++;
-      if (touchesEdges >= 3 && reg.area > 0.36 * N && meanBoundaryEdge < 22) return false;
+      if (touchesEdges >= 3 && reg.area > (isPureSolidBg ? 0.65 : 0.36) * N && meanBoundaryEdge < (isPureSolidBg ? 7 : 22)) {
+        return false;
+      }
       if (!isStudioBackdrop && reg.outerBorderContacts > (sw + sh) * 0.42 && reg.area > 0.24 * N) {
         return false;
       }
@@ -1553,7 +1763,15 @@ async function segmentForegroundObjectsLocal(
   finalRoots.sort((a, b) => a.minY - b.minY);
 
   if (finalRoots.length === 0) {
-    return { objectLayers: [], extractedPixelBoxes: [], plateCleaned: false };
+    const bgSep = buildBackgroundSeparationOutput();
+    return {
+      objectLayers: [],
+      extractedPixelBoxes: [],
+      plateCleaned: bgSep.isCleanSeparableBg,
+      isCleanSeparableBg: bgSep.isCleanSeparableBg,
+      bgMaskFullRes: bgSep.bgMaskFullRes,
+      extractedBgColors: bgSep.extractedBgColors,
+    };
   }
 
   const combinedFullMask = new Uint8Array(width * height);
@@ -1628,7 +1846,7 @@ async function segmentForegroundObjectsLocal(
     if (
       solidPixels < 96 ||
       fillDensity < 0.08 ||
-      (fillDensity < 0.11 && meanBoundaryEdge < 24) ||
+      (fillDensity < 0.11 && meanBoundaryEdge < (isPureSolidBg ? 4.5 : 18)) ||
       tightMaxX < tightMinX ||
       tightMaxY < tightMinY
     ) {
@@ -1716,10 +1934,14 @@ async function segmentForegroundObjectsLocal(
     });
   }
 
+  const bgSep = buildBackgroundSeparationOutput(combinedFullMask);
   return {
     objectLayers,
     extractedPixelBoxes,
-    plateCleaned: objectLayers.length > 0 ? inpaintFullMaskMultiScale(rgb, width, height, combinedFullMask) : false,
+    plateCleaned: (objectLayers.length > 0 && inpaintFullMaskMultiScale(rgb, width, height, combinedFullMask)) || bgSep.isCleanSeparableBg,
+    isCleanSeparableBg: bgSep.isCleanSeparableBg,
+    bgMaskFullRes: bgSep.bgMaskFullRes,
+    extractedBgColors: bgSep.extractedBgColors,
   };
 }
 
@@ -2369,6 +2591,8 @@ export async function decomposeRasterFourPass(
   let extractedObjectsCount = 0;
   let objectPlateCleaned = false;
   let alphaCleanPlateRgba: Uint8Array | null = null;
+  let extractedBgColors: string[] | undefined;
+  let separableBgMaskFullRes: Uint8Array | undefined;
 
   if (options?.cleanTextFromPlate !== false && !layers.some((l) => l.role === 'object_slot')) {
     if (hasNativeAlpha) {
@@ -2391,6 +2615,11 @@ export async function decomposeRasterFourPass(
         objectPlateCleaned = segResult.plateCleaned;
         layers.push(...segResult.objectLayers);
         boxesToClean.push(...segResult.extractedPixelBoxes);
+      }
+      if (segResult.isCleanSeparableBg && segResult.bgMaskFullRes) {
+        separableBgMaskFullRes = segResult.bgMaskFullRes;
+        extractedBgColors = segResult.extractedBgColors;
+        objectPlateCleaned = true;
       }
     }
   } else if (hasNativeAlpha) {
@@ -2506,7 +2735,7 @@ export async function decomposeRasterFourPass(
   ];
   if (options?.cleanTextFromPlate !== false && allTextBoxesToClean.length > 0) {
     if (alphaCleanPlateRgba) {
-      // Clear vector/OCR text pixels cleanly to transparent alpha=0 on alpha plates
+      // Clear vector/OCR text pixels cleanly to transparent alpha=0 on native alpha plates
       for (const box of allTextBoxesToClean) {
         const rx0 = Math.max(0, Math.floor(box.x0 - 3));
         const ry0 = Math.max(0, Math.floor(box.y0 - 3));
@@ -2525,10 +2754,25 @@ export async function decomposeRasterFourPass(
   }
 
   let shadowLayerDataUrl: string | undefined;
-  if (!hasNativeAlpha && !alphaCleanPlateRgba && options?.cleanTextFromPlate !== false && extractedObjectsCount > 0) {
+  if (!hasNativeAlpha && options?.cleanTextFromPlate !== false && extractedObjectsCount > 0) {
     shadowLayerDataUrl = await extractStudioShadowLayer(rgb, width, height).catch(() => undefined);
   }
 
+  if (!hasNativeAlpha && separableBgMaskFullRes) {
+    const outRgba = new Uint8Array(width * height * 4);
+    for (let p = 0; p < width * height; p++) {
+      const p3 = p * 3;
+      const p4 = p * 4;
+      outRgba[p4] = rgb[p3];
+      outRgba[p4 + 1] = rgb[p3 + 1];
+      outRgba[p4 + 2] = rgb[p3 + 2];
+      outRgba[p4 + 3] = separableBgMaskFullRes[p] === 1 ? 0 : 255;
+    }
+    alphaCleanPlateRgba = outRgba;
+    cleanPlateGenerated = true;
+  }
+
+  const hasAlphaBackdrop = Boolean(hasNativeAlpha || alphaCleanPlateRgba);
   const cleanPlateBuffer = alphaCleanPlateRgba
     ? await sharp(alphaCleanPlateRgba, { raw: { width, height, channels: 4 } })
         .png({ compressionLevel: 8 })
@@ -2549,7 +2793,8 @@ export async function decomposeRasterFourPass(
       originalBytes,
       optimizedBytes: cleanPlateBuffer.byteLength,
       cleanPlateGenerated,
-      ...(hasNativeAlpha ? { hasAlphaBackdrop: true } : {}),
+      ...(hasAlphaBackdrop ? { hasAlphaBackdrop: true } : {}),
+      ...(extractedBgColors?.length ? { extractedBgColors } : {}),
       ...(shadowLayerDataUrl ? { shadowLayerDataUrl } : {}),
       layers: sanitizeStudioEditableLayers(layers),
     },

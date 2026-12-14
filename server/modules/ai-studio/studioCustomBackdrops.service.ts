@@ -307,6 +307,7 @@ export async function prepareCustomBackdropPreview(
     textColor?: string;
     ctaBgColor?: string;
     ctaTextColor?: string;
+    extractedBgColors?: string[];
   }
 ): Promise<{
   optimizedBuffer: Buffer;
@@ -334,17 +335,54 @@ export async function prepareCustomBackdropPreview(
     : await resizedPipe.jpeg({ quality: 88, mozjpeg: true }).toBuffer();
   const mimeType: 'image/png' | 'image/jpeg' = hasAlpha ? 'image/png' : 'image/jpeg';
 
-  const stats = await sharp(optimizedBuffer).removeAlpha().stats().catch(() => null);
-  const avgR = stats?.channels?.[0]?.mean ?? 18;
-  const avgG = stats?.channels?.[1]?.mean ?? 24;
-  const avgB = stats?.channels?.[2]?.mean ?? 38;
-  const avgHex = `#${[avgR, avgG, avgB]
-    .map((n) => Math.max(8, Math.min(242, Math.round(n))).toString(16).padStart(2, '0'))
-    .join('')}`;
+  let avgHex = '#1e293b';
+  if (hasAlpha) {
+    try {
+      const { data } = await sharp(optimizedBuffer)
+        .resize(160, 160, { fit: 'inside', withoutEnlargement: true })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      let sr = 0,
+        sg = 0,
+        sb = 0,
+        cnt = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] >= 40) {
+          sr += data[i];
+          sg += data[i + 1];
+          sb += data[i + 2];
+          cnt++;
+        }
+      }
+      if (cnt > 0) {
+        avgHex = `#${[sr / cnt, sg / cnt, sb / cnt]
+          .map((n) => Math.max(8, Math.min(248, Math.round(n))).toString(16).padStart(2, '0'))
+          .join('')}`;
+      } else {
+        avgHex = '#f8fafc';
+      }
+    } catch {
+      avgHex = '#f8fafc';
+    }
+  } else {
+    const stats = await sharp(optimizedBuffer).removeAlpha().stats().catch(() => null);
+    const avgR = stats?.channels?.[0]?.mean ?? 18;
+    const avgG = stats?.channels?.[1]?.mean ?? 24;
+    const avgB = stats?.channels?.[2]?.mean ?? 38;
+    avgHex = `#${[avgR, avgG, avgB]
+      .map((n) => Math.max(8, Math.min(248, Math.round(n))).toString(16).padStart(2, '0'))
+      .join('')}`;
+  }
 
-  const primaryColor = sanitizeHex(paletteOverrides?.primaryColor, avgHex);
+  const extractedPrimary = paletteOverrides?.extractedBgColors?.[0];
+  const extractedSecondary = paletteOverrides?.extractedBgColors?.[1];
+  const primaryColor = sanitizeHex(paletteOverrides?.primaryColor || extractedPrimary, avgHex);
   const isLight = isLightHex(primaryColor);
-  const secondaryColor = sanitizeHex(paletteOverrides?.secondaryColor, isLight ? '#d6d3d1' : '#090d16');
+  const secondaryColor = sanitizeHex(
+    paletteOverrides?.secondaryColor || extractedSecondary,
+    extractedPrimary ? primaryColor : isLight ? '#d6d3d1' : '#090d16'
+  );
   const cardColor = sanitizeHex(paletteOverrides?.cardColor, isLight ? '#ffffff' : '#141a26');
   const accentColor = sanitizeHex(paletteOverrides?.accentColor, '#10b981');
   const textColor = sanitizeHex(paletteOverrides?.textColor, isLight ? '#0f172a' : '#f8fafc');
@@ -398,6 +436,7 @@ export async function saveCustomBackdropAsset(params: {
     textColor: params.textColor,
     ctaBgColor: params.ctaBgColor,
     ctaTextColor: params.ctaTextColor,
+    extractedBgColors: params.sceneMeta?.extractedBgColors,
   });
   const optimizedBuf = prepared.optimizedBuffer;
   const mimeType = prepared.mimeType;

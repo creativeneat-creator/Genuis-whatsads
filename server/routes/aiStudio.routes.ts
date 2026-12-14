@@ -4870,8 +4870,13 @@ aiStudioRouter.post('/admin/backdrops/decompose', authenticateSession, requireRo
     }
 
     const extractedBg = decomposed.sceneMeta.extractedBgColors?.[0];
+    const extractedBg2 = decomposed.sceneMeta.extractedBgColors?.[1];
     const prepared = await prepareCustomBackdropPreview(decomposed.cleanPlateBuffer, {
       ...(extractedBg ? { primaryColor: extractedBg } : {}),
+      ...(extractedBg2 ? { secondaryColor: extractedBg2 } : {}),
+      ...(decomposed.sceneMeta.extractedBgColors?.length
+        ? { extractedBgColors: decomposed.sceneMeta.extractedBgColors }
+        : {}),
       accentColor: typeof accentColor === 'string' ? accentColor : undefined,
     });
 

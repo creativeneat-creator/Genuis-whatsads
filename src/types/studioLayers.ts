@@ -93,7 +93,7 @@ export interface StudioSceneColorSettings {
 export const DEFAULT_STUDIO_SCENE_COLOR_SETTINGS: StudioSceneColorSettings = {
   backdropTintColor: null,
   backdropTintSecondaryColor: null,
-  backdropTintStrength: 78,
+  backdropTintStrength: 96,
   preset: 'original',
   brightnessPct: 100,
   contrastPct: 100,

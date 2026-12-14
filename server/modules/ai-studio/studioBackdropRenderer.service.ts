@@ -2078,15 +2078,98 @@ export async function recolorStudioBackdropBuffer(
     }
   }
 
+  const clusterBorderLab = (coords: Array<[number, number]>): { lab: [number, number, number]; ratio: number } => {
+    const bins = new Map<string, { sL: number; sA: number; sB: number; count: number }>();
+    let valid = 0;
+    for (const [bx, by] of coords) {
+      const x = Math.max(0, Math.min(w - 1, bx));
+      const y = Math.max(0, Math.min(h - 1, by));
+      const p = y * w + x;
+      if (px[p * 4 + 3] < 160) continue;
+      valid++;
+      const L = labL[p];
+      const A = labA[p];
+      const B = labB[p];
+      const key = `${Math.round(L / 4) * 4}_${Math.round(A / 4) * 4}_${Math.round(B / 4) * 4}`;
+      const existing = bins.get(key);
+      if (existing) {
+        existing.sL += L;
+        existing.sA += A;
+        existing.sB += B;
+        existing.count++;
+      } else {
+        bins.set(key, { sL: L, sA: A, sB: B, count: 1 });
+      }
+    }
+    const sorted = Array.from(bins.values()).sort((a, b) => b.count - a.count);
+    const topBin = sorted[0];
+    if (!topBin || valid === 0) return { lab: [50, 0, 0], ratio: 0 };
+    const rL = topBin.sL / topBin.count;
+    const rA = topBin.sA / topBin.count;
+    const rB = topBin.sB / topBin.count;
+    let cL = 0,
+      cA = 0,
+      cB = 0,
+      cCnt = 0;
+    for (const [bx, by] of coords) {
+      const x = Math.max(0, Math.min(w - 1, bx));
+      const y = Math.max(0, Math.min(h - 1, by));
+      const p = y * w + x;
+      if (px[p * 4 + 3] < 160) continue;
+      const d = (labL[p] - rL) ** 2 + (labA[p] - rA) ** 2 + (labB[p] - rB) ** 2;
+      if (d <= 14 * 14) {
+        cL += labL[p];
+        cA += labA[p];
+        cB += labB[p];
+        cCnt++;
+      }
+    }
+    return {
+      lab: cCnt > 0 ? [cL / cCnt, cA / cCnt, cB / cCnt] : [rL, rA, rB],
+      ratio: cCnt / Math.max(1, valid),
+    };
+  };
+
   const topCoords: Array<[number, number]> = [];
   const botCoords: Array<[number, number]> = [];
+  const leftCoords: Array<[number, number]> = [];
+  const rightCoords: Array<[number, number]> = [];
+  const allBorderCoords: Array<[number, number]> = [];
   const stepX = Math.max(2, Math.floor(w / 60));
+  const stepY = Math.max(2, Math.floor(h / 60));
   for (let x = 0; x < w; x += stepX) {
     topCoords.push([x, 2], [x, 5]);
     botCoords.push([x, h - 3], [x, h - 6]);
+    allBorderCoords.push([x, 2], [x, 5], [x, h - 3], [x, h - 6]);
   }
-  const topLab = medianBandLabSrv(px, w, h, topCoords);
-  const botLab = medianBandLabSrv(px, w, h, botCoords);
+  for (let y = 0; y < h; y += stepY) {
+    leftCoords.push([2, y], [5, y]);
+    rightCoords.push([w - 3, y], [w - 6, y]);
+    allBorderCoords.push([2, y], [5, y], [w - 3, y], [w - 6, y]);
+  }
+  const domBorder = clusterBorderLab(allBorderCoords);
+  const topCluster = clusterBorderLab(topCoords);
+  const botCluster = clusterBorderLab(botCoords);
+  const leftCluster = clusterBorderLab(leftCoords);
+  const rightCluster = clusterBorderLab(rightCoords);
+  const sideLab = leftCluster.ratio >= rightCluster.ratio ? leftCluster.lab : rightCluster.lab;
+  const topLab = topCluster.ratio >= 0.38 ? topCluster.lab : domBorder.lab;
+  const botLab = botCluster.ratio >= 0.38 ? botCluster.lab : domBorder.lab;
+  const domLab = domBorder.lab;
+
+  const flatInteriorCoords: Array<[number, number]> = [];
+  const intStepX = Math.max(3, Math.floor(w / 32));
+  const intStepY = Math.max(3, Math.floor(h / 32));
+  for (let y = intStepY; y < h - intStepY; y += intStepY) {
+    for (let x = intStepX; x < w - intStepX; x += intStepX) {
+      if (edge[y * w + x] < 8) {
+        flatInteriorCoords.push([x, y]);
+      }
+    }
+  }
+  const flatInteriorCluster = clusterBorderLab(flatInteriorCoords);
+  const hasStrongFlatInterior = flatInteriorCluster.ratio >= 0.22;
+  const flatIntLab = flatInteriorCluster.lab;
 
   const refLabAtY = (y: number): [number, number, number] => {
     const t = h > 1 ? y / (h - 1) : 0;
@@ -2113,7 +2196,14 @@ export async function recolorStudioBackdropBuffer(
       (labL[idx] - topLab[0]) ** 2 + (labA[idx] - topLab[1]) ** 2 + (labB[idx] - topLab[2]) ** 2;
     const dBot =
       (labL[idx] - botLab[0]) ** 2 + (labA[idx] - botLab[1]) ** 2 + (labB[idx] - botLab[2]) ** 2;
-    const minRefSq = Math.min(dL * dL + dA * dA + dB * dB, dTop, dBot);
+    const dSide =
+      (labL[idx] - sideLab[0]) ** 2 + (labA[idx] - sideLab[1]) ** 2 + (labB[idx] - sideLab[2]) ** 2;
+    const dDom =
+      (labL[idx] - domLab[0]) ** 2 + (labA[idx] - domLab[1]) ** 2 + (labB[idx] - domLab[2]) ** 2;
+    const dInt = hasStrongFlatInterior
+      ? (labL[idx] - flatIntLab[0]) ** 2 + (labA[idx] - flatIntLab[1]) ** 2 + (labB[idx] - flatIntLab[2]) ** 2
+      : 999999;
+    const minRefSq = Math.min(dL * dL + dA * dA + dB * dB, dTop, dBot, dSide, dDom, dInt);
     if (minRefSq <= 26 * 26) {
       visited[idx] = 1;
       queue[tail++] = idx;
@@ -2163,7 +2253,7 @@ export async function recolorStudioBackdropBuffer(
   }
 
   // Robust fallback for split walls/floors, vignettes, framed borders, or studio gradients
-  if (tail < N * 0.22) {
+  if (tail < N * 0.25) {
     for (let p = 0; p < N; p++) {
       if (visited[p] || px[p * 4 + 3] < 160 || edge[p] > 26) continue;
       const py = (p - (p % w)) / w;
@@ -2171,7 +2261,19 @@ export async function recolorStudioBackdropBuffer(
       const refSq = (labL[p] - rL) ** 2 + (labA[p] - rA) ** 2 + (labB[p] - rB) ** 2;
       const dTop = (labL[p] - topLab[0]) ** 2 + (labA[p] - topLab[1]) ** 2 + (labB[p] - topLab[2]) ** 2;
       const dBot = (labL[p] - botLab[0]) ** 2 + (labA[p] - botLab[1]) ** 2 + (labB[p] - botLab[2]) ** 2;
-      if (refSq <= 34 * 34 || dTop <= 28 * 28 || dBot <= 28 * 28) {
+      const dSide = (labL[p] - sideLab[0]) ** 2 + (labA[p] - sideLab[1]) ** 2 + (labB[p] - sideLab[2]) ** 2;
+      const dDom = (labL[p] - domLab[0]) ** 2 + (labA[p] - domLab[1]) ** 2 + (labB[p] - domLab[2]) ** 2;
+      const dInt = hasStrongFlatInterior
+        ? (labL[p] - flatIntLab[0]) ** 2 + (labA[p] - flatIntLab[1]) ** 2 + (labB[p] - flatIntLab[2]) ** 2
+        : 999999;
+      if (
+        refSq <= 34 * 34 ||
+        dTop <= 28 * 28 ||
+        dBot <= 28 * 28 ||
+        dSide <= 24 * 24 ||
+        dDom <= 24 * 24 ||
+        dInt <= 20 * 20
+      ) {
         visited[p] = 1;
       }
     }
@@ -2199,13 +2301,14 @@ export async function recolorStudioBackdropBuffer(
 
   const target1 = srgbToLabSrv(tr1, tg1, tb1);
   const target2 = srgbToLabSrv(tr2, tg2, tb2);
+  const effectiveStrength = strength >= 0.92 ? 1.0 : strength;
 
   for (let y = 0; y < h; y++) {
     const ty = h > 1 ? y / (h - 1) : 0;
     const tL = target1[0] * (1 - ty) + target2[0] * ty;
     const tA = target1[1] * (1 - ty) + target2[1] * ty;
     const tB = target1[2] * (1 - ty) + target2[2] * ty;
-    const [refL] = refLabAtY(y);
+    const [gradRefL, gradRefA, gradRefB] = refLabAtY(y);
 
     for (let x = 0; x < w; x++) {
       const idx = y * w + x;
@@ -2214,10 +2317,23 @@ export async function recolorStudioBackdropBuffer(
       const i4 = idx * 4;
       if (px[i4 + 3] < 40) continue;
 
-      const devL = labL[idx] - refL;
-      const newL = Math.max(2, Math.min(98, tL + devL * 0.65));
+      const dGrad = (labL[idx] - gradRefL) ** 2 + (labA[idx] - gradRefA) ** 2 + (labB[idx] - gradRefB) ** 2;
+      const dSide = (labL[idx] - sideLab[0]) ** 2 + (labA[idx] - sideLab[1]) ** 2 + (labB[idx] - sideLab[2]) ** 2;
+      const dInt = hasStrongFlatInterior
+        ? (labL[idx] - flatIntLab[0]) ** 2 + (labA[idx] - flatIntLab[1]) ** 2 + (labB[idx] - flatIntLab[2]) ** 2
+        : 999999;
+      const bestRefL =
+        dInt < dGrad && dInt <= dSide
+          ? flatIntLab[0]
+          : dSide < dGrad
+          ? sideLab[0]
+          : gradRefL;
+
+      const rawDevL = labL[idx] - bestRefL;
+      const devL = Math.abs(rawDevL) < 2.5 ? 0 : rawDevL * 0.65;
+      const newL = Math.max(0, Math.min(100, tL + devL));
       const [reR, reG, reB] = labToSrgbSrv(newL, tA, tB);
-      const mix = strength * bw;
+      const mix = effectiveStrength * bw;
 
       px[i4] = Math.round(px[i4] * (1 - mix) + reR * mix);
       px[i4 + 1] = Math.round(px[i4 + 1] * (1 - mix) + reG * mix);

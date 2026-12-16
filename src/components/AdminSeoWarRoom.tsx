@@ -4,21 +4,29 @@ import {
   ArrowRight,
   Bot,
   CheckCircle2,
+  Clock,
   Copy,
   Database,
   ExternalLink,
+  Eye,
   Gauge,
   Globe,
   HelpCircle,
   Image as ImageIcon,
+  MapPin,
+  MousePointerClick,
   Plus,
   RefreshCw,
   Search,
   Send,
+  Shield,
   Sliders,
   Sparkles,
   Trash2,
   Upload,
+  UserCheck,
+  UserPlus,
+  Users,
   Wrench,
   X,
   Zap,
@@ -224,10 +232,134 @@ interface WarRoomResponse {
   topCities: Array<{ city: string; countryCode: string; hits: number; avgDwellSec: number | null }>;
   topServices: Array<{ serviceTag: string; hits: number; avgDwellSec: number | null; avgScrollPct: number | null }>;
   navigationFlows: Array<{ fromPath: string; toPath: string; transitions: number }>;
+  visitorIntelligence?: VisitorIntelligencePayload;
   indexNowKey: string;
   programmaticPagesCount: number;
   channelsCatalog: Array<{ slug: string; channelType: string; label: string; shortLabel: string }>;
   gscConfig?: GscAdminConfig;
+}
+
+interface VisitorPageDwellItem {
+  pagePath: string;
+  impressions: number;
+  timeSec: number;
+  maxScrollPct: number;
+}
+
+interface VisitorActionTimelineItem {
+  id: string;
+  timestamp: string;
+  eventType: string;
+  actionLabel: string;
+  actionCategory: string;
+  pagePath: string;
+  durationSec: number;
+  scrollDepth: number;
+  target: string | null;
+}
+
+interface WarRoomVisitorProfile {
+  visitorKey: string;
+  displayLabel: string;
+  userId: string | null;
+  userEmail: string | null;
+  userName: string | null;
+  userRole: string | null;
+  segment: 'new' | 'returning' | 'old_returning';
+  ipAddress: string;
+  ipAddresses: string[];
+  countryCode: string;
+  city: string;
+  region: string;
+  deviceType: string;
+  osName: string;
+  browserName: string;
+  trafficSource: string;
+  referrerHost: string | null;
+  utmSource: string | null;
+  utmCampaign: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  sessionsCount: number;
+  impressionsCount: number;
+  actionsCount: number;
+  totalTimeSec: number;
+  avgTimePerPageSec: number;
+  maxScrollPct: number;
+  pagesVisited: VisitorPageDwellItem[];
+  actionsTimeline: VisitorActionTimelineItem[];
+  behaviorAnalysis: {
+    primaryObjective: string;
+    whatTheyReallyWant: string;
+    probablePersona: string;
+    intentTemperature: 'brulant' | 'chaud' | 'tiede' | 'froid';
+    intentScore: number;
+    detectedSignals: string[];
+    frictionPoint: string | null;
+    recommendedNextAction: string;
+  };
+}
+
+interface VisitorIntelligencePayload {
+  days: number;
+  sinceIso: string;
+  summary: {
+    siteImpressions: number;
+    publicImpressions: number;
+    workspaceImpressions: number;
+    gscImpressions30d: number;
+    totalImpressions: number;
+    uniqueVisitors: number;
+    newVisitors: number;
+    returningVisitors: number;
+    oldVisitorsReturned: number;
+    oldVisitorsHistoricalTotal: number;
+    oldVisitorsInactive: number;
+    totalSessions: number;
+    uniqueIps: number;
+    totalSiteTimeSec: number;
+    avgSiteTimeSec: number;
+    totalActionsCount: number;
+  };
+  pageMetrics: Array<{
+    pagePath: string;
+    impressions: number;
+    uniqueVisitors: number;
+    totalTimeSec: number;
+    avgTimeSec: number;
+    avgScrollPct: number;
+    bounceRatePct: number;
+  }>;
+  actionMetrics: Array<{
+    actionLabel: string;
+    actionCategory: string;
+    count: number;
+    uniqueVisitors: number;
+    totalTimeSec: number;
+    avgTimeSec: number;
+  }>;
+  visitors: WarRoomVisitorProfile[];
+  totalMatchedVisitors: number;
+}
+
+interface VisitorAiDeepAnalysisResult {
+  visitorKey: string;
+  model: string;
+  deepObjective: string;
+  hiddenMotivation: string;
+  conversionBlockers: string[];
+  recommendedCopyOrAction: string;
+}
+
+function formatDurationHuman(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds || 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return `${m}m ${String(rem).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  const remM = m % 60;
+  return `${h}h ${String(remM).padStart(2, '0')}m`;
 }
 
 interface AdminSeoWarRoomProps {
@@ -319,6 +451,18 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
   const [csvText, setCsvText] = useState('');
   const [importingCsv, setImportingCsv] = useState(false);
 
+  // Visitor & Behavioral Intelligence state
+  const [visitorIntel, setVisitorIntel] = useState<VisitorIntelligencePayload | null>(null);
+  const [visitorDays, setVisitorDays] = useState<1 | 7 | 30 | 90>(30);
+  const [visitorSegment, setVisitorSegment] = useState<'all' | 'new' | 'returning' | 'old_returning'>('all');
+  const [visitorSearch, setVisitorSearch] = useState('');
+  const [visitorIncludeAdmins, setVisitorIncludeAdmins] = useState(true);
+  const [loadingVisitors, setLoadingVisitors] = useState(false);
+  const [selectedVisitorKey, setSelectedVisitorKey] = useState<string | null>(null);
+  const [visitorSubView, setVisitorSubView] = useState<'users' | 'pages' | 'actions'>('users');
+  const [aiDeepMap, setAiDeepMap] = useState<Record<string, VisitorAiDeepAnalysisResult>>({});
+  const [loadingAiVisitorKey, setLoadingAiVisitorKey] = useState<string | null>(null);
+
   const hasLoadedRef = useRef(false);
   const onErrorRef = useRef(onError);
   useEffect(() => {
@@ -334,14 +478,70 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
     setGscOauthClientId(cfg.oauthClientId || '');
   }, []);
 
+  const loadVisitorIntelligence = useCallback(
+    (opts?: { days?: 1 | 7 | 30 | 90; segment?: 'all' | 'new' | 'returning' | 'old_returning'; search?: string; includeAdmins?: boolean }) => {
+      const d = opts?.days ?? visitorDays;
+      const seg = opts?.segment ?? visitorSegment;
+      const q = opts?.search ?? visitorSearch;
+      const incAdmins = opts?.includeAdmins ?? visitorIncludeAdmins;
+      setLoadingVisitors(true);
+      const sp = new URLSearchParams({
+        days: String(d),
+        segment: seg,
+        search: q,
+        includeAdmins: incAdmins ? 'true' : 'false',
+      });
+      apiRequest<VisitorIntelligencePayload>(`/api/v1/admin/seo/visitors?${sp.toString()}`)
+        .then((intel) => {
+          setVisitorIntel(intel);
+          setSelectedVisitorKey((prev) => {
+            if (prev && intel.visitors.some((v) => v.visitorKey === prev)) return prev;
+            return intel.visitors[0]?.visitorKey || null;
+          });
+        })
+        .catch((err: unknown) => {
+          onErrorRef.current(err instanceof Error ? err.message : 'Erreur chargement analyse visiteurs.');
+        })
+        .finally(() => setLoadingVisitors(false));
+    },
+    [visitorDays, visitorSegment, visitorSearch, visitorIncludeAdmins]
+  );
+
+  const handleRunVisitorAiAnalysis = async (visitorKey: string) => {
+    setLoadingAiVisitorKey(visitorKey);
+    onError(null);
+    try {
+      const res = await apiRequest<VisitorAiDeepAnalysisResult>(
+        `/api/v1/admin/seo/visitors/${encodeURIComponent(visitorKey)}/ai-analysis`,
+        {
+          method: 'POST',
+          body: { days: visitorDays },
+        }
+      );
+      setAiDeepMap((prev) => ({ ...prev, [visitorKey]: res }));
+      onMessage(`Analyse IA approfondie (${res.model}) générée pour ce visiteur.`);
+    } catch (err: unknown) {
+      onError(err instanceof Error ? err.message : 'Analyse IA indisponible.');
+    } finally {
+      setLoadingAiVisitorKey(null);
+    }
+  };
+
   const loadWarRoom = useCallback(
     (silent = false) => {
       if (!silent && !hasLoadedRef.current) setLoading(true);
-      apiRequest<WarRoomResponse>('/api/v1/admin/seo/war-room')
+      apiRequest<WarRoomResponse>(`/api/v1/admin/seo/war-room?days=${visitorDays}&includeAdmins=${visitorIncludeAdmins ? 'true' : 'false'}`)
         .then((res) => {
           const isFirst = !hasLoadedRef.current;
           hasLoadedRef.current = true;
           setData(res);
+          if (res.visitorIntelligence && visitorSegment === 'all' && !visitorSearch.trim()) {
+            setVisitorIntel(res.visitorIntelligence);
+            setSelectedVisitorKey((prev) => {
+              if (prev && res.visitorIntelligence?.visitors.some((v) => v.visitorKey === prev)) return prev;
+              return res.visitorIntelligence?.visitors[0]?.visitorKey || null;
+            });
+          }
           if (isFirst && res.gscConfig) {
             applyGscConfigToForm(res.gscConfig);
           }
@@ -353,7 +553,7 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
           setLoading(false);
         });
     },
-    [applyGscConfigToForm]
+    [applyGscConfigToForm, visitorDays, visitorIncludeAdmins, visitorSegment, visitorSearch]
   );
 
   useEffect(() => {
@@ -1701,6 +1901,645 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
           </div>
         )}
       </section>
+
+      {/* Impressions, Visiteurs (Nouveaux / Anciens / Revenus), IP, Temps & Analyse Comportementale */}
+      {(() => {
+        const intel = visitorIntel || data?.visitorIntelligence;
+        const s = intel?.summary;
+        const selectedVisitor =
+          intel?.visitors.find((v) => v.visitorKey === selectedVisitorKey) || intel?.visitors[0] || null;
+        const selectedAi = selectedVisitor ? aiDeepMap[selectedVisitor.visitorKey] : undefined;
+
+        const segmentBadge = (seg: 'new' | 'returning' | 'old_returning') => {
+          if (seg === 'new') {
+            return (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                Nouveau visiteur
+              </span>
+            );
+          }
+          if (seg === 'old_returning') {
+            return (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                Ancien revenu
+              </span>
+            );
+          }
+          return (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+              Visiteur revenu
+            </span>
+          );
+        };
+
+        const intentBadge = (temp: 'brulant' | 'chaud' | 'tiede' | 'froid', score: number) => {
+          const cls =
+            temp === 'brulant'
+              ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+              : temp === 'chaud'
+              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+              : temp === 'tiede'
+              ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
+              : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300';
+          const lbl =
+            temp === 'brulant' ? 'Brûlant' : temp === 'chaud' ? 'Chaud' : temp === 'tiede' ? 'Tiède' : 'Froid';
+          return (
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${cls}`}>
+              {lbl} · {score}/100
+            </span>
+          );
+        };
+
+        return (
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div className="space-y-1">
+                <h4 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-emerald-600" />
+                  Impressions, Visiteurs (Nouveaux / Anciens / Revenus), IP &amp; Analyse Comportementale
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Suivi en direct des impressions, IP, temps passé sur le site, sur chaque page et chaque action, avec diagnostic de l’objectif réel de chaque utilisateur.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800">
+                  {([1, 7, 30, 90] as const).map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => {
+                        setVisitorDays(d);
+                        loadVisitorIntelligence({ days: d });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition-colors ${
+                        visitorDays === d
+                          ? 'bg-slate-900 dark:bg-emerald-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                      }`}
+                    >
+                      {d === 1 ? '24h' : `${d}j`}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={visitorIncludeAdmins}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setVisitorIncludeAdmins(next);
+                      loadVisitorIntelligence({ includeAdmins: next });
+                    }}
+                    className="rounded text-emerald-600"
+                  />
+                  <span>Inclure sessions Admin</span>
+                </label>
+
+                <button
+                  type="button"
+                  disabled={loadingVisitors}
+                  onClick={() => loadVisitorIntelligence()}
+                  className="h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-bold inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingVisitors ? 'animate-spin' : ''}`} />
+                  Actualiser
+                </button>
+              </div>
+            </div>
+
+            {/* KPI Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 space-y-1">
+                <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 font-semibold">
+                  <span>Impressions</span>
+                  <Eye className="w-3.5 h-3.5 text-emerald-600" />
+                </div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {(s?.totalImpressions ?? 0).toLocaleString('fr-FR')}
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                  {s?.siteImpressions ?? 0} site ({s?.publicImpressions ?? 0} pub · {s?.workspaceImpressions ?? 0} app) + {s?.gscImpressions30d ?? 0} GSC
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-800/60 space-y-1">
+                <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300 font-semibold">
+                  <span>Nouveaux visiteurs</span>
+                  <UserPlus className="w-3.5 h-3.5" />
+                </div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-emerald-800 dark:text-emerald-200">
+                  {(s?.newVisitors ?? 0).toLocaleString('fr-FR')}
+                </div>
+                <div className="text-[10.5px] text-emerald-700/80 dark:text-emerald-300/80">
+                  Sur {s?.uniqueVisitors ?? 0} visiteur(s) actifs ({visitorDays === 1 ? '24h' : `${visitorDays}j`})
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/60 space-y-1">
+                <div className="flex items-center justify-between text-amber-700 dark:text-amber-300 font-semibold">
+                  <span>Visiteurs revenus</span>
+                  <UserCheck className="w-3.5 h-3.5" />
+                </div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-amber-800 dark:text-amber-200">
+                  {(s?.returningVisitors ?? 0).toLocaleString('fr-FR')}
+                </div>
+                <div className="text-[10.5px] text-amber-700/80 dark:text-amber-300/80">
+                  Multi-visites sur la période
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200/80 dark:border-indigo-800/60 space-y-1">
+                <div className="flex items-center justify-between text-indigo-700 dark:text-indigo-300 font-semibold">
+                  <span>Anciens visiteurs</span>
+                  <Users className="w-3.5 h-3.5" />
+                </div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-indigo-800 dark:text-indigo-200">
+                  {(s?.oldVisitorsReturned ?? 0).toLocaleString('fr-FR')}
+                  <span className="text-xs font-semibold text-indigo-500"> / {s?.oldVisitorsHistoricalTotal ?? 0}</span>
+                </div>
+                <div className="text-[10.5px] text-indigo-700/80 dark:text-indigo-300/80">
+                  {s?.oldVisitorsReturned ?? 0} revenus · {s?.oldVisitorsInactive ?? 0} inactifs
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 space-y-1">
+                <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 font-semibold">
+                  <span>Adresses IP uniques</span>
+                  <Shield className="w-3.5 h-3.5 text-slate-500" />
+                </div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {(s?.uniqueIps ?? 0).toLocaleString('fr-FR')}
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                  {s?.totalSessions ?? 0} session(s) enregistrée(s)
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 space-y-1">
+                <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 font-semibold">
+                  <span>Temps moyen / site</span>
+                  <Clock className="w-3.5 h-3.5 text-emerald-600" />
+                </div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {formatDurationHuman(s?.avgSiteTimeSec ?? 0)}
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                  Cumul : {formatDurationHuman(s?.totalSiteTimeSec ?? 0)} · {s?.totalActionsCount ?? 0} actions
+                </div>
+              </div>
+            </div>
+
+            {/* Sub-view Switcher: Utilisateurs & Comportements | Temps par Page | Temps par Action */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 p-1 bg-slate-100/80 dark:bg-slate-800 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setVisitorSubView('users')}
+                  className={`px-3 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 transition-colors ${
+                    visitorSubView === 'users'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Utilisateurs, IP &amp; Objectifs ({intel?.totalMatchedVisitors ?? 0})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisitorSubView('pages')}
+                  className={`px-3 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 transition-colors ${
+                    visitorSubView === 'pages'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Temps &amp; Impressions par Page ({intel?.pageMetrics.length ?? 0})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisitorSubView('actions')}
+                  className={`px-3 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 transition-colors ${
+                    visitorSubView === 'actions'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <MousePointerClick className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Temps &amp; Fréquence par Action ({intel?.actionMetrics.length ?? 0})</span>
+                </button>
+              </div>
+
+              {visitorSubView === 'users' && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <select
+                    value={visitorSegment}
+                    onChange={(e) => {
+                      const seg = e.target.value as 'all' | 'new' | 'returning' | 'old_returning';
+                      setVisitorSegment(seg);
+                      loadVisitorIntelligence({ segment: seg });
+                    }}
+                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold"
+                  >
+                    <option value="all">Tous les visiteurs</option>
+                    <option value="new">Nouveaux visiteurs</option>
+                    <option value="returning">Visiteurs revenus</option>
+                    <option value="old_returning">Anciens visiteurs revenus</option>
+                  </select>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={visitorSearch}
+                      onChange={(e) => {
+                        const q = e.target.value;
+                        setVisitorSearch(q);
+                        loadVisitorIntelligence({ search: q });
+                      }}
+                      placeholder="Filtrer IP, pays, nom, objectif..."
+                      className="h-9 pl-8 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs w-56"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* VIEW 1: USERS MASTER-DETAIL INSPECTOR */}
+            {visitorSubView === 'users' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* Visitor List */}
+                <div className="lg:col-span-5 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col max-h-[620px]">
+                  <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center justify-between">
+                    <span>Visiteurs &amp; Utilisateurs tracés</span>
+                    <span className="font-mono">{intel?.visitors.length ?? 0} affichés</span>
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto flex-1">
+                    {!intel?.visitors.length ? (
+                      <div className="p-6 text-center text-xs text-slate-500">
+                        Aucun visiteur correspondant aux filtres sur cette période.
+                      </div>
+                    ) : (
+                      intel.visitors.map((v) => {
+                        const isSelected = selectedVisitor?.visitorKey === v.visitorKey;
+                        return (
+                          <button
+                            key={v.visitorKey}
+                            type="button"
+                            onClick={() => setSelectedVisitorKey(v.visitorKey)}
+                            className={`w-full text-left p-3.5 transition-colors space-y-1.5 ${
+                              isSelected
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/35 border-l-4 border-l-emerald-600'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="font-bold text-xs text-slate-900 dark:text-white truncate">
+                                {v.displayLabel}
+                              </div>
+                              {segmentBadge(v.segment)}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              <span>IP: {v.ipAddress}</span>
+                              <span>· {v.city} ({v.countryCode})</span>
+                              <span>· {v.deviceType}</span>
+                            </div>
+
+                            <div className="text-[11px] text-slate-700 dark:text-slate-300 line-clamp-1 font-medium">
+                              Objectif : {v.behaviorAnalysis.primaryObjective}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                              <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+                                ⏱ {formatDurationHuman(v.totalTimeSec)} · {v.impressionsCount} imp. · {v.actionsCount} act.
+                              </span>
+                              {intentBadge(v.behaviorAnalysis.intentTemperature, v.behaviorAnalysis.intentScore)}
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Selected Visitor Deep Behavioral Inspector */}
+                <div className="lg:col-span-7 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 bg-slate-50/40 dark:bg-slate-950/40 space-y-4 max-h-[620px] overflow-y-auto">
+                  {!selectedVisitor ? (
+                    <div className="py-12 text-center text-xs text-slate-500">
+                      Sélectionnez un visiteur à gauche pour voir son adresse IP, son temps par page, chaque action et son objectif réel.
+                    </div>
+                  ) : (
+                    <>
+                      {/* Header identity + IP */}
+                      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3.5">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                              {selectedVisitor.displayLabel}
+                            </span>
+                            {segmentBadge(selectedVisitor.segment)}
+                            {selectedVisitor.userRole && (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-200 dark:bg-slate-800 text-[10px] font-bold uppercase text-slate-700 dark:text-slate-300">
+                                {selectedVisitor.userRole}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                            <span>
+                              IP : <strong className="text-slate-900 dark:text-white">{selectedVisitor.ipAddresses.join(', ') || selectedVisitor.ipAddress}</strong>
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3 h-3 text-emerald-600" />
+                              {selectedVisitor.city}, {selectedVisitor.countryCode}
+                            </span>
+                            <span>
+                              {selectedVisitor.deviceType} · {selectedVisitor.osName} · {selectedVisitor.browserName}
+                            </span>
+                            <span>Source : {selectedVisitor.trafficSource}</span>
+                          </div>
+                          <div className="text-[10.5px] text-slate-500">
+                            1ère visite : {formatDateTime(selectedVisitor.firstSeenAt)} · Dernière activité : {formatDateTime(selectedVisitor.lastSeenAt)}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={loadingAiVisitorKey === selectedVisitor.visitorKey}
+                          onClick={() => void handleRunVisitorAiAnalysis(selectedVisitor.visitorKey)}
+                          className="h-8 px-3 rounded-xl bg-slate-900 dark:bg-emerald-600 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0"
+                        >
+                          <Sparkles className={`w-3.5 h-3.5 ${loadingAiVisitorKey === selectedVisitor.visitorKey ? 'animate-spin' : ''}`} />
+                          {loadingAiVisitorKey === selectedVisitor.visitorKey ? 'Analyse IA...' : 'Analyse IA Gemini'}
+                        </button>
+                      </div>
+
+                      {/* Visitor Time & Activity Strip */}
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                        <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-slate-500">Temps total site</div>
+                          <div className="font-mono font-extrabold text-sm text-emerald-700 dark:text-emerald-400">
+                            {formatDurationHuman(selectedVisitor.totalTimeSec)}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-slate-500">Temps moy./page</div>
+                          <div className="font-mono font-extrabold text-sm text-slate-900 dark:text-white">
+                            {formatDurationHuman(selectedVisitor.avgTimePerPageSec)}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-slate-500">Impressions</div>
+                          <div className="font-mono font-extrabold text-sm text-slate-900 dark:text-white">
+                            {selectedVisitor.impressionsCount}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-slate-500">Actions tracées</div>
+                          <div className="font-mono font-extrabold text-sm text-slate-900 dark:text-white">
+                            {selectedVisitor.actionsCount}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-slate-500">Scroll max</div>
+                          <div className="font-mono font-extrabold text-sm text-slate-900 dark:text-white">
+                            {selectedVisitor.maxScrollPct}%
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Behavioral Diagnosis: Objective & What they really want */}
+                      <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/50 dark:bg-emerald-950/20 p-3.5 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-extrabold text-emerald-900 dark:text-emerald-200">
+                            Analyse Comportementale · {selectedVisitor.behaviorAnalysis.probablePersona}
+                          </span>
+                          {intentBadge(
+                            selectedVisitor.behaviorAnalysis.intentTemperature,
+                            selectedVisitor.behaviorAnalysis.intentScore
+                          )}
+                        </div>
+                        <div>
+                          <span className="font-bold text-slate-800 dark:text-slate-100">Objectif détecté : </span>
+                          <span className="text-slate-700 dark:text-slate-300">
+                            {selectedVisitor.behaviorAnalysis.primaryObjective}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-bold text-slate-800 dark:text-slate-100">Ce qu’il veut vraiment : </span>
+                          <span className="text-slate-700 dark:text-slate-300">
+                            {selectedVisitor.behaviorAnalysis.whatTheyReallyWant}
+                          </span>
+                        </div>
+                        {selectedVisitor.behaviorAnalysis.frictionPoint && (
+                          <div className="text-amber-800 dark:text-amber-300 font-semibold">
+                            Point de friction : {selectedVisitor.behaviorAnalysis.frictionPoint}
+                          </div>
+                        )}
+                        <div className="text-[11px] text-emerald-800 dark:text-emerald-300 font-semibold">
+                          Prochaine action recommandée : {selectedVisitor.behaviorAnalysis.recommendedNextAction}
+                        </div>
+                        {selectedVisitor.behaviorAnalysis.detectedSignals.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {selectedVisitor.behaviorAnalysis.detectedSignals.map((sig) => (
+                              <span
+                                key={sig}
+                                className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300"
+                              >
+                                {sig}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {selectedAi && (
+                        <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30 p-3.5 space-y-1.5 text-xs">
+                          <div className="font-extrabold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5" />
+                            Synthèse IA Approfondie ({selectedAi.model})
+                          </div>
+                          <div>
+                            <strong>Objectif profond :</strong> {selectedAi.deepObjective}
+                          </div>
+                          <div>
+                            <strong>Motivation réelle :</strong> {selectedAi.hiddenMotivation}
+                          </div>
+                          {selectedAi.conversionBlockers.length > 0 && (
+                            <div>
+                              <strong>Freins identifiés :</strong> {selectedAi.conversionBlockers.join(' · ')}
+                            </div>
+                          )}
+                          <div className="font-semibold text-indigo-800 dark:text-indigo-300">
+                            Action suggérée : {selectedAi.recommendedCopyOrAction}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Time spent on each page visited */}
+                      <div className="space-y-2">
+                        <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                          Temps passé sur chaque page ({selectedVisitor.pagesVisited.length})
+                        </div>
+                        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                          <table className="w-full text-[11px]">
+                            <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-500 text-left">
+                              <tr>
+                                <th className="py-2 px-3">Page</th>
+                                <th className="py-2 px-2 text-right">Impressions</th>
+                                <th className="py-2 px-2 text-right">Temps passé</th>
+                                <th className="py-2 px-3 text-right">Scroll max</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
+                              {selectedVisitor.pagesVisited.map((pg) => (
+                                <tr key={pg.pagePath}>
+                                  <td className="py-1.5 px-3 text-slate-800 dark:text-slate-200 truncate max-w-[200px]">
+                                    {pg.pagePath}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right tabular-nums">{pg.impressions}</td>
+                                  <td className="py-1.5 px-2 text-right font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                    {formatDurationHuman(pg.timeSec)}
+                                  </td>
+                                  <td className="py-1.5 px-3 text-right tabular-nums">{pg.maxScrollPct}%</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      {/* Chronological action timeline + time per action */}
+                      <div className="space-y-2">
+                        <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                          Détail de chaque action &amp; temps passé ({selectedVisitor.actionsTimeline.length})
+                        </div>
+                        {selectedVisitor.actionsTimeline.length === 0 ? (
+                          <p className="text-[11px] text-slate-500">
+                            Aucune action interactive enregistrée pour cet utilisateur sur cette période.
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                            {selectedVisitor.actionsTimeline.map((act) => (
+                              <div
+                                key={act.id}
+                                className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px]"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="font-bold text-slate-900 dark:text-white truncate">
+                                    {act.actionLabel}
+                                  </div>
+                                  <div className="text-[10px] font-mono text-slate-500 truncate">
+                                    {formatDateTime(act.timestamp)} · {act.pagePath} · [{act.actionCategory}]
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0 font-mono">
+                                  <div className="font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                    {act.durationSec > 0 ? `${act.durationSec}s` : '<1s'}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 tabular-nums">scroll {act.scrollDepth}%</div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* VIEW 2: GLOBAL TIME & IMPRESSIONS PER PAGE */}
+            {visitorSubView === 'pages' && (
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 text-left">
+                    <tr>
+                      <th className="py-2.5 px-3">Page</th>
+                      <th className="py-2.5 px-3 text-right">Impressions</th>
+                      <th className="py-2.5 px-3 text-right">Visiteurs uniques</th>
+                      <th className="py-2.5 px-3 text-right">Temps cumulé</th>
+                      <th className="py-2.5 px-3 text-right">Temps moyen</th>
+                      <th className="py-2.5 px-3 text-right">Scroll moyen</th>
+                      <th className="py-2.5 px-3 text-right">Rebond est.</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
+                    {!intel?.pageMetrics.length ? (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-slate-500 font-sans">
+                          Aucune page enregistrée sur cette période.
+                        </td>
+                      </tr>
+                    ) : (
+                      intel.pageMetrics.map((pg) => (
+                        <tr key={pg.pagePath} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-2 px-3 font-bold text-slate-900 dark:text-white">{pg.pagePath}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{pg.impressions}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{pg.uniqueVisitors}</td>
+                          <td className="py-2 px-3 text-right font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            {formatDurationHuman(pg.totalTimeSec)}
+                          </td>
+                          <td className="py-2 px-3 text-right tabular-nums">{formatDurationHuman(pg.avgTimeSec)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{pg.avgScrollPct}%</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{pg.bounceRatePct}%</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* VIEW 3: GLOBAL TIME & FREQUENCY PER ACTION */}
+            {visitorSubView === 'actions' && (
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 text-left">
+                    <tr>
+                      <th className="py-2.5 px-3">Action utilisateur</th>
+                      <th className="py-2.5 px-3">Catégorie</th>
+                      <th className="py-2.5 px-3 text-right">Occurrences</th>
+                      <th className="py-2.5 px-3 text-right">Utilisateurs</th>
+                      <th className="py-2.5 px-3 text-right">Temps cumulé</th>
+                      <th className="py-2.5 px-3 text-right">Temps moy. / action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {!intel?.actionMetrics.length ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-slate-500">
+                          Aucune action utilisateur enregistrée sur cette période.
+                        </td>
+                      </tr>
+                    ) : (
+                      intel.actionMetrics.map((act) => (
+                        <tr key={`${act.actionCategory}-${act.actionLabel}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{act.actionLabel}</td>
+                          <td className="py-2 px-3">
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-bold">
+                              {act.actionCategory}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{act.count}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{act.uniqueVisitors}</td>
+                          <td className="py-2 px-3 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            {formatDurationHuman(act.totalTimeSec)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{act.avgTimeSec}s</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Behavioral Radar (Cities, Services, Flows, FAQ Misses) + Creator Badges + Bot Crawls */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">

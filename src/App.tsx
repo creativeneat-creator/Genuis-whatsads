@@ -414,14 +414,46 @@ export default function App() {
     return applyLanguageToDocument(language);
   }, [language, view, activeTab]);
 
-  const currentRouteRef = useRef<{ path: string; enteredAt: number; maxScroll: number; prevPath: string }>({
+  const currentRouteRef = useRef<{
+    path: string;
+    enteredAt: number;
+    visibleSince: number;
+    lastActionAt: number;
+    maxScroll: number;
+    prevPath: string;
+    serviceTag: string;
+    userRole: string | undefined;
+  }>({
     path: '/',
     enteredAt: Date.now(),
+    visibleSince: Date.now(),
+    lastActionAt: Date.now(),
     maxScroll: 0,
     prevPath: '',
+    serviceTag: 'landing',
+    userRole: undefined,
   });
 
   useEffect(() => {
+    const flushPageDwell = (useBeacon: boolean) => {
+      const ref = currentRouteRef.current;
+      if (!ref.path || ref.visibleSince <= 0) return;
+      const now = Date.now();
+      const dwell = Math.max(0, Math.min(1_800_000, now - ref.visibleSince));
+      ref.visibleSince = document.visibilityState === 'hidden' ? 0 : now;
+      if (dwell >= 800) {
+        trackBehaviorEvent({
+          eventType: 'page_leave',
+          pagePath: ref.path,
+          serviceTag: ref.serviceTag,
+          durationMs: dwell,
+          scrollDepth: ref.maxScroll,
+          userRole: ref.userRole,
+          useBeacon,
+        });
+      }
+    };
+
     const onScroll = () => {
       const docEl = document.documentElement;
       const scrollTop = window.scrollY || docEl.scrollTop || 0;
@@ -431,10 +463,81 @@ export default function App() {
         currentRouteRef.current.maxScroll = pct;
       }
     };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPageDwell(true);
+      } else {
+        currentRouteRef.current.visibleSince = Date.now();
+        currentRouteRef.current.lastActionAt = Date.now();
+      }
+    };
+
+    const onPageHide = () => {
+      flushPageDwell(true);
+    };
+
+    let lastClickKey = '';
+    let lastClickTs = 0;
+    const onGlobalClick = (e: MouseEvent) => {
+      const rawTarget = e.target as HTMLElement | null;
+      if (!rawTarget || typeof rawTarget.closest !== 'function') return;
+      const el = rawTarget.closest('button, a, [role="tab"], [data-track-action]') as HTMLElement | null;
+      if (!el) return;
+
+      const explicitLabel = el.getAttribute('data-track-action')?.trim();
+      const ariaLabel = el.getAttribute('aria-label')?.trim();
+      const titleLabel = el.getAttribute('title')?.trim();
+      const textContent = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      const rawLabel = explicitLabel || ariaLabel || titleLabel || textContent;
+      if (!rawLabel || rawLabel.length < 2 || rawLabel.length > 90) return;
+
+      const label = rawLabel.slice(0, 80);
+      const now = Date.now();
+      const dedupKey = `${currentRouteRef.current.path}:${label}`;
+      if (dedupKey === lastClickKey && now - lastClickTs < 450) return;
+      lastClickKey = dedupKey;
+      lastClickTs = now;
+
+      const lower = label.toLowerCase();
+      const href = el.getAttribute('href') || '';
+      const actionTarget = (el.id || href || el.getAttribute('data-track-action') || el.tagName.toLowerCase()).slice(0, 100);
+      let actionCategory = 'cta';
+      if (/studio|détour|décor|vidéo|audio|catalogue|fond|recadr/i.test(lower)) actionCategory = 'studio';
+      else if (/faq|question/i.test(lower)) actionCategory = 'faq';
+      else if (/campagne|mission|publier|lancer|booster|annonce/i.test(lower)) actionCategory = 'campaign';
+      else if (/simul|budget|tarif|cpv|cpc|cpm|cpa|devise|fcfa|xof/i.test(lower)) actionCategory = 'simulator';
+      else if (/connex|inscri|compte|espace|déconnex/i.test(lower)) actionCategory = 'auth';
+      else if (/contact|assist|support|chat|message/i.test(lower)) actionCategory = 'contact';
+      else if (/annonceur|éditeur|influenceur|agence|creator|publisher|advertiser/i.test(lower)) actionCategory = 'role_tab';
+      else if (el.tagName === 'A' || el.getAttribute('role') === 'tab' || /accueil|à propos|confidentialit|conditions/i.test(lower)) actionCategory = 'navigation';
+
+      const elapsedMs = Math.max(0, Math.min(300_000, now - (currentRouteRef.current.lastActionAt || currentRouteRef.current.enteredAt)));
+      currentRouteRef.current.lastActionAt = now;
+
+      trackBehaviorEvent({
+        eventType: 'action',
+        pagePath: currentRouteRef.current.path || '/',
+        serviceTag: currentRouteRef.current.serviceTag,
+        durationMs: elapsedMs,
+        scrollDepth: currentRouteRef.current.maxScroll,
+        userRole: currentRouteRef.current.userRole,
+        actionLabel: label,
+        actionCategory,
+        actionTarget,
+      });
+    };
+
     window.addEventListener('scroll', onScroll, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('click', onGlobalClick, true);
     const stopCwv = initCoreWebVitalsTracker(() => currentRouteRef.current.path);
     return () => {
       window.removeEventListener('scroll', onScroll);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('click', onGlobalClick, true);
       stopCwv();
     };
   }, []);
@@ -469,12 +572,13 @@ export default function App() {
       : 'landing';
 
     const prev = currentRouteRef.current;
-    if (prev.path && prev.path !== pagePath) {
-      const dwell = Math.max(0, Date.now() - prev.enteredAt);
-      if (dwell >= 1200) {
+    if (prev.path && prev.path !== pagePath && prev.visibleSince > 0) {
+      const dwell = Math.max(0, Math.min(1_800_000, Date.now() - prev.visibleSince));
+      if (dwell >= 800) {
         trackBehaviorEvent({
           eventType: 'page_leave',
           pagePath: prev.path,
+          serviceTag: prev.serviceTag,
           durationMs: dwell,
           scrollDepth: prev.maxScroll,
           userRole: user?.role,
@@ -482,12 +586,17 @@ export default function App() {
       }
     }
 
+    const now = Date.now();
     const previousPath = prev.path !== pagePath ? prev.path : prev.prevPath;
     currentRouteRef.current = {
       path: pagePath,
-      enteredAt: Date.now(),
+      enteredAt: now,
+      visibleSince: now,
+      lastActionAt: now,
       maxScroll: 0,
       prevPath: previousPath,
+      serviceTag,
+      userRole: user?.role,
     };
 
     void refreshSiteConfig().then(() => {

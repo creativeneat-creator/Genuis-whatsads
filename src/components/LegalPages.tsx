@@ -118,9 +118,9 @@ const PRIVACY_ARTICLES: PrivacyArticle[] = [
     id: 'responsable',
     num: '01',
     title: 'Responsable de traitement & champ d’application',
-    summary: '{siteName} est opéré par {companyLegalName} pour les annonceurs, éditeurs et agences.',
+    summary: '{siteName} est opéré par {companyLegalName} (écosystème Genuis SEO, Genuis Reach, Geniis & {siteName}) pour les annonceurs, éditeurs et agences.',
     bullets: [
-      'La présente Politique de Confidentialité décrit la manière dont {siteName} (une plateforme de {companyLegalName}) collecte, utilise, protège et conserve vos données personnelles sur le site web, les tableaux de bord professionnels et les applications mobiles associées.',
+      'La présente Politique de Confidentialité décrit la manière dont {siteName} (une plateforme détenue par {companyLegalName}, aux côtés de Genuis SEO, Genuis Reach et Geniis) collecte, utilise, protège et conserve vos données personnelles sur le site web, les tableaux de bord professionnels et les applications mobiles associées.',
       'Elle s’applique à l’ensemble des utilisateurs : Annonceurs, Éditeurs & Influenceurs, Agences partenaires, Visiteurs de liens de suivi publicitaire et destinataires de rapports clients partagés.',
       'En créant un compte ou en utilisant nos services, vous reconnaissez avoir pris connaissance des engagements décrits ci-dessous.',
     ],
@@ -447,7 +447,7 @@ const FALLBACK_UNIVERSAL_RULES: UniversalRuleItem[] = [
   {
     id: 'scope',
     title: '1. Objet, portée mondiale ({countriesCount}+ pays) & inscription Bi-Canal',
-    text: '{siteName} fournit une infrastructure technologique de mise en relation publicitaire, d’attribution temps réel et de gestion comptable multi-devises dans plus de {countriesCount} pays exploitée par {companyLegalName}. L’inscription s’effectue par e-mail vérifié (protégé contre les adresses jetables) ou par numéro mobile SIM réel (vérifié par SMS OTP unique avec filtrage anti-VoIP) et est réservée aux personnes majeures ou entités légalement constituées.',
+    text: '{siteName} fournit une infrastructure technologique de mise en relation publicitaire, d’attribution temps réel et de gestion comptable multi-devises dans plus de {countriesCount} pays exploitée par {companyLegalName} (écosystème Genuis SEO, Genuis Reach, Geniis et {siteName}). L’inscription s’effectue par e-mail vérifié (protégé contre les adresses jetables) ou par numéro mobile SIM réel (vérifié par SMS OTP unique avec filtrage anti-VoIP) et est réservée aux personnes majeures ou entités légalement constituées.',
   },
   {
     id: 'ledger',

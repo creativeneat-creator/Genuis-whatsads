@@ -753,7 +753,8 @@ export type BehavioralEventType =
   | 'auth_view'
   | 'cta_click'
   | 'faq_open'
-  | 'faq_miss';
+  | 'faq_miss'
+  | 'action';
 
 export interface BehavioralTrackParams {
   eventType: BehavioralEventType;
@@ -767,6 +768,80 @@ export interface BehavioralTrackParams {
   clsScore?: number;
   ttfbMs?: number;
   userRole?: string;
+  actionLabel?: string;
+  actionCategory?: string;
+  actionTarget?: string;
+  metadata?: Record<string, unknown>;
+  useBeacon?: boolean;
+}
+
+const VISITOR_ID_STORAGE_KEY = 'whatsads_visitor_id';
+const VISITOR_FIRST_SEEN_KEY = 'whatsads_visitor_first_seen';
+const VISITOR_COUNT_STORAGE_KEY = 'whatsads_visitor_visits_count';
+const VISITOR_LAST_ACTIVITY_KEY = 'whatsads_visitor_last_activity';
+const VISIT_SESSION_STORAGE_KEY = 'whatsads_visit_session_id';
+
+function generateLocalClientId(prefix: string): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}_${crypto.randomUUID().replace(/-/g, '')}`;
+    }
+  } catch {
+    // ignore
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export function getOrCreateVisitorIdentity(): {
+  visitorId: string;
+  visitSessionId: string;
+  isReturning: boolean;
+  visitCount: number;
+} {
+  if (typeof window === 'undefined') {
+    return { visitorId: 'ssr_visitor', visitSessionId: 'ssr_session', isReturning: false, visitCount: 1 };
+  }
+  try {
+    const now = Date.now();
+    let visitorId = window.localStorage.getItem(VISITOR_ID_STORAGE_KEY) || '';
+    let firstSeen = window.localStorage.getItem(VISITOR_FIRST_SEEN_KEY) || '';
+    let visitCount = Number(window.localStorage.getItem(VISITOR_COUNT_STORAGE_KEY) || '0') || 0;
+    const lastActivityMs = Number(window.localStorage.getItem(VISITOR_LAST_ACTIVITY_KEY) || '0') || 0;
+
+    let visitSessionId = window.sessionStorage.getItem(VISIT_SESSION_STORAGE_KEY) || '';
+    const sessionTimedOut = lastActivityMs > 0 && now - lastActivityMs > 30 * 60 * 1000;
+
+    if (!visitorId) {
+      visitorId = generateLocalClientId('vis');
+      firstSeen = new Date(now).toISOString();
+      visitCount = 1;
+      visitSessionId = generateLocalClientId('sess');
+      window.localStorage.setItem(VISITOR_ID_STORAGE_KEY, visitorId);
+      window.localStorage.setItem(VISITOR_FIRST_SEEN_KEY, firstSeen);
+      window.localStorage.setItem(VISITOR_COUNT_STORAGE_KEY, '1');
+      window.sessionStorage.setItem(VISIT_SESSION_STORAGE_KEY, visitSessionId);
+    } else if (!visitSessionId || sessionTimedOut) {
+      visitSessionId = generateLocalClientId('sess');
+      visitCount = Math.max(1, visitCount + 1);
+      window.localStorage.setItem(VISITOR_COUNT_STORAGE_KEY, String(visitCount));
+      window.sessionStorage.setItem(VISIT_SESSION_STORAGE_KEY, visitSessionId);
+    } else if (visitCount <= 0) {
+      visitCount = 1;
+      window.localStorage.setItem(VISITOR_COUNT_STORAGE_KEY, '1');
+    }
+
+    window.localStorage.setItem(VISITOR_LAST_ACTIVITY_KEY, String(now));
+    const ageHours = firstSeen ? (now - new Date(firstSeen).getTime()) / 3_600_000 : 0;
+    const isReturning = visitCount > 1 || ageHours >= 1;
+    return { visitorId, visitSessionId, isReturning, visitCount };
+  } catch {
+    return {
+      visitorId: generateLocalClientId('vis'),
+      visitSessionId: generateLocalClientId('sess'),
+      isReturning: false,
+      visitCount: 1,
+    };
+  }
 }
 
 function readUtmParams(): { utmSource?: string; utmMedium?: string; utmCampaign?: string } {
@@ -809,10 +884,11 @@ function forwardSafeEventToGtag(params: BehavioralTrackParams): void {
       });
     } else if (params.eventType === 'contact_submit') {
       w.gtag('event', 'generate_lead', { page_path: params.pagePath });
-    } else if (params.eventType === 'cta_click' || params.eventType === 'faq_open' || params.eventType === 'service_view') {
+    } else if (params.eventType === 'cta_click' || params.eventType === 'faq_open' || params.eventType === 'service_view' || params.eventType === 'action') {
       w.gtag('event', params.eventType, {
         page_path: params.pagePath,
         service_tag: params.serviceTag,
+        action_label: params.actionLabel,
       });
     }
   } catch {
@@ -831,28 +907,91 @@ export function trackBehaviorEvent(params: BehavioralTrackParams): void {
     timezone = undefined;
   }
   const utm = readUtmParams();
+  const identity = getOrCreateVisitorIdentity();
+
+  const payload = {
+    eventType: params.eventType,
+    pagePath: params.pagePath,
+    referrer: typeof document !== 'undefined' ? document.referrer : '',
+    timezone,
+    serviceTag: params.serviceTag,
+    previousPath: params.previousPath,
+    durationMs: params.durationMs,
+    scrollDepth: params.scrollDepth,
+    lcpMs: params.lcpMs,
+    inpMs: params.inpMs,
+    clsScore: params.clsScore,
+    ttfbMs: params.ttfbMs,
+    userRole: params.userRole,
+    visitorId: identity.visitorId,
+    visitSessionId: identity.visitSessionId,
+    isReturning: identity.isReturning,
+    visitCount: identity.visitCount,
+    actionLabel: params.actionLabel,
+    actionCategory: params.actionCategory,
+    actionTarget: params.actionTarget,
+    metadata: params.metadata,
+    ...utm,
+  };
+
+  if (params.useBeacon && typeof window !== 'undefined') {
+    try {
+      const jsonBody = JSON.stringify(payload);
+      if (typeof fetch === 'function') {
+        fetch('/api/v1/public/analytics/track', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: jsonBody,
+          keepalive: true,
+          credentials: 'same-origin',
+        }).catch(() => {});
+        return;
+      }
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon(
+          '/api/v1/public/analytics/track',
+          new Blob([jsonBody], { type: 'application/json' })
+        );
+        return;
+      }
+    } catch {
+      // fall through to regular apiRequest
+    }
+  }
 
   apiRequest('/api/v1/public/analytics/track', {
     method: 'POST',
-    offlineQueueable: true,
+    offlineQueueable: !params.useBeacon,
     offlineLabel: 'Mesure analytique',
-    body: {
-      eventType: params.eventType,
-      pagePath: params.pagePath,
-      referrer: typeof document !== 'undefined' ? document.referrer : '',
-      timezone,
-      serviceTag: params.serviceTag,
-      previousPath: params.previousPath,
-      durationMs: params.durationMs,
-      scrollDepth: params.scrollDepth,
-      lcpMs: params.lcpMs,
-      inpMs: params.inpMs,
-      clsScore: params.clsScore,
-      ttfbMs: params.ttfbMs,
-      userRole: params.userRole,
-      ...utm,
-    },
+    body: payload,
   }).catch(() => {});
+}
+
+export function trackUserAction(
+  actionLabel: string,
+  actionCategory: string,
+  pagePath: string,
+  extra?: {
+    serviceTag?: string;
+    actionTarget?: string;
+    durationMs?: number;
+    scrollDepth?: number;
+    userRole?: string;
+    metadata?: Record<string, unknown>;
+  }
+): void {
+  trackBehaviorEvent({
+    eventType: 'action',
+    pagePath,
+    actionLabel,
+    actionCategory,
+    serviceTag: extra?.serviceTag,
+    actionTarget: extra?.actionTarget,
+    durationMs: extra?.durationMs,
+    scrollDepth: extra?.scrollDepth,
+    userRole: extra?.userRole,
+    metadata: extra?.metadata,
+  });
 }
 
 export function trackGenuisEvent(

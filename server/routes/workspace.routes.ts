@@ -28,7 +28,7 @@ import {
   sendJsonWithEtag,
 } from '../db/supabaseCache.service.ts';
 import { purgeAutomatedTestArtifacts, purgeTemporaryTestAccounts } from '../modules/identity/testAccounts.seed.ts';
-import { authenticateSession, requireCapability, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
+import { authenticateSession, extractSessionTokenFromRequest, requireCapability, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { DEFAULT_ROLE_CAPABILITIES } from '../modules/identity/roleCapabilities.ts';
 import { getCampaignEscrowBreakdown, settleWorthDocumentedViews, verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
 import { decryptSensitivePii, encryptSensitivePii } from '../modules/security/piiCrypto.ts';
@@ -116,11 +116,13 @@ import {
   assertSafePublicHttpUrl,
   buildAuditChecksWithProposals,
   buildGa4ComparisonAndDecisions,
+  buildWarRoomVisitorIntelligence,
   compressAllHeavyWarRoomMedia,
   compressWarRoomMediaAsset,
   crawlCompetitorSite,
   createSeoFaqFromKeyword,
   discoverCountryKeywords,
+  generateVisitorAiDeepAnalysis,
   getIndexNowKey,
   inspectSpeedAndLcpAssets,
   integrateKeywordTarget,
@@ -4719,6 +4721,7 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
     'cta_click',
     'faq_open',
     'faq_miss',
+    'action',
   ]);
   const eventType = allowedEvents.has(String(b.eventType)) ? String(b.eventType) : 'pageview';
   const pagePath = String(b.pagePath || '/').trim().slice(0, 180) || '/';
@@ -4735,7 +4738,34 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
 
   const now = new Date().toISOString();
   const dayKey = now.slice(0, 10);
-  const sessionHash = hashToken(`${req.ip || '0.0.0.0'}:${ua}:${dayKey}`).slice(0, 24);
+  const clientIp = extractClientIp(req) || 'unknown';
+  const ipHash = clientIp !== 'unknown' ? hashToken(clientIp).slice(0, 24) : null;
+
+  const rawVisitorId = typeof b.visitorId === 'string' ? b.visitorId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) : '';
+  const visitorKey = rawVisitorId.length >= 8 ? rawVisitorId : `srv_${hashToken(`${clientIp}:${ua}`).slice(0, 20)}`;
+
+  const rawSessionId = typeof b.visitSessionId === 'string' ? b.visitSessionId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) : '';
+  const sessionHash = rawSessionId.length >= 6 ? rawSessionId : hashToken(`${visitorKey}:${dayKey}`).slice(0, 24);
+
+  const db = getDb();
+  let resolvedUser: { id: string; email: string; full_name: string; role: string } | undefined;
+  try {
+    const { token: rawSessionToken } = extractSessionTokenFromRequest(req);
+    if (rawSessionToken) {
+      resolvedUser = db
+        .prepare(`
+          SELECT u.id, u.email, u.full_name, u.role
+          FROM sessions s
+          JOIN users u ON u.id = s.user_id
+          WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+          LIMIT 1
+        `)
+        .get(hashToken(rawSessionToken), now) as { id: string; email: string; full_name: string; role: string } | undefined;
+    }
+  } catch {
+    resolvedUser = undefined;
+  }
+
   const durationMs = Number.isFinite(Number(b.durationMs)) ? Math.max(0, Math.min(3_600_000, Math.round(Number(b.durationMs)))) : 0;
   const scrollDepth = Number.isFinite(Number(b.scrollDepth)) ? Math.max(0, Math.min(100, Math.round(Number(b.scrollDepth)))) : 0;
   const serviceTag = b.serviceTag ? String(b.serviceTag).trim().slice(0, 80) : null;
@@ -4747,17 +4777,24 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
   const utmSource = b.utmSource ? String(b.utmSource).trim().slice(0, 80) : null;
   const utmMedium = b.utmMedium ? String(b.utmMedium).trim().slice(0, 80) : null;
   const utmCampaign = b.utmCampaign ? String(b.utmCampaign).trim().slice(0, 80) : null;
-  const userRole = b.userRole ? String(b.userRole).trim().slice(0, 40) : null;
+  const userRole = resolvedUser?.role || (b.userRole ? String(b.userRole).trim().slice(0, 40) : null);
+  const actionLabel = b.actionLabel ? String(b.actionLabel).trim().slice(0, 120) : null;
+  const actionCategory = b.actionCategory ? String(b.actionCategory).trim().slice(0, 40) : null;
+  const actionTarget = b.actionTarget ? String(b.actionTarget).trim().slice(0, 120) : null;
+  const metadataJson = b.metadata && typeof b.metadata === 'object' ? JSON.stringify(b.metadata).slice(0, 1200) : null;
+  const isReturningClient = b.isReturning ? 1 : 0;
+  const clientVisitCount = Number.isFinite(Number(b.visitCount)) ? Math.max(1, Math.min(10_000, Math.round(Number(b.visitCount)))) : 1;
   const eventId = randomUUID();
 
-  const db = getDb();
   db.prepare(`
     INSERT INTO genuis_analytics_events (
       id, event_type, page_path, referrer_host, country_code, device_type, session_hash, created_at,
       city, region, os_name, browser_name, traffic_source, duration_ms, scroll_depth,
       service_tag, previous_path, lcp_ms, inp_ms, cls_score, ttfb_ms,
-      utm_source, utm_medium, utm_campaign, user_role
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      utm_source, utm_medium, utm_campaign, user_role,
+      visitor_key, ip_address, ip_hash, user_id, user_email, user_name,
+      action_label, action_category, action_target, metadata_json, is_returning_client, client_visit_count
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     eventId,
     eventType,
@@ -4783,7 +4820,19 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
     utmSource,
     utmMedium,
     utmCampaign,
-    userRole
+    userRole,
+    visitorKey,
+    clientIp === 'unknown' ? null : clientIp,
+    ipHash,
+    resolvedUser?.id ?? null,
+    resolvedUser?.email ?? null,
+    resolvedUser?.full_name ?? null,
+    actionLabel,
+    actionCategory,
+    actionTarget,
+    metadataJson,
+    isReturningClient,
+    clientVisitCount
   );
 
   queueIncrementalPostgresRow('genuis_analytics_events', {
@@ -4812,6 +4861,18 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
     utm_medium: utmMedium,
     utm_campaign: utmCampaign,
     user_role: userRole,
+    visitor_key: visitorKey,
+    ip_address: clientIp === 'unknown' ? null : clientIp,
+    ip_hash: ipHash,
+    user_id: resolvedUser?.id ?? null,
+    user_email: resolvedUser?.email ?? null,
+    user_name: resolvedUser?.full_name ?? null,
+    action_label: actionLabel,
+    action_category: actionCategory,
+    action_target: actionTarget,
+    metadata_json: metadataJson,
+    is_returning_client: isReturningClient,
+    client_visit_count: clientVisitCount,
   });
 
   res.status(201).json({ tracked: true });
@@ -5361,7 +5422,7 @@ workspaceRouter.delete('/admin/faqs/:id', authenticateSession, requireRoles('sup
 // ADMIN SOVEREIGN SEO WAR ROOM, KEYWORD RADAR, COMPETITORS, BOT LOGS & GA4 COMPARATOR
 // ============================================================
 
-workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (_req, res) => {
+workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req, res) => {
   try {
     await ensureDynamicConfigFreshFromSupabase();
     await ensureOperationalTablesFreshFromSupabase(
@@ -5462,6 +5523,10 @@ workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('su
     const activeFaqRow = db.prepare('SELECT COUNT(*) as cnt FROM faq_items WHERE active = 1').get() as { cnt: number };
     const coldSeo = await querySeoColdLogsFromSupabase(since30d);
 
+    const visitorDays = Number.isFinite(Number(req.query.days)) ? Math.max(1, Math.min(90, Number(req.query.days))) : 30;
+    const includeAdmins = req.query.includeAdmins !== 'false';
+    const visitorIntelligence = buildWarRoomVisitorIntelligence({ days: visitorDays, includeAdmins });
+
     res.json({
       keywords,
       competitors,
@@ -5485,6 +5550,7 @@ workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('su
       topCities: coldSeo?.topCities?.length ? coldSeo.topCities : topCities,
       topServices,
       navigationFlows,
+      visitorIntelligence,
       indexNowKey: getIndexNowKey(),
       programmaticPagesCount: SEO_PRIORITY_COUNTRIES.length * SEO_CHANNEL_CATALOG.length,
       channelsCatalog: SEO_CHANNEL_CATALOG,
@@ -5494,6 +5560,43 @@ workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('su
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement SEO War Room.' });
   }
 });
+
+workspaceRouter.get(
+  '/admin/seo/visitors',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  (req: AuthRequest, res) => {
+    try {
+      const days = Number.isFinite(Number(req.query.days)) ? Math.max(1, Math.min(90, Number(req.query.days))) : 30;
+      const segRaw = String(req.query.segment || 'all');
+      const segment = segRaw === 'new' || segRaw === 'returning' || segRaw === 'old_returning' ? segRaw : 'all';
+      const search = typeof req.query.search === 'string' ? req.query.search : '';
+      const includeAdmins = req.query.includeAdmins !== 'false';
+      const result = buildWarRoomVisitorIntelligence({ days, segment, search, includeAdmins });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement intelligence visiteurs.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/visitors/:visitorKey/ai-analysis',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const visitorKey = String(req.params.visitorKey || '').trim();
+      const days = Number.isFinite(Number(req.body?.days)) ? Math.max(1, Math.min(90, Number(req.body.days))) : 30;
+      const analysis = await generateVisitorAiDeepAnalysis(visitorKey, days);
+      res.json(analysis);
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Analyse IA indisponible pour ce visiteur.',
+      });
+    }
+  }
+);
 
 workspaceRouter.post(
   '/admin/seo/keywords/discover',

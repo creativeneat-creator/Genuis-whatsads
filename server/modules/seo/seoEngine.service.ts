@@ -16,6 +16,7 @@ import { WORLD_COUNTRY_META, parseUserAgentInfo } from '../tracking/telemetry.se
 import { detectCountryFromHeaders, parseCertifiedDistrictBadges } from '../targeting/audienceLearning.service.ts';
 import { fetchFromCloudflareR2, uploadBufferToCloudflareR2 } from '../media/cloudflare.service.ts';
 import { compressImageBuffer, compressVideoBuffer } from '../media/mediaOptimizer.service.ts';
+import { GoogleGenAI } from '@google/genai';
 import { getGscAdminConfig } from './googleSearchConsole.service.ts';
 
 export const SEO_CHANNEL_CATALOG: Array<{
@@ -2903,4 +2904,926 @@ export function renderBotHomepageSsrHtml(baseUrl: string, reqPath: string): stri
   </main>
 </body>
 </html>`;
+}
+
+// ============================================================
+// WAR ROOM VISITOR INTELLIGENCE (IMPRESSIONS, NEW/OLD/RETURNING, IP, DWELL, ACTIONS & INTENT)
+// ============================================================
+
+export type VisitorSegment = 'new' | 'returning' | 'old_returning';
+export type IntentTemperature = 'brulant' | 'chaud' | 'tiede' | 'froid';
+
+export interface VisitorPageDwellItem {
+  pagePath: string;
+  impressions: number;
+  timeSec: number;
+  maxScrollPct: number;
+}
+
+export interface VisitorActionTimelineItem {
+  id: string;
+  timestamp: string;
+  eventType: string;
+  actionLabel: string;
+  actionCategory: string;
+  pagePath: string;
+  durationSec: number;
+  scrollDepth: number;
+  target: string | null;
+}
+
+export interface VisitorBehaviorAnalysis {
+  primaryObjective: string;
+  whatTheyReallyWant: string;
+  probablePersona: string;
+  intentTemperature: IntentTemperature;
+  intentScore: number;
+  detectedSignals: string[];
+  frictionPoint: string | null;
+  recommendedNextAction: string;
+}
+
+export interface WarRoomVisitorProfile {
+  visitorKey: string;
+  displayLabel: string;
+  userId: string | null;
+  userEmail: string | null;
+  userName: string | null;
+  userRole: string | null;
+  segment: VisitorSegment;
+  ipAddress: string;
+  ipAddresses: string[];
+  countryCode: string;
+  city: string;
+  region: string;
+  deviceType: string;
+  osName: string;
+  browserName: string;
+  trafficSource: string;
+  referrerHost: string | null;
+  utmSource: string | null;
+  utmCampaign: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  sessionsCount: number;
+  impressionsCount: number;
+  actionsCount: number;
+  totalTimeSec: number;
+  avgTimePerPageSec: number;
+  maxScrollPct: number;
+  pagesVisited: VisitorPageDwellItem[];
+  actionsTimeline: VisitorActionTimelineItem[];
+  behaviorAnalysis: VisitorBehaviorAnalysis;
+}
+
+export interface WarRoomPageMetric {
+  pagePath: string;
+  impressions: number;
+  uniqueVisitors: number;
+  totalTimeSec: number;
+  avgTimeSec: number;
+  avgScrollPct: number;
+  bounceRatePct: number;
+}
+
+export interface WarRoomActionMetric {
+  actionLabel: string;
+  actionCategory: string;
+  count: number;
+  uniqueVisitors: number;
+  totalTimeSec: number;
+  avgTimeSec: number;
+}
+
+export interface WarRoomVisitorIntelligenceResult {
+  days: number;
+  sinceIso: string;
+  summary: {
+    siteImpressions: number;
+    publicImpressions: number;
+    workspaceImpressions: number;
+    gscImpressions30d: number;
+    totalImpressions: number;
+    uniqueVisitors: number;
+    newVisitors: number;
+    returningVisitors: number;
+    oldVisitorsReturned: number;
+    oldVisitorsHistoricalTotal: number;
+    oldVisitorsInactive: number;
+    totalSessions: number;
+    uniqueIps: number;
+    totalSiteTimeSec: number;
+    avgSiteTimeSec: number;
+    totalActionsCount: number;
+  };
+  pageMetrics: WarRoomPageMetric[];
+  actionMetrics: WarRoomActionMetric[];
+  visitors: WarRoomVisitorProfile[];
+  totalMatchedVisitors: number;
+}
+
+interface RawAnalyticsRow {
+  id: string;
+  event_type: string;
+  page_path: string;
+  referrer_host: string | null;
+  country_code: string | null;
+  device_type: string | null;
+  session_hash: string | null;
+  created_at: string;
+  city: string | null;
+  region: string | null;
+  os_name: string | null;
+  browser_name: string | null;
+  traffic_source: string | null;
+  duration_ms: number | null;
+  scroll_depth: number | null;
+  service_tag: string | null;
+  previous_path: string | null;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  user_role: string | null;
+  visitor_key: string | null;
+  ip_address: string | null;
+  ip_hash: string | null;
+  user_id: string | null;
+  user_email: string | null;
+  user_name: string | null;
+  action_label: string | null;
+  action_category: string | null;
+  action_target: string | null;
+  is_returning_client: number | null;
+  client_visit_count: number | null;
+}
+
+const IMPRESSION_EVENTS = new Set(['pageview', 'service_view', 'creator_showcase_view']);
+const ACTION_EVENTS = new Set([
+  'action',
+  'cta_click',
+  'faq_open',
+  'faq_miss',
+  'contact_submit',
+  'auth_view',
+  'funnel_step',
+  'badge_embed',
+]);
+
+function deriveReadableActionLabel(row: RawAnalyticsRow): { label: string; category: string } {
+  if (row.action_label && row.action_label.trim()) {
+    return {
+      label: row.action_label.trim(),
+      category: row.action_category?.trim() || 'cta',
+    };
+  }
+  switch (row.event_type) {
+    case 'cta_click':
+      return {
+        label: row.service_tag ? `Clic CTA (${row.service_tag})` : `Clic CTA sur ${row.page_path}`,
+        category: 'cta',
+      };
+    case 'auth_view':
+      return { label: 'Ouverture Connexion / Inscription', category: 'auth' };
+    case 'contact_submit':
+      return { label: 'Envoi formulaire Contact', category: 'contact' };
+    case 'faq_open':
+      return { label: row.service_tag ? `Lecture FAQ (${row.service_tag})` : 'Ouverture FAQ', category: 'faq' };
+    case 'faq_miss':
+      return { label: `Recherche FAQ sans réponse : "${row.page_path}"`, category: 'faq' };
+    case 'funnel_step':
+      return { label: row.service_tag ? `Étape tunnel : ${row.service_tag}` : 'Progression tunnel', category: 'campaign' };
+    case 'badge_embed':
+      return { label: 'Intégration Badge Créateur', category: 'cta' };
+    default:
+      return {
+        label: row.service_tag ? `Action (${row.service_tag})` : row.event_type,
+        category: row.action_category?.trim() || 'ui',
+      };
+  }
+}
+
+function inferVisitorBehavior(params: {
+  userRole: string | null;
+  pagesVisited: VisitorPageDwellItem[];
+  actions: VisitorActionTimelineItem[];
+  totalTimeSec: number;
+  sessionsCount: number;
+  segment: VisitorSegment;
+  maxScrollPct: number;
+  trafficSource: string;
+  utmCampaign: string | null;
+}): VisitorBehaviorAnalysis {
+  const {
+    userRole,
+    pagesVisited,
+    actions,
+    totalTimeSec,
+    sessionsCount,
+    segment,
+    maxScrollPct,
+    trafficSource,
+    utmCampaign,
+  } = params;
+
+  const pagePaths = pagesVisited.map((p) => p.pagePath.toLowerCase());
+  const actionBlob = actions.map((a) => `${a.actionCategory} ${a.actionLabel} ${a.pagePath}`).join(' | ').toLowerCase();
+  const pageBlob = pagePaths.join(' | ');
+
+  const signals: string[] = [];
+  if (sessionsCount >= 2 || segment !== 'new') signals.push(`${sessionsCount} visite(s) (${segment === 'old_returning' ? 'ancien visiteur revenu' : 'visiteur revenu'})`);
+  if (totalTimeSec >= 120) signals.push(`Engagement élevé (${Math.round(totalTimeSec)}s sur site)`);
+  if (maxScrollPct >= 70) signals.push(`Lecture profonde (Scroll ${maxScrollPct}%)`);
+  if (utmCampaign) signals.push(`Campagne UTM: ${utmCampaign}`);
+  if (trafficSource && trafficSource !== 'direct') signals.push(`Source: ${trafficSource}`);
+
+  const scores = {
+    advertiser: 0,
+    publisher: 0,
+    agency: 0,
+    studio: 0,
+    trustCheck: 0,
+    supportHelp: 0,
+  };
+
+  if (userRole === 'advertiser') scores.advertiser += 45;
+  if (userRole === 'publisher') scores.publisher += 45;
+  if (userRole === 'agency') scores.agency += 45;
+
+  if (/simul|budget|cpv|cpc|cpm|cpa|lancer.*campagne|annonceur|advertiser|\/app\/campaign/i.test(`${actionBlob} ${pageBlob}`)) {
+    scores.advertiser += 35;
+    signals.push('Intérêt budget / lancement campagne');
+  }
+  if (/éditeur|editeur|influenceur|créateur|createur|gagner|retrait|monétis|publisher|\/createur\//i.test(`${actionBlob} ${pageBlob}`)) {
+    scores.publisher += 35;
+    signals.push('Intérêt monétisation / revenus créateur');
+  }
+  if (/agence|agency|marque blanche|mandat|multi-client/i.test(`${actionBlob} ${pageBlob}`)) {
+    scores.agency += 40;
+    signals.push('Intérêt gestion multi-clients Agence');
+  }
+  if (/studio|détour|detour|décor|decor|vidéo|video|catalogue|ai_studio/i.test(`${actionBlob} ${pageBlob}`)) {
+    scores.studio += 45;
+    signals.push('Exploration Studio Créa (visuels/décors)');
+  }
+  if (/privacy|confidentialit|terms|conditions|about|a propos|séquestre|sequestre|genuis/i.test(`${actionBlob} ${pageBlob}`)) {
+    scores.trustCheck += 28;
+    signals.push('Vérification légalité & confiance Genuis Box');
+  }
+  if (/contact|faq|assist|support|miss/i.test(`${actionBlob} ${pageBlob}`)) {
+    scores.supportHelp += 25;
+  }
+
+  const visitedAuth = pageBlob.includes('/auth') || /connex|inscri|ouverture connexion/i.test(actionBlob);
+  const enteredWorkspace = pageBlob.includes('/app/');
+  const faqMiss = actions.find((a) => a.eventType === 'faq_miss');
+  const contactSent = actions.some((a) => a.eventType === 'contact_submit');
+
+  if (visitedAuth && !enteredWorkspace) {
+    signals.push('A ouvert l’inscription/connexion sans finaliser');
+  }
+  if (contactSent) {
+    signals.push('A envoyé une demande de contact');
+  }
+
+  // Pick dominant intent
+  const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+  const [topKey, topVal] = ranked[0];
+
+  let probablePersona = 'Prospect exploratoire';
+  let primaryObjective = 'Découvrir le fonctionnement global de la plateforme';
+  let whatTheyReallyWant =
+    'Comprendre ce que propose WhatsAds (Groupe Genuis Box), vérifier si la plateforme correspond à son besoin et évaluer les coûts/gains avant de s’engager.';
+  let recommendedNextAction = 'Suivre son parcours sur les prochaines pages et proposer la FAQ adaptée.';
+
+  if (topVal <= 0) {
+    if (totalTimeSec < 15 && pagesVisited.length <= 1) {
+      primaryObjective = 'Survol rapide de la page d’atterrissage';
+      whatTheyReallyWant =
+        'Évalue en quelques secondes si la promesse de la page d’accueil répond immédiatement à son besoin.';
+      recommendedNextAction = 'Optimiser l’accroche au-dessus de la ligne de flottaison et les CTA directs.';
+    }
+  } else if (topKey === 'studio') {
+    probablePersona = userRole ? `Utilisateur (${userRole})` : 'Annonceur / Créateur orienté création';
+    primaryObjective = 'Créer ou retoucher un visuel/décor publicitaire (Studio Créa)';
+    whatTheyReallyWant =
+      'Détourer son produit, recolorer l’arrière-plan ou générer un visuel/vidéo professionnel directement sans outil externe.';
+    recommendedNextAction = 'Vérifier la fluidité de son rendu Studio et son passage à l’étape publication de campagne.';
+  } else if (topKey === 'advertiser') {
+    probablePersona = userRole === 'advertiser' ? 'Annonceur inscrit' : 'Annonceur / Commerçant potentiel';
+    primaryObjective = 'Promouvoir un produit/service et évaluer le ROI du budget';
+    whatTheyReallyWant =
+      'Connaître le prix exact par vue/clic/prospect dans son pays, simuler combien de résultats il aura pour son budget et s’assurer que son argent est protégé (#ESC).';
+    recommendedNextAction =
+      visitedAuth && !enteredWorkspace
+        ? 'Relancer ou lever les frictions d’inscription Annonceur (OTP / paiement local).'
+        : 'Mettre en avant la simulation rapide 4 étapes et la garantie Zéro Frais sur Fraude.';
+  } else if (topKey === 'publisher') {
+    probablePersona = userRole === 'publisher' ? 'Éditeur / Créateur inscrit' : 'Éditeur / Influenceur potentiel';
+    primaryObjective = 'Monétiser ses statuts WhatsApp ou réseaux sociaux';
+    whatTheyReallyWant =
+      'Vérifier combien rapporte chaque vue ou clic, connaître les seuils/délais de retrait Mobile Money et vérifier que son carnet de contacts reste 100 % privé.';
+    recommendedNextAction = 'Mettre en avant les revenus nets transparents, le retrait rapide SLA et le zéro export de contacts.';
+  } else if (topKey === 'agency') {
+    probablePersona = userRole === 'agency' ? 'Agence certifiée' : 'Agence marketing / Consultant';
+    primaryObjective = 'Gérer plusieurs comptes clients et marger en marque blanche';
+    whatTheyReallyWant =
+      'S’assurer du cloisonnement des données clients, des liens de rapports partageables sans exposer ses honoraires et des modes de facturation flexibles.';
+    recommendedNextAction = 'Orienter vers l’Agency Center et la documentation sur le cloisonnement multi-mandats.';
+  } else if (topKey === 'trustCheck' || contactSent) {
+    probablePersona = 'Visiteur en phase de réassurance';
+    primaryObjective = 'Vérifier la fiabilité juridique, la confidentialité et l’identité du groupe Genuis Box';
+    whatTheyReallyWant =
+      'Cherche des preuves concrètes de sérieux (siège, règles de séquestre, protection des données, conditions d’arrêt de campagne) avant de créer un compte ou déposer.';
+    recommendedNextAction = 'Renforcer la visibilité des garanties #ESC, SLA et contact humain Cotonou.';
+  } else if (topKey === 'supportHelp') {
+    probablePersona = 'Visiteur avec question précise';
+    primaryObjective = 'Résoudre un blocage ou obtenir une réponse rapide';
+    whatTheyReallyWant = faqMiss
+      ? `Cherche une réponse précise sur "${faqMiss.actionLabel}" qu’il n’a pas encore trouvée.`
+      : 'Cherche une clarification opérationnelle (paiement, retrait, preuve ou fonctionnement) avant d’agir.';
+    recommendedNextAction = faqMiss
+      ? 'Ajouter immédiatement cette question à la FAQ officielle depuis la War Room.'
+      : 'Vérifier la page FAQ consultée pour lever l’ambiguïté.';
+  }
+
+  let frictionPoint: string | null = null;
+  if (faqMiss) {
+    frictionPoint = `Recherche FAQ sans résultat (${faqMiss.actionLabel})`;
+  } else if (visitedAuth && !enteredWorkspace) {
+    frictionPoint = 'A atteint l’écran Connexion/Inscription sans entrer dans l’espace membre';
+  } else if (totalTimeSec > 45 && actions.length === 0) {
+    frictionPoint = 'Lecture longue sans clic CTA — appel à l’action potentiellement peu visible';
+  } else if (pagesVisited.length === 1 && totalTimeSec < 12 && !enteredWorkspace) {
+    frictionPoint = 'Rebond rapide sur la première page';
+  }
+
+  let intentScore = 18;
+  if (enteredWorkspace) intentScore += 30;
+  if (contactSent) intentScore += 28;
+  if (visitedAuth) intentScore += 18;
+  if (sessionsCount >= 2 || segment !== 'new') intentScore += 15;
+  intentScore += Math.min(18, Math.round(totalTimeSec / 25));
+  intentScore += Math.min(15, actions.length * 3);
+  intentScore += Math.min(10, Math.round(maxScrollPct / 15));
+  intentScore = Math.max(5, Math.min(100, intentScore));
+
+  const intentTemperature: IntentTemperature =
+    intentScore >= 75 ? 'brulant' : intentScore >= 50 ? 'chaud' : intentScore >= 28 ? 'tiede' : 'froid';
+
+  return {
+    primaryObjective,
+    whatTheyReallyWant,
+    probablePersona,
+    intentTemperature,
+    intentScore,
+    detectedSignals: Array.from(new Set(signals)).slice(0, 6),
+    frictionPoint,
+    recommendedNextAction,
+  };
+}
+
+export function buildWarRoomVisitorIntelligence(options?: {
+  days?: number;
+  segment?: 'all' | VisitorSegment;
+  search?: string;
+  includeAdmins?: boolean;
+}): WarRoomVisitorIntelligenceResult {
+  const db = getDb();
+  const days = Math.max(1, Math.min(90, Math.round(Number(options?.days || 30))));
+  const sinceIso = new Date(Date.now() - days * 86_400_000).toISOString();
+  const includeAdmins = options?.includeAdmins !== false;
+
+  const allRows = db
+    .prepare(`
+      SELECT id, event_type, page_path, referrer_host, country_code, device_type, session_hash, created_at,
+             city, region, os_name, browser_name, traffic_source, duration_ms, scroll_depth,
+             service_tag, previous_path, utm_source, utm_medium, utm_campaign, user_role,
+             visitor_key, ip_address, ip_hash, user_id, user_email, user_name,
+             action_label, action_category, action_target, is_returning_client, client_visit_count
+      FROM genuis_analytics_events
+      ORDER BY created_at ASC
+    `)
+    .all() as unknown as RawAnalyticsRow[];
+
+  // Build mapping from raw visitor_key -> authenticated userId when possible so pre-login & post-login unify
+  const visitorKeyToUserId = new Map<string, string>();
+  for (const r of allRows) {
+    if (r.visitor_key && r.user_id) {
+      visitorKeyToUserId.set(r.visitor_key, `usr_${r.user_id}`);
+    }
+  }
+
+  const resolveIdentityKey = (r: RawAnalyticsRow): string => {
+    if (r.user_id) return `usr_${r.user_id}`;
+    if (r.visitor_key && visitorKeyToUserId.has(r.visitor_key)) {
+      return visitorKeyToUserId.get(r.visitor_key)!;
+    }
+    if (r.visitor_key) return r.visitor_key;
+    if (r.ip_hash) return `iph_${r.ip_hash}`;
+    if (r.session_hash) return `ses_${r.session_hash}`;
+    return `anon_${r.id}`;
+  };
+
+  interface HistoryStats {
+    firstSeenAt: string;
+    lastSeenAt: string;
+    hasBeforePeriod: boolean;
+    hasInPeriod: boolean;
+    daysSet: Set<string>;
+    sessionsAll: Set<string>;
+    maxClientVisitCount: number;
+    isAdminOnly: boolean;
+  }
+
+  const historyMap = new Map<string, HistoryStats>();
+  const periodRows: Array<{ row: RawAnalyticsRow; identityKey: string }> = [];
+
+  for (const r of allRows) {
+    const key = resolveIdentityKey(r);
+    const ts = String(r.created_at || '');
+    const isAdminRow = r.user_role === 'super_admin' || r.user_role === 'ops_admin';
+    let h = historyMap.get(key);
+    if (!h) {
+      h = {
+        firstSeenAt: ts,
+        lastSeenAt: ts,
+        hasBeforePeriod: ts < sinceIso,
+        hasInPeriod: ts >= sinceIso,
+        daysSet: new Set([ts.slice(0, 10)]),
+        sessionsAll: new Set(r.session_hash ? [r.session_hash] : []),
+        maxClientVisitCount: Number(r.client_visit_count || 1),
+        isAdminOnly: isAdminRow,
+      };
+      historyMap.set(key, h);
+    } else {
+      if (ts < h.firstSeenAt) h.firstSeenAt = ts;
+      if (ts > h.lastSeenAt) h.lastSeenAt = ts;
+      if (ts < sinceIso) h.hasBeforePeriod = true;
+      if (ts >= sinceIso) h.hasInPeriod = true;
+      h.daysSet.add(ts.slice(0, 10));
+      if (r.session_hash) h.sessionsAll.add(r.session_hash);
+      if ((r.client_visit_count || 1) > h.maxClientVisitCount) {
+        h.maxClientVisitCount = Number(r.client_visit_count || 1);
+      }
+      if (!isAdminRow) h.isAdminOnly = false;
+    }
+
+    if (ts >= sinceIso) {
+      periodRows.push({ row: r, identityKey: key });
+    }
+  }
+
+  let oldVisitorsHistoricalTotal = 0;
+  let oldVisitorsInactive = 0;
+  for (const h of historyMap.values()) {
+    if (!includeAdmins && h.isAdminOnly) continue;
+    if (h.hasBeforePeriod) {
+      oldVisitorsHistoricalTotal += 1;
+      if (!h.hasInPeriod) oldVisitorsInactive += 1;
+    }
+  }
+
+  // Group period rows by visitor identityKey
+  const byVisitor = new Map<string, RawAnalyticsRow[]>();
+  for (const item of periodRows) {
+    const h = historyMap.get(item.identityKey);
+    if (!includeAdmins && h?.isAdminOnly) continue;
+    const list = byVisitor.get(item.identityKey) || [];
+    list.push(item.row);
+    byVisitor.set(item.identityKey, list);
+  }
+
+  const pageAgg = new Map<
+    string,
+    {
+      impressions: number;
+      visitors: Set<string>;
+      totalTimeMs: number;
+      scrollSum: number;
+      scrollCount: number;
+      singlePageBounces: number;
+    }
+  >();
+
+  const actionAgg = new Map<
+    string,
+    {
+      actionLabel: string;
+      actionCategory: string;
+      count: number;
+      visitors: Set<string>;
+      totalTimeMs: number;
+    }
+  >();
+
+  let publicImpressions = 0;
+  let workspaceImpressions = 0;
+  let newVisitors = 0;
+  let returningVisitors = 0;
+  let oldVisitorsReturned = 0;
+  let totalSiteTimeSec = 0;
+  let totalActionsCount = 0;
+  const globalSessions = new Set<string>();
+  const globalIps = new Set<string>();
+
+  const allProfiles: WarRoomVisitorProfile[] = [];
+
+  for (const [identityKey, rows] of byVisitor.entries()) {
+    const hist = historyMap.get(identityKey)!;
+    rows.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+
+    const sessionsInPeriod = new Set<string>();
+    const ipsSet = new Set<string>();
+    let userId: string | null = null;
+    let userEmail: string | null = null;
+    let userName: string | null = null;
+    let userRole: string | null = null;
+    let countryCode = 'BJ';
+    let city = 'Inconnue';
+    let region = '';
+    let deviceType = 'desktop';
+    let osName = 'Autre';
+    let browserName = 'Navigateur';
+    let trafficSource = 'direct';
+    let referrerHost: string | null = null;
+    let utmSource: string | null = null;
+    let utmCampaign: string | null = null;
+    let maxScrollPct = 0;
+    let impressionsCount = 0;
+
+    const perPage = new Map<string, { impressions: number; explicitDwellMs: number; fallbackDwellMs: number; maxScrollPct: number }>();
+    const timeline: VisitorActionTimelineItem[] = [];
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      if (r.session_hash) {
+        sessionsInPeriod.add(r.session_hash);
+        globalSessions.add(r.session_hash);
+      }
+      if (r.ip_address && r.ip_address !== 'unknown') {
+        ipsSet.add(r.ip_address);
+        globalIps.add(r.ip_address);
+      }
+      if (r.user_id) userId = r.user_id;
+      if (r.user_email) userEmail = r.user_email;
+      if (r.user_name) userName = r.user_name;
+      if (r.user_role) userRole = r.user_role;
+      if (r.country_code) countryCode = r.country_code;
+      if (r.city) city = r.city;
+      if (r.region) region = r.region;
+      if (r.device_type) deviceType = r.device_type;
+      if (r.os_name) osName = r.os_name;
+      if (r.browser_name) browserName = r.browser_name;
+      if (r.traffic_source && r.traffic_source !== 'direct') trafficSource = r.traffic_source;
+      if (r.referrer_host && !referrerHost) referrerHost = r.referrer_host;
+      if (r.utm_source && !utmSource) utmSource = r.utm_source;
+      if (r.utm_campaign && !utmCampaign) utmCampaign = r.utm_campaign;
+      if ((r.scroll_depth || 0) > maxScrollPct) maxScrollPct = Number(r.scroll_depth || 0);
+
+      const pPath = r.page_path || '/';
+      const pageEntry = perPage.get(pPath) || { impressions: 0, explicitDwellMs: 0, fallbackDwellMs: 0, maxScrollPct: 0 };
+      if ((r.scroll_depth || 0) > pageEntry.maxScrollPct) {
+        pageEntry.maxScrollPct = Number(r.scroll_depth || 0);
+      }
+
+      if (IMPRESSION_EVENTS.has(r.event_type)) {
+        pageEntry.impressions += 1;
+        impressionsCount += 1;
+        if (r.event_type === 'service_view') workspaceImpressions += 1;
+        else publicImpressions += 1;
+
+        // Global page agg
+        const gPage = pageAgg.get(pPath) || {
+          impressions: 0,
+          visitors: new Set(),
+          totalTimeMs: 0,
+          scrollSum: 0,
+          scrollCount: 0,
+          singlePageBounces: 0,
+        };
+        gPage.impressions += 1;
+        gPage.visitors.add(identityKey);
+        pageAgg.set(pPath, gPage);
+      } else if (r.event_type === 'page_leave') {
+        const dMs = Math.max(0, Number(r.duration_ms || 0));
+        pageEntry.explicitDwellMs += dMs;
+      }
+
+      // Compute fallback gap within same session when no explicit page_leave was sent
+      const next = rows[i + 1];
+      if (next && r.session_hash && next.session_hash === r.session_hash && r.event_type !== 'page_leave') {
+        const gapMs = new Date(next.created_at).getTime() - new Date(r.created_at).getTime();
+        if (gapMs > 0 && gapMs <= 900_000) {
+          pageEntry.fallbackDwellMs += gapMs;
+        }
+      }
+
+      perPage.set(pPath, pageEntry);
+
+      if (ACTION_EVENTS.has(r.event_type)) {
+        const { label, category } = deriveReadableActionLabel(r);
+        let actionDurMs = Math.max(0, Number(r.duration_ms || 0));
+        if (actionDurMs === 0 && i > 0 && rows[i - 1].session_hash === r.session_hash) {
+          const prevGap = new Date(r.created_at).getTime() - new Date(rows[i - 1].created_at).getTime();
+          if (prevGap > 0 && prevGap <= 300_000) actionDurMs = prevGap;
+        }
+        const durationSec = Number((actionDurMs / 1000).toFixed(1));
+        timeline.push({
+          id: r.id,
+          timestamp: r.created_at,
+          eventType: r.event_type,
+          actionLabel: label,
+          actionCategory: category,
+          pagePath: pPath,
+          durationSec,
+          scrollDepth: Number(r.scroll_depth || 0),
+          target: r.action_target || null,
+        });
+
+        const aggKey = `${category}::${label}`;
+        const gAct = actionAgg.get(aggKey) || {
+          actionLabel: label,
+          actionCategory: category,
+          count: 0,
+          visitors: new Set(),
+          totalTimeMs: 0,
+        };
+        gAct.count += 1;
+        gAct.visitors.add(identityKey);
+        gAct.totalTimeMs += actionDurMs;
+        actionAgg.set(aggKey, gAct);
+      }
+    }
+
+    // Reconcile per-page time (prefer explicit page_leave when recorded, otherwise fallback gap)
+    const pagesVisited: VisitorPageDwellItem[] = [];
+    let visitorTotalMs = 0;
+    for (const [pPath, stats] of perPage.entries()) {
+      const effectiveMs = stats.explicitDwellMs > 0 ? stats.explicitDwellMs : stats.fallbackDwellMs;
+      visitorTotalMs += effectiveMs;
+      const gPage = pageAgg.get(pPath);
+      if (gPage) {
+        gPage.totalTimeMs += effectiveMs;
+        if (stats.maxScrollPct > 0) {
+          gPage.scrollSum += stats.maxScrollPct;
+          gPage.scrollCount += 1;
+        }
+        if (perPage.size === 1 && stats.impressions === 1) {
+          gPage.singlePageBounces += 1;
+        }
+      }
+      pagesVisited.push({
+        pagePath: pPath,
+        impressions: stats.impressions || 1,
+        timeSec: Math.round(effectiveMs / 1000),
+        maxScrollPct: stats.maxScrollPct,
+      });
+    }
+    pagesVisited.sort((a, b) => b.timeSec - a.timeSec || b.impressions - a.impressions);
+
+    const sessionsCount = Math.max(sessionsInPeriod.size, hist.sessionsAll.size, hist.maxClientVisitCount, 1);
+    const hasReturningClientFlag = rows.some((r) => Number(r.is_returning_client || 0) === 1 || Number(r.client_visit_count || 1) > 1);
+
+    let segment: VisitorSegment = 'new';
+    if (hist.hasBeforePeriod) {
+      segment = 'old_returning';
+      oldVisitorsReturned += 1;
+    } else if (sessionsCount >= 2 || hist.daysSet.size >= 2 || hasReturningClientFlag) {
+      segment = 'returning';
+      returningVisitors += 1;
+    } else {
+      segment = 'new';
+      newVisitors += 1;
+    }
+
+    const totalTimeSec = Math.round(visitorTotalMs / 1000);
+    totalSiteTimeSec += totalTimeSec;
+    totalActionsCount += timeline.length;
+
+    const ipAddresses = Array.from(ipsSet).slice(0, 8);
+    const ipAddress = ipAddresses[ipAddresses.length - 1] || 'Non relevée';
+    const displayLabel = userName || userEmail || (ipAddress !== 'Non relevée' ? `Visiteur ${ipAddress}` : `Visiteur ${identityKey.slice(0, 10)}`);
+
+    const behaviorAnalysis = inferVisitorBehavior({
+      userRole,
+      pagesVisited,
+      actions: timeline,
+      totalTimeSec,
+      sessionsCount,
+      segment,
+      maxScrollPct,
+      trafficSource,
+      utmCampaign,
+    });
+
+    allProfiles.push({
+      visitorKey: identityKey,
+      displayLabel,
+      userId,
+      userEmail,
+      userName,
+      userRole,
+      segment,
+      ipAddress,
+      ipAddresses,
+      countryCode,
+      city,
+      region,
+      deviceType,
+      osName,
+      browserName,
+      trafficSource,
+      referrerHost,
+      utmSource,
+      utmCampaign,
+      firstSeenAt: hist.firstSeenAt,
+      lastSeenAt: rows[rows.length - 1].created_at,
+      sessionsCount,
+      impressionsCount: Math.max(impressionsCount, pagesVisited.length > 0 ? 1 : 0),
+      actionsCount: timeline.length,
+      totalTimeSec,
+      avgTimePerPageSec: pagesVisited.length > 0 ? Math.round(totalTimeSec / pagesVisited.length) : totalTimeSec,
+      maxScrollPct,
+      pagesVisited,
+      actionsTimeline: timeline.slice().reverse().slice(0, 80),
+      behaviorAnalysis,
+    });
+  }
+
+  // Sort visitors by most recent activity descending
+  allProfiles.sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+
+  // Filter for returned list
+  let filtered = allProfiles;
+  if (options?.segment && options.segment !== 'all') {
+    filtered = filtered.filter((v) => v.segment === options.segment);
+  }
+  if (options?.search && options.search.trim()) {
+    const q = options.search.trim().toLowerCase();
+    filtered = filtered.filter((v) =>
+      [
+        v.displayLabel,
+        v.ipAddress,
+        v.ipAddresses.join(' '),
+        v.countryCode,
+        v.city,
+        v.userEmail || '',
+        v.userRole || '',
+        v.behaviorAnalysis.primaryObjective,
+        v.behaviorAnalysis.whatTheyReallyWant,
+        v.pagesVisited.map((p) => p.pagePath).join(' '),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }
+
+  const pageMetrics: WarRoomPageMetric[] = Array.from(pageAgg.entries())
+    .map(([pagePath, agg]) => ({
+      pagePath,
+      impressions: agg.impressions,
+      uniqueVisitors: agg.visitors.size,
+      totalTimeSec: Math.round(agg.totalTimeMs / 1000),
+      avgTimeSec: agg.visitors.size > 0 ? Math.round(agg.totalTimeMs / 1000 / agg.visitors.size) : 0,
+      avgScrollPct: agg.scrollCount > 0 ? Math.round(agg.scrollSum / agg.scrollCount) : 0,
+      bounceRatePct: agg.visitors.size > 0 ? Math.min(100, Math.round((agg.singlePageBounces / agg.visitors.size) * 100)) : 0,
+    }))
+    .sort((a, b) => b.impressions - a.impressions || b.totalTimeSec - a.totalTimeSec)
+    .slice(0, 30);
+
+  const actionMetrics: WarRoomActionMetric[] = Array.from(actionAgg.values())
+    .map((agg) => ({
+      actionLabel: agg.actionLabel,
+      actionCategory: agg.actionCategory,
+      count: agg.count,
+      uniqueVisitors: agg.visitors.size,
+      totalTimeSec: Math.round(agg.totalTimeMs / 1000),
+      avgTimeSec: agg.count > 0 ? Number((agg.totalTimeMs / 1000 / agg.count).toFixed(1)) : 0,
+    }))
+    .sort((a, b) => b.count - a.count || b.totalTimeSec - a.totalTimeSec)
+    .slice(0, 30);
+
+  const gscRow = db
+    .prepare('SELECT COALESCE(SUM(gsc_impressions_30d), 0) as gscImpressions FROM seo_keywords_radar')
+    .get() as { gscImpressions: number } | undefined;
+  const gscImpressions30d = Number(gscRow?.gscImpressions || 0);
+  const siteImpressions = publicImpressions + workspaceImpressions;
+  const uniqueVisitors = allProfiles.length;
+
+  return {
+    days,
+    sinceIso,
+    summary: {
+      siteImpressions,
+      publicImpressions,
+      workspaceImpressions,
+      gscImpressions30d,
+      totalImpressions: siteImpressions + gscImpressions30d,
+      uniqueVisitors,
+      newVisitors,
+      returningVisitors,
+      oldVisitorsReturned,
+      oldVisitorsHistoricalTotal,
+      oldVisitorsInactive,
+      totalSessions: Math.max(globalSessions.size, uniqueVisitors),
+      uniqueIps: globalIps.size,
+      totalSiteTimeSec,
+      avgSiteTimeSec: uniqueVisitors > 0 ? Math.round(totalSiteTimeSec / uniqueVisitors) : 0,
+      totalActionsCount,
+    },
+    pageMetrics,
+    actionMetrics,
+    visitors: filtered.slice(0, 100),
+    totalMatchedVisitors: filtered.length,
+  };
+}
+
+export async function generateVisitorAiDeepAnalysis(
+  visitorKey: string,
+  days = 30
+): Promise<{
+  visitorKey: string;
+  model: string;
+  deepObjective: string;
+  hiddenMotivation: string;
+  conversionBlockers: string[];
+  recommendedCopyOrAction: string;
+}> {
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error(
+      'Clé GEMINI_API_KEY non configurée sur le serveur. L’analyse comportementale temps réel reste active.'
+    );
+  }
+
+  const intel = buildWarRoomVisitorIntelligence({ days, includeAdmins: true });
+  const visitor = intel.visitors.find((v) => v.visitorKey === visitorKey);
+  if (!visitor) {
+    throw new Error('Visiteur introuvable sur cette période.');
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+
+  const prompt = [
+    'Tu es un stratège CRO & analytique comportementale senior pour WhatsAds (régie publicitaire WhatsApp/Réseaux du Groupe Genuis Box).',
+    'Analyse précisément ce visiteur et détermine son objectif réel, ce qu’il veut vraiment accomplir, ses points de blocage et l’action recommandée pour le convertir.',
+    JSON.stringify({
+      segment: visitor.segment,
+      role: visitor.userRole || 'guest',
+      country: visitor.countryCode,
+      city: visitor.city,
+      device: `${visitor.deviceType} (${visitor.osName} / ${visitor.browserName})`,
+      source: visitor.trafficSource,
+      totalTimeSec: visitor.totalTimeSec,
+      sessionsCount: visitor.sessionsCount,
+      pagesVisited: visitor.pagesVisited,
+      actionsTimeline: visitor.actionsTimeline.slice(0, 30),
+    }),
+  ].join('\n\n');
+
+  const model = 'gemini-4-hydrogen';
+  const interaction = await ai.interactions.create({
+    model,
+    input: prompt,
+    system_instruction: 'Réponds exclusivement en français professionnel, clair, concis et actionnable.',
+    store: false,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          deepObjective: { type: 'string', description: 'Objectif principal exact du visiteur en 1-2 phrases.' },
+          hiddenMotivation: { type: 'string', description: 'Ce qu’il cherche vraiment au-delà des clics (besoin profond).' },
+          conversionBlockers: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Liste de 1 à 3 frictions ou hésitations observées.',
+          },
+          recommendedCopyOrAction: { type: 'string', description: 'Action ou message concret à prioriser pour convertir ce profil.' },
+        },
+        required: ['deepObjective', 'hiddenMotivation', 'conversionBlockers', 'recommendedCopyOrAction'],
+      },
+    },
+  });
+
+  const parsed = JSON.parse(interaction.output_text?.trim() || '{}') as {
+    deepObjective?: string;
+    hiddenMotivation?: string;
+    conversionBlockers?: string[];
+    recommendedCopyOrAction?: string;
+  };
+
+  return {
+    visitorKey,
+    model,
+    deepObjective: parsed.deepObjective || visitor.behaviorAnalysis.primaryObjective,
+    hiddenMotivation: parsed.hiddenMotivation || visitor.behaviorAnalysis.whatTheyReallyWant,
+    conversionBlockers: Array.isArray(parsed.conversionBlockers) ? parsed.conversionBlockers : [],
+    recommendedCopyOrAction: parsed.recommendedCopyOrAction || visitor.behaviorAnalysis.recommendedNextAction,
+  };
 }

@@ -1483,6 +1483,20 @@ export function runMigrations(): void {
   try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN utm_medium TEXT'); } catch {}
   try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN utm_campaign TEXT'); } catch {}
   try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN user_role TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN visitor_key TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN ip_address TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN ip_hash TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN user_id TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN user_email TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN user_name TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN action_label TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN action_category TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN action_target TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN metadata_json TEXT'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN is_returning_client INTEGER NOT NULL DEFAULT 0'); } catch {}
+  try { db.exec('ALTER TABLE genuis_analytics_events ADD COLUMN client_visit_count INTEGER NOT NULL DEFAULT 1'); } catch {}
+  try { db.exec('CREATE INDEX IF NOT EXISTS idx_genuis_analytics_visitor ON genuis_analytics_events(visitor_key, created_at)'); } catch {}
+  try { db.exec('CREATE INDEX IF NOT EXISTS idx_genuis_analytics_ip ON genuis_analytics_events(ip_address, created_at)'); } catch {}
 
   try { db.exec('ALTER TABLE publisher_profiles ADD COLUMN public_slug TEXT'); } catch {}
   try { db.exec('ALTER TABLE publisher_profiles ADD COLUMN public_showcase_enabled INTEGER NOT NULL DEFAULT 1'); } catch {}

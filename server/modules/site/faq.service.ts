@@ -531,8 +531,8 @@ function ensureDefaultFaqsSeeded(): void {
         category: 'general',
         question: 'Qui est le propriétaire et éditeur de WhatsAds ?',
         answer:
-          'WhatsAds est une régie publicitaire multi-canaux développée et détenue à 100 % par le groupe technologique **Genuis Box**. Genuis Box est également propriétaire et opérateur des plateformes complémentaires **Genuis Reach** (prospection B2B et marketing de prescription) et **Genuis SEO** (optimisation du positionnement et visibilité sur les moteurs de recherche). Le siège et les équipes opérationnelles sont basés à Cotonou (Bénin).',
-        tags: 'genuis box proprietaire editeur genuis reach genuis seo cotonou benin holding',
+          'WhatsAds est une régie publicitaire multi-canaux développée et détenue à 100 % par le groupe technologique **Genuis Box**. Le groupe Genuis Box réunit désormais 4 plateformes complémentaires : **Genuis SEO** (optimisation du positionnement et visibilité durable sur les moteurs de recherche), **Genuis Reach** (prospection, acquisition et orchestration sociale), **Geniis** (solutions digitales et automatisation intelligente) et **WhatsAds** (régie publicitaire multi-canaux et séquestre #ESC). Le siège et les équipes opérationnelles sont basés à Cotonou (Bénin).',
+        tags: 'genuis box proprietaire editeur genuis seo genuis reach geniis whatsads cotonou benin holding',
         sortOrder: 1,
       },
       {
@@ -1764,6 +1764,40 @@ function ensureDefaultFaqsSeeded(): void {
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
       VALUES ('faq_v22_studio_crea_rebrand_and_local_vs_flux', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV23Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v23_genuis_box_add_geniis'")
+    .get() as { value: string } | undefined;
+
+  if (faqV23Flag?.value !== 'true') {
+    const genuisAnswer =
+      '{{site_name}} est une régie publicitaire multi-canaux développée et détenue à 100 % par le groupe technologique **Genuis Box**. Le groupe Genuis Box réunit désormais 4 plateformes complémentaires : **Genuis SEO** (optimisation du positionnement et visibilité sur les moteurs de recherche), **Genuis Reach** (acquisition, audience et orchestration sociale), **Geniis** (solutions digitales et automatisation intelligente) et **{{site_name}}** (régie publicitaire multi-canaux & séquestre #ESC). Le siège et les équipes opérationnelles sont basés à Cotonou (Bénin).';
+    const genuisTags = 'genuis box proprietaire editeur genuis seo genuis reach geniis whatsads cotonou benin holding';
+
+    const existingOwnerFaq = db
+      .prepare("SELECT id FROM faq_items WHERE LOWER(TRIM(question)) = LOWER(TRIM('Qui est le propriétaire et éditeur de WhatsAds ?')) LIMIT 1")
+      .get() as { id: string } | undefined;
+
+    if (existingOwnerFaq) {
+      db.prepare('UPDATE faq_items SET answer = ?, tags = ?, active = 1, updated_at = ? WHERE id = ?').run(
+        genuisAnswer,
+        genuisTags,
+        now,
+        existingOwnerFaq.id
+      );
+    } else {
+      db.prepare(`
+        INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+        VALUES (?, 'general', 'Qui est le propriétaire et éditeur de {{site_name}} ?', ?, ?, 1, 1, 0, 0, 0, ?, ?)
+      `).run(randomUUID(), genuisAnswer, genuisTags, now, now);
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v23_genuis_box_add_geniis', 'true', ?)
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }

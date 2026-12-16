@@ -922,9 +922,9 @@ export const DEFAULT_PRIVACY_ARTICLES: PrivacyArticle[] = [
     id: 'responsable',
     num: '01',
     title: 'Responsable de traitement & champ d’application',
-    summary: '{siteName} est opéré par {companyLegalName} pour les annonceurs, éditeurs et agences.',
+    summary: '{siteName} est opéré par {companyLegalName} (écosystème Genuis SEO, Genuis Reach, Geniis & {siteName}) pour les annonceurs, éditeurs et agences.',
     bullets: [
-      'La présente Politique de Confidentialité décrit la manière dont {siteName} (une plateforme de {companyLegalName}) collecte, utilise, protège et conserve vos données personnelles sur le site web, les tableaux de bord professionnels et les applications mobiles associées.',
+      'La présente Politique de Confidentialité décrit la manière dont {siteName} (une plateforme détenue par {companyLegalName}, aux côtés de Genuis SEO, Genuis Reach et Geniis) collecte, utilise, protège et conserve vos données personnelles sur le site web, les tableaux de bord professionnels et les applications mobiles associées.',
       'Elle s’applique à l’ensemble des utilisateurs : Annonceurs, Éditeurs & Influenceurs, Agences partenaires, Visiteurs de liens de suivi publicitaire et destinataires de rapports clients partagés.',
       'En créant un compte ou en utilisant nos services, vous reconnaissez avoir pris connaissance des engagements décrits ci-dessous.',
     ],
@@ -1228,25 +1228,8 @@ export const DEFAULT_TEN_CLAUSES: TenClauseItem[] = [
 
 export const DEFAULT_ABOUT_PLATFORMS: AboutPlatformItem[] = [
   {
-    id: 'reach',
-    index: '01',
-    name: 'Genuis Reach',
-    shortLabel: 'Audience & Social',
-    role: 'Acquisition, Audience & Orchestration Sociale',
-    audience: 'Marques, créateurs & relais d’opinion',
-    synergyStep: 'Amplification sociale & distribution multi-pays',
-    highlight: false,
-    description:
-      'Pôle dédié à l’amplification d’audience, à la structuration des relais de diffusion et à la mise en relation stratégique entre annonceurs, créateurs et communautés actives.',
-    capabilities: [
-      'Structuration des réseaux de diffusion et d’influence multi-pays',
-      'Matching d’audience par géographie, langue et centres d’intérêts',
-      'Pilotage de la portée organique et sociale des marques',
-    ],
-  },
-  {
     id: 'seo',
-    index: '02',
+    index: '01',
     name: 'Genuis SEO',
     shortLabel: 'Search & Organique',
     role: 'Référencement Naturel, Audit & Visibilité Durable',
@@ -1262,8 +1245,42 @@ export const DEFAULT_ABOUT_PLATFORMS: AboutPlatformItem[] = [
     ],
   },
   {
-    id: 'whatsads',
+    id: 'reach',
+    index: '02',
+    name: 'Genuis Reach',
+    shortLabel: 'Audience & Social',
+    role: 'Acquisition, Audience & Orchestration Sociale',
+    audience: 'Marques, créateurs & relais d’opinion',
+    synergyStep: 'Amplification sociale & distribution multi-pays',
+    highlight: false,
+    description:
+      'Pôle dédié à l’amplification d’audience, à la structuration des relais de diffusion et à la mise en relation stratégique entre annonceurs, créateurs et communautés actives.',
+    capabilities: [
+      'Structuration des réseaux de diffusion et d’influence multi-pays',
+      'Matching d’audience par géographie, langue et centres d’intérêts',
+      'Pilotage de la portée organique et sociale des marques',
+    ],
+  },
+  {
+    id: 'geniis',
     index: '03',
+    name: 'Geniis',
+    shortLabel: 'Intelligence & Solutions',
+    role: 'Solutions Digitales, Automatisation & Croissance Intelligente',
+    audience: 'Entreprises, commerces, créateurs & marques en expansion',
+    synergyStep: 'Automatisation, expérience client & produits intelligents',
+    highlight: false,
+    description:
+      'Nouvel actif stratégique du groupe {companyLegalName}, Geniis conçoit des solutions logicielles intelligentes, des outils d’automatisation opérationnelle et des expériences numériques connectées à l’écosystème {companyLegalName}.',
+    capabilities: [
+      'Outils digitaux et automatisation intelligente au service des entreprises et créateurs',
+      'Synergie native avec Genuis SEO, Genuis Reach et {siteName} pour convertir l’audience en croissance mesurable',
+      'Architecture moderne pensée pour les marchés africains et internationaux',
+    ],
+  },
+  {
+    id: 'whatsads',
+    index: '04',
     name: '{siteName}',
     shortLabel: 'Régie & Séquestre V1',
     role: 'Régie Publicitaire Multi-Canaux & Séquestre #ESC ({siteName} V1)',
@@ -1271,7 +1288,7 @@ export const DEFAULT_ABOUT_PLATFORMS: AboutPlatformItem[] = [
     synergyStep: 'Monétisation vérifiée P1–P4 & paiement sous séquestre',
     highlight: true,
     description:
-      'La plateforme publicitaire opérée et détenue par {companyLegalName} pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web.',
+      'La plateforme publicitaire opérée et détenue par {companyLegalName} (aux côtés de Genuis SEO, Genuis Reach et Geniis) pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web.',
     capabilities: [
       '{channelsCount} canaux de diffusion (dont YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
       'Séquestre #ESC bloqué avant publication et Grand Livre comptable à double entrée',
@@ -1368,7 +1385,7 @@ export const DEFAULT_UNIVERSAL_RULES: UniversalRuleItem[] = [
   {
     id: 'scope',
     title: '1. Objet, portée mondiale ({countriesCount}+ pays) & inscription Bi-Canal',
-    text: '{siteName} fournit une infrastructure technologique de mise en relation publicitaire, d’attribution temps réel et de gestion comptable multi-devises dans plus de {countriesCount} pays exploitée par {companyLegalName}. L’inscription s’effectue par e-mail vérifié (protégé contre les adresses jetables) ou par numéro mobile SIM réel (vérifié par SMS OTP unique avec filtrage anti-VoIP) et est réservée aux personnes majeures ou entités légalement constituées.',
+    text: '{siteName} fournit une infrastructure technologique de mise en relation publicitaire, d’attribution temps réel et de gestion comptable multi-devises dans plus de {countriesCount} pays exploitée par {companyLegalName} (écosystème Genuis SEO, Genuis Reach, Geniis et {siteName}). L’inscription s’effectue par e-mail vérifié (protégé contre les adresses jetables) ou par numéro mobile SIM réel (vérifié par SMS OTP unique avec filtrage anti-VoIP) et est réservée aux personnes majeures ou entités légalement constituées.',
   },
   {
     id: 'ledger',
@@ -1490,13 +1507,92 @@ export function getDynamicLegalContent(): DynamicLegalContent {
     if (studioRule) universalRules = [...universalRules, studioRule];
   }
 
+  let aboutPlatforms = safeParseJson<AboutPlatformItem[]>(map.about_platforms, DEFAULT_ABOUT_PLATFORMS);
+  if (
+    map.about_platforms &&
+    map.about_platforms_v2_geniis_added !== 'true' &&
+    Array.isArray(aboutPlatforms)
+  ) {
+    const hasGeniis = aboutPlatforms.some(
+      (p) => p.id === 'geniis' || String(p.name || '').trim().toLowerCase() === 'geniis'
+    );
+    const geniisDefault = DEFAULT_ABOUT_PLATFORMS.find((p) => p.id === 'geniis');
+    let nextPlatforms = [...aboutPlatforms];
+    if (!hasGeniis && geniisDefault) {
+      const whatsadsIdx = nextPlatforms.findIndex((p) => p.id === 'whatsads');
+      if (whatsadsIdx >= 0) {
+        nextPlatforms.splice(whatsadsIdx, 0, geniisDefault);
+      } else {
+        nextPlatforms.push(geniisDefault);
+      }
+      nextPlatforms = nextPlatforms.map((p, idx) => ({
+        ...p,
+        index: String(idx + 1).padStart(2, '0'),
+      }));
+    }
+    aboutPlatforms = nextPlatforms;
+    try {
+      const db = getDb();
+      const now = new Date().toISOString();
+      const upsert = db.prepare(`
+        INSERT INTO system_settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+      `);
+      upsert.run('about_platforms', JSON.stringify(nextPlatforms), now);
+      upsert.run('about_platforms_v2_geniis_added', 'true', now);
+      invalidateSiteSettingsRamCache();
+    } catch {
+      // fallback safely in memory
+    }
+  }
+
+  if (map.legal_docs_v2_geniis_group !== 'true') {
+    let changedDocs = false;
+    if (Array.isArray(privacyArticles)) {
+      const respIdx = privacyArticles.findIndex((a) => a.id === 'responsable');
+      const defResp = DEFAULT_PRIVACY_ARTICLES.find((a) => a.id === 'responsable');
+      if (respIdx >= 0 && defResp && !JSON.stringify(privacyArticles[respIdx]).includes('Geniis')) {
+        privacyArticles = privacyArticles.map((a, i) => (i === respIdx ? defResp : a));
+        changedDocs = true;
+      }
+    }
+    if (Array.isArray(universalRules)) {
+      const scopeIdx = universalRules.findIndex((r) => r.id === 'scope');
+      const defScope = DEFAULT_UNIVERSAL_RULES.find((r) => r.id === 'scope');
+      if (scopeIdx >= 0 && defScope && !JSON.stringify(universalRules[scopeIdx]).includes('Geniis')) {
+        universalRules = universalRules.map((r, i) => (i === scopeIdx ? defScope : r));
+        changedDocs = true;
+      }
+    }
+    try {
+      const db = getDb();
+      const now = new Date().toISOString();
+      const upsert = db.prepare(`
+        INSERT INTO system_settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+      `);
+      if (changedDocs && map.legal_privacy_articles) {
+        upsert.run('legal_privacy_articles', JSON.stringify(privacyArticles), now);
+      }
+      if (changedDocs && map.legal_universal_rules) {
+        upsert.run('legal_universal_rules', JSON.stringify(universalRules), now);
+      }
+      upsert.run('legal_docs_v2_geniis_group', 'true', now);
+      invalidateSiteSettingsRamCache();
+    } catch {
+      // ignore if DB read-only
+    }
+  }
+
   return {
     privacyArticles,
     publisherRules: safeParseJson<LegalRuleItem[]>(map.legal_publisher_rules, DEFAULT_PUBLISHER_RULES),
     advertiserRules,
     agencyRules,
     tenClauses: safeParseJson<TenClauseItem[]>(map.legal_ten_clauses, DEFAULT_TEN_CLAUSES),
-    aboutPlatforms: safeParseJson<AboutPlatformItem[]>(map.about_platforms, DEFAULT_ABOUT_PLATFORMS),
+    aboutPlatforms,
     architecturePillars: safeParseJson<ArchitecturePillarItem[]>(map.about_architecture_pillars, DEFAULT_ARCHITECTURE_PILLARS),
     supportedChannels: safeParseJson<SupportedChannelItem[]>(map.about_supported_channels, DEFAULT_SUPPORTED_CHANNELS),
     privacySteps: safeParseJson<PrivacyStepItem[]>(map.legal_privacy_steps, DEFAULT_PRIVACY_STEPS),

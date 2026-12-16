@@ -14,6 +14,7 @@ import {
   Scale,
   Search,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
 } from 'lucide-react';
 import type { AppLanguage } from '../lib/i18n.ts';
@@ -41,25 +42,8 @@ interface AboutPageProps {
 
 const FALLBACK_PLATFORMS: AboutPlatformItem[] = [
   {
-    id: 'reach',
-    index: '01',
-    name: 'Genuis Reach',
-    shortLabel: 'Audience & Social',
-    role: 'Acquisition, Audience & Orchestration Sociale',
-    audience: 'Marques, créateurs & relais d’opinion',
-    synergyStep: 'Amplification sociale & distribution multi-pays',
-    highlight: false,
-    description:
-      'Pôle dédié à l’amplification d’audience, à la structuration des relais de diffusion et à la mise en relation stratégique entre annonceurs, créateurs et communautés actives.',
-    capabilities: [
-      'Structuration des réseaux de diffusion et d’influence multi-pays',
-      'Matching d’audience par géographie, langue et centres d’intérêts',
-      'Pilotage de la portée organique et sociale des marques',
-    ],
-  },
-  {
     id: 'seo',
-    index: '02',
+    index: '01',
     name: 'Genuis SEO',
     shortLabel: 'Search & Organique',
     role: 'Référencement Naturel, Audit & Visibilité Durable',
@@ -75,8 +59,42 @@ const FALLBACK_PLATFORMS: AboutPlatformItem[] = [
     ],
   },
   {
-    id: 'whatsads',
+    id: 'reach',
+    index: '02',
+    name: 'Genuis Reach',
+    shortLabel: 'Audience & Social',
+    role: 'Acquisition, Audience & Orchestration Sociale',
+    audience: 'Marques, créateurs & relais d’opinion',
+    synergyStep: 'Amplification sociale & distribution multi-pays',
+    highlight: false,
+    description:
+      'Pôle dédié à l’amplification d’audience, à la structuration des relais de diffusion et à la mise en relation stratégique entre annonceurs, créateurs et communautés actives.',
+    capabilities: [
+      'Structuration des réseaux de diffusion et d’influence multi-pays',
+      'Matching d’audience par géographie, langue et centres d’intérêts',
+      'Pilotage de la portée organique et sociale des marques',
+    ],
+  },
+  {
+    id: 'geniis',
     index: '03',
+    name: 'Geniis',
+    shortLabel: 'Intelligence & Solutions',
+    role: 'Solutions Digitales, Automatisation & Croissance Intelligente',
+    audience: 'Entreprises, commerces, créateurs & marques en expansion',
+    synergyStep: 'Automatisation, expérience client & produits intelligents',
+    highlight: false,
+    description:
+      'Nouvel actif stratégique du groupe {companyLegalName}, Geniis conçoit des solutions logicielles intelligentes, des outils d’automatisation opérationnelle et des expériences numériques connectées à l’écosystème {companyLegalName}.',
+    capabilities: [
+      'Outils digitaux et automatisation intelligente au service des entreprises et créateurs',
+      'Synergie native avec Genuis SEO, Genuis Reach et {siteName} pour convertir l’audience en croissance mesurable',
+      'Architecture moderne pensée pour les marchés africains et internationaux',
+    ],
+  },
+  {
+    id: 'whatsads',
+    index: '04',
     name: '{siteName}',
     shortLabel: 'Régie & Séquestre V1',
     role: 'Régie Publicitaire Multi-Canaux & Séquestre #ESC ({siteName} V1)',
@@ -84,7 +102,7 @@ const FALLBACK_PLATFORMS: AboutPlatformItem[] = [
     synergyStep: 'Monétisation vérifiée P1–P4 & paiement sous séquestre',
     highlight: true,
     description:
-      'La plateforme publicitaire opérée et détenue par {companyLegalName} pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web.',
+      'La plateforme publicitaire opérée et détenue par {companyLegalName} (aux côtés de Genuis SEO, Genuis Reach et Geniis) pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web.',
     capabilities: [
       '{channelsCount} canaux de diffusion (dont YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
       'Séquestre #ESC bloqué avant publication et Grand Livre comptable à double entrée',
@@ -159,6 +177,7 @@ const FALLBACK_CHANNELS: SupportedChannelItem[] = [
 function getPlatformIcon(id: string) {
   if (id === 'reach') return Compass;
   if (id === 'seo') return Search;
+  if (id === 'geniis') return Sparkles;
   return TrendingUp;
 }
 
@@ -375,7 +394,7 @@ export function AboutPage({
           <div
             role="tablist"
             aria-label={`Actifs du groupe ${tokens.companyLegalName}`}
-            className="grid grid-cols-3 gap-1.5 sm:gap-3 p-1.5 bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl"
+            className={`grid ${platforms.length >= 4 ? 'grid-cols-2 lg:grid-cols-4' : 'grid-cols-3'} gap-1.5 sm:gap-3 p-1.5 bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl`}
           >
             {platforms.map((platform) => {
               const Icon = getPlatformIcon(platform.id);
@@ -443,7 +462,7 @@ export function AboutPage({
                 <div className="text-[11px] text-slate-400 leading-relaxed">
                   Chaîne de valeur intégrée : chaque actif intervient à une étape précise de la croissance digitale.
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className={`grid ${platforms.length >= 4 ? 'grid-cols-2' : 'grid-cols-3'} gap-2`}>
                   {platforms.map((p, idx) => {
                     const PIcon = getPlatformIcon(p.id);
                     const active = p.id === activePlatform.id;

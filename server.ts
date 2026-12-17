@@ -70,6 +70,8 @@ import { complianceRouter } from './server/routes/compliance.routes.ts';
 import { purgeExpiredAiStudioMediaFiles } from './server/modules/ai-studio/studioConfigAndBilling.service.ts';
 import { advisorRouter } from './server/routes/advisor.routes.ts';
 import { aiStudioRouter } from './server/routes/aiStudio.routes.ts';
+import { bridgeRouter } from './server/routes/bridge.routes.ts';
+import { GENIIS_ALLOWED_ORIGINS } from './server/modules/bridge/geniisBridge.service.ts';
 import { trackingAndDocsRouter } from './server/routes/openapi.ts';
 import { renderRobotsTxt, renderSitemapXml, resolvePublicBaseUrl } from './server/modules/site/siteConfig.service.ts';
 import {
@@ -215,11 +217,17 @@ async function initializePersistenceAndSeeds() {
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(self)');
+  if (req.path.startsWith('/bridge/')) {
+    res.setHeader(
+      'Content-Security-Policy',
+      `frame-ancestors 'self' ${GENIIS_ALLOWED_ORIGINS.join(' ')}`
+    );
+  }
   next();
 });
 app.use(
@@ -315,6 +323,7 @@ app.use('/api/v1/community', communityRouter);
 app.use('/api/v1/compliance', complianceRouter);
 app.use('/api/v1/advisor', advisorRouter);
 app.use('/api/v1/ai-studio', rateLimit(60, 60_000), aiStudioRouter);
+app.use('/api/v1/bridge', rateLimit(80, 60_000), bridgeRouter);
 app.use('/api/v1', trackingAndDocsRouter);
 app.use('/api/v1', workspaceRouter);
 

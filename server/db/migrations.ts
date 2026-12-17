@@ -2043,6 +2043,131 @@ export function runMigrations(): void {
     if (!jobColSet.has('stage_label')) db.exec('ALTER TABLE ai_studio_jobs ADD COLUMN stage_label TEXT');
     if (!jobColSet.has('result_json')) db.exec('ALTER TABLE ai_studio_jobs ADD COLUMN result_json TEXT');
   } catch {}
+
+  // Geniis Native Bridge (OAuth 2.0 PKCE + Checkout Wallet Intents + Outbound HMAC Webhooks)
+  try {
+    const codeCols = new Set(
+      (db.prepare('PRAGMA table_info(oauth_bridge_codes)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    if (codeCols.size > 0 && !codeCols.has('id')) {
+      const cnt = (db.prepare('SELECT COUNT(*) as c FROM oauth_bridge_codes').get() as { c: number }).c;
+      if (cnt === 0) db.exec('DROP TABLE oauth_bridge_codes');
+    }
+
+    const tokCols = new Set(
+      (db.prepare('PRAGMA table_info(oauth_bridge_tokens)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    if (tokCols.size > 0 && (!tokCols.has('access_token_hash') || !tokCols.has('expires_at'))) {
+      const cnt = (db.prepare('SELECT COUNT(*) as c FROM oauth_bridge_tokens').get() as { c: number }).c;
+      if (cnt === 0) db.exec('DROP TABLE oauth_bridge_tokens');
+    }
+
+    const intentCols = new Set(
+      (db.prepare('PRAGMA table_info(bridge_checkout_intents)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    if (intentCols.size > 0 && (!intentCols.has('payload_json') || !intentCols.has('country_code') || !intentCols.has('expires_at'))) {
+      const cnt = (db.prepare('SELECT COUNT(*) as c FROM bridge_checkout_intents').get() as { c: number }).c;
+      if (cnt === 0) db.exec('DROP TABLE bridge_checkout_intents');
+    }
+
+    const whCols = new Set(
+      (db.prepare('PRAGMA table_info(bridge_webhook_deliveries)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    if (whCols.size > 0 && (!whCols.has('status') || !whCols.has('response_body'))) {
+      const cnt = (db.prepare('SELECT COUNT(*) as c FROM bridge_webhook_deliveries').get() as { c: number }).c;
+      if (cnt === 0) db.exec('DROP TABLE bridge_webhook_deliveries');
+    }
+  } catch {}
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS oauth_bridge_clients (
+      id TEXT PRIMARY KEY,
+      client_id TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      client_secret_hash TEXT,
+      redirect_uris TEXT NOT NULL DEFAULT '[]',
+      scopes TEXT NOT NULL DEFAULT '[]',
+      webhook_secret TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS oauth_bridge_codes (
+      id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL REFERENCES oauth_bridge_clients(client_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      redirect_uri TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      state TEXT,
+      code_challenge TEXT NOT NULL,
+      code_challenge_method TEXT NOT NULL DEFAULT 'S256',
+      code_hash TEXT UNIQUE NOT NULL,
+      consumed_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS oauth_bridge_tokens (
+      id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL REFERENCES oauth_bridge_clients(client_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      scope TEXT NOT NULL,
+      access_token_hash TEXT UNIQUE NOT NULL,
+      refresh_token_hash TEXT UNIQUE NOT NULL,
+      expires_at TEXT NOT NULL,
+      refresh_expires_at TEXT NOT NULL,
+      revoked_at TEXT,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS bridge_checkout_intents (
+      id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      draft_id TEXT NOT NULL REFERENCES campaign_drafts(id) ON DELETE CASCADE,
+      campaign_id TEXT REFERENCES campaigns(id) ON DELETE SET NULL,
+      geniis_organization_id TEXT,
+      webhook_callback_url TEXT,
+      title TEXT NOT NULL,
+      objective TEXT NOT NULL,
+      channel_type TEXT NOT NULL,
+      billing_model TEXT NOT NULL,
+      country_code TEXT NOT NULL DEFAULT 'BJ',
+      currency TEXT NOT NULL DEFAULT 'XOF',
+      estimated_cost_minor INTEGER NOT NULL,
+      unit_price_minor INTEGER NOT NULL DEFAULT 0,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending_checkout',
+      expires_at TEXT NOT NULL,
+      submitted_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bridge_webhook_deliveries (
+      id TEXT PRIMARY KEY,
+      intent_id TEXT REFERENCES bridge_checkout_intents(id) ON DELETE SET NULL,
+      campaign_id TEXT REFERENCES campaigns(id) ON DELETE SET NULL,
+      event_name TEXT NOT NULL,
+      target_url TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      signature_header TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      http_status INTEGER,
+      response_body TEXT,
+      attempts INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      delivered_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_oauth_bridge_codes_exp ON oauth_bridge_codes(expires_at, client_id);
+    CREATE INDEX IF NOT EXISTS idx_oauth_bridge_tokens_user ON oauth_bridge_tokens(user_id, revoked_at);
+    CREATE INDEX IF NOT EXISTS idx_bridge_intents_user ON bridge_checkout_intents(user_id, status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_bridge_intents_campaign ON bridge_checkout_intents(campaign_id);
+    CREATE INDEX IF NOT EXISTS idx_bridge_webhooks_campaign ON bridge_webhook_deliveries(campaign_id, created_at DESC);
+  `);
 }
 
 

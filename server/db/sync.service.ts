@@ -118,6 +118,11 @@ export const ALL_TABLES_ORDER: readonly string[] = [
   'ai_studio_transactions',
   'ai_studio_templates',
   'ai_studio_custom_backdrops',
+  'oauth_bridge_clients',
+  'oauth_bridge_codes',
+  'oauth_bridge_tokens',
+  'bridge_checkout_intents',
+  'bridge_webhook_deliveries',
   'data_sync_runs',
 ];
 

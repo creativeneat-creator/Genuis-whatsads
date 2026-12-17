@@ -93,6 +93,8 @@ import { OnboardingGuideModal } from './components/OnboardingGuideModal.tsx';
 import { AdvisorChatWidget } from './components/AdvisorChatWidget.tsx';
 import { playHumanHandoffChime } from './lib/advisorAudioChime.ts';
 import { AIStudioWorkspace } from './components/AIStudioWorkspace.tsx';
+import { BridgeAuthorizeView } from './components/BridgeAuthorizeView.tsx';
+import { BridgeCheckoutView } from './components/BridgeCheckoutView.tsx';
 import type {
   AiStudioCampaignContext,
   AiStudioCampaignReturnPayload,
@@ -350,11 +352,28 @@ export default function App() {
       }
     } catch {}
   }, [user]);
+  const [bridgeAuthorizeRoute, setBridgeAuthorizeRoute] = useState<boolean>(() => {
+    try {
+      return /^\/bridge\/authorize\/?$/i.test(window.location.pathname);
+    } catch {
+      return false;
+    }
+  });
+  const [bridgeCheckoutIntentId, setBridgeCheckoutIntentId] = useState<string | null>(() => {
+    try {
+      if (/^\/bridge\/checkout\/?$/i.test(window.location.pathname)) {
+        const sp = new URLSearchParams(window.location.search);
+        return sp.get('intent') || null;
+      }
+    } catch {}
+    return null;
+  });
   const [authHydrating, setAuthHydrating] = useState<boolean>(() => {
     try {
       const sp = new URLSearchParams(window.location.search);
       if (sp.get('cert') || sp.get('clientReport') || sp.get('page') || sp.get('creator')) return false;
       if (/^\/createur\/[^/]+/i.test(window.location.pathname)) return false;
+      if (/^\/bridge\/(authorize|checkout)/i.test(window.location.pathname)) return false;
     } catch {}
     return true;
   });
@@ -1067,6 +1086,45 @@ export default function App() {
       },
     });
   };
+
+  if (bridgeAuthorizeRoute) {
+    return (
+      <BridgeAuthorizeView
+        language={language}
+        onLanguageChange={handleLanguageChange}
+        onAuthenticated={(signedUser) => {
+          setUser(signedUser);
+        }}
+        onExitToHome={() => {
+          try {
+            window.history.replaceState({}, '', '/');
+          } catch {}
+          setBridgeAuthorizeRoute(false);
+          setView('public');
+        }}
+      />
+    );
+  }
+
+  if (bridgeCheckoutIntentId) {
+    return (
+      <BridgeCheckoutView
+        intentId={bridgeCheckoutIntentId}
+        language={language}
+        onLanguageChange={handleLanguageChange}
+        onAuthenticated={(signedUser) => {
+          setUser(signedUser);
+        }}
+        onOpenDashboard={() => {
+          try {
+            window.history.replaceState({}, '', '/');
+          } catch {}
+          setBridgeCheckoutIntentId(null);
+          setView(user ? 'workspace' : 'public');
+        }}
+      />
+    );
+  }
 
   if (creatorSlug) {
     const clearCreatorRoute = () => {

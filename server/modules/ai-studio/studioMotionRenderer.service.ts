@@ -64,6 +64,7 @@ async function execBin(
 }
 
 function getDimensionsForRatio(ratio: StudioAspectRatio): { width: number; height: number } {
+  if (ratio === '4:5') return { width: 720, height: 900 };
   if (ratio === '1:1') return { width: 1080, height: 1080 };
   if (ratio === '16:9') return { width: 1280, height: 720 };
   return { width: 720, height: 1280 };

@@ -24,6 +24,7 @@ import {
   extractTargetCountriesFromCampaign,
   resolveMultiCountryRateSchedule,
 } from '../finance/multiCountryPricing.service.ts';
+import { triggerBridgeWebhookAsync } from '../bridge/geniisBridge.service.ts';
 
 const BOT_UA_REGEX = /(bot|crawler|spider|headless|phantom|selenium|puppeteer|playwright|curl|wget|python-requests|httpclient)/i;
 const LINK_PREVIEW_UA_REGEX = /^(?:WhatsApp\/\d)|(?:facebookexternalhit|facebot|telegrambot|twitterbot|slackbot|discordbot|linkedinbot|pinterestbot|snapchat)/i;
@@ -1055,6 +1056,10 @@ export function recordTrackingEvent(params: {
     });
   } catch {
     // non-blocking live stream push
+  }
+
+  if (status === 'validated') {
+    triggerBridgeWebhookAsync({ campaignId: campaign.id, event: 'campaign.stats_updated' });
   }
 
   return {

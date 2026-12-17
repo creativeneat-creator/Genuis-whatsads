@@ -138,7 +138,7 @@ export async function withMediaWorkerSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-export type StudioAspectRatio = '9:16' | '1:1' | '16:9';
+export type StudioAspectRatio = '9:16' | '4:5' | '1:1' | '16:9';
 export type StudioVertical = 'general' | 'promo' | TemplateCategory;
 export type StudioBackdropStyle = TemplateBackdropKey | (string & {});
 export type StudioAudioMood = ExtendedStudioAudioMood;
@@ -235,6 +235,8 @@ export interface PromptRewriteResult {
 
 function getDimensionsForAspect(ratio: StudioAspectRatio): { width: number; height: number } {
   switch (ratio) {
+    case '4:5':
+      return { width: 864, height: 1080 };
     case '1:1':
       return { width: 960, height: 960 };
     case '16:9':
@@ -254,6 +256,8 @@ export function getDimensionsForAspectAndResolution(
   switch (resolution) {
     case '360p':
       switch (ratio) {
+        case '4:5':
+          return { width: 384, height: 480 };
         case '1:1':
           return { width: 360, height: 360 };
         case '16:9':
@@ -264,6 +268,8 @@ export function getDimensionsForAspectAndResolution(
       }
     case '480p':
       switch (ratio) {
+        case '4:5':
+          return { width: 512, height: 640 };
         case '1:1':
           return { width: 480, height: 480 };
         case '16:9':
@@ -274,6 +280,8 @@ export function getDimensionsForAspectAndResolution(
       }
     case '1080p':
       switch (ratio) {
+        case '4:5':
+          return { width: 1080, height: 1350 };
         case '1:1':
           return { width: 1080, height: 1080 };
         case '16:9':
@@ -285,6 +293,8 @@ export function getDimensionsForAspectAndResolution(
     case '720p':
     default:
       switch (ratio) {
+        case '4:5':
+          return { width: 720, height: 900 };
         case '1:1':
           return { width: 720, height: 720 };
         case '16:9':
@@ -1580,7 +1590,9 @@ const BACKDROP_AI_DIRECTIVES: Record<TemplateBackdropKey, string> = {
 export async function generateStudioVisualAsset(input: StudioGenerateInput): Promise<GeneratedStudioMediaOutput> {
   const cfg = getAiStudioAdminConfig();
   const ratio: StudioAspectRatio =
-    input.aspectRatio === '1:1' || input.aspectRatio === '16:9' ? input.aspectRatio : '9:16';
+    input.aspectRatio === '1:1' || input.aspectRatio === '16:9' || input.aspectRatio === '4:5'
+      ? input.aspectRatio
+      : '9:16';
   const { width, height } = getDimensionsForAspect(ratio);
   const vertical: StudioVertical = input.vertical || 'general';
   const sectorMeta = TEMPLATE_CATEGORY_META[mapCategoryFromVertical(vertical)];

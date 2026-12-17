@@ -41,6 +41,7 @@ import {
 } from '../modules/security/forensicDossier.service.ts';
 import { logAudit } from '../modules/audit/audit.service.ts';
 import { sendNotification } from '../modules/notifications/notifications.service.ts';
+import { triggerBridgeWebhookAsync } from '../modules/bridge/geniisBridge.service.ts';
 import {
   getOrProvisionVapidKeys,
   getUserPushSubscriptionStatus,
@@ -2135,6 +2136,11 @@ workspaceRouter.post('/admin/campaigns/:id/moderate', authenticateSession, requi
     details: { moderationStatus, note, reasons },
   });
   schedulePostgresTablesSync(['campaigns', 'notifications', 'audit_logs'], 250);
+  triggerBridgeWebhookAsync({
+    campaignId: req.params.id,
+    event: moderationStatus === 'approved' ? 'campaign.approved' : 'campaign.rejected',
+    force: true,
+  });
   res.json({ updated: true, moderationStatus });
 });
 

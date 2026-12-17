@@ -647,7 +647,7 @@ export function mutateAndPublishCommunityTemplate(params: {
   backdropStyle?: TemplateBackdropKey;
   eventType?: TemplateEventType;
   channelScope?: string;
-  aspectRatio?: '9:16' | '1:1' | '16:9';
+  aspectRatio?: '9:16' | '4:5' | '1:1' | '16:9';
   motionPreset?: StudioMotionPreset;
   transitionStyle?: StudioTransitionStyle;
   primaryColor?: string;

@@ -61,6 +61,7 @@ import { AdminLegalForensicsPanel } from './AdminLegalForensicsPanel.tsx';
 import { AdminFinancialManagementPanel } from './AdminFinancialManagementPanel.tsx';
 import { AdminPayoutRequestsPanel } from './AdminPayoutRequestsPanel.tsx';
 import { AdminAiStudioPanel } from './AdminAiStudioPanel.tsx';
+import { AdminGeniisBridgeCard } from './AdminGeniisBridgeCard.tsx';
 import { formatDateTime, formatMoney, formatCurrencyAmount, formatSmartMoney } from '../lib/formatters.ts';
 import { refreshSiteConfig } from '../lib/siteConfig.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
@@ -5863,65 +5864,69 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
         </div>
       )}
 
-      {/* TAB: APPLICATIONS MOBILES (APK, PLAY STORE, APP STORE) */}
+      {/* TAB: APPLICATIONS MOBILES (APK, PLAY STORE, APP STORE) & GENIIS BRIDGE */}
       {tab === 'apps' && (
-        <form onSubmit={saveAppLinks} className="bg-white border border-slate-200 rounded-3xl p-6 space-y-5 max-w-3xl">
-          <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-              <Smartphone className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-base font-extrabold text-slate-900">
-                Gestion des Applications (APK, Play Store, App Store)
-              </h3>
-              <p className="text-xs text-slate-500">
-                Ces URLs alimentent automatiquement les boutons de téléchargement sur la page d’accueil et dans les tableaux de bord.
-              </p>
-            </div>
-          </div>
-
-          <div className="space-y-4 text-xs">
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Lien direct fichier APK Android (.apk)</label>
-              <input
-                type="url"
-                value={apkUrl}
-                onChange={(e) => setApkUrl(e.target.value)}
-                placeholder="https://cdn.whatsads.com/downloads/whatsads-android.apk"
-                className="w-full h-11 border border-slate-300 rounded-2xl px-3.5"
-              />
+        <div className="space-y-6">
+          <form onSubmit={saveAppLinks} className="bg-white border border-slate-200 rounded-3xl p-6 space-y-5 max-w-4xl">
+            <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                <Smartphone className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Gestion des Applications (APK, Play Store, App Store)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Ces URLs alimentent automatiquement les boutons de téléchargement sur la page d’accueil et dans les tableaux de bord.
+                </p>
+              </div>
             </div>
 
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Lien Google Play Store</label>
-              <input
-                type="url"
-                value={playstoreUrl}
-                onChange={(e) => setPlaystoreUrl(e.target.value)}
-                placeholder="https://play.google.com/store/apps/details?id=com.whatsads.app"
-                className="w-full h-11 border border-slate-300 rounded-2xl px-3.5"
-              />
+            <div className="space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Lien direct fichier APK Android (.apk)</label>
+                <input
+                  type="url"
+                  value={apkUrl}
+                  onChange={(e) => setApkUrl(e.target.value)}
+                  placeholder="https://cdn.whatsads.com/downloads/whatsads-android.apk"
+                  className="w-full h-11 border border-slate-300 rounded-2xl px-3.5"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Lien Google Play Store</label>
+                <input
+                  type="url"
+                  value={playstoreUrl}
+                  onChange={(e) => setPlaystoreUrl(e.target.value)}
+                  placeholder="https://play.google.com/store/apps/details?id=com.whatsads.app"
+                  className="w-full h-11 border border-slate-300 rounded-2xl px-3.5"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Lien Apple App Store (iOS)</label>
+                <input
+                  type="url"
+                  value={appstoreUrl}
+                  onChange={(e) => setAppstoreUrl(e.target.value)}
+                  placeholder="https://apps.apple.com/app/whatsads/id0000000000"
+                  className="w-full h-11 border border-slate-300 rounded-2xl px-3.5"
+                />
+              </div>
             </div>
 
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Lien Apple App Store (iOS)</label>
-              <input
-                type="url"
-                value={appstoreUrl}
-                onChange={(e) => setAppstoreUrl(e.target.value)}
-                placeholder="https://apps.apple.com/app/whatsads/id0000000000"
-                className="w-full h-11 border border-slate-300 rounded-2xl px-3.5"
-              />
-            </div>
-          </div>
+            <button
+              type="submit"
+              className="h-12 w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-xs"
+            >
+              Enregistrer & Synchroniser les liens applications
+            </button>
+          </form>
 
-          <button
-            type="submit"
-            className="h-12 w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-xs"
-          >
-            Enregistrer & Synchroniser les liens applications
-          </button>
-        </form>
+          <AdminGeniisBridgeCard />
+        </div>
       )}
 
       {/* TAB: ASTUCES & IN-PUSH */}

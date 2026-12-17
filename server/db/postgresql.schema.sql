@@ -1920,3 +1920,92 @@ CREATE INDEX IF NOT EXISTS idx_ai_studio_audio_type ON ai_studio_audio_tracks(ac
 CREATE INDEX IF NOT EXISTS idx_ai_studio_templates_filter ON ai_studio_templates(active, category, event_type, is_community_remix);
 CREATE INDEX IF NOT EXISTS idx_ai_studio_custom_backdrops_active ON ai_studio_custom_backdrops(active, category, created_at DESC);
 
+-- Geniis Native Bridge (OAuth 2.0 PKCE + Checkout Intents + Webhooks)
+CREATE TABLE IF NOT EXISTS oauth_bridge_clients (
+  id TEXT PRIMARY KEY,
+  client_id TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  client_secret_hash TEXT,
+  redirect_uris TEXT NOT NULL DEFAULT '[]',
+  scopes TEXT NOT NULL DEFAULT '[]',
+  webhook_secret TEXT,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS oauth_bridge_codes (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL REFERENCES oauth_bridge_clients(client_id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  redirect_uri TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  state TEXT,
+  code_challenge TEXT NOT NULL,
+  code_challenge_method TEXT NOT NULL DEFAULT 'S256',
+  code_hash TEXT UNIQUE NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS oauth_bridge_tokens (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL REFERENCES oauth_bridge_clients(client_id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL,
+  access_token_hash TEXT UNIQUE NOT NULL,
+  refresh_token_hash TEXT UNIQUE NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  refresh_expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_used_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS bridge_checkout_intents (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  draft_id TEXT NOT NULL REFERENCES campaign_drafts(id) ON DELETE CASCADE,
+  campaign_id TEXT REFERENCES campaigns(id) ON DELETE SET NULL,
+  geniis_organization_id TEXT,
+  webhook_callback_url TEXT,
+  title TEXT NOT NULL,
+  objective TEXT NOT NULL,
+  channel_type TEXT NOT NULL,
+  billing_model TEXT NOT NULL,
+  country_code TEXT NOT NULL DEFAULT 'BJ',
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  estimated_cost_minor BIGINT NOT NULL,
+  unit_price_minor DOUBLE PRECISION NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending_checkout',
+  expires_at TIMESTAMPTZ NOT NULL,
+  submitted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS bridge_webhook_deliveries (
+  id TEXT PRIMARY KEY,
+  intent_id TEXT REFERENCES bridge_checkout_intents(id) ON DELETE SET NULL,
+  campaign_id TEXT REFERENCES campaigns(id) ON DELETE SET NULL,
+  event_name TEXT NOT NULL,
+  target_url TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  signature_header TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  http_status INTEGER,
+  response_body TEXT,
+  attempts INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  delivered_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_oauth_bridge_codes_exp ON oauth_bridge_codes(expires_at, client_id);
+CREATE INDEX IF NOT EXISTS idx_oauth_bridge_tokens_user ON oauth_bridge_tokens(user_id, revoked_at);
+CREATE INDEX IF NOT EXISTS idx_bridge_intents_user ON bridge_checkout_intents(user_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bridge_intents_campaign ON bridge_checkout_intents(campaign_id);
+CREATE INDEX IF NOT EXISTS idx_bridge_webhooks_campaign ON bridge_webhook_deliveries(campaign_id, created_at DESC);
+

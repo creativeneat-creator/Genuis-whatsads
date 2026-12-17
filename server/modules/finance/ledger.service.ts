@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getDb, withTransaction } from '../../db/client.ts';
 import { ensureUserWallet } from '../identity/auth.service.ts';
 import { convertCurrencyMinor, getDefaultCurrencyForCountryCode, normalizeCurrencyCode } from './currencyPricing.service.ts';
+import { triggerBridgeWebhookAsync } from '../bridge/geniisBridge.service.ts';
 import type { LedgerIntegrityReport } from '../../../src/types/whatsads.ts';
 
 export function getUserPrimaryCurrency(userId: string, fallbackCurrency: string = 'XOF'): string {
@@ -762,6 +763,7 @@ export function settleWorthDocumentedViews(params: {
       new Date().toISOString(),
       params.campaignId
     );
+    triggerBridgeWebhookAsync({ campaignId: params.campaignId, event: 'campaign.stats_updated' });
   }
 
   return { ...tx, publisherNetMinor, commissionMinor };

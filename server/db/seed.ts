@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { reconcileWalletsWithLedger } from '../modules/finance/ledger.service.ts';
 import { DEFAULT_PUBLIC_SITE_CONFIG, isSettingAdminCustomized } from '../modules/site/siteConfig.service.ts';
 import { hashPassword, verifyPassword } from '../modules/identity/auth.service.ts';
+import { ensureGeniisBridgeClientSeeded } from '../modules/bridge/geniisBridge.service.ts';
 
 export function seedReferenceData(): void {
   const db = getDb();
@@ -2153,6 +2154,9 @@ Modèle 2 — Restauration / Offre Flash Locale :
 
   // 13. Super Administrateur Principal Souverain (asthedio@gmail.com)
   ensurePrimarySuperAdmin(db, now);
+
+  // 14. Client OAuth 2.0 Geniis Native Bridge
+  ensureGeniisBridgeClientSeeded();
 }
 
 export function ensurePrimarySuperAdmin(db = getDb(), now = new Date().toISOString()): void {

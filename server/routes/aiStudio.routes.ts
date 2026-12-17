@@ -1119,7 +1119,9 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
     const campaignId = resolvedBinding.resolvedCampaignId;
     const vertical = (typeof body.vertical === 'string' ? body.vertical : 'general') as StudioVertical;
     const aspectRatio = (
-      body.aspectRatio === '1:1' || body.aspectRatio === '16:9' ? body.aspectRatio : '9:16'
+      body.aspectRatio === '1:1' || body.aspectRatio === '16:9' || body.aspectRatio === '4:5'
+        ? body.aspectRatio
+        : '9:16'
     ) as StudioAspectRatio;
 
     const now = new Date().toISOString();

@@ -59,6 +59,10 @@ export function AdminGeniisBridgeCard() {
   const [rotating, setRotating] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [editingUris, setEditingUris] = useState(false);
+  const [urisDraft, setUrisDraft] = useState('');
+  const [savingUris, setSavingUris] = useState(false);
+  const [uriSuccess, setUriSuccess] = useState<string | null>(null);
   const [revealedSecrets, setRevealedSecrets] = useState<{
     clientSecret: string | null;
     webhookSecret: string | null;
@@ -70,6 +74,9 @@ export function AdminGeniisBridgeCard() {
     try {
       const res = await apiRequest<BridgeAdminConfigResponse>('/api/v1/bridge/admin/config');
       setData(res);
+      if (res.client?.redirectUris) {
+        setUrisDraft(res.client.redirectUris.join('\n'));
+      }
     } catch (e) {
       setErr(toFrenchErrorMessage(e));
     } finally {
@@ -87,6 +94,30 @@ export function AdminGeniisBridgeCard() {
       setCopiedKey(label);
       setTimeout(() => setCopiedKey(null), 1800);
     } catch {}
+  };
+
+  const handleSaveRedirectUris = async () => {
+    setSavingUris(true);
+    setErr(null);
+    setUriSuccess(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; redirectUris: string[] }>(
+        '/api/v1/bridge/admin/redirect-uris',
+        {
+          method: 'PUT',
+          body: { redirectUris: urisDraft },
+        }
+      );
+      setUrisDraft(res.redirectUris.join('\n'));
+      setEditingUris(false);
+      setUriSuccess(`${res.redirectUris.length} URI(s) de rappel Geniis enregistrée(s).`);
+      setTimeout(() => setUriSuccess(null), 3000);
+      await loadConfig();
+    } catch (e) {
+      setErr(toFrenchErrorMessage(e));
+    } finally {
+      setSavingUris(false);
+    }
   };
 
   const handleRotateSecrets = async () => {
@@ -196,14 +227,61 @@ export function AdminGeniisBridgeCard() {
               <span className="font-mono font-extrabold text-emerald-700">{data.client.clientId}</span>
             </div>
             <div>
-              <span className="font-bold text-slate-700 block mb-1">Redirect URIs strictes autorisées</span>
-              <ul className="space-y-1 font-mono text-[11px] text-slate-600 break-all">
-                {data.client.redirectUris.map((u) => (
-                  <li key={u} className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
-                    {u}
-                  </li>
-                ))}
-              </ul>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="font-bold text-slate-700">
+                  Redirect URIs de Geniis autorisées (Callback OAuth2)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingUris((v) => !v);
+                    setUrisDraft((data.client?.redirectUris || []).join('\n'));
+                  }}
+                  className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 underline"
+                >
+                  {editingUris ? 'Annuler' : 'Modifier'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500 mb-1.5">
+                URL(s) de votre plateforme Geniis (dev &amp; serveur de prod) vers lesquelles WhatsAds renvoie le code OAuth2.
+              </p>
+
+              {uriSuccess && (
+                <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
+                  {uriSuccess}
+                </div>
+              )}
+
+              {editingUris ? (
+                <div className="space-y-2">
+                  <textarea
+                    rows={4}
+                    value={urisDraft}
+                    onChange={(e) => setUrisDraft(e.target.value)}
+                    placeholder="https://geniis.onrender.com/auth/whatsads/callback"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono text-[11px] text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-500">Une URL HTTPS complète par ligne.</span>
+                    <button
+                      type="button"
+                      disabled={savingUris}
+                      onClick={() => void handleSaveRedirectUris()}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-[11px] font-bold"
+                    >
+                      {savingUris ? 'Enregistrement...' : 'Enregistrer les URIs'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <ul className="space-y-1 font-mono text-[11px] text-slate-600 break-all">
+                  {data.client.redirectUris.map((u) => (
+                    <li key={u} className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                      {u}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
             <div className="flex items-center justify-between pt-1">
               <span className="text-slate-600">
@@ -231,12 +309,32 @@ export function AdminGeniisBridgeCard() {
           </div>
 
           <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-            <span className="font-bold text-slate-700 block">Endpoints Bridge actifs</span>
+            <span className="font-bold text-slate-700 block">
+              Endpoints actifs de ce serveur WhatsAds
+            </span>
             <div className="space-y-1.5 font-mono text-[11px] text-slate-700">
               {Object.entries(data.endpoints).map(([k, url]) => (
-                <div key={k} className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 truncate" title={url}>
-                  <span className="text-slate-400 mr-1.5">{k}:</span>
-                  {url}
+                <div
+                  key={k}
+                  className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2"
+                  title={url}
+                >
+                  <span className="truncate">
+                    <span className="text-slate-400 mr-1.5">{k}:</span>
+                    {url}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copyValue(`ep_${k}`, url)}
+                    className="text-slate-400 hover:text-slate-700 shrink-0"
+                    title="Copier"
+                  >
+                    {copiedKey === `ep_${k}` ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
                 </div>
               ))}
             </div>

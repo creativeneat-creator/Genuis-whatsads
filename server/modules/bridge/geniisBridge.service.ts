@@ -19,6 +19,55 @@ export const GENIIS_ALLOWED_ORIGINS = [
   'https://ais-pre-rvlpkmypbnrw23z5xu2ugy-776104956198.europe-west2.run.app',
 ] as const;
 
+export function normalizeBridgeRedirectUri(raw: string): string | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+  try {
+    const parsed = new URL(clean);
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocalHttp) {
+      return null;
+    }
+    if (parsed.username || parsed.password || parsed.hash) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function resolveEnvGeniisRedirectUris(): string[] {
+  const uris: string[] = [];
+  const rawList = String(process.env.GENIIS_REDIRECT_URIS || '').trim();
+  if (rawList) {
+    for (const part of rawList.split(/[\s,;]+/)) {
+      const norm = normalizeBridgeRedirectUri(part);
+      if (norm && !uris.includes(norm)) uris.push(norm);
+    }
+  }
+  const rawOrigins = String(process.env.FRONTEND_BRIDGE_ORIGIN || '').trim();
+  if (rawOrigins) {
+    for (const part of rawOrigins.split(/[\s,;]+/)) {
+      const clean = part.trim();
+      if (!clean) continue;
+      try {
+        const u = new URL(clean);
+        if (
+          u.protocol === 'https:' ||
+          (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1'))
+        ) {
+          const cb = `${u.origin}/auth/whatsads/callback`;
+          if (!uris.includes(cb)) uris.push(cb);
+        }
+      } catch {}
+    }
+  }
+  return uris;
+}
+
 export const BRIDGE_SUPPORTED_SCOPES = [
   'wallet:read',
   'ai_studio:use',
@@ -157,7 +206,8 @@ export function ensureGeniisBridgeClientSeeded(): void {
     .prepare('SELECT * FROM oauth_bridge_clients WHERE client_id = ?')
     .get(GENIIS_BRIDGE_CLIENT_ID) as OAuthBridgeClientRow | undefined;
 
-  const allowedUrisJson = JSON.stringify([...GENIIS_ALLOWED_REDIRECT_URIS]);
+  const envUris = resolveEnvGeniisRedirectUris();
+  const initialUris = Array.from(new Set([...envUris, ...GENIIS_ALLOWED_REDIRECT_URIS]));
   const allowedScopesJson = JSON.stringify([...BRIDGE_SUPPORTED_SCOPES]);
 
   if (!existing) {
@@ -175,7 +225,7 @@ export function ensureGeniisBridgeClientSeeded(): void {
       GENIIS_BRIDGE_CLIENT_ID,
       'Geniis · Plateforme Agentique IA (Groupe Genuis Box)',
       secretHash,
-      allowedUrisJson,
+      JSON.stringify(initialUris),
       allowedScopesJson,
       encryptedWebhook,
       now,
@@ -204,11 +254,27 @@ export function ensureGeniisBridgeClientSeeded(): void {
     updated = true;
   }
 
-  if (
-    existing.redirect_uris !== allowedUrisJson ||
-    existing.scopes !== allowedScopesJson ||
-    updated
-  ) {
+  let parsedExistingUris: string[] = [];
+  try {
+    const arr = JSON.parse(existing.redirect_uris || '[]');
+    if (Array.isArray(arr)) {
+      parsedExistingUris = arr.map((u) => String(u || '').trim()).filter(Boolean);
+    }
+  } catch {}
+
+  let nextUris = parsedExistingUris.length > 0 ? [...parsedExistingUris] : [...initialUris];
+  if (parsedExistingUris.length === 0) {
+    updated = true;
+  }
+  for (const envUri of envUris) {
+    if (!nextUris.includes(envUri)) {
+      nextUris.push(envUri);
+      updated = true;
+    }
+  }
+  const nextUrisJson = JSON.stringify(nextUris);
+
+  if (existing.scopes !== allowedScopesJson || updated) {
     db.prepare(`
       UPDATE oauth_bridge_clients
       SET client_secret_hash = ?,
@@ -217,9 +283,83 @@ export function ensureGeniisBridgeClientSeeded(): void {
           webhook_secret = ?,
           updated_at = ?
       WHERE client_id = ?
-    `).run(nextSecretHash, allowedUrisJson, allowedScopesJson, nextWebhookCipher, now, GENIIS_BRIDGE_CLIENT_ID);
+    `).run(nextSecretHash, nextUrisJson, allowedScopesJson, nextWebhookCipher, now, GENIIS_BRIDGE_CLIENT_ID);
     schedulePostgresTablesSync(['oauth_bridge_clients'], 300);
   }
+}
+
+export function updateGeniisBridgeRedirectUris(rawInputs: unknown): string[] {
+  ensureGeniisBridgeClientSeeded();
+  const candidates: string[] = [];
+  if (Array.isArray(rawInputs)) {
+    for (const item of rawInputs) {
+      const s = String(item || '').trim();
+      if (s) candidates.push(s);
+    }
+  } else if (typeof rawInputs === 'string') {
+    for (const part of rawInputs.split(/[\r\n,;]+/)) {
+      const s = part.trim();
+      if (s) candidates.push(s);
+    }
+  }
+
+  const normalized: string[] = [];
+  for (const c of candidates) {
+    const valid = normalizeBridgeRedirectUri(c);
+    if (!valid) {
+      throw new Error(`Redirect URI invalide : "${c}". Utilisez une URL HTTPS complète (ex. https://geniis.onrender.com/auth/whatsads/callback).`);
+    }
+    if (!normalized.includes(valid)) {
+      normalized.push(valid);
+    }
+  }
+
+  if (normalized.length === 0) {
+    throw new Error('Veuillez fournir au moins une URL de rappel OAuth2 (Redirect URI) valide.');
+  }
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare('UPDATE oauth_bridge_clients SET redirect_uris = ?, updated_at = ? WHERE client_id = ?').run(
+    JSON.stringify(normalized),
+    now,
+    GENIIS_BRIDGE_CLIENT_ID
+  );
+  schedulePostgresTablesSync(['oauth_bridge_clients'], 200);
+  return normalized;
+}
+
+export function getGeniisAllowedOrigins(): string[] {
+  const origins = new Set<string>();
+  try {
+    const db = getDb();
+    const row = db
+      .prepare('SELECT redirect_uris FROM oauth_bridge_clients WHERE client_id = ?')
+      .get(GENIIS_BRIDGE_CLIENT_ID) as { redirect_uris: string } | undefined;
+    if (row?.redirect_uris) {
+      const parsed = JSON.parse(row.redirect_uris);
+      if (Array.isArray(parsed)) {
+        for (const u of parsed) {
+          try {
+            origins.add(new URL(String(u)).origin);
+          } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  for (const envUri of resolveEnvGeniisRedirectUris()) {
+    try {
+      origins.add(new URL(envUri).origin);
+    } catch {}
+  }
+
+  if (origins.size === 0) {
+    for (const def of GENIIS_ALLOWED_ORIGINS) {
+      origins.add(def);
+    }
+  }
+  return Array.from(origins);
 }
 
 export function getBridgeClientById(clientId: string): {

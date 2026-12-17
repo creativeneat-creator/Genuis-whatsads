@@ -50,18 +50,19 @@ import {
 import { ensureAiStudioWallet } from '../modules/ai-studio/studioConfigAndBilling.service.ts';
 import {
   BRIDGE_SUPPORTED_SCOPES,
-  GENIIS_ALLOWED_ORIGINS,
   GENIIS_BRIDGE_CLIENT_ID,
   buildAdvertiserAndWalletPayload,
   ensureGeniisBridgeClientSeeded,
   getBridgeClientById,
   getCampaignBridgeStats,
+  getGeniisAllowedOrigins,
   isAdvertiserEligibleRole,
   isValidPkceChallenge,
   issueBridgeTokenPair,
   parseRequestedScopes,
   rotateGeniisBridgeCredentials,
   triggerBridgeWebhookAsync,
+  updateGeniisBridgeRedirectUris,
   validateWebhookCallbackUrl,
   verifyBridgeClientSecret,
   verifyBridgeJwt,
@@ -384,10 +385,11 @@ function buildBridgeTargetingGroup(params: {
 }
 
 function resolveCampaignOriginForPostMessage(webhookCallbackUrl: string | null): string {
+  const allowedOrigins = getGeniisAllowedOrigins();
   if (webhookCallbackUrl) {
     try {
       const origin = new URL(webhookCallbackUrl).origin;
-      if ((GENIIS_ALLOWED_ORIGINS as readonly string[]).includes(origin)) {
+      if (allowedOrigins.includes(origin)) {
         return origin;
       }
       return origin;
@@ -396,10 +398,10 @@ function resolveCampaignOriginForPostMessage(webhookCallbackUrl: string | null):
   const envOrigin = (process.env.FRONTEND_BRIDGE_ORIGIN || '').trim();
   if (envOrigin) {
     try {
-      return new URL(envOrigin).origin;
+      return new URL(envOrigin.split(/[\s,;]+/)[0]).origin;
     } catch {}
   }
-  return GENIIS_ALLOWED_ORIGINS[0];
+  return allowedOrigins[0] || '*';
 }
 
 // ---------------------------------------------------------------------------
@@ -2145,5 +2147,39 @@ bridgeRouter.post(
       ok: true,
       ...rotated,
     });
+  }
+);
+
+bridgeRouter.put(
+  '/admin/redirect-uris',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const updatedUris = updateGeniisBridgeRedirectUris(body.redirectUris);
+
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'BRIDGE_REDIRECT_URIS_UPDATED',
+        targetType: 'oauth_bridge_client',
+        targetId: GENIIS_BRIDGE_CLIENT_ID,
+        details: { redirectUris: updatedUris },
+      });
+      schedulePostgresTablesSync(['oauth_bridge_clients', 'audit_logs'], 200);
+
+      res.json({
+        ok: true,
+        redirectUris: updatedUris,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Impossible de mettre à jour les Redirect URIs OAuth2.',
+      });
+    }
   }
 );

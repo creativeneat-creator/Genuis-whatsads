@@ -71,7 +71,7 @@ import { purgeExpiredAiStudioMediaFiles } from './server/modules/ai-studio/studi
 import { advisorRouter } from './server/routes/advisor.routes.ts';
 import { aiStudioRouter } from './server/routes/aiStudio.routes.ts';
 import { bridgeRouter } from './server/routes/bridge.routes.ts';
-import { GENIIS_ALLOWED_ORIGINS } from './server/modules/bridge/geniisBridge.service.ts';
+import { getGeniisAllowedOrigins } from './server/modules/bridge/geniisBridge.service.ts';
 import { trackingAndDocsRouter } from './server/routes/openapi.ts';
 import { renderRobotsTxt, renderSitemapXml, resolvePublicBaseUrl } from './server/modules/site/siteConfig.service.ts';
 import {
@@ -225,7 +225,7 @@ app.use((req, res, next) => {
   if (req.path.startsWith('/bridge/')) {
     res.setHeader(
       'Content-Security-Policy',
-      `frame-ancestors 'self' ${GENIIS_ALLOWED_ORIGINS.join(' ')}`
+      `frame-ancestors 'self' ${getGeniisAllowedOrigins().join(' ')}`
     );
   }
   next();

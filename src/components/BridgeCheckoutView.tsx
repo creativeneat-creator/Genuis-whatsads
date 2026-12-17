@@ -192,13 +192,13 @@ export function BridgeCheckoutView({
       postMessageOrigin: string;
     }>(`/api/v1/bridge/checkout/intents/${encodeURIComponent(intentId)}/submit`, {
       method: 'POST',
-      body: JSON.stringify({
+      body: {
         budgetTotalMinor: effectiveBudgetMinor,
         pin: authPayload.payoutPin,
         emailOtp: authPayload.emailOtpCode,
         mfaCode: authPayload.totpCode,
         financePasskeyToken: authPayload.financePasskeyToken,
-      }),
+      },
     });
 
     setSecurityModalOpen(false);

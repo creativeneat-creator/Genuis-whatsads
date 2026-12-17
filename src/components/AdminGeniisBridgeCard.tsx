@@ -100,7 +100,7 @@ export function AdminGeniisBridgeCard() {
         webhookSecret: string | null;
       }>('/api/v1/bridge/admin/rotate-secrets', {
         method: 'POST',
-        body: JSON.stringify({ rotateClientSecret: true, rotateWebhookSecret: true }),
+        body: { rotateClientSecret: true, rotateWebhookSecret: true },
       });
       setRevealedSecrets({
         clientSecret: res.clientSecret,

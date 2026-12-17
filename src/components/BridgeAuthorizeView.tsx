@@ -106,7 +106,7 @@ export function BridgeAuthorizeView({
         '/api/v1/bridge/authorize/decision',
         {
           method: 'POST',
-          body: JSON.stringify({ ...params, decision }),
+          body: { ...params, decision },
         }
       );
       window.location.assign(res.redirectTo);

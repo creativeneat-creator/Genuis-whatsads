@@ -844,13 +844,30 @@ export function getOrCreateVisitorIdentity(): {
   }
 }
 
+const GENIIS_SESSION_ORIGIN_KEY = 'whatsads_geniis_origin_session';
+
 function readUtmParams(): { utmSource?: string; utmMedium?: string; utmCampaign?: string } {
   if (typeof window === 'undefined') return {};
   try {
     const sp = new URLSearchParams(window.location.search);
-    const utmSource = sp.get('utm_source')?.trim() || undefined;
+    let utmSource = sp.get('utm_source')?.trim() || undefined;
     const utmMedium = sp.get('utm_medium')?.trim() || undefined;
     const utmCampaign = sp.get('utm_campaign')?.trim() || undefined;
+    const refLower = String(typeof document !== 'undefined' ? document.referrer || '' : '').toLowerCase();
+    const pathLower = String(window.location.pathname || '').toLowerCase();
+
+    if (
+      (utmSource && utmSource.toLowerCase().includes('geniis')) ||
+      refLower.includes('geniis') ||
+      pathLower.startsWith('/bridge/')
+    ) {
+      window.sessionStorage.setItem(GENIIS_SESSION_ORIGIN_KEY, utmSource || 'geniis');
+      if (!utmSource) utmSource = 'geniis';
+    } else if (!utmSource) {
+      const remembered = window.sessionStorage.getItem(GENIIS_SESSION_ORIGIN_KEY);
+      if (remembered) utmSource = remembered;
+    }
+
     return { utmSource, utmMedium, utmCampaign };
   } catch {
     return {};

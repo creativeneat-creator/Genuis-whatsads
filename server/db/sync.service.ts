@@ -123,6 +123,7 @@ export const ALL_TABLES_ORDER: readonly string[] = [
   'oauth_bridge_tokens',
   'bridge_checkout_intents',
   'bridge_webhook_deliveries',
+  'bridge_autopilot_proposals',
   'data_sync_runs',
 ];
 

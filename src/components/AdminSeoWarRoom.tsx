@@ -275,6 +275,7 @@ interface WarRoomVisitorProfile {
   osName: string;
   browserName: string;
   trafficSource: string;
+  isGeniisOrigin?: boolean;
   referrerHost: string | null;
   utmSource: string | null;
   utmCampaign: string | null;
@@ -320,6 +321,8 @@ interface VisitorIntelligencePayload {
     totalSiteTimeSec: number;
     avgSiteTimeSec: number;
     totalActionsCount: number;
+    geniisVisitorsCount?: number;
+    hotBuyersCount?: number;
   };
   pageMetrics: Array<{
     pagePath: string;
@@ -454,7 +457,7 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
   // Visitor & Behavioral Intelligence state
   const [visitorIntel, setVisitorIntel] = useState<VisitorIntelligencePayload | null>(null);
   const [visitorDays, setVisitorDays] = useState<1 | 7 | 30 | 90>(30);
-  const [visitorSegment, setVisitorSegment] = useState<'all' | 'new' | 'returning' | 'old_returning'>('all');
+  const [visitorSegment, setVisitorSegment] = useState<'all' | 'new' | 'returning' | 'old_returning' | 'geniis' | 'hot_buyers'>('all');
   const [visitorSearch, setVisitorSearch] = useState('');
   const [visitorIncludeAdmins, setVisitorIncludeAdmins] = useState(true);
   const [loadingVisitors, setLoadingVisitors] = useState(false);
@@ -479,7 +482,12 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
   }, []);
 
   const loadVisitorIntelligence = useCallback(
-    (opts?: { days?: 1 | 7 | 30 | 90; segment?: 'all' | 'new' | 'returning' | 'old_returning'; search?: string; includeAdmins?: boolean }) => {
+    (opts?: {
+      days?: 1 | 7 | 30 | 90;
+      segment?: 'all' | 'new' | 'returning' | 'old_returning' | 'geniis' | 'hot_buyers';
+      search?: string;
+      includeAdmins?: boolean;
+    }) => {
       const d = opts?.days ?? visitorDays;
       const seg = opts?.segment ?? visitorSegment;
       const q = opts?.search ?? visitorSearch;
@@ -2138,13 +2146,15 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
                   <select
                     value={visitorSegment}
                     onChange={(e) => {
-                      const seg = e.target.value as 'all' | 'new' | 'returning' | 'old_returning';
+                      const seg = e.target.value as 'all' | 'new' | 'returning' | 'old_returning' | 'geniis' | 'hot_buyers';
                       setVisitorSegment(seg);
                       loadVisitorIntelligence({ segment: seg });
                     }}
                     className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold"
                   >
                     <option value="all">Tous les visiteurs</option>
+                    <option value="geniis">Provenance Geniis ({s?.geniisVisitorsCount ?? 0})</option>
+                    <option value="hot_buyers">Acheteurs Chauds Score ≥ 75 ({s?.hotBuyersCount ?? 0})</option>
                     <option value="new">Nouveaux visiteurs</option>
                     <option value="returning">Visiteurs revenus</option>
                     <option value="old_returning">Anciens visiteurs revenus</option>
@@ -2196,8 +2206,13 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <div className="font-bold text-xs text-slate-900 dark:text-white truncate">
-                                {v.displayLabel}
+                              <div className="font-bold text-xs text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                                <span className="truncate">{v.displayLabel}</span>
+                                {v.isGeniisOrigin && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 text-[9.5px] font-extrabold shrink-0">
+                                    Geniis
+                                  </span>
+                                )}
                               </div>
                               {segmentBadge(v.segment)}
                             </div>

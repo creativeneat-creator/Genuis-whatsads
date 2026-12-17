@@ -23,13 +23,11 @@ interface BridgeAdminConfigResponse {
     active: boolean;
     updatedAt: string;
   } | null;
-  endpoints: {
-    authorize: string;
-    token: string;
-    revoke: string;
-    studioGenerate: string;
-    prepareCampaign: string;
-    campaignStats: string;
+  endpoints: Record<string, string>;
+  autopilotSummary?: {
+    total: number;
+    pending: number;
+    applied: number;
   };
   intents: Array<{
     id: string;
@@ -341,6 +339,13 @@ export function AdminGeniisBridgeCard() {
             <div className="pt-1 text-[11px] text-slate-500">
               Scopes : <span className="font-mono">{data.client.scopes.join(', ')}</span>
             </div>
+            {data.autopilotSummary && (
+              <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 font-semibold">
+                  Autopilot Agents : {data.autopilotSummary.pending} en attente · {data.autopilotSummary.applied} appliquée(s)
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}

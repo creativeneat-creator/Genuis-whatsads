@@ -6,10 +6,13 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  Flame,
   Globe,
   HelpCircle,
   Image as ImageIcon,
   KeyRound,
+  Layers,
+  Link2,
   Mail,
   MessageSquare,
   Phone,
@@ -21,9 +24,10 @@ import {
   ShieldCheck,
   Sparkles,
   Upload,
+  Users,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import { formatDateTime } from '../lib/formatters.ts';
+import { formatDateTime, formatSmartMoney } from '../lib/formatters.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
 import {
   DEFAULT_SITE_CONFIG,
@@ -77,6 +81,73 @@ interface GenuisAnalyticsSummary {
     status: 'new' | 'replied' | 'archived';
     created_at: string;
   }>;
+  geniisTraffic?: {
+    days: number;
+    humanTraffic: {
+      visitors30d: number;
+      visitors7d: number;
+      pageviews30d: number;
+      pageviews7d: number;
+      newVisitors30d: number;
+      returningVisitors30d: number;
+      avgDwellSec: number;
+      avgScrollPct: number;
+      geniisShareOfTrafficPct: number;
+      topLandingPages: Array<{ pagePath: string; hits: number; avgDwellSec: number }>;
+      byCountry: Array<{ countryCode: string; hits: number }>;
+      byDevice: Array<{ deviceType: string; hits: number }>;
+      dailyTrend: Array<{ day: string; geniisHits: number; totalSiteHits: number }>;
+    };
+    bridgeFunnel: {
+      oauthStartedCount: number;
+      linkedAdvertisersCount: number;
+      studioGenerationsCount: number;
+      preparedIntentsCount: number;
+      submittedCampaignsCount: number;
+      overallConversionPct: number;
+    };
+    organizationsAndAgents: {
+      linkedOrganizationsCount: number;
+      activeTokensCount: number;
+      autopilotPendingCount: number;
+      autopilotAppliedCount: number;
+      webhooksSentCount: number;
+      webhooksFailedCount: number;
+      topOrganizations: Array<{
+        geniisOrganizationId: string;
+        intentsCount: number;
+        submittedCount: number;
+        budgetReservedMinor: number;
+        currency: string;
+        lastActivityAt: string;
+      }>;
+    };
+    revenueAttribution: {
+      totalEscrowReservedMinor: number;
+      totalSpentMinor: number;
+      primaryCurrency: string;
+      geniisShareOfPlatformBudgetPct: number;
+      worthVerifiedViews: number;
+      validatedImpressions: number;
+      validatedClicks: number;
+      leadsCaptured: number;
+    };
+    hotBuyers: Array<{
+      visitorKey: string;
+      displayLabel: string;
+      isGeniisOrigin: boolean;
+      intentScore: number;
+      intentTemperature: 'brulant' | 'chaud' | 'tiede' | 'froid';
+      probablePersona: string;
+      primaryObjective: string;
+      frictionPoint: string | null;
+      recommendedNextAction: string;
+      countryCode: string;
+      city: string;
+      totalTimeSec: number;
+      lastSeenAt: string;
+    }>;
+  };
 }
 
 export type AdminSiteSubTab = 'identity' | 'seo' | 'war_room' | 'analytics' | 'smtp_otp' | 'faq' | 'legal';
@@ -1338,6 +1409,277 @@ export function AdminSiteSettingsPanel({
                   </div>
                 </div>
               </div>
+            </div>
+
+            {/* DEDICATED SECTION: TRAFIC, FUNNEL & ATTRIBUTION ÉCOSYSTÈME GENIIS */}
+            <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 space-y-5 shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-slate-900 text-emerald-400 flex items-center justify-center shrink-0">
+                    <Link2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                      Rubrique Trafic &amp; Conversion « Écosystème Geniis »
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Mesure dédiée des visites humaines venant de Geniis, du funnel OAuth2 → Séquestre #ESC, des organisations/agents et des acheteurs chauds.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 font-mono font-bold text-emerald-800">
+                    Part trafic Geniis : {analytics?.geniisTraffic?.humanTraffic.geniisShareOfTrafficPct ?? 0}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('war_room')}
+                    className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px]"
+                  >
+                    Inspecter dans War Room
+                  </button>
+                </div>
+              </div>
+
+              {(() => {
+                const gt = analytics?.geniisTraffic;
+                const funnel = gt?.bridgeFunnel;
+                const rev = gt?.revenueAttribution;
+                const orgs = gt?.organizationsAndAgents;
+                const human = gt?.humanTraffic;
+                const funnelSteps = [
+                  { label: '1. Ouverture Bridge OAuth', count: funnel?.oauthStartedCount ?? 0 },
+                  { label: '2. Comptes Annonceurs liés', count: funnel?.linkedAdvertisersCount ?? 0 },
+                  { label: '3. Créatifs Studio IA Bridge', count: funnel?.studioGenerationsCount ?? 0 },
+                  { label: '4. Intentions préparées', count: funnel?.preparedIntentsCount ?? 0 },
+                  { label: '5. Campagnes soumises (#ESC)', count: funnel?.submittedCampaignsCount ?? 0 },
+                ];
+                const maxFunnel = Math.max(1, ...funnelSteps.map((st) => st.count));
+
+                return (
+                  <div className="space-y-5">
+                    {/* Geniis KPI Strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                      <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200">
+                        <div className="text-emerald-800 font-semibold">Visiteurs Geniis (30j)</div>
+                        <div className="text-xl font-extrabold font-mono text-emerald-950 mt-0.5 tabular-nums">
+                          {(human?.visitors30d ?? 0).toLocaleString('fr-FR')}
+                        </div>
+                        <div className="text-[10.5px] text-emerald-700 mt-0.5">
+                          {human?.newVisitors30d ?? 0} nouv. · {human?.returningVisitors30d ?? 0} rev.
+                        </div>
+                      </div>
+
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                        <div className="text-slate-600 font-semibold">Pages vues Geniis</div>
+                        <div className="text-xl font-extrabold font-mono text-slate-900 mt-0.5 tabular-nums">
+                          {(human?.pageviews30d ?? 0).toLocaleString('fr-FR')}
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 mt-0.5">
+                          ⏱ {human?.avgDwellSec ?? 0}s moy. · scroll {human?.avgScrollPct ?? 0}%
+                        </div>
+                      </div>
+
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                        <div className="text-slate-600 font-semibold">Annonceurs liés OAuth</div>
+                        <div className="text-xl font-extrabold font-mono text-slate-900 mt-0.5 tabular-nums">
+                          {(funnel?.linkedAdvertisersCount ?? 0).toLocaleString('fr-FR')}
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 mt-0.5">
+                          {orgs?.linkedOrganizationsCount ?? 0} org. Geniis actives
+                        </div>
+                      </div>
+
+                      <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                        <div className="text-slate-600 font-semibold">Campagnes via Geniis</div>
+                        <div className="text-xl font-extrabold font-mono text-emerald-700 mt-0.5 tabular-nums">
+                          {(funnel?.submittedCampaignsCount ?? 0).toLocaleString('fr-FR')}
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 mt-0.5">
+                          Conversion funnel : {funnel?.overallConversionPct ?? 0}%
+                        </div>
+                      </div>
+
+                      <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200">
+                        <div className="text-indigo-800 font-semibold">Séquestre Geniis (#ESC)</div>
+                        <div className="text-lg font-extrabold font-mono text-indigo-950 mt-0.5 tabular-nums truncate">
+                          {formatSmartMoney(rev?.totalEscrowReservedMinor ?? 0, rev?.primaryCurrency || 'XOF')}
+                        </div>
+                        <div className="text-[10.5px] text-indigo-700 mt-0.5">
+                          {rev?.geniisShareOfPlatformBudgetPct ?? 0}% du volume régie
+                        </div>
+                      </div>
+
+                      <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200">
+                        <div className="text-amber-900 font-semibold">Vues WORTH &amp; Clics</div>
+                        <div className="text-xl font-extrabold font-mono text-amber-950 mt-0.5 tabular-nums">
+                          {(rev?.worthVerifiedViews ?? 0).toLocaleString('fr-FR')}
+                        </div>
+                        <div className="text-[10.5px] text-amber-800 mt-0.5">
+                          {rev?.validatedClicks ?? 0} clics · {rev?.leadsCaptured ?? 0} leads
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Funnel + Organizations/Agents + Hot Buyers */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+                      {/* 5-step Funnel */}
+                      <div className="lg:col-span-4 p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                            <Layers className="w-4 h-4 text-emerald-600" />
+                            Funnel Geniis → Campagne Active
+                          </span>
+                          <span className="font-mono font-bold text-emerald-700">
+                            {funnel?.overallConversionPct ?? 0}%
+                          </span>
+                        </div>
+                        <div className="space-y-2.5">
+                          {funnelSteps.map((st, idx) => {
+                            const pct = Math.max(4, Math.round((st.count / maxFunnel) * 100));
+                            const prevCount = idx > 0 ? funnelSteps[idx - 1].count : st.count;
+                            const stepConv =
+                              idx === 0 || prevCount <= 0
+                                ? null
+                                : Math.min(100, Math.round((st.count / prevCount) * 100));
+                            return (
+                              <div key={st.label} className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="font-semibold text-slate-700">{st.label}</span>
+                                  <span className="font-mono font-bold text-slate-900 tabular-nums">
+                                    {st.count}
+                                    {stepConv !== null ? ` (${stepConv}%)` : ''}
+                                  </span>
+                                </div>
+                                <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-emerald-600 transition-all"
+                                    style={{ width: `${st.count > 0 ? pct : 0}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-600">
+                          <span>Webhooks HMAC : <strong className="text-emerald-700">{orgs?.webhooksSentCount ?? 0} OK</strong> · <strong className="text-rose-700">{orgs?.webhooksFailedCount ?? 0} KO</strong></span>
+                          <span>Autopilot : <strong>{orgs?.autopilotAppliedCount ?? 0}</strong>/{(orgs?.autopilotPendingCount ?? 0) + (orgs?.autopilotAppliedCount ?? 0)}</span>
+                        </div>
+                      </div>
+
+                      {/* Top Geniis Organizations & Sources */}
+                      <div className="lg:col-span-4 p-4 rounded-2xl border border-slate-200 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                            <Users className="w-4 h-4 text-emerald-600" />
+                            Organisations Geniis &amp; Pages d’entrée
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {orgs?.activeTokensCount ?? 0} jeton(s) actif(s)
+                          </span>
+                        </div>
+                        {!orgs?.topOrganizations.length ? (
+                          <p className="text-slate-400">
+                            Aucune organisation Geniis n’a encore préparé d’intention Bridge.
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-slate-100 max-h-40 overflow-y-auto">
+                            {orgs.topOrganizations.map((o) => (
+                              <div key={o.geniisOrganizationId} className="py-1.5 flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-mono font-bold text-slate-900 truncate">
+                                    {o.geniisOrganizationId}
+                                  </div>
+                                  <div className="text-[10.5px] text-slate-500">
+                                    {o.intentsCount} intent(s) · {o.submittedCount} soumise(s)
+                                  </div>
+                                </div>
+                                <span className="font-mono font-bold text-emerald-700 shrink-0 tabular-nums">
+                                  {formatSmartMoney(o.budgetReservedMinor, o.currency)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="pt-2 border-t border-slate-100 space-y-1">
+                          <div className="font-bold text-slate-700 text-[11px]">Pages d’entrée Geniis (30j)</div>
+                          {!human?.topLandingPages.length ? (
+                            <p className="text-slate-400 text-[11px]">Aucune page vue attribuée à Geniis pour le moment.</p>
+                          ) : (
+                            <ul className="space-y-1">
+                              {human.topLandingPages.slice(0, 4).map((lp) => (
+                                <li key={lp.pagePath} className="flex justify-between gap-2 font-mono text-[11px]">
+                                  <span className="truncate text-slate-700">{lp.pagePath}</span>
+                                  <span className="font-bold text-slate-900 shrink-0">
+                                    {lp.hits} · {lp.avgDwellSec}s
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Score d'Intention "Acheteurs Chauds" (0-100) */}
+                      <div className="lg:col-span-4 p-4 rounded-2xl border border-slate-200 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                            <Flame className="w-4 h-4 text-amber-500" />
+                            Score d’Intention « Acheteurs Chauds »
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-500">0–100</span>
+                        </div>
+                        {!gt?.hotBuyers?.length ? (
+                          <p className="text-slate-400">
+                            Aucun prospect chaud détecté sur la période.
+                          </p>
+                        ) : (
+                          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                            {gt.hotBuyers.map((hb) => (
+                              <div
+                                key={hb.visitorKey}
+                                className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                    <span className="truncate">{hb.displayLabel}</span>
+                                    {hb.isGeniisOrigin && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-extrabold shrink-0">
+                                        Geniis
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md font-mono font-extrabold text-[10.5px] shrink-0 ${
+                                      hb.intentScore >= 75
+                                        ? 'bg-rose-100 text-rose-800'
+                                        : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                  >
+                                    {hb.intentScore}/100 · {hb.intentTemperature}
+                                  </span>
+                                </div>
+                                <div className="text-[10.5px] text-slate-600 line-clamp-1">
+                                  {hb.primaryObjective}
+                                </div>
+                                <div className="text-[10px] text-slate-500 flex items-center justify-between gap-2">
+                                  <span>{hb.city} ({hb.countryCode}) · ⏱ {hb.totalTimeSec}s</span>
+                                  {hb.frictionPoint && (
+                                    <span className="text-amber-700 font-semibold truncate max-w-[150px]">
+                                      Frein : {hb.frictionPoint}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}

@@ -187,6 +187,8 @@ export function resolveBehavioralGeoAndUa(params: {
   clientCity?: string | null;
   referrer?: string | null;
   utmSource?: string | null;
+  pagePath?: string | null;
+  geniisOrigins?: string[];
 }) {
   const uaInfo = parseUserAgentInfo(String(params.headers?.['user-agent'] || ''));
   const headerCountry = detectCountryFromHeaders(params.headers ?? {});
@@ -220,9 +222,33 @@ export function resolveBehavioralGeoAndUa(params: {
     }
   }
 
+  const normalizedUtm = String(params.utmSource || '').trim().toLowerCase();
+  const normalizedPath = String(params.pagePath || '').trim().toLowerCase();
+  const normalizedRefHost = (referrerHost || '').toLowerCase();
+  const matchesConfiguredGeniisOrigin = Boolean(
+    referrerHost &&
+      Array.isArray(params.geniisOrigins) &&
+      params.geniisOrigins.some((origin) => {
+        try {
+          return new URL(origin).host.toLowerCase() === normalizedRefHost;
+        } catch {
+          return false;
+        }
+      })
+  );
+
+  const isGeniisOrigin =
+    normalizedUtm.includes('geniis') ||
+    normalizedRefHost.includes('geniis') ||
+    matchesConfiguredGeniisOrigin ||
+    normalizedPath.startsWith('/bridge/');
+
   let trafficSource = 'direct';
-  if (params.utmSource) trafficSource = `utm:${params.utmSource.slice(0, 40)}`;
-  else if (referrerHost) {
+  if (isGeniisOrigin) {
+    trafficSource = 'geniis_ecosystem';
+  } else if (params.utmSource) {
+    trafficSource = `utm:${params.utmSource.slice(0, 40)}`;
+  } else if (referrerHost) {
     if (/google|bing|yahoo|duckduckgo|yandex/i.test(referrerHost)) trafficSource = 'organic_search';
     else if (/whatsapp|t\.co|twitter|facebook|instagram|tiktok|linkedin|youtube|t\.me/i.test(referrerHost)) trafficSource = 'social';
     else trafficSource = 'referral';
@@ -237,6 +263,7 @@ export function resolveBehavioralGeoAndUa(params: {
     browserName: uaInfo.browserName,
     referrerHost,
     trafficSource,
+    isGeniisOrigin,
   };
 }
 
@@ -2960,6 +2987,7 @@ export interface WarRoomVisitorProfile {
   osName: string;
   browserName: string;
   trafficSource: string;
+  isGeniisOrigin: boolean;
   referrerHost: string | null;
   utmSource: string | null;
   utmCampaign: string | null;
@@ -3015,6 +3043,8 @@ export interface WarRoomVisitorIntelligenceResult {
     totalSiteTimeSec: number;
     avgSiteTimeSec: number;
     totalActionsCount: number;
+    geniisVisitorsCount: number;
+    hotBuyersCount: number;
   };
   pageMetrics: WarRoomPageMetric[];
   actionMetrics: WarRoomActionMetric[];
@@ -3284,7 +3314,7 @@ function inferVisitorBehavior(params: {
 
 export function buildWarRoomVisitorIntelligence(options?: {
   days?: number;
-  segment?: 'all' | VisitorSegment;
+  segment?: 'all' | VisitorSegment | 'geniis' | 'hot_buyers';
   search?: string;
   includeAdmins?: boolean;
 }): WarRoomVisitorIntelligenceResult {
@@ -3423,6 +3453,8 @@ export function buildWarRoomVisitorIntelligence(options?: {
   let oldVisitorsReturned = 0;
   let totalSiteTimeSec = 0;
   let totalActionsCount = 0;
+  let geniisVisitorsCount = 0;
+  let hotBuyersCount = 0;
   const globalSessions = new Set<string>();
   const globalIps = new Set<string>();
 
@@ -3604,6 +3636,19 @@ export function buildWarRoomVisitorIntelligence(options?: {
     const ipAddress = ipAddresses[ipAddresses.length - 1] || 'Non relevée';
     const displayLabel = userName || userEmail || (ipAddress !== 'Non relevée' ? `Visiteur ${ipAddress}` : `Visiteur ${identityKey.slice(0, 10)}`);
 
+    const isGeniisOrigin = rows.some(
+      (r) =>
+        r.traffic_source === 'geniis_ecosystem' ||
+        String(r.utm_source || '').toLowerCase().includes('geniis') ||
+        String(r.referrer_host || '').toLowerCase().includes('geniis') ||
+        String(r.page_path || '').toLowerCase().startsWith('/bridge/') ||
+        r.service_tag === 'geniis_bridge'
+    );
+    if (isGeniisOrigin) {
+      geniisVisitorsCount += 1;
+      if (trafficSource === 'direct') trafficSource = 'geniis_ecosystem';
+    }
+
     const behaviorAnalysis = inferVisitorBehavior({
       userRole,
       pagesVisited,
@@ -3615,6 +3660,13 @@ export function buildWarRoomVisitorIntelligence(options?: {
       trafficSource,
       utmCampaign,
     });
+
+    if (isGeniisOrigin && !behaviorAnalysis.detectedSignals.includes('Provenance Écosystème Geniis')) {
+      behaviorAnalysis.detectedSignals = ['Provenance Écosystème Geniis', ...behaviorAnalysis.detectedSignals].slice(0, 6);
+    }
+    if (behaviorAnalysis.intentScore >= 75) {
+      hotBuyersCount += 1;
+    }
 
     allProfiles.push({
       visitorKey: identityKey,
@@ -3633,6 +3685,7 @@ export function buildWarRoomVisitorIntelligence(options?: {
       osName,
       browserName,
       trafficSource,
+      isGeniisOrigin,
       referrerHost,
       utmSource,
       utmCampaign,
@@ -3656,7 +3709,13 @@ export function buildWarRoomVisitorIntelligence(options?: {
   // Filter for returned list
   let filtered = allProfiles;
   if (options?.segment && options.segment !== 'all') {
-    filtered = filtered.filter((v) => v.segment === options.segment);
+    if (options.segment === 'geniis') {
+      filtered = filtered.filter((v) => v.isGeniisOrigin);
+    } else if (options.segment === 'hot_buyers') {
+      filtered = filtered.filter((v) => v.behaviorAnalysis.intentScore >= 75);
+    } else {
+      filtered = filtered.filter((v) => v.segment === options.segment);
+    }
   }
   if (options?.search && options.search.trim()) {
     const q = options.search.trim().toLowerCase();
@@ -3669,6 +3728,7 @@ export function buildWarRoomVisitorIntelligence(options?: {
         v.city,
         v.userEmail || '',
         v.userRole || '',
+        v.isGeniisOrigin ? 'geniis bridge ecosysteme' : '',
         v.behaviorAnalysis.primaryObjective,
         v.behaviorAnalysis.whatTheyReallyWant,
         v.pagesVisited.map((p) => p.pagePath).join(' '),
@@ -3731,6 +3791,8 @@ export function buildWarRoomVisitorIntelligence(options?: {
       totalSiteTimeSec,
       avgSiteTimeSec: uniqueVisitors > 0 ? Math.round(totalSiteTimeSec / uniqueVisitors) : 0,
       totalActionsCount,
+      geniisVisitorsCount,
+      hotBuyersCount,
     },
     pageMetrics,
     actionMetrics,

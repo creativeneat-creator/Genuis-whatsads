@@ -41,7 +41,11 @@ import {
 } from '../modules/security/forensicDossier.service.ts';
 import { logAudit } from '../modules/audit/audit.service.ts';
 import { sendNotification } from '../modules/notifications/notifications.service.ts';
-import { triggerBridgeWebhookAsync } from '../modules/bridge/geniisBridge.service.ts';
+import {
+  buildGeniisTrafficAnalyticsReport,
+  getGeniisAllowedOrigins,
+  triggerBridgeWebhookAsync,
+} from '../modules/bridge/geniisBridge.service.ts';
 import {
   getOrProvisionVapidKeys,
   getUserPushSubscriptionStatus,
@@ -4740,6 +4744,8 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
     clientCity: b.city ? String(b.city) : null,
     referrer: typeof b.referrer === 'string' ? b.referrer : null,
     utmSource: b.utmSource ? String(b.utmSource) : null,
+    pagePath,
+    geniisOrigins: getGeniisAllowedOrigins(),
   });
 
   const now = new Date().toISOString();
@@ -4774,7 +4780,11 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
 
   const durationMs = Number.isFinite(Number(b.durationMs)) ? Math.max(0, Math.min(3_600_000, Math.round(Number(b.durationMs)))) : 0;
   const scrollDepth = Number.isFinite(Number(b.scrollDepth)) ? Math.max(0, Math.min(100, Math.round(Number(b.scrollDepth)))) : 0;
-  const serviceTag = b.serviceTag ? String(b.serviceTag).trim().slice(0, 80) : null;
+  const serviceTag = b.serviceTag
+    ? String(b.serviceTag).trim().slice(0, 80)
+    : geoUa.isGeniisOrigin
+    ? 'geniis_bridge'
+    : null;
   const previousPath = b.previousPath ? String(b.previousPath).trim().slice(0, 180) : null;
   const lcpMs = Number.isFinite(Number(b.lcpMs)) && Number(b.lcpMs) > 0 ? Math.min(60_000, Math.round(Number(b.lcpMs))) : null;
   const inpMs = Number.isFinite(Number(b.inpMs)) && Number(b.inpMs) >= 0 ? Math.min(10_000, Math.round(Number(b.inpMs))) : null;
@@ -5059,9 +5069,15 @@ workspaceRouter.get(
     try {
       const since7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
       const since30d = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      await ensureOperationalTablesFreshFromSupabase(
+        'genuis_analytics_bridge',
+        ['oauth_bridge_tokens', 'bridge_checkout_intents', 'bridge_webhook_deliveries', 'bridge_autopilot_proposals', 'campaigns'],
+        10_000
+      );
+      const geniisTraffic = buildGeniisTrafficAnalyticsReport(30);
       const pgAnalytics = await queryGenuisAnalyticsFromSupabase(since7d, since30d);
       if (pgAnalytics) {
-        res.json(pgAnalytics);
+        res.json({ ...pgAnalytics, geniisTraffic });
         return;
       }
 
@@ -5230,9 +5246,29 @@ workspaceRouter.get(
       navigationFlows,
       dailyTrend,
       contactMessages,
+      geniisTraffic,
     });
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement analytique.' });
+    }
+  }
+);
+
+workspaceRouter.get(
+  '/admin/analytics/geniis-traffic',
+  authenticateSession,
+  requireRoles(...ADMIN_ROLES),
+  async (req, res) => {
+    try {
+      const days = Number.isFinite(Number(req.query.days)) ? Math.max(1, Math.min(90, Number(req.query.days))) : 30;
+      await ensureOperationalTablesFreshFromSupabase(
+        'admin_geniis_traffic',
+        ['oauth_bridge_tokens', 'bridge_checkout_intents', 'bridge_webhook_deliveries', 'bridge_autopilot_proposals', 'campaigns'],
+        10_000
+      );
+      res.json(buildGeniisTrafficAnalyticsReport(days));
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement trafic Geniis.' });
     }
   }
 );
@@ -5575,7 +5611,10 @@ workspaceRouter.get(
     try {
       const days = Number.isFinite(Number(req.query.days)) ? Math.max(1, Math.min(90, Number(req.query.days))) : 30;
       const segRaw = String(req.query.segment || 'all');
-      const segment = segRaw === 'new' || segRaw === 'returning' || segRaw === 'old_returning' ? segRaw : 'all';
+      const segment =
+        segRaw === 'new' || segRaw === 'returning' || segRaw === 'old_returning' || segRaw === 'geniis' || segRaw === 'hot_buyers'
+          ? segRaw
+          : 'all';
       const search = typeof req.query.search === 'string' ? req.query.search : '';
       const includeAdmins = req.query.includeAdmins !== 'false';
       const result = buildWarRoomVisitorIntelligence({ days, segment, search, includeAdmins });

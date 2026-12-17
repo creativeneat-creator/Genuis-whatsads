@@ -52,6 +52,8 @@ import {
   BRIDGE_SUPPORTED_SCOPES,
   GENIIS_BRIDGE_CLIENT_ID,
   buildAdvertiserAndWalletPayload,
+  createAndDispatchAutopilotProposal,
+  decideAutopilotProposal,
   ensureGeniisBridgeClientSeeded,
   getBridgeClientById,
   getCampaignBridgeStats,
@@ -59,7 +61,10 @@ import {
   isAdvertiserEligibleRole,
   isValidPkceChallenge,
   issueBridgeTokenPair,
+  listBridgeAutopilotProposals,
+  listBridgeOrganizationsSummary,
   parseRequestedScopes,
+  predictCampaignWorthDeliverables,
   rotateGeniisBridgeCredentials,
   triggerBridgeWebhookAsync,
   updateGeniisBridgeRedirectUris,
@@ -1418,6 +1423,16 @@ bridgeRouter.post(
         250
       );
 
+      const worthPrediction = predictCampaignWorthDeliverables({
+        budgetTotalMinor: estimatedCostMinor,
+        unitPriceMinor,
+        currency: pricing.currency,
+        countryCode: primaryCountry,
+        channelType,
+        billingModel,
+        durationDays,
+      });
+
       const baseUrl = resolvePublicBaseUrl(req);
       res.status(201).json({
         draftId,
@@ -1427,6 +1442,7 @@ bridgeRouter.post(
         unitPriceMinor,
         currency: pricing.currency,
         expiresAt,
+        worthPrediction,
       });
     } catch (err: unknown) {
       res.status(400).json({
@@ -1533,6 +1549,17 @@ bridgeRouter.get('/checkout/intents/:intentId', authenticateSession, async (req:
   const isExpired =
     intent.status === 'pending_checkout' && new Date(intent.expires_at).getTime() <= Date.now();
 
+  const durationDays = Number(parsedPayload?.durationDays || 7);
+  const worthPrediction = predictCampaignWorthDeliverables({
+    budgetTotalMinor: requiredMinor,
+    unitPriceMinor: Number(intent.unit_price_minor || 0),
+    currency,
+    countryCode: intent.country_code,
+    channelType: intent.channel_type,
+    billingModel: intent.billing_model,
+    durationDays: Number.isFinite(durationDays) ? durationDays : 7,
+  });
+
   res.json({
     intent: {
       id: intent.id,
@@ -1554,6 +1581,7 @@ bridgeRouter.get('/checkout/intents/:intentId', authenticateSession, async (req:
       postMessageOrigin: resolveCampaignOriginForPostMessage(intent.webhook_callback_url),
       payload: parsedPayload,
     },
+    worthPrediction,
     wallet: {
       availableMinor,
       reservedMinor: Number(wallet?.reserved_minor || 0),
@@ -2022,19 +2050,40 @@ bridgeRouter.get(
       10_000
     );
     const db = getDb();
-    const rows = db
-      .prepare(`
-        SELECT c.id, c.title, c.objective, c.channel_type, c.billing_model,
-               c.status, c.moderation_status, c.budget_total_minor, c.budget_spent_minor,
-               c.currency, c.created_at, b.id as intent_id, b.draft_id
-        FROM campaigns c
-        LEFT JOIN bridge_checkout_intents b ON b.campaign_id = c.id
-        WHERE c.advertiser_user_id = ?
-        ORDER BY c.created_at DESC
-        LIMIT 40
-      `)
-      .all(req.bridgeAuth!.userId);
-    res.json({ campaigns: rows });
+    const orgFilter =
+      typeof req.query.geniisOrganizationId === 'string' && req.query.geniisOrganizationId.trim()
+        ? req.query.geniisOrganizationId.trim()
+        : null;
+
+    const rows = orgFilter
+      ? db
+          .prepare(`
+            SELECT c.id, c.title, c.objective, c.channel_type, c.billing_model,
+                   c.status, c.moderation_status, c.budget_total_minor, c.budget_spent_minor,
+                   c.currency, c.created_at, b.id as intent_id, b.draft_id,
+                   b.geniis_organization_id
+            FROM campaigns c
+            JOIN bridge_checkout_intents b ON b.campaign_id = c.id
+            WHERE c.advertiser_user_id = ? AND b.geniis_organization_id = ?
+            ORDER BY c.created_at DESC
+            LIMIT 40
+          `)
+          .all(req.bridgeAuth!.userId, orgFilter)
+      : db
+          .prepare(`
+            SELECT c.id, c.title, c.objective, c.channel_type, c.billing_model,
+                   c.status, c.moderation_status, c.budget_total_minor, c.budget_spent_minor,
+                   c.currency, c.created_at, b.id as intent_id, b.draft_id,
+                   b.geniis_organization_id
+            FROM campaigns c
+            LEFT JOIN bridge_checkout_intents b ON b.campaign_id = c.id
+            WHERE c.advertiser_user_id = ?
+            ORDER BY c.created_at DESC
+            LIMIT 40
+          `)
+          .all(req.bridgeAuth!.userId);
+
+    res.json({ campaigns: rows, geniisOrganizationId: orgFilter });
   }
 );
 
@@ -2053,6 +2102,411 @@ bridgeRouter.get(
   }
 );
 
+// GET /api/v1/bridge/geniis/predict-worth (Pre-launch deliverable predictor)
+bridgeRouter.get(
+  '/geniis/predict-worth',
+  authenticateBridgeBearer('campaigns:read'),
+  async (req: BridgeBearerRequest, res: Response) => {
+    await ensureDynamicConfigFreshFromSupabase();
+    const countryCode = String(req.query.countryCode || 'BJ').trim().toUpperCase().slice(0, 4);
+    const channelType = String(req.query.channelType || 'whatsapp_status').trim().toLowerCase();
+    const billingModel = String(req.query.billingModel || 'CPV').trim().toUpperCase();
+    const budgetTotalMinor = Number(req.query.budgetTotalMinor || 25000);
+    const durationDays = Number(req.query.durationDays || 7);
+    const currency = getUserPrimaryCurrency(
+      req.bridgeAuth!.userId,
+      getDefaultCurrencyForCountryCode(countryCode)
+    );
+
+    const prediction = predictCampaignWorthDeliverables({
+      budgetTotalMinor,
+      currency,
+      countryCode,
+      channelType,
+      billingModel,
+      durationDays,
+    });
+    res.json({ prediction });
+  }
+);
+
+// GET /api/v1/bridge/geniis/organizations (Multi-Entreprises / Switcher Agence)
+bridgeRouter.get(
+  '/geniis/organizations',
+  authenticateBridgeBearer('campaigns:read'),
+  async (req: BridgeBearerRequest, res: Response) => {
+    await ensureOperationalTablesFreshFromSupabase(
+      `bridge_orgs_${req.bridgeAuth!.userId}`,
+      ['bridge_checkout_intents', 'campaigns', 'bridge_autopilot_proposals'],
+      10_000
+    );
+    const organizations = listBridgeOrganizationsSummary(req.bridgeAuth!.userId);
+    res.json({ organizations });
+  }
+);
+
+// ---------------------------------------------------------------------------
+// 5B) GENIIS AUTOPILOT CAMPAGNE (DETECTION + ACCORD HUMAIN EN 1 CLIC)
+// ---------------------------------------------------------------------------
+
+// POST /api/v1/bridge/geniis/campaigns/:campaignId/autopilot-check
+bridgeRouter.post(
+  '/geniis/campaigns/:campaignId/autopilot-check',
+  authenticateBridgeBearer('campaigns:write'),
+  async (req: BridgeBearerRequest, res: Response) => {
+    try {
+      await ensureOperationalTablesFreshFromSupabase(
+        `bridge_auto_${req.params.campaignId}`,
+        ['campaigns', 'bridge_checkout_intents', 'tracking_events', 'worth_proofs', 'bridge_autopilot_proposals'],
+        10_000
+      );
+      const body = (req.body || {}) as Record<string, unknown>;
+      const result = await createAndDispatchAutopilotProposal({
+        campaignId: String(req.params.campaignId || ''),
+        userId: req.bridgeAuth!.userId,
+        agentRole: typeof body.agentRole === 'string' ? body.agentRole : undefined,
+        forceTrigger: typeof body.forceTrigger === 'string' ? body.forceTrigger : undefined,
+        proposedCreativeOverride:
+          body.proposedCreative && typeof body.proposedCreative === 'object'
+            ? (body.proposedCreative as {
+                headline?: string;
+                bodyText?: string;
+                ctaText?: string;
+                mediaUrl?: string;
+              })
+            : undefined,
+      });
+
+      logAudit({
+        actorUserId: req.bridgeAuth!.userId,
+        actorRole: req.bridgeAuth!.userRole,
+        action: 'BRIDGE_AUTOPILOT_PROPOSAL_CREATED',
+        targetType: 'bridge_autopilot_proposal',
+        targetId: result.proposal.id,
+        details: {
+          campaignId: result.proposal.campaignId,
+          triggerReason: result.proposal.triggerReason,
+          webhookDelivered: result.webhookResult.delivered ?? false,
+        },
+      });
+      schedulePostgresTablesSync(['bridge_autopilot_proposals', 'audit_logs'], 250);
+
+      res.status(201).json(result);
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Impossible de générer la proposition Autopilot.',
+      });
+    }
+  }
+);
+
+// GET /api/v1/bridge/geniis/autopilot/proposals
+bridgeRouter.get(
+  '/geniis/autopilot/proposals',
+  authenticateBridgeBearer('campaigns:read'),
+  async (req: BridgeBearerRequest, res: Response) => {
+    await ensureOperationalTablesFreshFromSupabase(
+      `bridge_auto_list_${req.bridgeAuth!.userId}`,
+      ['bridge_autopilot_proposals', 'campaigns'],
+      10_000
+    );
+    const geniisOrganizationId =
+      typeof req.query.geniisOrganizationId === 'string' && req.query.geniisOrganizationId.trim()
+        ? req.query.geniisOrganizationId.trim()
+        : null;
+    const status =
+      typeof req.query.status === 'string' && req.query.status.trim()
+        ? req.query.status.trim()
+        : null;
+
+    const proposals = listBridgeAutopilotProposals({
+      userId: req.bridgeAuth!.userId,
+      geniisOrganizationId,
+      status,
+    });
+    res.json({ proposals });
+  }
+);
+
+// POST /api/v1/bridge/geniis/autopilot/proposals/:proposalId/decide
+bridgeRouter.post(
+  '/geniis/autopilot/proposals/:proposalId/decide',
+  authenticateBridgeBearer('campaigns:write'),
+  async (req: BridgeBearerRequest, res: Response) => {
+    try {
+      await ensureOperationalTablesFreshFromSupabase(
+        `bridge_auto_dec_${req.params.proposalId}`,
+        ['bridge_autopilot_proposals', 'campaigns'],
+        5_000
+      );
+      const body = (req.body || {}) as Record<string, unknown>;
+      const decisionRaw = String(body.decision || '').trim().toLowerCase();
+      if (decisionRaw !== 'approve' && decisionRaw !== 'reject') {
+        res.status(400).json({ error: 'Décision invalide : utilisez "approve" ou "reject".' });
+        return;
+      }
+
+      const updated = decideAutopilotProposal({
+        proposalId: String(req.params.proposalId || ''),
+        userId: req.bridgeAuth!.userId,
+        decision: decisionRaw,
+        actorName: typeof body.actorName === 'string' ? body.actorName : undefined,
+        note: typeof body.note === 'string' ? body.note : undefined,
+      });
+
+      logAudit({
+        actorUserId: req.bridgeAuth!.userId,
+        actorRole: req.bridgeAuth!.userRole,
+        action: decisionRaw === 'approve' ? 'BRIDGE_AUTOPILOT_APPROVED' : 'BRIDGE_AUTOPILOT_REJECTED',
+        targetType: 'bridge_autopilot_proposal',
+        targetId: updated.id,
+        details: { campaignId: updated.campaignId, status: updated.status },
+      });
+      schedulePostgresTablesSync(['campaigns', 'bridge_autopilot_proposals', 'audit_logs'], 200);
+
+      res.json({ ok: true, proposal: updated });
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Erreur décision Autopilot.',
+      });
+    }
+  }
+);
+
+// ---------------------------------------------------------------------------
+// 5C) SMART RETARGETING GENUIS BOX GROUP (SEO / REACH / GENIIS -> WHATSADS)
+// ---------------------------------------------------------------------------
+
+// POST /api/v1/bridge/geniis/retarget-from-seo
+bridgeRouter.post(
+  '/geniis/retarget-from-seo',
+  authenticateBridgeBearer('campaigns:write'),
+  async (req: BridgeBearerRequest, res: Response) => {
+    try {
+      await ensureDynamicConfigFreshFromSupabase();
+      const bridgeUser = req.bridgeAuth!;
+      const body = (req.body || {}) as Record<string, unknown>;
+      const keyword = String(body.keyword || body.topic || '').trim().slice(0, 120);
+      if (keyword.length < 2) {
+        res.status(400).json({ error: 'Mot-clé ou opportunité requis (min. 2 caractères).' });
+        return;
+      }
+
+      const sourcePlatformRaw = String(body.sourcePlatform || 'genuis_seo').trim().toLowerCase();
+      const sourcePlatform = ['genuis_seo', 'genuis_reach', 'geniis'].includes(sourcePlatformRaw)
+        ? sourcePlatformRaw
+        : 'genuis_seo';
+      const channelType =
+        String(body.channelType || 'whatsapp_status').trim().toLowerCase().slice(0, 40) || 'whatsapp_status';
+      const billingModelRaw = String(body.billingModel || 'CPV').trim().toUpperCase();
+      const billingModel = ['CPV', 'CPC', 'CPM', 'CPA', 'CPL', 'CPD', 'FORFAIT'].includes(billingModelRaw)
+        ? billingModelRaw
+        : 'CPV';
+      const durationDays = Math.max(1, Math.min(90, Math.round(Number(body.durationDays || 7))));
+
+      const db = getDb();
+      const userCountryRow = db
+        .prepare('SELECT country_code FROM users WHERE id = ?')
+        .get(bridgeUser.userId) as { country_code: string } | undefined;
+      const fallbackCountry = (userCountryRow?.country_code || 'BJ').toUpperCase();
+      const countryCode =
+        typeof body.countryCode === 'string' && /^[A-Za-z]{2}$/.test(body.countryCode.trim())
+          ? body.countryCode.trim().toUpperCase()
+          : fallbackCountry;
+
+      const advertiserCurrency = getUserPrimaryCurrency(
+        bridgeUser.userId,
+        getDefaultCurrencyForCountryCode(countryCode)
+      );
+
+      const pricing = resolveCampaignPricing({
+        countryCode,
+        targetCountries: [countryCode],
+        billingCurrency: advertiserCurrency,
+        city: typeof body.city === 'string' && body.city.trim() ? body.city.trim() : 'ALL',
+        ageBracket: 'ALL',
+        gender: 'ALL',
+        interest: 'ALL',
+        channelType,
+        billingModel,
+        userRole: bridgeUser.userRole,
+      });
+
+      const unitPriceMinor = Math.max(
+        1,
+        Math.round(Number(pricing.effectiveRecommendedMinor || pricing.minRateMinor || 10))
+      );
+      const minBudgetFloor =
+        billingModel === 'CPV'
+          ? Math.ceil(unitPriceMinor * MIN_VIEWS_FOR_CPV_CPM)
+          : Math.max(100, unitPriceMinor * 25);
+      const requestedBudget =
+        Number.isFinite(Number(body.budgetTotalMinor)) && Number(body.budgetTotalMinor) > 0
+          ? Math.round(Number(body.budgetTotalMinor))
+          : minBudgetFloor;
+      const estimatedCostMinor = Math.max(requestedBudget, minBudgetFloor);
+
+      const geniisOrganizationId =
+        typeof body.geniisOrganizationId === 'string' && body.geniisOrganizationId.trim()
+          ? body.geniisOrganizationId.trim().slice(0, 128)
+          : null;
+      const webhookCallbackUrl = validateWebhookCallbackUrl(body.webhookCallbackUrl);
+      const destinationUrl =
+        typeof body.destinationUrl === 'string' && body.destinationUrl.trim()
+          ? body.destinationUrl.trim().slice(0, 500)
+          : typeof body.domain === 'string' && body.domain.trim()
+          ? `https://${body.domain.trim().replace(/^https?:\/\//i, '')}`
+          : 'https://geniis.app';
+
+      const insightReason =
+        typeof body.insightSummary === 'string' && body.insightSummary.trim()
+          ? body.insightSummary.trim().slice(0, 260)
+          : `Opportunité détectée sur "${keyword}" (${sourcePlatform})`;
+
+      const title = `Boost ${keyword}`.slice(0, 120);
+      const headline = `${keyword} · Offre Directe Vérifiée`.slice(0, 140);
+      const bodyText =
+        `Vous recherchez "${keyword}" ? Passez à l’action dès aujourd’hui avec une réponse directe et rapide.\n` +
+        `${insightReason}`;
+      const ctaText = 'En profiter maintenant';
+
+      const targeting = buildBridgeTargetingGroup({
+        targetCountries: [countryCode],
+        city: typeof body.city === 'string' ? body.city.trim().slice(0, 64) : undefined,
+      });
+      const targetCheck = validateTargeting(countryCode, targeting);
+      if (!targetCheck.valid) {
+        res.status(400).json({ error: targetCheck.errors.join(' ') });
+        return;
+      }
+
+      const safetyRules = db
+        .prepare('SELECT pattern, reason FROM brand_safety_rules WHERE active = 1')
+        .all() as Array<{ pattern: string; reason: string }>;
+      const combinedText = `${title} ${headline} ${bodyText} ${destinationUrl}`.toLowerCase();
+      for (const rule of safetyRules) {
+        if (combinedText.includes(rule.pattern.toLowerCase())) {
+          res.status(400).json({ error: `Brand Safety Center : contenu bloqué (${rule.reason})` });
+          return;
+        }
+      }
+
+      const draftId = randomUUID();
+      const intentId = randomUUID();
+      const now = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+
+      const draftPayload = {
+        draftId,
+        intentId,
+        source: `retarget_${sourcePlatform}`,
+        retargetKeyword: keyword,
+        sourcePlatform,
+        geniisOrganizationId,
+        title,
+        objective: 'leads',
+        channelType,
+        billingModel,
+        countryCode,
+        targetCountries: [countryCode],
+        city: typeof body.city === 'string' && body.city.trim() ? body.city.trim() : null,
+        targeting,
+        targetingSummary: targetCheck.naturalLanguageSummary,
+        creative: {
+          headline,
+          bodyText,
+          ctaText,
+          destinationUrl,
+          mediaType: typeof body.mediaUrl === 'string' && body.mediaUrl.trim() ? 'image' : 'text',
+          mediaUrl: typeof body.mediaUrl === 'string' ? body.mediaUrl.trim().slice(0, 500) : '',
+          studioAssetIds: [],
+        },
+        unitPriceMinor,
+        estimatedCostMinor,
+        currency: pricing.currency,
+        durationDays,
+      };
+
+      withTransaction((txDb) => {
+        txDb
+          .prepare(
+            `INSERT INTO campaign_drafts (id, user_id, mode, current_step, payload_json, updated_at)
+             VALUES (?, ?, 'geniis_retarget', 3, ?, ?)`
+          )
+          .run(draftId, bridgeUser.userId, JSON.stringify(draftPayload), now);
+
+        txDb
+          .prepare(
+            `INSERT INTO bridge_checkout_intents (
+              id, client_id, user_id, draft_id, campaign_id, geniis_organization_id,
+              webhook_callback_url, title, objective, channel_type, billing_model,
+              country_code, currency, estimated_cost_minor, unit_price_minor,
+              payload_json, status, expires_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'leads', ?, ?, ?, ?, ?, ?, ?, 'pending_checkout', ?, ?, ?)`
+          )
+          .run(
+            intentId,
+            bridgeUser.clientId,
+            bridgeUser.userId,
+            draftId,
+            geniisOrganizationId,
+            webhookCallbackUrl,
+            title,
+            channelType,
+            billingModel,
+            countryCode,
+            pricing.currency,
+            estimatedCostMinor,
+            unitPriceMinor,
+            JSON.stringify(draftPayload),
+            expiresAt,
+            now,
+            now
+          );
+      });
+
+      logAudit({
+        actorUserId: bridgeUser.userId,
+        actorRole: bridgeUser.userRole,
+        action: 'BRIDGE_SEO_RETARGET_PREPARED',
+        targetType: 'bridge_checkout_intent',
+        targetId: intentId,
+        details: { keyword, sourcePlatform, channelType, estimatedCostMinor },
+      });
+      schedulePostgresTablesSync(['campaign_drafts', 'bridge_checkout_intents', 'audit_logs'], 250);
+
+      const worthPrediction = predictCampaignWorthDeliverables({
+        budgetTotalMinor: estimatedCostMinor,
+        unitPriceMinor,
+        currency: pricing.currency,
+        countryCode,
+        channelType,
+        billingModel,
+        durationDays,
+      });
+
+      const baseUrl = resolvePublicBaseUrl(req);
+      res.status(201).json({
+        draftId,
+        intentId,
+        keyword,
+        sourcePlatform,
+        checkoutUrl: `${baseUrl}/bridge/checkout?intent=${encodeURIComponent(intentId)}`,
+        estimatedCostMinor,
+        unitPriceMinor,
+        currency: pricing.currency,
+        expiresAt,
+        creativePreview: draftPayload.creative,
+        worthPrediction,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Erreur génération campagne retargeting.',
+      });
+    }
+  }
+);
+
 // ---------------------------------------------------------------------------
 // 6) SUPER ADMIN GENIIS BRIDGE CONFIGURATION & WEBHOOK AUDIT
 // ---------------------------------------------------------------------------
@@ -2066,7 +2520,7 @@ bridgeRouter.get(
     ensureGeniisBridgeClientSeeded();
     await ensureOperationalTablesFreshFromSupabase(
       'bridge_admin_cfg',
-      ['oauth_bridge_clients', 'bridge_checkout_intents', 'bridge_webhook_deliveries'],
+      ['oauth_bridge_clients', 'bridge_checkout_intents', 'bridge_webhook_deliveries', 'bridge_autopilot_proposals'],
       10_000
     );
 
@@ -2091,6 +2545,16 @@ bridgeRouter.get(
       `)
       .all();
 
+    const autopilotCountRow = db
+      .prepare(`
+        SELECT
+          COUNT(*) as total,
+          SUM(CASE WHEN status = 'pending_approval' THEN 1 ELSE 0 END) as pending,
+          SUM(CASE WHEN status = 'approved_applied' THEN 1 ELSE 0 END) as applied
+        FROM bridge_autopilot_proposals
+      `)
+      .get() as { total: number; pending: number | null; applied: number | null };
+
     const baseUrl = resolvePublicBaseUrl(req);
     res.json({
       client: client
@@ -2112,6 +2576,16 @@ bridgeRouter.get(
         studioGenerate: `${baseUrl}/api/v1/bridge/geniis/studio/generate`,
         prepareCampaign: `${baseUrl}/api/v1/bridge/geniis/prepare-campaign`,
         campaignStats: `${baseUrl}/api/v1/bridge/geniis/campaigns/:campaignId/stats`,
+        predictWorth: `${baseUrl}/api/v1/bridge/geniis/predict-worth`,
+        organizations: `${baseUrl}/api/v1/bridge/geniis/organizations`,
+        autopilotCheck: `${baseUrl}/api/v1/bridge/geniis/campaigns/:campaignId/autopilot-check`,
+        autopilotProposals: `${baseUrl}/api/v1/bridge/geniis/autopilot/proposals`,
+        retargetFromSeo: `${baseUrl}/api/v1/bridge/geniis/retarget-from-seo`,
+      },
+      autopilotSummary: {
+        total: Number(autopilotCountRow?.total || 0),
+        pending: Number(autopilotCountRow?.pending || 0),
+        applied: Number(autopilotCountRow?.applied || 0),
       },
       intents,
       deliveries,
@@ -2124,29 +2598,48 @@ bridgeRouter.post(
   authenticateSession,
   requireRoles('super_admin', 'ops_admin'),
   async (req: AuthRequest, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const rotated = rotateGeniisBridgeCredentials({
-      rotateClientSecret: body.rotateClientSecret !== false,
-      rotateWebhookSecret: body.rotateWebhookSecret !== false,
-    });
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const rotated = rotateGeniisBridgeCredentials({
+        rotateClientSecret: body.rotateClientSecret !== false,
+        rotateWebhookSecret: body.rotateWebhookSecret !== false,
+      });
 
-    logAudit({
-      actorUserId: req.user!.id,
-      actorRole: req.user!.role,
-      action: 'BRIDGE_CREDENTIALS_ROTATED',
-      targetType: 'oauth_bridge_client',
-      targetId: GENIIS_BRIDGE_CLIENT_ID,
-      details: {
-        rotatedClientSecret: Boolean(rotated.clientSecret),
-        rotatedWebhookSecret: Boolean(rotated.webhookSecret),
-      },
-    });
-    schedulePostgresTablesSync(['oauth_bridge_clients', 'audit_logs'], 200);
+      try {
+        logAudit({
+          actorUserId: req.user?.id || 'admin',
+          actorRole: req.user?.role || 'super_admin',
+          action: 'BRIDGE_CREDENTIALS_ROTATED',
+          targetType: 'oauth_bridge_client',
+          targetId: GENIIS_BRIDGE_CLIENT_ID,
+          details: {
+            rotatedClientSecret: Boolean(rotated.clientSecret),
+            rotatedWebhookSecret: Boolean(rotated.webhookSecret),
+          },
+        });
+      } catch (auditErr) {
+        console.warn('[bridge] Failed to log audit for credentials rotation:', auditErr);
+      }
 
-    res.json({
-      ok: true,
-      ...rotated,
-    });
+      try {
+        schedulePostgresTablesSync(['oauth_bridge_clients', 'audit_logs'], 200);
+      } catch (syncErr) {
+        console.warn('[bridge] schedulePostgresTablesSync failed:', syncErr);
+      }
+
+      res.json({
+        ok: true,
+        ...rotated,
+      });
+    } catch (err: unknown) {
+      console.error('[bridge] Error rotating Geniis credentials:', err);
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Erreur lors de la rotation des secrets du pont Geniis.',
+      });
+    }
   }
 );
 

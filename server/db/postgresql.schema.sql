@@ -2009,3 +2009,26 @@ CREATE INDEX IF NOT EXISTS idx_bridge_intents_user ON bridge_checkout_intents(us
 CREATE INDEX IF NOT EXISTS idx_bridge_intents_campaign ON bridge_checkout_intents(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_bridge_webhooks_campaign ON bridge_webhook_deliveries(campaign_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS bridge_autopilot_proposals (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  intent_id TEXT REFERENCES bridge_checkout_intents(id) ON DELETE SET NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  geniis_organization_id TEXT,
+  agent_role TEXT,
+  trigger_reason TEXT NOT NULL,
+  diagnosis_summary TEXT NOT NULL,
+  proposed_action TEXT NOT NULL,
+  proposed_payload_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending_approval',
+  decided_by_actor TEXT,
+  decision_note TEXT,
+  decided_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_bridge_autopilot_campaign ON bridge_autopilot_proposals(campaign_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bridge_autopilot_org_status ON bridge_autopilot_proposals(user_id, geniis_organization_id, status, created_at DESC);
+

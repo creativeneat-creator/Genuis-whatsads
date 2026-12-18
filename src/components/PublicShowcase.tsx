@@ -1640,6 +1640,8 @@ export function PublicShowcase({
                   src={currentHero.image}
                   alt={`${currentHero.name} — ${currentHero.channelLabel}`}
                   referrerPolicy="no-referrer"
+                  fetchPriority="high"
+                  decoding="sync"
                   className="w-full h-full object-cover object-[center_20%] transition-all duration-700"
                 />
 
@@ -1793,6 +1795,8 @@ export function PublicShowcase({
                     <img
                       src={SHOWCASE_IMAGES[idx]}
                       alt={card.alt}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover object-top"
                     />

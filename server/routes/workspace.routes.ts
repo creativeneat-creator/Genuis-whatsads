@@ -117,6 +117,7 @@ import {
   updateFaqItem,
 } from '../modules/site/faq.service.ts';
 import {
+  actionGoogleTrend,
   applySeoAuditFix,
   assertSafePublicHttpUrl,
   buildAuditChecksWithProposals,
@@ -127,15 +128,18 @@ import {
   crawlCompetitorSite,
   createSeoFaqFromKeyword,
   discoverCountryKeywords,
+  fetchAndSyncGoogleTrends,
   generateVisitorAiDeepAnalysis,
   getIndexNowKey,
   inspectSpeedAndLcpAssets,
   integrateKeywordTarget,
   isSeoAutoPilotEnabled,
+  listGoogleTrends,
   pingIndexNow,
   previewSeoFaqFromKeyword,
   resolveBehavioralGeoAndUa,
   runDailySeoAudit,
+  runGooglePageSpeedAudit,
   saveGa4SnapshotAndCompare,
   SEO_CHANNEL_CATALOG,
   SEO_PRIORITY_COUNTRIES,
@@ -5469,7 +5473,7 @@ workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('su
     await ensureDynamicConfigFreshFromSupabase();
     await ensureOperationalTablesFreshFromSupabase(
       'admin_seo_war_room',
-      ['seo_keywords_radar', 'seo_competitors', 'seo_daily_audits', 'publisher_profiles', 'ga4_comparison_snapshots'],
+      ['seo_keywords_radar', 'seo_competitors', 'seo_daily_audits', 'publisher_profiles', 'ga4_comparison_snapshots', 'seo_google_trends'],
       15_000
     );
     const db = getDb();
@@ -5597,6 +5601,7 @@ workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('su
       programmaticPagesCount: SEO_PRIORITY_COUNTRIES.length * SEO_CHANNEL_CATALOG.length,
       channelsCatalog: SEO_CHANNEL_CATALOG,
       gscConfig: getGscAdminConfig(),
+      googleTrends: listGoogleTrends(),
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement SEO War Room.' });
@@ -6107,6 +6112,97 @@ workspaceRouter.post(
       res.json(result);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de la compression du média.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/trends/sync',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const countryCode = String(req.body?.countryCode || 'BJ').toUpperCase().slice(0, 4);
+      const result = await fetchAndSyncGoogleTrends({ countryCode });
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_SEO_GOOGLE_TRENDS_SYNCED',
+        targetType: 'seo_google_trends',
+        details: {
+          countryCode: result.countryCode,
+          syncedCount: result.syncedCount,
+          rssCount: result.rssCount,
+          suggestCount: result.suggestCount,
+        },
+      });
+      schedulePostgresTablesSync(['seo_google_trends'], 250);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur synchronisation Google Trends.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/trends/:id/action',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const action = String(req.body?.action || '').trim();
+      if (action !== 'inject_seo' && action !== 'create_faq' && action !== 'generate_brief') {
+        res.status(400).json({ error: 'Action tendance invalide.' });
+        return;
+      }
+      const result = actionGoogleTrend(req.params.id, action);
+      if (action !== 'generate_brief') {
+        invalidateSiteSettingsRamCache();
+        invalidateDynamicConfigCache(['system_settings', 'faq_items']);
+        logAudit({
+          actorUserId: req.user!.id,
+          actorRole: req.user!.role,
+          action: 'ADMIN_SEO_TREND_ACTIONED',
+          targetType: 'seo_google_trends',
+          targetId: req.params.id,
+          details: { action },
+        });
+        schedulePostgresTablesSync(['seo_google_trends', 'seo_keywords_radar', 'faq_items', 'system_settings'], 250);
+      }
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’exécuter l’action sur cette tendance.' });
+    }
+  }
+);
+
+workspaceRouter.post(
+  '/admin/seo/pagespeed/check',
+  authenticateSession,
+  requireRoles('super_admin', 'ops_admin'),
+  async (req: AuthRequest, res) => {
+    try {
+      const rawUrl = String(req.body?.url || '').trim();
+      const targetUrl = rawUrl || resolvePublicBaseUrl(req);
+      const strategy = req.body?.strategy === 'desktop' ? 'desktop' : 'mobile';
+      const result = await runGooglePageSpeedAudit(targetUrl, strategy);
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'ADMIN_SEO_PAGESPEED_CHECKED',
+        targetType: 'seo_pagespeed',
+        details: {
+          checkedUrl: result.checkedUrl,
+          strategy: result.strategy,
+          source: result.source,
+          performance: result.scores.performance,
+          seo: result.scores.seo,
+        },
+      });
+      schedulePostgresTablesSync(['seo_daily_audits'], 500);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’analyser la page sur PageSpeed.' });
     }
   }
 );

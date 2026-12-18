@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Building2,
@@ -61,24 +61,13 @@ import { LanguageSwitcher } from './components/LanguageSwitcher.tsx';
 import { ThemeSwitcher } from './components/ThemeSwitcher.tsx';
 import { BrandLogo } from './components/BrandLogo.tsx';
 import { PublicShowcase } from './components/PublicShowcase.tsx';
-import { ContactPage } from './components/ContactPage.tsx';
-import { AboutPage } from './components/AboutPage.tsx';
-import { AuthPortal, type AuthSessionUser } from './components/AuthPortal.tsx';
-import { LegalPages, type LegalDocTab, type LegalRoleSection } from './components/LegalPages.tsx';
+import type { AuthSessionUser } from './components/AuthPortal.tsx';
+import type { LegalDocTab, LegalRoleSection } from './components/LegalPages.tsx';
 import { initCoreWebVitalsTracker, refreshSiteConfig, trackBehaviorEvent } from './lib/siteConfig.ts';
-import { PublicCreatorShowcasePage } from './components/PublicCreatorShowcasePage.tsx';
-import { CampaignBuilder } from './components/CampaignBuilder.tsx';
-import { AdvertiserWorkspace } from './components/AdvertiserWorkspace.tsx';
-import { PublisherWorkspace } from './components/PublisherWorkspace.tsx';
 import { EmailVerificationGate } from './components/EmailVerificationGate.tsx';
 import { PhoneCertificationModal } from './components/PhoneCertificationModal.tsx';
-import { AgencyWorkspace } from './components/AgencyWorkspace.tsx';
 import { WalletLedgerPanel } from './components/WalletLedgerPanel.tsx';
-import { AdminBackOffice } from './components/AdminBackOffice.tsx';
-import { AdminPublisherContacts } from './components/AdminPublisherContacts.tsx';
-import { WorldTrafficMap, type WorldTrafficEvent } from './components/WorldTrafficMap.tsx';
-import { PublicClientReportView } from './components/PublicClientReportView.tsx';
-import { CertificateVerificationView } from './components/CertificateVerificationView.tsx';
+import type { WorldTrafficEvent } from './components/WorldTrafficMap.tsx';
 import { ConfirmModal, type ConfirmModalState } from './components/ConfirmModal.tsx';
 import { SmartFilterBar, matchesSmartQuery } from './components/SmartFilterBar.tsx';
 import { PublisherCard, PublisherDetailModal, formatChannelTypeLabel } from './components/PublisherMarketplaceCard.tsx';
@@ -92,14 +81,53 @@ import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OnboardingGuideModal } from './components/OnboardingGuideModal.tsx';
 import { AdvisorChatWidget } from './components/AdvisorChatWidget.tsx';
 import { playHumanHandoffChime } from './lib/advisorAudioChime.ts';
-import { AIStudioWorkspace } from './components/AIStudioWorkspace.tsx';
-import { BridgeAuthorizeView } from './components/BridgeAuthorizeView.tsx';
-import { BridgeCheckoutView } from './components/BridgeCheckoutView.tsx';
 import type {
   AiStudioCampaignContext,
   AiStudioCampaignReturnPayload,
   MarketplacePublisher,
 } from './types/whatsads.ts';
+
+const ContactPage = lazy(() => import('./components/ContactPage.tsx').then((m) => ({ default: m.ContactPage })));
+const AboutPage = lazy(() => import('./components/AboutPage.tsx').then((m) => ({ default: m.AboutPage })));
+const AuthPortal = lazy(() => import('./components/AuthPortal.tsx').then((m) => ({ default: m.AuthPortal })));
+const LegalPages = lazy(() => import('./components/LegalPages.tsx').then((m) => ({ default: m.LegalPages })));
+const PublicCreatorShowcasePage = lazy(() =>
+  import('./components/PublicCreatorShowcasePage.tsx').then((m) => ({ default: m.PublicCreatorShowcasePage }))
+);
+const CampaignBuilder = lazy(() => import('./components/CampaignBuilder.tsx').then((m) => ({ default: m.CampaignBuilder })));
+const AdvertiserWorkspace = lazy(() =>
+  import('./components/AdvertiserWorkspace.tsx').then((m) => ({ default: m.AdvertiserWorkspace }))
+);
+const PublisherWorkspace = lazy(() =>
+  import('./components/PublisherWorkspace.tsx').then((m) => ({ default: m.PublisherWorkspace }))
+);
+const AgencyWorkspace = lazy(() => import('./components/AgencyWorkspace.tsx').then((m) => ({ default: m.AgencyWorkspace })));
+const AdminBackOffice = lazy(() => import('./components/AdminBackOffice.tsx').then((m) => ({ default: m.AdminBackOffice })));
+const AdminPublisherContacts = lazy(() =>
+  import('./components/AdminPublisherContacts.tsx').then((m) => ({ default: m.AdminPublisherContacts }))
+);
+const WorldTrafficMap = lazy(() => import('./components/WorldTrafficMap.tsx').then((m) => ({ default: m.WorldTrafficMap })));
+const PublicClientReportView = lazy(() =>
+  import('./components/PublicClientReportView.tsx').then((m) => ({ default: m.PublicClientReportView }))
+);
+const CertificateVerificationView = lazy(() =>
+  import('./components/CertificateVerificationView.tsx').then((m) => ({ default: m.CertificateVerificationView }))
+);
+const AIStudioWorkspace = lazy(() =>
+  import('./components/AIStudioWorkspace.tsx').then((m) => ({ default: m.AIStudioWorkspace }))
+);
+const BridgeAuthorizeView = lazy(() =>
+  import('./components/BridgeAuthorizeView.tsx').then((m) => ({ default: m.BridgeAuthorizeView }))
+);
+const BridgeCheckoutView = lazy(() =>
+  import('./components/BridgeCheckoutView.tsx').then((m) => ({ default: m.BridgeCheckoutView }))
+);
+
+const LazyRouteFallback = (
+  <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6 text-xs text-slate-500">
+    Chargement de l’espace WhatsAds…
+  </div>
+);
 
 type WorkspaceTab =
   | 'overview'
@@ -618,15 +646,15 @@ export default function App() {
       userRole: user?.role,
     };
 
-    void refreshSiteConfig().then(() => {
-      trackBehaviorEvent({
-        eventType: view === 'workspace' ? 'service_view' : 'pageview',
-        pagePath,
-        serviceTag,
-        previousPath: previousPath || undefined,
-        userRole: user?.role,
-      });
+    trackBehaviorEvent({
+      eventType: view === 'workspace' ? 'service_view' : 'pageview',
+      pagePath,
+      serviceTag,
+      previousPath: previousPath || undefined,
+      userRole: user?.role,
+      useBeacon: true,
     });
+    void refreshSiteConfig();
   }, [view, legalDoc, activeTab, creatorSlug, user?.role]);
 
   // Preferred display currency state
@@ -1089,40 +1117,44 @@ export default function App() {
 
   if (bridgeAuthorizeRoute) {
     return (
-      <BridgeAuthorizeView
-        language={language}
-        onLanguageChange={handleLanguageChange}
-        onAuthenticated={(signedUser) => {
-          setUser(signedUser);
-        }}
-        onExitToHome={() => {
-          try {
-            window.history.replaceState({}, '', '/');
-          } catch {}
-          setBridgeAuthorizeRoute(false);
-          setView('public');
-        }}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <BridgeAuthorizeView
+          language={language}
+          onLanguageChange={handleLanguageChange}
+          onAuthenticated={(signedUser) => {
+            setUser(signedUser);
+          }}
+          onExitToHome={() => {
+            try {
+              window.history.replaceState({}, '', '/');
+            } catch {}
+            setBridgeAuthorizeRoute(false);
+            setView('public');
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (bridgeCheckoutIntentId) {
     return (
-      <BridgeCheckoutView
-        intentId={bridgeCheckoutIntentId}
-        language={language}
-        onLanguageChange={handleLanguageChange}
-        onAuthenticated={(signedUser) => {
-          setUser(signedUser);
-        }}
-        onOpenDashboard={() => {
-          try {
-            window.history.replaceState({}, '', '/');
-          } catch {}
-          setBridgeCheckoutIntentId(null);
-          setView(user ? 'workspace' : 'public');
-        }}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <BridgeCheckoutView
+          intentId={bridgeCheckoutIntentId}
+          language={language}
+          onLanguageChange={handleLanguageChange}
+          onAuthenticated={(signedUser) => {
+            setUser(signedUser);
+          }}
+          onOpenDashboard={() => {
+            try {
+              window.history.replaceState({}, '', '/');
+            } catch {}
+            setBridgeCheckoutIntentId(null);
+            setView(user ? 'workspace' : 'public');
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -1138,142 +1170,154 @@ export default function App() {
     };
 
     return (
-      <PublicCreatorShowcasePage
-        slug={creatorSlug}
-        onExitToHome={clearCreatorRoute}
-        onLaunchCampaign={() => {
-          clearCreatorRoute();
-          if (user) {
-            setShowLandingPageWhileLoggedIn(false);
-            setActiveTab('builder');
-            setHighlightCampaignBuilder(true);
-          } else {
-            setAuthIntent({ mode: 'register', role: 'advertiser' });
-            setView('auth');
-          }
-        }}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <PublicCreatorShowcasePage
+          slug={creatorSlug}
+          onExitToHome={clearCreatorRoute}
+          onLaunchCampaign={() => {
+            clearCreatorRoute();
+            if (user) {
+              setShowLandingPageWhileLoggedIn(false);
+              setActiveTab('builder');
+              setHighlightCampaignBuilder(true);
+            } else {
+              setAuthIntent({ mode: 'register', role: 'advertiser' });
+              setView('auth');
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (certificateCode) {
     return (
-      <CertificateVerificationView
-        certificateCode={certificateCode}
-        onExitToHome={() => {
-          try {
-            const u = new URL(window.location.href);
-            u.searchParams.delete('cert');
-            window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-          } catch {}
-          setCertificateCode(null);
-        }}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <CertificateVerificationView
+          certificateCode={certificateCode}
+          onExitToHome={() => {
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.delete('cert');
+              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+            } catch {}
+            setCertificateCode(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (clientReportToken) {
     return (
-      <PublicClientReportView
-        shareToken={clientReportToken}
-        onExitToHome={() => {
-          try {
-            const u = new URL(window.location.href);
-            u.searchParams.delete('clientReport');
-            window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-          } catch {}
-          setClientReportToken(null);
-        }}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <PublicClientReportView
+          shareToken={clientReportToken}
+          onExitToHome={() => {
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.delete('clientReport');
+              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+            } catch {}
+            setClientReportToken(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (view === 'about') {
     return (
-      <AboutPage
-        language={language}
-        isAutoLanguage={isAutoLanguage}
-        onLanguageChange={handleLanguageChange}
-        onBack={closeAboutPage}
-        onOpenAuth={(mode, role) => {
-          try {
-            const u = new URL(window.location.href);
-            u.searchParams.delete('page');
-            window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-          } catch {}
-          setShowLandingPageWhileLoggedIn(false);
-          setAuthIntent({ mode, role });
-          setView('auth');
-        }}
-        onOpenLegal={(doc, roleSection) => openLegalPage(doc, roleSection, 'about')}
-        onOpenContact={(prefillQuestion) => openContactPage('about', prefillQuestion || '')}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <AboutPage
+          language={language}
+          isAutoLanguage={isAutoLanguage}
+          onLanguageChange={handleLanguageChange}
+          onBack={closeAboutPage}
+          onOpenAuth={(mode, role) => {
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.delete('page');
+              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+            } catch {}
+            setShowLandingPageWhileLoggedIn(false);
+            setAuthIntent({ mode, role });
+            setView('auth');
+          }}
+          onOpenLegal={(doc, roleSection) => openLegalPage(doc, roleSection, 'about')}
+          onOpenContact={(prefillQuestion) => openContactPage('about', prefillQuestion || '')}
+        />
+      </Suspense>
     );
   }
 
   if (view === 'contact') {
     return (
-      <ContactPage
-        language={language}
-        isAutoLanguage={isAutoLanguage}
-        onLanguageChange={handleLanguageChange}
-        onBack={closeContactPage}
-        onOpenAuth={(mode, role) => {
-          try {
-            const u = new URL(window.location.href);
-            u.searchParams.delete('page');
-            window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-          } catch {}
-          setShowLandingPageWhileLoggedIn(false);
-          setAuthIntent({ mode, role });
-          setView('auth');
-        }}
-        onOpenLegal={(doc, roleSection) => openLegalPage(doc, roleSection, 'contact')}
-        onOpenAbout={() => openAboutPage('contact')}
-        initialQuestion={contactPrefillQuestion}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <ContactPage
+          language={language}
+          isAutoLanguage={isAutoLanguage}
+          onLanguageChange={handleLanguageChange}
+          onBack={closeContactPage}
+          onOpenAuth={(mode, role) => {
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.delete('page');
+              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+            } catch {}
+            setShowLandingPageWhileLoggedIn(false);
+            setAuthIntent({ mode, role });
+            setView('auth');
+          }}
+          onOpenLegal={(doc, roleSection) => openLegalPage(doc, roleSection, 'contact')}
+          onOpenAbout={() => openAboutPage('contact')}
+          initialQuestion={contactPrefillQuestion}
+        />
+      </Suspense>
     );
   }
 
   if (view === 'legal') {
     return (
-      <LegalPages
-        activeDoc={legalDoc}
-        initialRoleSection={legalRoleSection}
-        language={language}
-        isAutoLanguage={isAutoLanguage}
-        onLanguageChange={handleLanguageChange}
-        onSwitchDoc={(nextDoc) => {
-          setLegalDoc(nextDoc);
-          try {
-            const u = new URL(window.location.href);
-            u.searchParams.set('page', nextDoc);
-            window.history.replaceState({}, '', u.pathname + u.search);
-          } catch {}
-        }}
-        onBack={closeLegalPage}
-        backLabel={
-          legalReturnView === 'auth'
-            ? 'Retour à l’authentification'
-            : legalReturnView === 'contact'
-            ? 'Retour au Contact'
-            : legalReturnView === 'about'
-            ? 'Retour à À propos'
-            : 'Retour à l’accueil'
-        }
-        onOpenAuth={(mode, role) => {
-          try {
-            const u = new URL(window.location.href);
-            u.searchParams.delete('page');
-            window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-          } catch {}
-          setShowLandingPageWhileLoggedIn(false);
-          setAuthIntent({ mode, role });
-          setView('auth');
-        }}
-        onOpenContact={() => openContactPage('legal')}
-        onOpenAbout={() => openAboutPage('legal')}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <LegalPages
+          activeDoc={legalDoc}
+          initialRoleSection={legalRoleSection}
+          language={language}
+          isAutoLanguage={isAutoLanguage}
+          onLanguageChange={handleLanguageChange}
+          onSwitchDoc={(nextDoc) => {
+            setLegalDoc(nextDoc);
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.set('page', nextDoc);
+              window.history.replaceState({}, '', u.pathname + u.search);
+            } catch {}
+          }}
+          onBack={closeLegalPage}
+          backLabel={
+            legalReturnView === 'auth'
+              ? 'Retour à l’authentification'
+              : legalReturnView === 'contact'
+              ? 'Retour au Contact'
+              : legalReturnView === 'about'
+              ? 'Retour à À propos'
+              : 'Retour à l’accueil'
+          }
+          onOpenAuth={(mode, role) => {
+            try {
+              const u = new URL(window.location.href);
+              u.searchParams.delete('page');
+              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+            } catch {}
+            setShowLandingPageWhileLoggedIn(false);
+            setAuthIntent({ mode, role });
+            setView('auth');
+          }}
+          onOpenContact={() => openContactPage('legal')}
+          onOpenAbout={() => openAboutPage('legal')}
+        />
+      </Suspense>
     );
   }
 
@@ -1526,23 +1570,25 @@ export default function App() {
 
   if (view === 'auth' || !user) {
     return renderWithGlobalOverlays(
-      <AuthPortal
-        language={language}
-        isAutoLanguage={isAutoLanguage}
-        onLanguageChange={handleLanguageChange}
-        initialMode={authIntent.mode}
-        initialRole={authIntent.role}
-        onAuthenticated={handleAuthenticated}
-        onBackPublic={() => setView('public')}
-        onOpenLegal={(doc, roleSection, currentMode) => {
-          setAuthIntent((prev) => ({
-            mode: currentMode ?? prev.mode,
-            role: roleSection && roleSection !== 'all' ? roleSection : prev.role,
-          }));
-          openLegalPage(doc, roleSection, 'auth');
-        }}
-        onOpenContact={() => openContactPage('auth')}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <AuthPortal
+          language={language}
+          isAutoLanguage={isAutoLanguage}
+          onLanguageChange={handleLanguageChange}
+          initialMode={authIntent.mode}
+          initialRole={authIntent.role}
+          onAuthenticated={handleAuthenticated}
+          onBackPublic={() => setView('public')}
+          onOpenLegal={(doc, roleSection, currentMode) => {
+            setAuthIntent((prev) => ({
+              mode: currentMode ?? prev.mode,
+              role: roleSection && roleSection !== 'all' ? roleSection : prev.role,
+            }));
+            openLegalPage(doc, roleSection, 'auth');
+          }}
+          onOpenContact={() => openContactPage('auth')}
+        />
+      </Suspense>
     );
   }
 
@@ -1576,24 +1622,26 @@ export default function App() {
 
   if (user.role === 'publisher') {
     return renderWithGlobalOverlays(
-      <PublisherWorkspace
-        user={user}
-        language={language}
-        isAutoLanguage={isAutoLanguage}
-        onLanguageChange={handleLanguageChange}
-        notifications={notifications}
-        onMarkNotificationRead={markNotificationRead}
-        onMarkAllNotificationsRead={markAllNotificationsRead}
-        onRefreshNotifications={loadNotifications}
-        onLogout={performLogout}
-        onReturnToHome={() => setShowLandingPageWhileLoggedIn(true)}
-        onUserUpdated={setUser}
-        liveTrackingEvent={liveTrackingEvent}
-        onOpenAdvisor={() => setAdvisorOpen(true)}
-        advisorUnread={advisorUnread}
-        requestedTab={publisherTabIntent}
-        requestedTabNonce={publisherTabNonce}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <PublisherWorkspace
+          user={user}
+          language={language}
+          isAutoLanguage={isAutoLanguage}
+          onLanguageChange={handleLanguageChange}
+          notifications={notifications}
+          onMarkNotificationRead={markNotificationRead}
+          onMarkAllNotificationsRead={markAllNotificationsRead}
+          onRefreshNotifications={loadNotifications}
+          onLogout={performLogout}
+          onReturnToHome={() => setShowLandingPageWhileLoggedIn(true)}
+          onUserUpdated={setUser}
+          liveTrackingEvent={liveTrackingEvent}
+          onOpenAdvisor={() => setAdvisorOpen(true)}
+          advisorUnread={advisorUnread}
+          requestedTab={publisherTabIntent}
+          requestedTabNonce={publisherTabNonce}
+        />
+      </Suspense>
     );
   }
 
@@ -2022,117 +2070,119 @@ export default function App() {
 
         {/* Viewport Body */}
         <main className="flex-1 px-4 sm:px-6 pt-4 pb-24 md:py-6 max-w-7xl w-full mx-auto">
-          {activeTab === 'overview' && (
-            <AdvertiserWorkspace
-              requestedTab={advertiserTipsNonce > 0 ? 'tips' : undefined}
-              requestedTabNonce={advertiserTipsNonce}
-              onCreateCampaign={() => setActiveTab('builder')}
-              onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
-            />
-          )}
-          {activeTab === 'profile' && (
-            <AdvertiserWorkspace
-              initialTab="profile"
-              onCreateCampaign={() => setActiveTab('builder')}
-              onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
-            />
-          )}
-          {activeTab === 'builder' && (
-            <CampaignBuilder
-              defaultCountry={user.countryCode}
-              userRole={user.role}
-              highlightRemaining={highlightCampaignBuilder}
-              onCampaignCreated={() => {
-                setHighlightCampaignBuilder(false);
-                setStudioCampaignContext(null);
-                setPendingStudioReturn(null);
-                setActiveTab('overview');
-              }}
-              onOpenAiStudio={(ctx) => {
-                setStudioCampaignContext(ctx);
-                setActiveTab('ai_studio');
-              }}
-              pendingStudioReturn={pendingStudioReturn}
-              onConsumedStudioReturn={() => setPendingStudioReturn(null)}
-            />
-          )}
-          {activeTab === 'ai_studio' && (
-            <AIStudioWorkspace
-              userRole={user.role}
-              preferredCurrency={studioCampaignContext?.currency || currentCurrency}
-              campaignContext={studioCampaignContext}
-              onClearCampaignContext={() => {
-                setStudioCampaignContext(null);
-                setActiveTab('builder');
-              }}
-              onReturnToCampaign={(payload) => {
-                setPendingStudioReturn(payload);
-                setStudioCampaignContext(null);
-                setActiveTab('builder');
-              }}
-              onNavigateToWallet={() => setActiveTab('wallet')}
-            />
-          )}
-          {(activeTab === 'agency' || activeTab === 'agency_clients') && (
-            <AgencyWorkspace
-              requestedTab={activeTab === 'agency_clients' ? 'clients' : agencyTabIntent}
-              requestedTabNonce={agencyClientsNonce}
-              liveIncomingEvent={liveTrackingEvent}
-              onInspectMap={(opts) => {
-                setMapPreset(opts);
-                setActiveTab('traffic_map');
-              }}
-            />
-          )}
-          {activeTab === 'wallet' && (
-            <WalletLedgerPanel
-              userRole={user.role}
-              countryCode={user.countryCode}
-            />
-          )}
-          {activeTab === 'billing_guide' && <BillingModelsGuidePage userRole={user.role} />}
-          {activeTab === 'role_guide' && (
-            <RoleGuidePanel
-              role={isAdmin ? 'admin' : user.role === 'agency' ? 'agency' : 'advertiser'}
-              onCreateCampaign={
-                user.role === 'advertiser' || user.role === 'agency'
-                  ? () => setActiveTab('builder')
-                  : undefined
-              }
-              onOpenBillingGuide={() => setActiveTab('billing_guide')}
-              onOpenAdvisor={() => setAdvisorOpen(true)}
-            />
-          )}
-          {activeTab === 'tips' && (
-            <TipsPanel
-              onCreateCampaign={
-                user.role === 'advertiser' || user.role === 'agency'
-                  ? () => setActiveTab('builder')
-                  : undefined
-              }
-              onNavigateAgencyTab={
-                user.role === 'agency'
-                  ? (nextTab) => {
-                      setAgencyTabIntent(nextTab);
-                      setAgencyClientsNonce((n) => n + 1);
-                      setActiveTab(nextTab === 'clients' ? 'agency_clients' : 'agency');
-                    }
-                  : undefined
-              }
-            />
-          )}
-          {activeTab === 'admin' && (
-            <AdminBackOffice activeSection={adminSection} onNavigateSection={setAdminSection} />
-          )}
-          {activeTab === 'admin_contacts' && isAdmin && <AdminPublisherContacts />}
-          {activeTab === 'traffic_map' && (
-            <WorldTrafficMap
-              liveIncomingEvent={liveTrackingEvent}
-              compactMobile
-              initialClientId={mapPreset.clientId}
-              initialCampaignId={mapPreset.campaignId}
-            />
-          )}
+          <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Chargement du module…</div>}>
+            {activeTab === 'overview' && (
+              <AdvertiserWorkspace
+                requestedTab={advertiserTipsNonce > 0 ? 'tips' : undefined}
+                requestedTabNonce={advertiserTipsNonce}
+                onCreateCampaign={() => setActiveTab('builder')}
+                onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
+              />
+            )}
+            {activeTab === 'profile' && (
+              <AdvertiserWorkspace
+                initialTab="profile"
+                onCreateCampaign={() => setActiveTab('builder')}
+                onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
+              />
+            )}
+            {activeTab === 'builder' && (
+              <CampaignBuilder
+                defaultCountry={user.countryCode}
+                userRole={user.role}
+                highlightRemaining={highlightCampaignBuilder}
+                onCampaignCreated={() => {
+                  setHighlightCampaignBuilder(false);
+                  setStudioCampaignContext(null);
+                  setPendingStudioReturn(null);
+                  setActiveTab('overview');
+                }}
+                onOpenAiStudio={(ctx) => {
+                  setStudioCampaignContext(ctx);
+                  setActiveTab('ai_studio');
+                }}
+                pendingStudioReturn={pendingStudioReturn}
+                onConsumedStudioReturn={() => setPendingStudioReturn(null)}
+              />
+            )}
+            {activeTab === 'ai_studio' && (
+              <AIStudioWorkspace
+                userRole={user.role}
+                preferredCurrency={studioCampaignContext?.currency || currentCurrency}
+                campaignContext={studioCampaignContext}
+                onClearCampaignContext={() => {
+                  setStudioCampaignContext(null);
+                  setActiveTab('builder');
+                }}
+                onReturnToCampaign={(payload) => {
+                  setPendingStudioReturn(payload);
+                  setStudioCampaignContext(null);
+                  setActiveTab('builder');
+                }}
+                onNavigateToWallet={() => setActiveTab('wallet')}
+              />
+            )}
+            {(activeTab === 'agency' || activeTab === 'agency_clients') && (
+              <AgencyWorkspace
+                requestedTab={activeTab === 'agency_clients' ? 'clients' : agencyTabIntent}
+                requestedTabNonce={agencyClientsNonce}
+                liveIncomingEvent={liveTrackingEvent}
+                onInspectMap={(opts) => {
+                  setMapPreset(opts);
+                  setActiveTab('traffic_map');
+                }}
+              />
+            )}
+            {activeTab === 'wallet' && (
+              <WalletLedgerPanel
+                userRole={user.role}
+                countryCode={user.countryCode}
+              />
+            )}
+            {activeTab === 'billing_guide' && <BillingModelsGuidePage userRole={user.role} />}
+            {activeTab === 'role_guide' && (
+              <RoleGuidePanel
+                role={isAdmin ? 'admin' : user.role === 'agency' ? 'agency' : 'advertiser'}
+                onCreateCampaign={
+                  user.role === 'advertiser' || user.role === 'agency'
+                    ? () => setActiveTab('builder')
+                    : undefined
+                }
+                onOpenBillingGuide={() => setActiveTab('billing_guide')}
+                onOpenAdvisor={() => setAdvisorOpen(true)}
+              />
+            )}
+            {activeTab === 'tips' && (
+              <TipsPanel
+                onCreateCampaign={
+                  user.role === 'advertiser' || user.role === 'agency'
+                    ? () => setActiveTab('builder')
+                    : undefined
+                }
+                onNavigateAgencyTab={
+                  user.role === 'agency'
+                    ? (nextTab) => {
+                        setAgencyTabIntent(nextTab);
+                        setAgencyClientsNonce((n) => n + 1);
+                        setActiveTab(nextTab === 'clients' ? 'agency_clients' : 'agency');
+                      }
+                    : undefined
+                }
+              />
+            )}
+            {activeTab === 'admin' && (
+              <AdminBackOffice activeSection={adminSection} onNavigateSection={setAdminSection} />
+            )}
+            {activeTab === 'admin_contacts' && isAdmin && <AdminPublisherContacts />}
+            {activeTab === 'traffic_map' && (
+              <WorldTrafficMap
+                liveIncomingEvent={liveTrackingEvent}
+                compactMobile
+                initialClientId={mapPreset.clientId}
+                initialCampaignId={mapPreset.campaignId}
+              />
+            )}
+          </Suspense>
           {activeTab === 'marketplace' && (
             <MarketplaceView
               canCreateCampaign={user.role === 'advertiser' || user.role === 'agency' || isAdmin}

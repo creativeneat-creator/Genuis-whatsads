@@ -97,6 +97,7 @@ export const ALL_TABLES_ORDER: readonly string[] = [
   'seo_daily_audits',
   'seo_bot_crawl_logs',
   'ga4_comparison_snapshots',
+  'seo_google_trends',
   'referrals',
   'legal_forensic_incidents',
   'legal_user_dossiers',

@@ -2032,3 +2032,25 @@ CREATE TABLE IF NOT EXISTS bridge_autopilot_proposals (
 CREATE INDEX IF NOT EXISTS idx_bridge_autopilot_campaign ON bridge_autopilot_proposals(campaign_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_bridge_autopilot_org_status ON bridge_autopilot_proposals(user_id, geniis_organization_id, status, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS seo_google_trends (
+  id TEXT PRIMARY KEY,
+  trend_topic TEXT NOT NULL,
+  country_code TEXT NOT NULL DEFAULT 'BJ',
+  category TEXT NOT NULL DEFAULT 'business_ads',
+  channel_type TEXT NOT NULL DEFAULT 'whatsapp_status',
+  trend_velocity_score INTEGER NOT NULL DEFAULT 75,
+  traffic_label TEXT NOT NULL DEFAULT 'En hausse',
+  status TEXT NOT NULL DEFAULT 'rising',
+  source TEXT NOT NULL DEFAULT 'google_trends_rss',
+  related_queries_json TEXT NOT NULL DEFAULT '[]',
+  ad_angle_suggestion TEXT NOT NULL DEFAULT '',
+  studio_prompt_suggestion TEXT NOT NULL DEFAULT '',
+  linked_keyword_id TEXT,
+  detected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(trend_topic, country_code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_seo_google_trends_country ON seo_google_trends(country_code, trend_velocity_score DESC);
+CREATE INDEX IF NOT EXISTS idx_seo_google_trends_status ON seo_google_trends(status, detected_at DESC);
+

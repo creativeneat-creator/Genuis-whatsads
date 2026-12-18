@@ -322,9 +322,19 @@ let hasLoadedOnce = false;
 let inFlightFetch: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
-// Hydrate instant offline snapshot when available
+// Hydrate instant SSR boot payload or offline snapshot when available
 if (typeof window !== 'undefined') {
   try {
+    const boot = (window as unknown as {
+      __WHATSADS_BOOT__?: { config?: Partial<PublicSiteConfig>; faqs?: PublicFaqItem[] };
+    }).__WHATSADS_BOOT__;
+    if (boot?.config) {
+      cachedConfig = { ...DEFAULT_SITE_CONFIG, ...boot.config };
+    }
+    if (Array.isArray(boot?.faqs) && boot.faqs.length > 0) {
+      cachedFaqs = boot.faqs;
+    }
+
     const rawSnapshot = window.localStorage.getItem(PUBLIC_SNAPSHOT_STORAGE_KEY);
     if (rawSnapshot) {
       const parsed = JSON.parse(rawSnapshot) as {
@@ -334,13 +344,13 @@ if (typeof window !== 'undefined') {
         pricing?: ResolvedPublicPricingSnapshot;
         legalContent?: DynamicLegalContent;
       };
-      if (parsed.config) {
+      if (!boot?.config && parsed.config) {
         cachedConfig = { ...DEFAULT_SITE_CONFIG, ...parsed.config };
       }
       if (parsed.trust) {
         cachedTrust = { ...DEFAULT_TRUST_METRICS, ...parsed.trust };
       }
-      if (Array.isArray(parsed.faqs)) {
+      if (!boot?.faqs?.length && Array.isArray(parsed.faqs)) {
         cachedFaqs = parsed.faqs;
       }
       if (parsed.pricing?.formatted?.minCpv) {

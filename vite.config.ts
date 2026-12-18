@@ -97,7 +97,7 @@ export default defineConfig(() => {
           clientsClaim: true,
           skipWaiting: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2,json}'],
-          globIgnores: ['**/assets/aistudio/image_*.png', '**/*.txt', '**/*.pdf', '**/*.map'],
+          globIgnores: ['**/assets/aistudio/image_*.png', '**/src/assets/images/*.webp', '**/*.txt', '**/*.pdf', '**/*.map'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
             /^\/api\//,
@@ -209,6 +209,27 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (
+              id.includes('/node_modules/react/') ||
+              id.includes('/node_modules/react-dom/') ||
+              id.includes('/node_modules/scheduler/')
+            ) {
+              return 'react-vendor';
+            }
+            if (id.includes('/node_modules/lucide-react/')) {
+              return 'ui-icons';
+            }
+            if (id.includes('/node_modules/leaflet/')) {
+              return 'geo-maps';
+            }
+          },
+        },
       },
     },
     server: {

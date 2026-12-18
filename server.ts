@@ -9,6 +9,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 import express from 'express';
+import compression from 'compression';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -78,6 +79,7 @@ import {
   detectSearchBot,
   ensureTodayAuditAndBaselineSeeds,
   getIndexNowKey,
+  injectDynamicSeoIntoHtml,
   logBotCrawl,
   renderBotHomepageSsrHtml,
   renderCertifiedBadgeSvg,
@@ -217,6 +219,7 @@ async function initializePersistenceAndSeeds() {
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use(compression({ threshold: 1024 }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -227,6 +230,44 @@ app.use((req, res, next) => {
       'Content-Security-Policy',
       `frame-ancestors 'self' ${getGeniisAllowedOrigins().join(' ')}`
     );
+  }
+  next();
+});
+
+// Automatic WebP content negotiation + cache headers for /src/assets/images/*
+app.get('/src/assets/images/:filename', (req, res, next) => {
+  const filename = String(req.params.filename || '').trim();
+  if (!/^[a-zA-Z0-9._-]+$/.test(filename)) {
+    res.status(400).end();
+    return;
+  }
+  const accept = String(req.headers.accept || '');
+  const imagesDir = path.resolve(process.cwd(), 'src/assets/images');
+  const distImagesDir = path.resolve(process.cwd(), 'dist/src/assets/images');
+  const resolveAssetFile = (name: string) => {
+    const devPath = path.join(imagesDir, name);
+    if (fs.existsSync(devPath) && fs.statSync(devPath).isFile()) return devPath;
+    const prodPath = path.join(distImagesDir, name);
+    if (fs.existsSync(prodPath) && fs.statSync(prodPath).isFile()) return prodPath;
+    return null;
+  };
+  if (accept.includes('image/webp') && /\.(png|jpe?g)$/i.test(filename)) {
+    const webpName = filename.replace(/\.(png|jpe?g)$/i, '.webp');
+    const webpPath = resolveAssetFile(webpName);
+    if (webpPath) {
+      res.setHeader('Vary', 'Accept');
+      res.setHeader('Content-Type', 'image/webp');
+      res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+      res.sendFile(webpPath);
+      return;
+    }
+  }
+  const fallbackPath = resolveAssetFile(filename);
+  if (fallbackPath) {
+    res.setHeader('Vary', 'Accept');
+    res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+    res.sendFile(fallbackPath);
+    return;
   }
   next();
 });
@@ -702,6 +743,7 @@ app.get('/c/:token', rateLimit(40, 60_000), async (req, res) => {
 app.get('/robots.txt', async (req, res) => {
   await ensureDynamicConfigFreshFromSupabase();
   const baseUrl = resolvePublicBaseUrl(req);
+  res.setHeader('Cache-Control', 'public, max-age=300');
   res.type('text/plain; charset=utf-8').send(renderRobotsTxt(baseUrl));
 });
 
@@ -709,6 +751,7 @@ app.get('/sitemap.xml', async (req, res) => {
   await ensureDynamicConfigFreshFromSupabase();
   await ensureOperationalTablesFreshFromSupabase('seo_sitemap', ['publisher_profiles', 'organizations'], 30_000);
   const baseUrl = resolvePublicBaseUrl(req);
+  res.setHeader('Cache-Control', 'public, max-age=300');
   res.type('application/xml; charset=utf-8').send(renderSitemapXml(baseUrl));
 });
 
@@ -1042,7 +1085,30 @@ async function startServer() {
     res.status(404).end();
   });
 
-  // 6. Vite Middleware in Dev / Static Serving in Production
+  // 6. Vite Middleware in Dev / Static Serving in Production (with Live Dynamic SEO + Boot Hydration)
+  const isSpaHtmlCandidate = (req: express.Request): boolean => {
+    if (req.method !== 'GET') return false;
+    const p = req.path || '/';
+    if (
+      p.startsWith('/api/') ||
+      p.startsWith('/src/') ||
+      p.startsWith('/@') ||
+      p.startsWith('/node_modules/') ||
+      p.startsWith('/studio-ai-models/') ||
+      p.startsWith('/assets/') ||
+      p.startsWith('/t/') ||
+      p.startsWith('/i/') ||
+      p.startsWith('/c/') ||
+      p.startsWith('/pub/') ||
+      p.startsWith('/badge/')
+    ) {
+      return false;
+    }
+    if (/\.[a-zA-Z0-9]{1,6}$/.test(p) && !p.endsWith('.html')) return false;
+    const accept = String(req.headers.accept || '');
+    return accept.includes('text/html') || accept === '*/*' || !accept;
+  };
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1055,16 +1121,40 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    app.get('*', async (req, res, next) => {
+      if (!isSpaHtmlCandidate(req)) {
+        next();
+        return;
+      }
+      try {
+        await ensureDynamicConfigFreshFromSupabase();
+        const rawHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl || '/', rawHtml);
+        const seoHtml = injectDynamicSeoIntoHtml(transformed, resolvePublicBaseUrl(req), req.path || '/');
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
+    const indexFile = path.join(distDir, 'index.html');
+    const cachedProdHtml = fs.existsSync(indexFile) ? fs.readFileSync(indexFile, 'utf8') : '';
+    app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '1y', immutable: true }));
+    app.use('/src/assets', express.static(path.join(distDir, 'src/assets'), { maxAge: '7d' }));
+    app.use(express.static(distDir, { index: false, maxAge: '1h' }));
+    app.get('*', async (req, res) => {
+      if (!cachedProdHtml) {
         res.status(404).send('Build frontend introuvable.');
+        return;
+      }
+      try {
+        await ensureDynamicConfigFreshFromSupabase();
+        const seoHtml = injectDynamicSeoIntoHtml(cachedProdHtml, resolvePublicBaseUrl(req), req.path || '/');
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
+      } catch {
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(cachedProdHtml);
       }
     });
   }

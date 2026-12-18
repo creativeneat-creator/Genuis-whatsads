@@ -14,6 +14,7 @@ import {
   HelpCircle,
   Image as ImageIcon,
   MapPin,
+  Monitor,
   MousePointerClick,
   Plus,
   RefreshCw,
@@ -21,12 +22,15 @@ import {
   Send,
   Shield,
   Sliders,
+  Smartphone,
   Sparkles,
   Trash2,
+  TrendingUp,
   Upload,
   UserCheck,
   UserPlus,
   Users,
+  Wand2,
   Wrench,
   X,
   Zap,
@@ -237,6 +241,63 @@ interface WarRoomResponse {
   programmaticPagesCount: number;
   channelsCatalog: Array<{ slug: string; channelType: string; label: string; shortLabel: string }>;
   gscConfig?: GscAdminConfig;
+  googleTrends?: GoogleTrendItem[];
+}
+
+interface GoogleTrendItem {
+  id: string;
+  trendTopic: string;
+  countryCode: string;
+  category: string;
+  channelType: string;
+  velocityScore: number;
+  trafficLabel: string;
+  status: string;
+  source: string;
+  relatedQueries: string[];
+  adAngleSuggestion: string;
+  studioPromptSuggestion: string;
+  linkedKeywordId: string | null;
+  detectedAt: string;
+}
+
+interface GooglePageSpeedResult {
+  checkedUrl: string;
+  strategy: 'mobile' | 'desktop';
+  source: 'google_pagespeed_api' | 'local_preflight_verifier';
+  apiUsed: boolean;
+  apiMessage?: string;
+  scores: {
+    performance: number;
+    seo: number;
+    accessibility: number;
+    bestPractices: number;
+  };
+  metrics: {
+    lcpMs: number;
+    fcpMs: number;
+    cls: number;
+    tbtMs: number;
+    ttfbMs: number;
+    speedIndexMs: number;
+  };
+  preflightChecks: Array<{
+    key: string;
+    label: string;
+    ok: boolean;
+    detail: string;
+  }>;
+  checkedAt: string;
+}
+
+interface TrendBriefDraft {
+  trendTopic: string;
+  countryCode: string;
+  channelType: string;
+  campaignTitle: string;
+  adAngle: string;
+  studioPrompt: string;
+  recommendedChannel: string;
 }
 
 interface VisitorPageDwellItem {
@@ -466,6 +527,18 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
   const [aiDeepMap, setAiDeepMap] = useState<Record<string, VisitorAiDeepAnalysisResult>>({});
   const [loadingAiVisitorKey, setLoadingAiVisitorKey] = useState<string | null>(null);
 
+  // Google PageSpeed Insights v5 Verifier state
+  const [psiUrl, setPsiUrl] = useState(() => (typeof window !== 'undefined' ? window.location.origin : ''));
+  const [psiStrategy, setPsiStrategy] = useState<'mobile' | 'desktop'>('mobile');
+  const [runningPsi, setRunningPsi] = useState(false);
+  const [psiResult, setPsiResult] = useState<GooglePageSpeedResult | null>(null);
+
+  // Google Trends Domain Radar & Trend-to-Ad state
+  const [trendCountry, setTrendCountry] = useState('BJ');
+  const [syncingTrends, setSyncingTrends] = useState(false);
+  const [actioningTrendId, setActioningTrendId] = useState<string | null>(null);
+  const [trendBrief, setTrendBrief] = useState<TrendBriefDraft | null>(null);
+
   const hasLoadedRef = useRef(false);
   const onErrorRef = useRef(onError);
   useEffect(() => {
@@ -596,6 +669,106 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
       onError(err instanceof Error ? err.message : 'Échec du ping IndexNow.');
     } finally {
       setPingingIndexNow(false);
+    }
+  };
+
+  const handleRunPageSpeedCheck = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    setRunningPsi(true);
+    onError(null);
+    try {
+      const res = await apiRequest<GooglePageSpeedResult>('/api/v1/admin/seo/pagespeed/check', {
+        method: 'POST',
+        body: { url: psiUrl.trim() || undefined, strategy: psiStrategy },
+      });
+      setPsiResult(res);
+      onMessage(
+        res.apiUsed
+          ? `Audit Google PageSpeed (${res.strategy}) terminé : Performance ${res.scores.performance}/100 · SEO ${res.scores.seo}/100.`
+          : `Vérification technique HTTP/Schema.org (${res.strategy}) exécutée : SEO ${res.scores.seo}/100.`
+      );
+    } catch (err: unknown) {
+      onError(err instanceof Error ? err.message : 'Impossible de lancer l’analyse Google PageSpeed.');
+    } finally {
+      setRunningPsi(false);
+    }
+  };
+
+  const handleSyncGoogleTrends = async () => {
+    setSyncingTrends(true);
+    onError(null);
+    try {
+      const res = await apiRequest<{
+        countryCode: string;
+        syncedCount: number;
+        rssCount: number;
+        suggestCount: number;
+        trends: GoogleTrendItem[];
+      }>('/api/v1/admin/seo/trends/sync', {
+        method: 'POST',
+        body: { countryCode: trendCountry },
+      });
+      setData((prev) => {
+        if (!prev) return prev;
+        const others = (prev.googleTrends || []).filter((t) => t.countryCode !== res.countryCode);
+        return { ...prev, googleTrends: [...res.trends, ...others] };
+      });
+      onMessage(
+        `Google Trends synchronisé pour ${res.countryCode} : ${res.syncedCount} tendance(s) métier retenue(s).`
+      );
+    } catch (err: unknown) {
+      onError(err instanceof Error ? err.message : 'Erreur lors de la synchronisation Google Trends.');
+    } finally {
+      setSyncingTrends(false);
+    }
+  };
+
+  const handleTrendAction = async (
+    trendId: string,
+    action: 'inject_seo' | 'create_faq' | 'generate_brief'
+  ) => {
+    setActioningTrendId(trendId);
+    onError(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        action: string;
+        message?: string;
+        question?: string;
+        trendTopic?: string;
+        countryCode?: string;
+        channelType?: string;
+        campaignTitle?: string;
+        adAngle?: string;
+        studioPrompt?: string;
+        recommendedChannel?: string;
+      }>(`/api/v1/admin/seo/trends/${trendId}/action`, {
+        method: 'POST',
+        body: { action },
+      });
+      if (action === 'generate_brief' && res.campaignTitle) {
+        setTrendBrief({
+          trendTopic: res.trendTopic || '',
+          countryCode: res.countryCode || trendCountry,
+          channelType: res.channelType || 'whatsapp_status',
+          campaignTitle: res.campaignTitle,
+          adAngle: res.adAngle || '',
+          studioPrompt: res.studioPrompt || '',
+          recommendedChannel: res.recommendedChannel || 'whatsapp_status',
+        });
+      } else {
+        onMessage(
+          res.message ||
+            (res.question ? `FAQ SEO publiée depuis Google Trends : « ${res.question} »` : 'Tendance traitée.')
+        );
+        void refreshSiteConfig(true);
+        onSettingsUpdated?.();
+        loadWarRoom(true);
+      }
+    } catch (err: unknown) {
+      onError(err instanceof Error ? err.message : 'Action impossible sur cette tendance.');
+    } finally {
+      setActioningTrendId(null);
     }
   };
 
@@ -1334,6 +1507,162 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
         )}
       </section>
 
+      {/* Google PageSpeed Insights v5 & Rich Results Live Verifier */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+          <div>
+            <h4 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Gauge className="w-4 h-4 text-emerald-600" />
+              Vérificateur Google PageSpeed Insights &amp; Rich Results
+            </h4>
+            <p className="text-[11px] text-slate-500">
+              Mesurez en direct vos 4 scores Google Lighthouse (Mobile &amp; Desktop) ainsi que la reconnaissance réelle des balises HTML et Schema.org JSON-LD.
+            </p>
+          </div>
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs">
+            <button
+              type="button"
+              onClick={() => setPsiStrategy('mobile')}
+              className={`h-7 px-2.5 rounded-lg font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                psiStrategy === 'mobile'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              Mobile
+            </button>
+            <button
+              type="button"
+              onClick={() => setPsiStrategy('desktop')}
+              className={`h-7 px-2.5 rounded-lg font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                psiStrategy === 'desktop'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              Desktop
+            </button>
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void handleRunPageSpeedCheck(e)} className="flex flex-col sm:flex-row gap-2.5 text-xs">
+          <input
+            type="text"
+            value={psiUrl}
+            onChange={(e) => setPsiUrl(e.target.value)}
+            placeholder="https://whatsads.onrender.com/"
+            className="flex-1 h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+          />
+          <button
+            type="submit"
+            disabled={runningPsi}
+            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${runningPsi ? 'animate-spin' : ''}`} />
+            {runningPsi ? 'Analyse Google...' : 'Tester Google PageSpeed'}
+          </button>
+        </form>
+
+        {psiResult && (
+          <div className="space-y-4 pt-1">
+            {psiResult.apiMessage && (
+              <div className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 text-[11px] text-slate-600 dark:text-slate-300">
+                {psiResult.apiMessage}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              {(
+                [
+                  { label: 'Performance', value: psiResult.scores.performance },
+                  { label: 'SEO Google', value: psiResult.scores.seo },
+                  { label: 'Accessibilité', value: psiResult.scores.accessibility },
+                  { label: 'Bonnes pratiques', value: psiResult.scores.bestPractices },
+                ] as const
+              ).map((gauge) => (
+                <div
+                  key={gauge.label}
+                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between"
+                >
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">{gauge.label}</span>
+                  <span
+                    className={`text-lg font-extrabold font-mono tabular-nums ${
+                      gauge.value >= 90
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : gauge.value >= 70
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {gauge.value}/100
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-xs">
+              <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500">LCP</div>
+                <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {psiResult.metrics.lcpMs} ms
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500">FCP</div>
+                <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {psiResult.metrics.fcpMs} ms
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500">CLS</div>
+                <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {psiResult.metrics.cls}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500">TBT</div>
+                <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {psiResult.metrics.tbtMs} ms
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500">TTFB</div>
+                <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {psiResult.metrics.ttfbMs} ms
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-500">Speed Index</div>
+                <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                  {psiResult.metrics.speedIndexMs} ms
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+              {psiResult.preflightChecks.map((chk) => (
+                <div
+                  key={chk.key}
+                  className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">{chk.label}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{chk.detail}</div>
+                  </div>
+                  <CheckCircle2
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      chk.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'
+                    }`}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* GA4 <-> Genuis Analytics Comparator & Auto-Decisions */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div
@@ -1521,6 +1850,122 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
             )}
           </div>
         </div>
+      </section>
+
+      {/* Google Trends Domain Radar & Trend-to-Ad Innovation Studio */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+          <div>
+            <h4 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-emerald-600" />
+              Radar Google Trends Métier &amp; Studio Trend-to-Ad (
+              {(data?.googleTrends || []).filter((t) => t.countryCode === trendCountry).length ||
+                (data?.googleTrends || []).length}
+              )
+            </h4>
+            <p className="text-[11px] text-slate-500">
+              Détecte les recherches montantes (WhatsApp, TikTok, YouTube, Mobile Money, IA/Geniis) et les convertit en 1 clic en Focus SEO, FAQ ou Brief Publicitaire Studio IA.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={trendCountry}
+              onChange={(e) => setTrendCountry(e.target.value)}
+              className="h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold"
+            >
+              {PRIORITY_COUNTRIES.map((c) => (
+                <option key={c.countryCode} value={c.countryCode}>
+                  {c.countryName} ({c.countryCode})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={syncingTrends}
+              onClick={() => void handleSyncGoogleTrends()}
+              className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingTrends ? 'animate-spin' : ''}`} />
+              {syncingTrends ? 'Synchronisation...' : 'Synchroniser Google Trends'}
+            </button>
+          </div>
+        </div>
+
+        {(() => {
+          const allTrends = data?.googleTrends || [];
+          const scopedTrends = allTrends.filter((t) => t.countryCode === trendCountry);
+          const visibleTrends = scopedTrends.length > 0 ? scopedTrends : allTrends;
+
+          if (visibleTrends.length === 0) {
+            return (
+              <div className="py-6 text-center text-xs text-slate-500">
+                Aucune tendance captée pour ce pays pour le moment. Cliquez sur « Synchroniser Google Trends » pour interroger les signaux montants en direct.
+              </div>
+            );
+          }
+
+          return (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
+                    <th className="py-2 pr-3">Tendance &amp; Angle</th>
+                    <th className="py-2 px-3">Pays · Canal · Source</th>
+                    <th className="py-2 px-3 text-right">Vélocité</th>
+                    <th className="py-2 pl-3 text-right">Actions Trend-to-Ad</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {visibleTrends.slice(0, 15).map((tr) => (
+                    <tr key={tr.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                      <td className="py-2.5 pr-3">
+                        <div className="font-semibold text-slate-900 dark:text-white">{tr.trendTopic}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                          {tr.adAngleSuggestion}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {tr.countryCode} · {tr.channelType} · {tr.trafficLabel}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-extrabold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                        {tr.velocityScore}/100
+                      </td>
+                      <td className="py-2.5 pl-3 text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={actioningTrendId === tr.id}
+                            onClick={() => void handleTrendAction(tr.id, 'inject_seo')}
+                            className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold whitespace-nowrap"
+                          >
+                            Injecter SEO
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actioningTrendId === tr.id}
+                            onClick={() => void handleTrendAction(tr.id, 'create_faq')}
+                            className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-[11px] font-bold whitespace-nowrap"
+                          >
+                            Créer FAQ
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actioningTrendId === tr.id}
+                            onClick={() => void handleTrendAction(tr.id, 'generate_brief')}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <Wand2 className="w-3 h-3" />
+                            Brief Studio
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
       </section>
 
       {/* Country-by-Country Keyword Radar & Generator */}
@@ -3526,6 +3971,76 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 6: TREND-TO-AD CAMPAIGN BRIEF & STUDIO IA PROMPT */}
+      {trendBrief && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-xl w-full p-5 sm:p-6 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Wand2 className="w-4 h-4 text-emerald-600" />
+                  Brief Trend-to-Ad &amp; Prompt Studio IA
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                  {trendBrief.countryCode} · Canal recommandé : {trendBrief.recommendedChannel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTrendBrief(null)}
+                className="w-8 h-8 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <div className="font-bold text-slate-700 dark:text-slate-200 mb-1">Titre de campagne suggéré</div>
+                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 font-semibold text-slate-900 dark:text-white">
+                  {trendBrief.campaignTitle}
+                </div>
+              </div>
+              <div>
+                <div className="font-bold text-slate-700 dark:text-slate-200 mb-1">Angle publicitaire &amp; accroche</div>
+                <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 leading-relaxed">
+                  {trendBrief.adAngle}
+                </div>
+              </div>
+              <div>
+                <div className="font-bold text-slate-700 dark:text-slate-200 mb-1">Prompt prêt pour Studio IA WhatsAds</div>
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 font-mono text-[11px] text-slate-800 dark:text-slate-100 leading-relaxed">
+                  {trendBrief.studioPrompt}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(trendBrief.studioPrompt).then(
+                    () => onMessage('Prompt Studio IA copié dans le presse-papiers.'),
+                    () => onError('Copie bloquée par le navigateur.')
+                  );
+                }}
+                className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copier le prompt Studio IA
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrendBrief(null)}
+                className="h-9 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 font-semibold"
+              >
+                Fermer
+              </button>
+            </div>
           </div>
         </div>
       )}

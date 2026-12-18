@@ -1180,6 +1180,45 @@ export function buildGa4ComparisonAndDecisions() {
     `)
     .get(since7d) as Record<string, number | null>;
 
+  const publicProdVitals7d = db
+    .prepare(`
+      SELECT
+        COUNT(*) as cnt,
+        AVG(CASE WHEN lcp_ms > 0 THEN lcp_ms END) as avgLcpMs,
+        AVG(CASE WHEN inp_ms > 0 THEN inp_ms END) as avgInpMs,
+        AVG(CASE WHEN cls_score >= 0 THEN cls_score END) as avgCls,
+        AVG(CASE WHEN ttfb_ms > 0 THEN ttfb_ms END) as avgTtfbMs
+      FROM genuis_analytics_events
+      WHERE created_at >= ?
+        AND event_type = 'web_vitals'
+        AND COALESCE(metadata_json, '') LIKE '%"appEnv":"production"%'
+        AND COALESCE(metadata_json, '') NOT LIKE '%"pageGroup":"workspace_app"%'
+    `)
+    .get(since7d) as { cnt: number; avgLcpMs: number | null; avgInpMs: number | null; avgCls: number | null; avgTtfbMs: number | null };
+
+  const publicAnyVitals7d = db
+    .prepare(`
+      SELECT
+        COUNT(*) as cnt,
+        AVG(CASE WHEN lcp_ms > 0 THEN lcp_ms END) as avgLcpMs,
+        AVG(CASE WHEN inp_ms > 0 THEN inp_ms END) as avgInpMs,
+        AVG(CASE WHEN cls_score >= 0 THEN cls_score END) as avgCls,
+        AVG(CASE WHEN ttfb_ms > 0 THEN ttfb_ms END) as avgTtfbMs
+      FROM genuis_analytics_events
+      WHERE created_at >= ?
+        AND event_type = 'web_vitals'
+        AND (page_path = '/' OR page_path LIKE '/pub/%' OR page_path LIKE '/createur/%' OR page_path LIKE '/?page=%')
+        AND COALESCE(metadata_json, '') NOT LIKE '%"pageGroup":"workspace_app"%'
+    `)
+    .get(since7d) as { cnt: number; avgLcpMs: number | null; avgInpMs: number | null; avgCls: number | null; avgTtfbMs: number | null };
+
+  const chosenVitals =
+    Number(publicProdVitals7d?.cnt || 0) > 0
+      ? publicProdVitals7d
+      : Number(publicAnyVitals7d?.cnt || 0) > 0
+      ? publicAnyVitals7d
+      : genuis7d;
+
   const latestGa4 = db
     .prepare('SELECT * FROM ga4_comparison_snapshots ORDER BY created_at DESC LIMIT 1')
     .get() as Record<string, unknown> | undefined;
@@ -1392,7 +1431,10 @@ export function buildGa4ComparisonAndDecisions() {
   }
 
   // 3. Speed / Core Web Vitals & Heavy Images/Videos decision
-  const avgLcp = Math.round(Number(genuis7d?.avgLcpMs || 0));
+  const avgLcp = Math.round(Number(chosenVitals?.avgLcpMs || 0));
+  const avgCls = Number(Number(chosenVitals?.avgCls || 0).toFixed(3));
+  const avgInp = Math.round(Number(chosenVitals?.avgInpMs || 0));
+  const avgTtfb = Math.round(Number(chosenVitals?.avgTtfbMs || 0));
   const heavyDbMediaRow = db
     .prepare(
       `SELECT
@@ -1425,14 +1467,14 @@ export function buildGa4ComparisonAndDecisions() {
   if (avgLcp > 2500) {
     decisions.push({
       id: 'dec-cwv-lcp',
-      priority: 'high',
+      priority: avgLcp > 4000 ? 'high' : 'medium',
       category: 'speed_cwv',
-      title: `Alerte Core Web Vitals : LCP moyen à ${avgLcp} ms (> 2500 ms)`,
+      title: `Alerte Core Web Vitals : LCP moyen à ${avgLcp} ms (> 2500 ms Google)`,
       insight: 'Google pénalise le classement mobile lorsque le Largest Contentful Paint dépasse 2,5 secondes.',
       recommendedAction:
-        'Compresser automatiquement ou manuellement les images et vidéos lourdes (WebP / H.264) pour accélérer le LCP.',
+        'Vérifier les images Hero, le préchargement WebP et éviter tout écran d’attente avant le rendu initial.',
       actionType: 'diagnose_lcp',
-      actionLabel: 'Compresser Images & Vidéos',
+      actionLabel: 'Diagnostiquer LCP & Médias',
     });
   } else if (totalHeavyMedia > 0) {
     decisions.push({
@@ -1446,6 +1488,20 @@ export function buildGa4ComparisonAndDecisions() {
         'Lancer la compression automatique en 1 clic ou régler manuellement la qualité / résolution depuis Genuis SEO.',
       actionType: 'diagnose_lcp',
       actionLabel: 'Compresser Images & Vidéos',
+    });
+  }
+
+  if (avgCls > 0.1) {
+    decisions.push({
+      id: 'dec-cwv-cls',
+      priority: avgCls > 0.25 ? 'high' : 'medium',
+      category: 'speed_cwv',
+      title: `Alerte Stabilité Visuelle : CLS à ${avgCls} (> 0.10 Google)`,
+      insight: 'Des éléments décalent la page pendant le chargement (images sans dimensions ou bannières tardives).',
+      recommendedAction:
+        'Vérifier les dimensions explicites width/height des visuels et la pré-hydratation des compteurs.',
+      actionType: 'diagnose_lcp',
+      actionLabel: 'Optimiser Stabilité CLS',
     });
   }
 
@@ -1498,9 +1554,9 @@ export function buildGa4ComparisonAndDecisions() {
     decisions,
     vitals7d: {
       avgLcpMs: avgLcp,
-      avgInpMs: Math.round(Number(genuis7d?.avgInpMs || 0)),
-      avgCls: Number(Number(genuis7d?.avgCls || 0).toFixed(3)),
-      avgTtfbMs: Math.round(Number(genuis7d?.avgTtfbMs || 0)),
+      avgInpMs: avgInp,
+      avgCls,
+      avgTtfbMs: avgTtfb,
     },
   };
 }
@@ -1933,14 +1989,24 @@ export function runDailySeoAudit(triggerSource = 'manual') {
   const speedAssetDiag = inspectSpeedAndLcpAssets();
   const heavyImgPenalty = Math.min(12, Number(speedAssetDiag.heavyImagesCount || 0) * 2);
   let speedScore = 96;
-  if (vitals7d.avgLcpMs > 0) {
+  if (vitals7d.avgLcpMs > 0 || vitals7d.avgCls > 0.1) {
     const lcpPts =
-      vitals7d.avgLcpMs <= 1200 ? 60 : vitals7d.avgLcpMs <= 1800 ? 58 : vitals7d.avgLcpMs <= 2500 ? 50 : vitals7d.avgLcpMs <= 4000 ? 36 : 20;
+      vitals7d.avgLcpMs <= 0
+        ? 58
+        : vitals7d.avgLcpMs <= 1200
+        ? 60
+        : vitals7d.avgLcpMs <= 1800
+        ? 58
+        : vitals7d.avgLcpMs <= 2500
+        ? 50
+        : vitals7d.avgLcpMs <= 4000
+        ? 34
+        : 18;
     const inpPts =
-      vitals7d.avgInpMs === 0 || vitals7d.avgInpMs <= 150 ? 20 : vitals7d.avgInpMs <= 200 ? 18 : vitals7d.avgInpMs <= 500 ? 12 : 6;
-    const clsPts = vitals7d.avgCls <= 0.05 ? 15 : vitals7d.avgCls <= 0.1 ? 13 : vitals7d.avgCls <= 0.25 ? 8 : 3;
-    const ttfbPts = vitals7d.avgTtfbMs === 0 || vitals7d.avgTtfbMs <= 300 ? 5 : vitals7d.avgTtfbMs <= 600 ? 4 : 2;
-    speedScore = Math.max(30, Math.min(100, lcpPts + inpPts + clsPts + ttfbPts - heavyImgPenalty));
+      vitals7d.avgInpMs === 0 || vitals7d.avgInpMs <= 150 ? 20 : vitals7d.avgInpMs <= 200 ? 18 : vitals7d.avgInpMs <= 500 ? 10 : 4;
+    const clsPts = vitals7d.avgCls <= 0.05 ? 15 : vitals7d.avgCls <= 0.1 ? 13 : vitals7d.avgCls <= 0.25 ? 6 : 2;
+    const ttfbPts = vitals7d.avgTtfbMs === 0 || vitals7d.avgTtfbMs <= 300 ? 5 : vitals7d.avgTtfbMs <= 800 ? 4 : 2;
+    speedScore = Math.max(25, Math.min(100, lcpPts + inpPts + clsPts + ttfbPts - heavyImgPenalty));
   } else {
     speedScore = Math.max(65, 98 - heavyImgPenalty);
   }
@@ -3036,6 +3102,21 @@ export function injectDynamicSeoIntoHtml(rawHtml: string, baseUrl: string, reqPa
   const safeSiteName = escapeHtml(cfg.siteName || 'WhatsAds');
   const safeFavicon = escapeHtml(cfg.siteFaviconUrl || '/icon.svg');
 
+  let bootSummary: { publishersCount: number; activeCampaignsCount: number; validatedEventsCount: number } | undefined;
+  try {
+    const db = getDb();
+    const pubCnt = (db.prepare("SELECT COUNT(*) as c FROM publisher_profiles").get() as { c?: number } | undefined)?.c || 0;
+    const campCnt = (db.prepare("SELECT COUNT(*) as c FROM campaigns WHERE status IN ('active', 'approved')").get() as { c?: number } | undefined)?.c || 0;
+    const evCnt = (db.prepare("SELECT COUNT(*) as c FROM tracking_events").get() as { c?: number } | undefined)?.c || 0;
+    bootSummary = {
+      publishersCount: Number(pubCnt),
+      activeCampaignsCount: Number(campCnt),
+      validatedEventsCount: Number(evCnt),
+    };
+  } catch {
+    bootSummary = undefined;
+  }
+
   const bootPayload = safeJsonLd({
     config: cfg,
     faqs: faqs.map((f) => ({
@@ -3046,9 +3127,13 @@ export function injectDynamicSeoIntoHtml(rawHtml: string, baseUrl: string, reqPa
       tags: f.tags,
       sortOrder: f.sort_order,
     })),
+    ...(bootSummary ? { summary: bootSummary } : {}),
   });
 
   const headInjected = [
+    reqPath === '/'
+      ? `<link rel="preload" as="image" href="/src/assets/images/african_restaurant_mama_1795442424807.jpg" fetchpriority="high" />`
+      : '',
     `<title>${safeTitle}</title>`,
     `<meta name="description" content="${safeDesc}" />`,
     safeKw ? `<meta name="keywords" content="${safeKw}" />` : '',
@@ -3067,9 +3152,6 @@ export function injectDynamicSeoIntoHtml(rawHtml: string, baseUrl: string, reqPa
     `<meta name="twitter:description" content="${safeOgDesc}" />`,
     `<meta name="twitter:image" content="${safeOgImage}" />`,
     cfg.twitterSite ? `<meta name="twitter:site" content="${escapeHtml(cfg.twitterSite)}" />` : '',
-    reqPath === '/'
-      ? `<link rel="preload" as="image" href="/src/assets/images/african_restaurant_mama_1795442424807.jpg" fetchpriority="high" />`
-      : '',
     cfg.schemaJsonLdEnabled
       ? `<script id="whatsads-jsonld" type="application/ld+json">${safeJsonLd(orgSchema)}</script>`
       : '',

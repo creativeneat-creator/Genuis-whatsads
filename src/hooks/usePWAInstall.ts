@@ -5,22 +5,38 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform?: string }>;
 }
 
+function detectInitialInstalled(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+        (window.navigator as { standalone?: boolean }).standalone === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+function detectInitialIOS(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const ua = window.navigator.userAgent.toLowerCase();
+    return (
+      /iphone|ipad|ipod/.test(ua) ||
+      (ua.includes('macintosh') && 'ontouchend' in document)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
+  const [isInstalled, setIsInstalled] = useState<boolean>(detectInitialInstalled);
+  const [isIOS] = useState<boolean>(detectInitialIOS);
 
   useEffect(() => {
-    const standalone =
-      window.matchMedia?.('(display-mode: standalone)').matches ||
-      (window.navigator as { standalone?: boolean }).standalone === true;
-    setIsInstalled(Boolean(standalone));
-
-    const ua = window.navigator.userAgent.toLowerCase();
-    const iosDevice =
-      /iphone|ipad|ipod/.test(ua) ||
-      (ua.includes('macintosh') && 'ontouchend' in document);
-    setIsIOS(iosDevice);
+    setIsInstalled(detectInitialInstalled());
 
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();

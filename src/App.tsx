@@ -41,7 +41,6 @@ import {
   Briefcase,
   Wand2,
 } from 'lucide-react';
-import { startRegistration } from '@simplewebauthn/browser';
 import { apiRequest, getAuthToken, setAuthToken } from './lib/api.ts';
 import { formatWebAuthnError, toFrenchErrorMessage } from './lib/errorMessages.ts';
 import {
@@ -64,22 +63,14 @@ import { PublicShowcase } from './components/PublicShowcase.tsx';
 import type { AuthSessionUser } from './components/AuthPortal.tsx';
 import type { LegalDocTab, LegalRoleSection } from './components/LegalPages.tsx';
 import { initCoreWebVitalsTracker, refreshSiteConfig, trackBehaviorEvent } from './lib/siteConfig.ts';
-import { EmailVerificationGate } from './components/EmailVerificationGate.tsx';
-import { PhoneCertificationModal } from './components/PhoneCertificationModal.tsx';
-import { WalletLedgerPanel } from './components/WalletLedgerPanel.tsx';
 import type { WorldTrafficEvent } from './components/WorldTrafficMap.tsx';
 import { ConfirmModal, type ConfirmModalState } from './components/ConfirmModal.tsx';
 import { SmartFilterBar, matchesSmartQuery } from './components/SmartFilterBar.tsx';
 import { PublisherCard, PublisherDetailModal, formatChannelTypeLabel } from './components/PublisherMarketplaceCard.tsx';
 import { CONTENT_CATEGORY_CATALOG, INTEREST_CATALOG, LANGUAGE_CATALOG } from './lib/targetingCatalog.ts';
-import { BillingModelsGuidePage } from './components/BillingModelsGuidePage.tsx';
-import { RoleGuidePanel } from './components/RoleGuidePanel.tsx';
-import { TipsPanel } from './components/TipsPanel.tsx';
-import { NotificationCenter, type AppNotificationItem } from './components/NotificationCenter.tsx';
+import type { AppNotificationItem } from './components/NotificationCenter.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
-import { OnboardingGuideModal } from './components/OnboardingGuideModal.tsx';
-import { AdvisorChatWidget } from './components/AdvisorChatWidget.tsx';
 import { playHumanHandoffChime } from './lib/advisorAudioChime.ts';
 import type {
   AiStudioCampaignContext,
@@ -87,6 +78,31 @@ import type {
   MarketplacePublisher,
 } from './types/whatsads.ts';
 
+const EmailVerificationGate = lazy(() =>
+  import('./components/EmailVerificationGate.tsx').then((m) => ({ default: m.EmailVerificationGate }))
+);
+const PhoneCertificationModal = lazy(() =>
+  import('./components/PhoneCertificationModal.tsx').then((m) => ({ default: m.PhoneCertificationModal }))
+);
+const WalletLedgerPanel = lazy(() =>
+  import('./components/WalletLedgerPanel.tsx').then((m) => ({ default: m.WalletLedgerPanel }))
+);
+const BillingModelsGuidePage = lazy(() =>
+  import('./components/BillingModelsGuidePage.tsx').then((m) => ({ default: m.BillingModelsGuidePage }))
+);
+const RoleGuidePanel = lazy(() =>
+  import('./components/RoleGuidePanel.tsx').then((m) => ({ default: m.RoleGuidePanel }))
+);
+const TipsPanel = lazy(() => import('./components/TipsPanel.tsx').then((m) => ({ default: m.TipsPanel })));
+const NotificationCenter = lazy(() =>
+  import('./components/NotificationCenter.tsx').then((m) => ({ default: m.NotificationCenter }))
+);
+const OnboardingGuideModal = lazy(() =>
+  import('./components/OnboardingGuideModal.tsx').then((m) => ({ default: m.OnboardingGuideModal }))
+);
+const AdvisorChatWidget = lazy(() =>
+  import('./components/AdvisorChatWidget.tsx').then((m) => ({ default: m.AdvisorChatWidget }))
+);
 const ContactPage = lazy(() => import('./components/ContactPage.tsx').then((m) => ({ default: m.ContactPage })));
 const AboutPage = lazy(() => import('./components/AboutPage.tsx').then((m) => ({ default: m.AboutPage })));
 const AuthPortal = lazy(() => import('./components/AuthPortal.tsx').then((m) => ({ default: m.AuthPortal })));
@@ -402,8 +418,11 @@ export default function App() {
       if (sp.get('cert') || sp.get('clientReport') || sp.get('page') || sp.get('creator')) return false;
       if (/^\/createur\/[^/]+/i.test(window.location.pathname)) return false;
       if (/^\/bridge\/(authorize|checkout)/i.test(window.location.pathname)) return false;
+      // Never block public landing LCP unless a real returning-session hint exists
+      const hasSessionHint = window.localStorage.getItem('whatsads_session_hint') === '1' || Boolean(getAuthToken());
+      return hasSessionHint;
     } catch {}
-    return true;
+    return false;
   });
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [agencyClientsNonce, setAgencyClientsNonce] = useState(0);
@@ -801,6 +820,9 @@ export default function App() {
   }, [user, loadNotifications]);
 
   const handleAuthenticated = useCallback((authedUser: AuthSessionUser, opts?: { restoreTab?: boolean }) => {
+    try {
+      window.localStorage.setItem('whatsads_session_hint', '1');
+    } catch {}
     setUser(authedUser);
     setView('workspace');
 
@@ -869,16 +891,25 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    if (!authHydrating) return;
+    if (user) {
+      if (authHydrating) setAuthHydrating(false);
+      return;
+    }
     apiRequest<{ user?: AuthSessionUser }>('/api/v1/auth/me')
       .then((res) => {
         if (!active) return;
         if (res?.user) {
           handleAuthenticated(res.user, { restoreTab: true });
+        } else {
+          try {
+            window.localStorage.removeItem('whatsads_session_hint');
+          } catch {}
         }
       })
       .catch(() => {
-        // Not signed in yet; remain on public view
+        try {
+          window.localStorage.removeItem('whatsads_session_hint');
+        } catch {}
       })
       .finally(() => {
         if (active) setAuthHydrating(false);
@@ -886,7 +917,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [authHydrating, handleAuthenticated]);
+  }, [authHydrating, handleAuthenticated, user]);
 
   useEffect(() => {
     if (!user) return;
@@ -903,6 +934,7 @@ export default function App() {
       // ignore
     }
     try {
+      window.localStorage.removeItem('whatsads_session_hint');
       window.sessionStorage.removeItem('whatsads_ui_tab');
       window.sessionStorage.removeItem('whatsads_admin_section');
       window.sessionStorage.removeItem('whatsads_pub_tab');
@@ -1067,6 +1099,7 @@ export default function App() {
         '/api/v1/auth/webauthn/register/options',
         { method: 'POST', body: {} }
       );
+      const { startRegistration } = await import('@simplewebauthn/browser');
       const attestation = await startRegistration({ optionsJSON: regOpts.options as any });
       await apiRequest('/api/v1/auth/webauthn/register/verify', {
         method: 'POST',
@@ -1450,40 +1483,46 @@ export default function App() {
   const renderWithGlobalOverlays = (content: React.ReactNode) => (
     <>
       {content}
-      <OnboardingGuideModal
-        isOpen={showOnboardingGuide}
-        role={user?.role || authIntent.role || 'advertiser'}
-        userId={user?.id}
-        userName={user?.fullName}
-        onClose={() => setShowOnboardingGuide(false)}
-        onCompleted={() =>
-          setUser((prev) => (prev ? { ...prev, hasSeenOnboarding: true } : prev))
-        }
-      />
-      <AdvisorChatWidget
-        userRole={user?.role || 'visitor'}
-        userName={user?.fullName || 'Partenaire'}
-        userId={user?.id}
-        language={language}
-        onOpenGuide={() => setShowOnboardingGuide(true)}
-        onNavigateAction={handleAdvisorNavigateAction}
-        isOpen={advisorOpen}
-        onOpenChange={setAdvisorOpen}
-        onUnreadChange={setAdvisorUnread}
-        hideMobileFloating={
-          Boolean(user) &&
-          !showLandingPageWhileLoggedIn &&
-          view === 'workspace' &&
-          (Boolean(user?.emailVerified || user?.phoneVerified) ||
-            Boolean(
-              user?.role &&
-                (user.role.includes('admin') ||
-                  ['moderator', 'support', 'analyst', 'compliance_officer', 'financier', 'superviseur'].includes(
-                    user.role
-                  ))
-            ))
-        }
-      />
+      {showOnboardingGuide && (
+        <Suspense fallback={null}>
+          <OnboardingGuideModal
+            isOpen={showOnboardingGuide}
+            role={user?.role || authIntent.role || 'advertiser'}
+            userId={user?.id}
+            userName={user?.fullName}
+            onClose={() => setShowOnboardingGuide(false)}
+            onCompleted={() =>
+              setUser((prev) => (prev ? { ...prev, hasSeenOnboarding: true } : prev))
+            }
+          />
+        </Suspense>
+      )}
+      <Suspense fallback={null}>
+        <AdvisorChatWidget
+          userRole={user?.role || 'visitor'}
+          userName={user?.fullName || 'Partenaire'}
+          userId={user?.id}
+          language={language}
+          onOpenGuide={() => setShowOnboardingGuide(true)}
+          onNavigateAction={handleAdvisorNavigateAction}
+          isOpen={advisorOpen}
+          onOpenChange={setAdvisorOpen}
+          onUnreadChange={setAdvisorUnread}
+          hideMobileFloating={
+            Boolean(user) &&
+            !showLandingPageWhileLoggedIn &&
+            view === 'workspace' &&
+            (Boolean(user?.emailVerified || user?.phoneVerified) ||
+              Boolean(
+                user?.role &&
+                  (user.role.includes('admin') ||
+                    ['moderator', 'support', 'analyst', 'compliance_officer', 'financier', 'superviseur'].includes(
+                      user.role
+                    ))
+              ))
+          }
+        />
+      </Suspense>
     </>
   );
 
@@ -1601,22 +1640,24 @@ export default function App() {
   // Mandatory Primary Channel Verification Gate (Email OR Mobile SMS 5-min OTP)
   if (!user.emailVerified && !user.phoneVerified && !isAdmin) {
     return renderWithGlobalOverlays(
-      <EmailVerificationGate
-        user={user}
-        onVerified={(res) =>
-          setUser((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  emailVerified: Boolean(res?.emailVerified ?? prev.emailVerified),
-                  phoneVerified: Boolean(res?.phoneVerified ?? prev.phoneVerified),
-                }
-              : prev
-          )
-        }
-        onLogout={performLogout}
-        language={language}
-      />
+      <Suspense fallback={LazyRouteFallback}>
+        <EmailVerificationGate
+          user={user}
+          onVerified={(res) =>
+            setUser((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    emailVerified: Boolean(res?.emailVerified ?? prev.emailVerified),
+                    phoneVerified: Boolean(res?.phoneVerified ?? prev.phoneVerified),
+                  }
+                : prev
+            )
+          }
+          onLogout={performLogout}
+          language={language}
+        />
+      </Suspense>
     );
   }
 
@@ -2735,29 +2776,37 @@ export default function App() {
         </div>
       )}
 
-      <NotificationCenter
-        isOpen={showNotifs}
-        onClose={() => setShowNotifs(false)}
-        notifications={notifications}
-        onMarkRead={markNotificationRead}
-        onMarkAllRead={markAllNotificationsRead}
-        onRefresh={loadNotifications}
-        onNavigate={handleNotificationNavigate}
-        userRole={user.role}
-      />
+      {showNotifs && (
+        <Suspense fallback={null}>
+          <NotificationCenter
+            isOpen={showNotifs}
+            onClose={() => setShowNotifs(false)}
+            notifications={notifications}
+            onMarkRead={markNotificationRead}
+            onMarkAllRead={markAllNotificationsRead}
+            onRefresh={loadNotifications}
+            onNavigate={handleNotificationNavigate}
+            userRole={user.role}
+          />
+        </Suspense>
+      )}
 
-      <PhoneCertificationModal
-        isOpen={showPhoneCertModal}
-        defaultCountryCode={user.countryCode}
-        defaultPhone={user.phone || ''}
-        reasonMessage={phoneCertReason}
-        onClose={() => setShowPhoneCertModal(false)}
-        onCertified={(phone) => {
-          setShowPhoneCertModal(false);
-          setUser((prev) => (prev ? { ...prev, phone, phoneVerified: true } : prev));
-          setSecMsg(`Numéro mobile certifié avec succès : ${phone}.`);
-        }}
-      />
+      {showPhoneCertModal && (
+        <Suspense fallback={null}>
+          <PhoneCertificationModal
+            isOpen={showPhoneCertModal}
+            defaultCountryCode={user.countryCode}
+            defaultPhone={user.phone || ''}
+            reasonMessage={phoneCertReason}
+            onClose={() => setShowPhoneCertModal(false)}
+            onCertified={(phone) => {
+              setShowPhoneCertModal(false);
+              setUser((prev) => (prev ? { ...prev, phone, phoneVerified: true } : prev));
+              setSecMsg(`Numéro mobile certifié avec succès : ${phone}.`);
+            }}
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal
         {...confirmModal}

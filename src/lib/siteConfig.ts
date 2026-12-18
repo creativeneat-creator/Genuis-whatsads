@@ -313,6 +313,7 @@ const DEFAULT_PRICING_SNAPSHOT: ResolvedPublicPricingSnapshot = {
 
 const PUBLIC_SNAPSHOT_STORAGE_KEY = 'whatsads_public_snapshot_v1';
 
+let cachedSummaryBoot: { publishersCount: number; activeCampaignsCount: number; validatedEventsCount: number } | null = null;
 let cachedConfig: PublicSiteConfig = DEFAULT_SITE_CONFIG;
 let cachedTrust: PublicTrustMetrics = DEFAULT_TRUST_METRICS;
 let cachedFaqs: PublicFaqItem[] = [];
@@ -322,17 +323,28 @@ let hasLoadedOnce = false;
 let inFlightFetch: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
+export function getBootSummarySnapshot() {
+  return cachedSummaryBoot;
+}
+
 // Hydrate instant SSR boot payload or offline snapshot when available
 if (typeof window !== 'undefined') {
   try {
     const boot = (window as unknown as {
-      __WHATSADS_BOOT__?: { config?: Partial<PublicSiteConfig>; faqs?: PublicFaqItem[] };
+      __WHATSADS_BOOT__?: {
+        config?: Partial<PublicSiteConfig>;
+        faqs?: PublicFaqItem[];
+        summary?: { publishersCount: number; activeCampaignsCount: number; validatedEventsCount: number };
+      };
     }).__WHATSADS_BOOT__;
     if (boot?.config) {
       cachedConfig = { ...DEFAULT_SITE_CONFIG, ...boot.config };
     }
     if (Array.isArray(boot?.faqs) && boot.faqs.length > 0) {
       cachedFaqs = boot.faqs;
+    }
+    if (boot?.summary) {
+      cachedSummaryBoot = boot.summary;
     }
 
     const rawSnapshot = window.localStorage.getItem(PUBLIC_SNAPSHOT_STORAGE_KEY);
@@ -1091,22 +1103,38 @@ export function initCoreWebVitalsTracker(getCurrentPath: () => string): () => vo
     // unsupported entryType
   }
 
+  const initialPath = (() => {
+    try {
+      return `${window.location.pathname || '/'}${window.location.search || ''}`.slice(0, 180) || '/';
+    } catch {
+      return getCurrentPath() || '/';
+    }
+  })();
+  const isDevRuntime = Boolean((import.meta as unknown as { env?: { DEV?: boolean } })?.env?.DEV);
+
   const flushVitals = () => {
     if (sent) return;
     if (lcpMs <= 0 && ttfbMs <= 0) return;
     sent = true;
+    const measuredPath = initialPath || getCurrentPath() || '/';
+    const isWorkspacePath = measuredPath.startsWith('/app/') || measuredPath.startsWith('/auth');
     trackBehaviorEvent({
       eventType: 'web_vitals',
-      pagePath: getCurrentPath() || '/',
+      pagePath: measuredPath,
       serviceTag: 'core_web_vitals',
       lcpMs: lcpMs > 0 ? lcpMs : undefined,
       inpMs: inpMs > 0 ? inpMs : undefined,
       clsScore,
       ttfbMs: ttfbMs > 0 ? ttfbMs : undefined,
+      metadata: {
+        appEnv: isDevRuntime ? 'development' : 'production',
+        pageGroup: isWorkspacePath ? 'workspace_app' : 'public_seo',
+      },
+      useBeacon: true,
     });
   };
 
-  const timer = window.setTimeout(flushVitals, 5500);
+  const timer = window.setTimeout(flushVitals, 4500);
   const onVisChange = () => {
     if (document.visibilityState === 'hidden') {
       flushVitals();

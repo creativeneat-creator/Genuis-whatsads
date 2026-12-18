@@ -1407,56 +1407,75 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
         </div>
 
         {/* Scores + Core Web Vitals Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs">
-          <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80">
-            <div className="text-slate-400">Score Global</div>
-            <div className="text-xl font-extrabold font-mono tabular-nums text-emerald-400 mt-0.5">
-              {latestAudit?.overall_score ?? 90}/100
+        {(() => {
+          const speedScoreVal = latestAudit?.speed_score ?? 92;
+          const lcpVal = data?.vitals7d.avgLcpMs || 0;
+          const inpVal = data?.vitals7d.avgInpMs || 0;
+          const clsVal = data?.vitals7d.avgCls ?? 0;
+          const ttfbVal = data?.vitals7d.avgTtfbMs || 0;
+          const speedCls =
+            speedScoreVal >= 90 ? 'text-emerald-400' : speedScoreVal >= 60 ? 'text-amber-300' : 'text-rose-400';
+          const lcpCls =
+            !lcpVal ? 'text-slate-300' : lcpVal <= 2500 ? 'text-emerald-300' : lcpVal <= 4000 ? 'text-amber-300' : 'text-rose-400';
+          const inpCls =
+            !inpVal ? 'text-slate-300' : inpVal <= 200 ? 'text-emerald-300' : inpVal <= 500 ? 'text-amber-300' : 'text-rose-400';
+          const clsColor =
+            clsVal <= 0.1 ? 'text-emerald-300' : clsVal <= 0.25 ? 'text-amber-300' : 'text-rose-400';
+          const ttfbCls =
+            !ttfbVal ? 'text-slate-300' : ttfbVal <= 800 ? 'text-emerald-300' : ttfbVal <= 1800 ? 'text-amber-300' : 'text-rose-400';
+          return (
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80">
+                <div className="text-slate-400">Score Global</div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-emerald-400 mt-0.5">
+                  {latestAudit?.overall_score ?? 90}/100
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80">
+                <div className="text-slate-400">Technique</div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-white mt-0.5">
+                  {latestAudit?.technical_score ?? 100}/100
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80">
+                <div className="text-slate-400">Vitesse</div>
+                <div className={`text-xl font-extrabold font-mono tabular-nums mt-0.5 ${speedCls}`}>
+                  {speedScoreVal}/100
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80">
+                <div className="text-slate-400">Indexabilité</div>
+                <div className="text-xl font-extrabold font-mono tabular-nums text-white mt-0.5">
+                  {latestAudit?.indexability_score ?? 95}/100
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/60">
+                <div className="text-slate-400">LCP moyen</div>
+                <div className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${lcpCls}`}>
+                  {lcpVal ? `${lcpVal} ms` : '—'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/60">
+                <div className="text-slate-400">INP moyen</div>
+                <div className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${inpCls}`}>
+                  {inpVal ? `${inpVal} ms` : '—'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/60">
+                <div className="text-slate-400">CLS</div>
+                <div className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${clsColor}`}>
+                  {clsVal}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/60">
+                <div className="text-slate-400">TTFB moyen</div>
+                <div className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${ttfbCls}`}>
+                  {ttfbVal ? `${ttfbVal} ms` : '—'}
+                </div>
+              </div>
             </div>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80">
-            <div className="text-slate-400">Technique</div>
-            <div className="text-xl font-extrabold font-mono tabular-nums text-white mt-0.5">
-              {latestAudit?.technical_score ?? 100}/100
-            </div>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80">
-            <div className="text-slate-400">Vitesse</div>
-            <div className="text-xl font-extrabold font-mono tabular-nums text-white mt-0.5">
-              {latestAudit?.speed_score ?? 92}/100
-            </div>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80">
-            <div className="text-slate-400">Indexabilité</div>
-            <div className="text-xl font-extrabold font-mono tabular-nums text-white mt-0.5">
-              {latestAudit?.indexability_score ?? 95}/100
-            </div>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/60">
-            <div className="text-slate-400">LCP moyen</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-emerald-300 mt-0.5">
-              {data?.vitals7d.avgLcpMs ? `${data.vitals7d.avgLcpMs} ms` : '—'}
-            </div>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/60">
-            <div className="text-slate-400">INP moyen</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
-              {data?.vitals7d.avgInpMs ? `${data.vitals7d.avgInpMs} ms` : '—'}
-            </div>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/60">
-            <div className="text-slate-400">CLS</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
-              {data?.vitals7d.avgCls ?? 0}
-            </div>
-          </div>
-          <div className="p-3 rounded-xl bg-slate-800/50 border border-slate-700/60">
-            <div className="text-slate-400">TTFB moyen</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-white mt-0.5">
-              {data?.vitals7d.avgTtfbMs ? `${data.vitals7d.avgTtfbMs} ms` : '—'}
-            </div>
-          </div>
-        </div>
+          );
+        })()}
 
         {/* Technical Audit Checklist with Interactive Auto/Manual Corrector */}
         {displayChecks.length > 0 && (

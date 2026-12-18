@@ -34,6 +34,7 @@ import {
 import { PUBLIC_COPY, getLanguageMeta, localizePublicCopy, type AppLanguage } from '../lib/i18n.ts';
 import {
   buildLegalTokens,
+  getBootSummarySnapshot,
   getBrowserGeoHints,
   interpolateLegalTokens,
   useSiteConfig,
@@ -591,11 +592,11 @@ export function PublicShowcase({
   }, []);
 
   const [summary, setSummary] = useState<{
-    countriesCount: number;
+    countriesCount?: number;
     publishersCount: number;
     activeCampaignsCount: number;
     validatedEventsCount: number;
-  } | null>(null);
+  } | null>(() => getBootSummarySnapshot());
 
   const [publishers, setPublishers] = useState<MarketplacePublisher[]>([]);
   const [selectedPublisher, setSelectedPublisher] = useState<MarketplacePublisher | null>(null);
@@ -1639,6 +1640,8 @@ export function PublicShowcase({
                 <img
                   src={currentHero.image}
                   alt={`${currentHero.name} — ${currentHero.channelLabel}`}
+                  width={800}
+                  height={533}
                   referrerPolicy="no-referrer"
                   fetchPriority="high"
                   decoding="sync"
@@ -1795,6 +1798,8 @@ export function PublicShowcase({
                     <img
                       src={SHOWCASE_IMAGES[idx]}
                       alt={card.alt}
+                      width={480}
+                      height={360}
                       loading="lazy"
                       decoding="async"
                       referrerPolicy="no-referrer"

@@ -1110,6 +1110,7 @@ async function startServer() {
   };
 
   if (process.env.NODE_ENV !== 'production') {
+    app.use('/assets', express.static(path.resolve(process.cwd(), 'public/assets'), { maxAge: '7d' }));
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {

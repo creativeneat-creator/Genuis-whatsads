@@ -26,6 +26,7 @@ export function generateCampaignForecast(params: {
   userId: string;
   campaignId?: string;
   countryCode: string;
+  targetCountries?: string[];
   channelType: ChannelType;
   billingModel: BillingModel;
   budgetMinor: number;
@@ -36,6 +37,20 @@ export function generateCampaignForecast(params: {
 }): ForecastResult {
   const db = getDb();
   const now = new Date().toISOString();
+
+  const resolvedTargets = Array.from(
+    new Set(
+      (Array.isArray(params.targetCountries) && params.targetCountries.length > 0
+        ? params.targetCountries
+        : [params.countryCode]
+      )
+        .map((c) => String(c || '').trim().toUpperCase().slice(0, 2))
+        .filter((c) => c.length === 2)
+    )
+  );
+  const effectiveCountries = resolvedTargets.length > 0 ? resolvedTargets : [String(params.countryCode || 'BJ').toUpperCase()];
+  const upperCountry = effectiveCountries[0];
+  const countryPlaceholders = effectiveCountries.map(() => '?').join(',');
 
   // Query ONLY real historical comparable campaigns (never fabricate history)
   const comparableCampaigns = db
@@ -48,9 +63,9 @@ export function generateCampaignForecast(params: {
         (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'conversion' AND te.status = 'validated') as conversions,
         (SELECT COALESCE(SUM(te.conversion_value_minor), 0) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'conversion' AND te.status = 'validated') as revenue_minor
       FROM campaigns c
-      WHERE c.country_code = ? AND c.channel_type = ? AND c.status IN ('active', 'completed')
+      WHERE UPPER(c.country_code) IN (${countryPlaceholders}) AND c.channel_type = ? AND c.status IN ('active', 'completed')
     `)
-    .all(params.countryCode.toUpperCase(), params.channelType) as Array<{
+    .all(...effectiveCountries, params.channelType) as Array<{
     id: string;
     budget_spent_minor: number;
     unit_price_minor: number;
@@ -65,9 +80,16 @@ export function generateCampaignForecast(params: {
   const comparableCount = comparableCampaigns.length;
   const insufficientData = comparableCount < MIN_COMPARABLES_FOR_HIGH_CONFIDENCE;
 
-  // Real available publisher reach on this country/weights/prefix + channel + targeting criteria
-  const upperCountry = params.countryCode.toUpperCase();
-  const countryPrefix = getDefaultPrefixForCountry(upperCountry);
+  // Real available publisher reach on selected countries/weights/prefixes + channel + targeting criteria
+  const countryOrClauses: string[] = [];
+  const countryQueryParams: string[] = [params.channelType];
+  for (const tc of effectiveCountries) {
+    const pfx = getDefaultPrefixForCountry(tc);
+    countryOrClauses.push(
+      '(UPPER(pp.country_code) = UPPER(?) OR pp.contact_country_prefixes_json LIKE ? OR pp.audience_country_weights_json LIKE ? OR pp.measured_geo_json LIKE ?)'
+    );
+    countryQueryParams.push(tc, `%"${pfx}"%`, `%"${tc}"%`, `%"${tc}"%`);
+  }
   const pubRows = db
     .prepare(`
       SELECT pp.id, pp.country_code, pp.region, pp.city, pp.district, pp.bio,
@@ -81,12 +103,9 @@ export function generateCampaignForecast(params: {
              pc.channel_type
       FROM publisher_profiles pp
       LEFT JOIN publisher_channels pc ON pc.publisher_id = pp.id AND pc.channel_type = ? AND pc.active = 1
-      WHERE UPPER(pp.country_code) = UPPER(?)
-         OR pp.contact_country_prefixes_json LIKE ?
-         OR pp.audience_country_weights_json LIKE ?
-         OR pp.measured_geo_json LIKE ?
+      WHERE ${countryOrClauses.join(' OR ')}
     `)
-    .all(params.channelType, upperCountry, `%"${countryPrefix}"%`, `%"${upperCountry}"%`, `%"${upperCountry}"%`) as Array<{
+    .all(...countryQueryParams) as Array<{
     id: string;
     country_code: string;
     region: string | null;
@@ -136,9 +155,9 @@ export function generateCampaignForecast(params: {
       let countryFactor = 1;
       if (!hasExplicitCountryCond) {
         const eff = getEffectiveCountryWeights(targetPub);
-        const share = eff.weights[upperCountry];
-        if (share && share > 0) {
-          countryFactor = Math.max(0.1, Math.min(1, share / 100));
+        const combinedShare = effectiveCountries.reduce((sum, tc) => sum + Number(eff.weights[tc] || 0), 0);
+        if (combinedShare > 0) {
+          countryFactor = Math.max(0.1, Math.min(1, combinedShare / 100));
         }
       }
       totalTargetedReach += Math.round((pr.effective_reach || 0) * evalRes.audienceFactor * countryFactor);

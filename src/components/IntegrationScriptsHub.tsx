@@ -30,17 +30,19 @@ const TABS: Array<{ id: PlatformTab; label: string; group: string }> = [
   { id: 'consent', label: 'Consentement (CMP)', group: 'RGPD' },
 ];
 
-export function IntegrationScriptsHub({ placementKey = 'wp_VOTRE_CLE', appKey = 'wak_VOTRE_APP_KEY', baseUrl }: Props) {
+export function IntegrationScriptsHub({ placementKey = '', appKey = '', baseUrl }: Props) {
   const [tab, setTab] = useState<PlatformTab>('html');
   const [copied, setCopied] = useState(false);
   const origin = (baseUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://whatsads.onrender.com')).replace(/\/+$/, '');
+  const activePlacementKey = placementKey.trim() || 'CREEZ_UN_EMPLACEMENT_DANS_GERER';
+  const activeAppKey = appKey.trim() || 'CREEZ_UNE_APP_DANS_APP_SDK';
 
   const snippets: Record<PlatformTab, { title: string; desc: string; code: string }> = {
     html: {
       title: 'Intégration HTML universelle (Zéro-CLS & asynchrone)',
       desc: 'Collez ce bloc là où vous souhaitez afficher l’annonce. Compatible Blogger, Wix, sites HTML, PHP, Laravel, Django.',
       code: `<!-- Emplacement WhatsAds (aucun saut visuel CLS) -->
-<div data-whatsads-placement="${placementKey}" data-consent="granted"></div>
+<div data-whatsads-placement="${activePlacementKey}" data-consent="granted"></div>
 <script async src="${origin}/whatsads.js"></script>`,
     },
     wordpress: {
@@ -49,12 +51,12 @@ export function IntegrationScriptsHub({ placementKey = 'wp_VOTRE_CLE', appKey = 
       code: `<?php
 // Dans functions.php de votre thème enfant WordPress
 add_action('wp_enqueue_scripts', function () {
-  wp_enqueue_script('whatsads-tag', '${origin}/whatsads.js', [], '2.0', ['strategy' => 'async']);
+  wp_enqueue_script('whatsads-tag', '${origin}/whatsads.js', [], '3.0', ['strategy' => 'async']);
 });
 
 add_filter('the_content', function ($content) {
   if (is_single()) {
-    $slot = '<div data-whatsads-placement="${placementKey}" style="margin:18px 0;"></div>';
+    $slot = '<div data-whatsads-placement="${activePlacementKey}" style="margin:18px 0;"></div>';
     return $content . $slot;
   }
   return $content;
@@ -65,7 +67,7 @@ add_filter('the_content', function ($content) {
       desc: 'Composant prêt à l’emploi qui charge le script une seule fois et respecte le mode consentement.',
       code: `import { useEffect } from 'react';
 
-export function WhatsAdsSlot({ placementKey = '${placementKey}', consentGranted = true }) {
+export function WhatsAdsSlot({ placementKey = '${activePlacementKey}', consentGranted = true }) {
   useEffect(() => {
     (window as any).WhatsAdsConsent = { granted: consentGranted };
     if (!document.querySelector('script[data-whatsads-tag]')) {
@@ -187,22 +189,20 @@ Future<void> trackWhatsAdsEvent(
 }`,
     },
     consent: {
-      title: 'Couche Consentement CMP & SDK JS',
-      desc: 'Bloquez les traceurs tant que l’utilisateur n’a pas accepté votre bandeau cookies (Axeptio, Didomi, Complianz, custom CMP).',
-      code: `<!-- 1. Initialisez le consentement AVANT le tag -->
-<script>
-  window.WhatsAdsConsent = { granted: false };
-</script>
+      title: 'Bandeau Consentement clé en main (RGPD / UEMOA) & CMP',
+      desc: 'Ajoutez un vrai bandeau cookies WhatsAds en 1 ligne (/whatsads-consent.js) qui recharge automatiquement vos publicités dès acceptation, ou branchez Axeptio/Didomi/Complianz.',
+      code: `<!-- Option A : Bandeau Consentement WhatsAds clé en main (1 ligne) -->
+<script async src="${origin}/whatsads-consent.js"></script>
 <script async src="${origin}/whatsads-sdk.js"></script>
 <script async src="${origin}/whatsads.js"></script>
 
-<!-- 2. Lorsque l'utilisateur accepte le bandeau cookies -->
+<!-- Option B : Brancher votre CMP existante (Axeptio, Didomi, Complianz...) -->
 <script>
+  window.WhatsAdsConsent = { granted: false };
   function onUserAcceptCookies() {
-    window.WhatsAdsConsent = { granted: true };
-    window.WhatsAdsSDK?.init({ appKey: '${appKey}', consentGranted: true });
+    window.WhatsAdsWeb?.setConsent(true);
+    window.WhatsAdsSDK?.init({ appKey: '${activeAppKey}', consentGranted: true });
     window.WhatsAdsSDK?.track('open', { source: 'cmp_accept' });
-    window.WhatsAdsWeb?.refresh();
   }
 </script>`,
     },

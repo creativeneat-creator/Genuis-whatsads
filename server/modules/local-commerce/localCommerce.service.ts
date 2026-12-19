@@ -906,11 +906,16 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(desc)}" />
   <link rel="canonical" href="${escapeHtml(canonical)}" />
+  <meta property="og:site_name" content="WhatsAds" />
   <meta property="og:title" content="${escapeHtml(title)}" />
   <meta property="og:description" content="${escapeHtml(desc)}" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="${escapeHtml(canonical)}" />
   ${biz.coverImageUrl || biz.logoUrl ? `<meta property="og:image" content="${escapeHtml(biz.coverImageUrl || biz.logoUrl)}" />` : ''}
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtml(title)}" />
+  <meta name="twitter:description" content="${escapeHtml(desc)}" />
+  ${biz.coverImageUrl || biz.logoUrl ? `<meta name="twitter:image" content="${escapeHtml(biz.coverImageUrl || biz.logoUrl)}" />` : ''}
   <meta name="theme-color" content="${escapeHtml(biz.themeColor)}" />
   <script type="application/ld+json">${jsonLd}</script>
   <style>

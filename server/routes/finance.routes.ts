@@ -516,7 +516,7 @@ financeRouter.post('/withdraw', authenticateSession, requireRoles('publisher'), 
     } = req.body ?? {};
     const db = getDb();
     const ksPayouts = db.prepare("SELECT value FROM system_settings WHERE key = 'killswitch_payouts'").get() as { value: string } | undefined;
-    if (ksPayouts?.value === 'true' && !req.user!.role.includes('admin')) {
+    if (ksPayouts?.value === 'true' && !ADMIN_ROLES.includes(req.user!.role)) {
       res.status(503).json({ error: 'Les demandes de retrait sont temporairement suspendues pour audit de sécurité planifié.' });
       return;
     }

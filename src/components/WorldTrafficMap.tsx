@@ -91,6 +91,7 @@ export interface WorldTrafficEvent {
   browserName: string;
   connectionType: string;
   trafficSource: string;
+  eventDomain?: string;
   referrerHost: string | null;
   ispOrAsn?: string | null;
   latencyMs?: number | null;
@@ -223,8 +224,16 @@ interface WorldTrafficSpectatorProfile {
 
 interface WorldTrafficPayload {
   scope: string;
+  domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links';
   generatedAt: string;
   geoMatrixPrefs?: GeoMatrixUserPrefs;
+  domainSummary?: {
+    all: number;
+    social: number;
+    web_ads: number;
+    smart_links: number;
+    bySource: Record<string, number>;
+  };
   summary: {
     totalEvents: number;
     uniqueSpectators?: number;
@@ -244,7 +253,23 @@ interface WorldTrafficPayload {
   liveEvents: WorldTrafficEvent[];
   byClient?: WorldTrafficClientSummary[];
   spectatorProfiles?: WorldTrafficSpectatorProfile[];
-  campaigns: Array<{ id: string; title: string; client_id?: string; client_name?: string; status?: string }>;
+  campaigns: Array<{
+    id: string;
+    title: string;
+    client_id?: string | null;
+    client_name?: string | null;
+    status?: string;
+    channel_type?: string | null;
+    campaign_domain?: 'social' | 'web_ads' | 'smart_links' | string | null;
+  }>;
+  websites?: Array<{
+    id: string;
+    domain: string;
+    site_name?: string | null;
+    country_code: string;
+    status: string;
+    events_count: number;
+  }>;
   clients?: Array<{ id: string; name: string; company_name?: string | null }>;
   publishers?: Array<{
     id: string;
@@ -280,6 +305,8 @@ const SOURCE_LABELS: Record<string, string> = {
   facebook: 'Facebook',
   instagram: 'Instagram',
   web_partner: 'Site Web Partenaire',
+  web_ads: 'Sites Web (/whatsads.js)',
+  smart_links: 'Smart Links & QR',
 };
 
 const DEVICE_LABELS: Record<string, string> = {
@@ -295,11 +322,25 @@ function formatHms(iso: string): string {
   return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+type MapDomainScope = 'all' | 'social' | 'web_ads' | 'smart_links';
+
+const SOCIAL_NETWORK_KEYS = [
+  'whatsapp_status',
+  'whatsapp_channel',
+  'tiktok',
+  'youtube',
+  'telegram',
+  'facebook',
+  'instagram',
+  'web_partner',
+] as const;
+
 interface WorldTrafficMapProps {
   liveIncomingEvent?: WorldTrafficEvent | null;
   compactMobile?: boolean;
   initialClientId?: string;
   initialCampaignId?: string;
+  initialDomainScope?: MapDomainScope;
 }
 
 export function WorldTrafficMap({
@@ -307,6 +348,7 @@ export function WorldTrafficMap({
   compactMobile = false,
   initialClientId,
   initialCampaignId,
+  initialDomainScope,
 }: WorldTrafficMapProps) {
   const [data, setData] = useState<WorldTrafficPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -317,11 +359,13 @@ export function WorldTrafficMap({
   const [clientId, setClientId] = useState<string>(initialClientId || 'ALL');
   const [publisherId, setPublisherId] = useState<string>('ALL');
   const [campaignId, setCampaignId] = useState<string>(initialCampaignId || 'ALL');
+  const [websiteId, setWebsiteId] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [selectedPointKey, setSelectedPointKey] = useState<string | null>(null);
   const [mapViewMode, setMapViewMode] = useState<'points' | 'heatmap'>('points');
   const [mapEngine, setMapEngine] = useState<'macro_svg' | 'street_hd'>('macro_svg');
+  const [domainScope, setDomainScope] = useState<MapDomainScope>(initialDomainScope || 'all');
   const [trafficSourceFilter, setTrafficSourceFilter] = useState<string>('ALL');
   const [profileMode, setProfileMode] = useState<GeoMatrixProfileMode>('ecommerce_brand');
   const [layers, setLayers] = useState<GeoMatrixLayerConfig>(GEO_MATRIX_PROFILES.ecommerce_brand.defaultLayers);
@@ -350,6 +394,14 @@ export function WorldTrafficMap({
     if (initialCampaignId !== undefined) setCampaignId(initialCampaignId || 'ALL');
   }, [initialClientId, initialCampaignId]);
 
+  useEffect(() => {
+    if (initialDomainScope !== undefined) {
+      setDomainScope(initialDomainScope);
+      setTrafficSourceFilter('ALL');
+      if (initialDomainScope !== 'web_ads') setWebsiteId('ALL');
+    }
+  }, [initialDomainScope]);
+
   // Ticking real-time HH:MM:SS clock
   useEffect(() => {
     const t = window.setInterval(() => {
@@ -361,12 +413,14 @@ export function WorldTrafficMap({
   const loadTraffic = useCallback(async () => {
     try {
       const qs = new URLSearchParams();
+      if (domainScope !== 'all') qs.set('domainScope', domainScope);
       if (windowMinutes > 0) qs.set('windowMinutes', String(windowMinutes));
       if (eventType !== 'all') qs.set('eventType', eventType);
       if (countryCode !== 'ALL') qs.set('countryCode', countryCode);
       if (clientId !== 'ALL') qs.set('clientId', clientId);
       if (publisherId !== 'ALL') qs.set('publisherId', publisherId);
       if (campaignId !== 'ALL') qs.set('campaignId', campaignId);
+      if (websiteId !== 'ALL') qs.set('websiteId', websiteId);
       if (trafficSourceFilter !== 'ALL') qs.set('trafficSource', trafficSourceFilter);
       const res = await apiRequest<WorldTrafficPayload>(`/api/v1/tracking/world-traffic?${qs.toString()}`);
       if (res && typeof res === 'object' && res.summary && typeof res.summary.totalEvents === 'number') {
@@ -395,7 +449,7 @@ export function WorldTrafficMap({
     } finally {
       setLoading(false);
     }
-  }, [windowMinutes, eventType, countryCode, clientId, publisherId, campaignId, trafficSourceFilter, prefsInitialized]);
+  }, [domainScope, windowMinutes, eventType, countryCode, clientId, publisherId, campaignId, websiteId, trafficSourceFilter, prefsInitialized]);
 
   const persistGeoMatrixPrefs = useCallback(
     async (next: Partial<GeoMatrixUserPrefs>) => {
@@ -454,6 +508,14 @@ export function WorldTrafficMap({
   // Instant merge when WebSocket pushes a brand-new live tracking event (matching active filters)
   useEffect(() => {
     if (!liveIncomingEvent) return;
+    const incomingDomain =
+      liveIncomingEvent.eventDomain ||
+      (liveIncomingEvent.trafficSource === 'web_ads'
+        ? 'web_ads'
+        : liveIncomingEvent.trafficSource === 'smart_links'
+          ? 'smart_links'
+          : 'social');
+    if (domainScope !== 'all' && incomingDomain !== domainScope) return;
     if (campaignId !== 'ALL' && liveIncomingEvent.campaignId !== campaignId) return;
     if (clientId !== 'ALL' && liveIncomingEvent.clientId !== clientId) return;
     if (publisherId !== 'ALL' && liveIncomingEvent.publisherId !== publisherId) return;
@@ -569,7 +631,7 @@ export function WorldTrafficMap({
         liveEvents: [liveIncomingEvent, ...prev.liveEvents].slice(0, 120),
       };
     });
-  }, [campaignId, clientId, publisherId, countryCode, eventType, trafficSourceFilter, liveIncomingEvent]);
+  }, [domainScope, campaignId, clientId, publisherId, countryCode, eventType, trafficSourceFilter, liveIncomingEvent]);
 
   const points = useMemo(() => {
     const raw = data?.points || [];
@@ -654,15 +716,65 @@ export function WorldTrafficMap({
     return data.campaigns.find((c) => c.id === campaignId) || null;
   }, [data?.campaigns, campaignId]);
 
+  const handleSelectDomainScope = useCallback((nextScope: MapDomainScope) => {
+    setDomainScope(nextScope);
+    setCampaignId('ALL');
+    setSelectedPointKey(null);
+    if (nextScope !== 'web_ads') {
+      setWebsiteId('ALL');
+    }
+    if (nextScope === 'web_ads') {
+      setTrafficSourceFilter('ALL');
+    } else if (nextScope === 'smart_links') {
+      setTrafficSourceFilter('ALL');
+    } else if (nextScope === 'social') {
+      setTrafficSourceFilter((prev) => (prev === 'web_ads' || prev === 'smart_links' ? 'ALL' : prev));
+    } else {
+      setTrafficSourceFilter('ALL');
+    }
+  }, []);
+
+  const handleSelectNetwork = useCallback((srcKey: string) => {
+    setCampaignId('ALL');
+    setSelectedPointKey(null);
+    if (srcKey === 'ALL') {
+      setTrafficSourceFilter('ALL');
+      return;
+    }
+    if (srcKey === 'web_ads') {
+      setDomainScope('web_ads');
+      setTrafficSourceFilter('ALL');
+      return;
+    }
+    if (srcKey === 'smart_links') {
+      setDomainScope('smart_links');
+      setWebsiteId('ALL');
+      setTrafficSourceFilter('ALL');
+      return;
+    }
+    setDomainScope('social');
+    setWebsiteId('ALL');
+    setTrafficSourceFilter(srcKey);
+  }, []);
+
   const availableCampaigns = useMemo(() => {
-    const list = data?.campaigns || [];
+    let list = data?.campaigns || [];
+    if (domainScope !== 'all') {
+      list = list.filter((c) => {
+        const dom = c.campaign_domain || (c.channel_type === 'web_ads' ? 'web_ads' : c.channel_type === 'smart_links' ? 'smart_links' : 'social');
+        return dom === domainScope;
+      });
+    }
+    if (trafficSourceFilter !== 'ALL') {
+      list = list.filter((c) => String(c.channel_type || '').toLowerCase() === trafficSourceFilter.toLowerCase());
+    }
     if (clientId === 'ALL') return list;
     return list.filter((c) => {
       if (c.client_id === clientId) return true;
       if (selectedClientObj && c.client_name && c.client_name.toLowerCase() === selectedClientObj.name.toLowerCase()) return true;
       return false;
     });
-  }, [data?.campaigns, clientId, selectedClientObj]);
+  }, [data?.campaigns, domainScope, trafficSourceFilter, clientId, selectedClientObj]);
 
   const selectedPoint = useMemo(() => {
     if (selectedPointKey) {
@@ -899,6 +1011,143 @@ export function WorldTrafficMap({
           </div>
         )}
 
+        {/* Type de Campagne + Réseaux Sociaux / Sites Web — Pilotage Universel (tous rôles) */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3.5 space-y-3">
+          {/* Niveau 1 : Type de campagne */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              1. Type de campagnes :
+            </span>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {(
+                [
+                  { id: 'all', label: 'Toutes les campagnes', count: data?.domainSummary?.all ?? activeTotal },
+                  { id: 'social', label: 'Réseaux Sociaux', count: data?.domainSummary?.social ?? 0 },
+                  { id: 'web_ads', label: 'Campagnes Sites Web', count: data?.domainSummary?.web_ads ?? 0 },
+                  { id: 'smart_links', label: 'Smart Links & QR', count: data?.domainSummary?.smart_links ?? 0 },
+                ] as const
+              ).map((tab) => {
+                const active = domainScope === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => handleSelectDomainScope(tab.id)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all inline-flex items-center gap-1.5 border ${
+                      active
+                        ? 'bg-slate-900 dark:bg-emerald-600 text-white border-slate-900 dark:border-emerald-500 shadow-xs'
+                        : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className={`font-mono text-[10px] tabular-nums ${active ? 'text-emerald-300 dark:text-emerald-100' : 'text-slate-400'}`}>
+                      ({tab.count})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Niveau 2 : Choix du Réseau (Social / Site Web / Smart Links) OU du Site Web */}
+          {domainScope !== 'smart_links' && (
+            <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+              {domainScope === 'web_ads' ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    2. Filtrer par Site Web :
+                  </span>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setWebsiteId('ALL')}
+                      className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors ${
+                        websiteId === 'ALL'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      Tous les sites ({data?.websites?.length ?? 0})
+                    </button>
+                    {(data?.websites || []).map((w) => {
+                      const activeSite = websiteId === w.id;
+                      return (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() => setWebsiteId(activeSite ? 'ALL' : w.id)}
+                          className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors inline-flex items-center gap-1.5 ${
+                            activeSite
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <span>{w.domain}</span>
+                          <span className={`font-mono text-[10px] ${activeSite ? 'text-emerald-100' : 'text-slate-400'}`}>
+                            {w.country_code} · {w.events_count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    2. Réseau ou Canal :
+                  </span>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectNetwork('ALL')}
+                      className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap border transition-colors ${
+                        trafficSourceFilter === 'ALL' && (domainScope === 'all' || domainScope === 'social')
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      Tous réseaux
+                    </button>
+                    {SOCIAL_NETWORK_KEYS.map((srcKey) => {
+                      const activeNet = trafficSourceFilter === srcKey;
+                      const cnt = data?.domainSummary?.bySource?.[srcKey] ?? 0;
+                      return (
+                        <button
+                          key={srcKey}
+                          type="button"
+                          onClick={() => handleSelectNetwork(activeNet ? 'ALL' : srcKey)}
+                          className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors inline-flex items-center gap-1.5 ${
+                            activeNet
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <span>{SOURCE_LABELS[srcKey] || srcKey}</span>
+                          <span className={`font-mono text-[10px] tabular-nums ${activeNet ? 'text-emerald-100' : 'text-slate-400'}`}>
+                            {cnt}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {domainScope === 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectDomainScope('web_ads')}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap border bg-white dark:bg-slate-800 text-sky-800 dark:text-sky-300 border-sky-200 dark:border-sky-800 hover:bg-sky-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5"
+                      >
+                        <span>Campagnes Sites Web</span>
+                        <span className="font-mono text-[10px] tabular-nums text-sky-600 dark:text-sky-400">
+                          {data?.domainSummary?.web_ads ?? 0}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Filters Grid */}
         <div
           className={`grid gap-2.5 text-xs grid-cols-2 ${
@@ -1001,9 +1250,18 @@ export function WorldTrafficMap({
             aria-label="Filtre Campagne"
             className="min-h-[42px] border border-emerald-300 bg-emerald-50/50 rounded-xl px-3 font-semibold text-emerald-950"
           >
-            <option value="ALL">Toutes les campagnes ({availableCampaigns.length})</option>
+            <option value="ALL">
+              {domainScope === 'web_ads'
+                ? `Toutes les campagnes Web (${availableCampaigns.length})`
+                : domainScope === 'social'
+                  ? `Toutes les campagnes Réseaux (${availableCampaigns.length})`
+                  : domainScope === 'smart_links'
+                    ? `Tous les Smart Links (${availableCampaigns.length})`
+                    : `Toutes les campagnes (${availableCampaigns.length})`}
+            </option>
             {availableCampaigns.map((c) => (
               <option key={c.id} value={c.id}>
+                {c.campaign_domain === 'web_ads' ? '[Site Web] ' : c.campaign_domain === 'smart_links' ? '[Smart Link] ' : c.channel_type ? `[${SOURCE_LABELS[c.channel_type] || c.channel_type}] ` : ''}
                 {c.title} {c.status ? `(${c.status})` : ''}
               </option>
             ))}
@@ -1022,8 +1280,10 @@ export function WorldTrafficMap({
             setClientId('ALL');
             setPublisherId('ALL');
             setCampaignId('ALL');
+            setWebsiteId('ALL');
             setCountryCode('ALL');
             setEventType('all');
+            setDomainScope('all');
             setTrafficSourceFilter('ALL');
             setSelectedDistrictFilter(null);
             setSelectedHubId(null);
@@ -1249,33 +1509,43 @@ export function WorldTrafficMap({
             })}
           </div>
 
-          {/* 1-Click Social Channel Filter */}
+          {/* 1-Click Channel & Type Filter synced with Top Bar */}
           <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
             <button
               type="button"
-              onClick={() => setTrafficSourceFilter('ALL')}
+              onClick={() => {
+                handleSelectDomainScope('all');
+              }}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors ${
-                trafficSourceFilter === 'ALL'
+                domainScope === 'all' && trafficSourceFilter === 'ALL'
                   ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
               }`}
             >
               Tous Réseaux
             </button>
-            {Object.entries(SOURCE_LABELS).map(([srcKey, srcLabel]) => (
-              <button
-                key={srcKey}
-                type="button"
-                onClick={() => setTrafficSourceFilter(srcKey)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors ${
-                  trafficSourceFilter === srcKey
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
-                }`}
-              >
-                {srcLabel}
-              </button>
-            ))}
+            {Object.entries(SOURCE_LABELS).map(([srcKey, srcLabel]) => {
+              const isSelected =
+                srcKey === 'web_ads'
+                  ? domainScope === 'web_ads'
+                  : srcKey === 'smart_links'
+                    ? domainScope === 'smart_links'
+                    : trafficSourceFilter === srcKey;
+              return (
+                <button
+                  key={srcKey}
+                  type="button"
+                  onClick={() => handleSelectNetwork(isSelected ? 'ALL' : srcKey)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    isSelected
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                  }`}
+                >
+                  {srcLabel}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -1820,7 +2090,15 @@ export function WorldTrafficMap({
                   {data.audiencePassport.channelSummary.map((ch) => (
                     <div
                       key={ch.channel}
-                      onClick={() => setTrafficSourceFilter(trafficSourceFilter === ch.channel ? 'ALL' : ch.channel)}
+                      onClick={() => {
+                        const isCurrentlySelected =
+                          ch.channel === 'web_ads'
+                            ? domainScope === 'web_ads'
+                            : ch.channel === 'smart_links'
+                              ? domainScope === 'smart_links'
+                              : trafficSourceFilter === ch.channel;
+                        handleSelectNetwork(isCurrentlySelected ? 'ALL' : ch.channel);
+                      }}
                       className="cursor-pointer flex items-center justify-between gap-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700 hover:border-emerald-400 transition-colors text-xs"
                     >
                       <div className="min-w-0">

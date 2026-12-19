@@ -501,16 +501,17 @@ const BILLING_MODEL_DETAILS: BillingModelDetail[] = [
     trigger: 'Impressions mesurées (Chaînes/Web/FB/IG/Telegram) ou vues documentées P3 / API sous séquestre WhatsAds (Statut WA, TikTok & YouTube). Volume minimum officiel : 1 000 vues.',
     viewsRole: 'La vue est ici l’unité facturée principale, complétée par le suivi des clics P4 et le compteur collectif temps réel vers la clôture automatique.',
     howItWorks:
-      'Disponible sur les 8 canaux (sous protocole WhatsAds P3 Escrow sur Statut WhatsApp, TikTok et YouTube, et par suivi d’impressions/API sur Chaîne WhatsApp, Facebook, Instagram, Telegram et Sites Web), avec un minimum officiel de 1 000 vues et clôture automatique dès que les participants atteignent 100 % de l’objectif collectif.',
+      'Disponible sur les 8 canaux (sous protocole WhatsAds P3 Escrow sur Statut WhatsApp, TikTok et YouTube, et par suivi d’impressions/API sur Chaîne WhatsApp, Facebook, Instagram, Telegram et Sites Web via /whatsads.js), avec un minimum officiel de 1 000 vues et clôture automatique dès que les participants atteignent 100 % de l’objectif collectif. Côté Sites Web, les formats vCPM (visible ≥ 50 % pendant 1s), Direct Deals et Sponsoring suivent la grille de partage dynamique confidentielle (Standard / Certifié / Premium) avec remboursement automatique du séquestre non dépensé à la clôture.',
     advertiserPros: [
       'Notoriété massive à faible coût unitaire avec garantie de répartition multi-éditeurs (Anti-Monopole adaptatif 12h–24h + Vague 2).',
       'Arrêt automatique à 100 % de l’objectif : aucun centime ni vue supplémentaire n’est facturé au-delà du budget réservé.',
+      'Sur Sites Web, seuls les événements validés (anti-bot, anti-VPN/WebRTC, SHA-256) sont facturés.',
     ],
     publisherPros: [
-      'Monétise efficacement vos audiences Statut WhatsApp, TikTok, YouTube, Chaînes et sites, avec paiement garanti jusqu’à la clôture.',
+      'Monétise efficacement vos audiences Statut WhatsApp, TikTok, YouTube, Chaînes et sites Web (/whatsads.js < 4 Ko, zéro CLS), avec paiement consolidé directement dans Gains.',
     ],
     agencyAdminNote:
-      'Pilotage homogène sur 8 canaux : protocole WhatsAds P3 Escrow là où l’API manque, suivi temps réel ailleurs, avec clôture automatique à 100 %.',
+      'Pilotage homogène sur 8 canaux : protocole WhatsAds P3 Escrow là où l’API manque, suivi temps réel Geo-Matrix Pro & SHA-256 ailleurs, avec clôture automatique à 100 % et restitution de séquestre.',
     bestFor: 'Campagnes branding grand public à fort volume sur l’ensemble des 8 canaux WhatsAds.',
     whatsappStatusAllowed: true,
   },

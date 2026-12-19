@@ -429,8 +429,12 @@ export function AdvertiserWorkspace({
 
   useEffect(() => {
     if (!selectedId) return;
-    apiRequest<typeof trackingInfo>(`/api/v1/campaigns/${selectedId}/tracking`).then(setTrackingInfo).catch(() => {});
-    apiRequest<typeof forecastReality>(`/api/v1/campaigns/${selectedId}/forecast-reality`).then(setForecastReality).catch(() => {});
+    apiRequest<typeof trackingInfo>(`/api/v1/campaigns/${selectedId}/tracking`)
+      .then(setTrackingInfo)
+      .catch((err) => console.warn('[WhatsAds Advertiser] Erreur chargement tracking campagne:', err));
+    apiRequest<typeof forecastReality>(`/api/v1/campaigns/${selectedId}/forecast-reality`)
+      .then(setForecastReality)
+      .catch((err) => console.warn('[WhatsAds Advertiser] Erreur chargement forecast-reality:', err));
     apiRequest<typeof worthSummary>(`/api/v1/worth/campaigns/${selectedId}/summary`).then(setWorthSummary).catch(() => setWorthSummary(null));
     apiRequest<typeof tiktokSummary>(`/api/v1/tiktok/campaigns/${selectedId}/summary`).then(setTiktokSummary).catch(() => setTiktokSummary(null));
     apiRequest<NonNullable<typeof tiktokUgcData>>(`/api/v1/campaigns/${selectedId}/tiktok-ugc`).then(setTiktokUgcData).catch(() => setTiktokUgcData(null));
@@ -2316,6 +2320,7 @@ export function AdvertiserWorkspace({
           <LazyWebCampaignStudioPanel
             initialPrefill={webAdsPrefill}
             onOpenAiStudio={onOpenStudio}
+            currency={primaryCurrency}
           />
         </React.Suspense>
       )}

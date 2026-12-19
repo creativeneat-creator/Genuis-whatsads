@@ -127,7 +127,7 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   seoCanonicalUrl: '',
   ogTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Sites Web',
   ogDescription:
-    'Connectez annonceurs, éditeurs web, créateurs et agences : Statuts WhatsApp, TikTok, YouTube, Sites Web 65–85 %, App SDK et Smart Links QR sous séquestre #ESC.',
+    'Connectez annonceurs, éditeurs web, créateurs et agences : Statuts WhatsApp, TikTok, YouTube, Sites Web Brand Safety, App SDK et Smart Links QR sous séquestre #ESC.',
   ogImageUrl: '/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp',
   twitterCard: 'summary_large_image',
   twitterSite: '@whatsads',
@@ -1113,8 +1113,8 @@ export const DEFAULT_PUBLISHER_RULES: LegalRuleItem[] = [
     body: 'Vous conservez la liberté de refuser toute campagne incompatible avec votre ligne éditoriale. Sur le canal Web Éditeur, vous configurez avec précision vos filtres Brand Safety : formats médias autorisés (Image, Vidéo, Audio, Natif, Interstitiel), catégories thématiques acceptées ou bloquées (commerce, tech, jeux, spiritualité, finance, santé, rencontres, contenu +18 opt-in, jeux d’argent ou crypto) et fréquence maximale d’affichage. Vous devez respecter la vie privée de vos audiences et ne jamais exporter ni divulguer de données personnelles privées.',
   },
   {
-    title: '8. Gestion des canaux, Sites Web (script < 4 Ko) & part de revenus adaptative (65–85 %)',
-    body: 'L’éditeur peut ajouter et gérer ses canaux (WhatsApp Statut, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web ou Application SDK) en vérifiant la propriété du domaine/compte et en intégrant les scripts officiels disponibles pour tout CMS ou framework. Sur Web Ads, la part de revenus reversée à l’éditeur s’ajuste de façon transparente entre 65 % et 85 % selon la qualité vérifiée du site, la vue réelle, les Direct Deals et l’intégrité du trafic. Tout canal utilisé sur une annonce active ne peut être ni modifié ni supprimé avant clôture.',
+    title: '8. Gestion des canaux, Sites Web (script < 4 Ko) & part de revenus adaptative',
+    body: 'L’éditeur peut ajouter et gérer ses canaux (WhatsApp Statut, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web ou Application SDK) en vérifiant la propriété du domaine/compte et en intégrant les scripts officiels disponibles pour tout CMS ou framework. Sur Web Ads, la part de revenus reversée à l’éditeur suit la grille dynamique confidentielle définie par {siteName} (paliers Standard, Certifié et Premium selon la qualité vérifiée du site, la vue réelle, les Direct Deals et l’intégrité du trafic, consultable uniquement dans votre espace Éditeur). Tout canal utilisé sur une annonce active ne peut être ni modifié ni supprimé avant clôture.',
   },
   {
     title: '9. YouTube Power-Boost : CPV Vidéo YouTube (≠ Statut WA) & Pénalité de désabonnement 30j',
@@ -1320,7 +1320,7 @@ export const DEFAULT_ABOUT_PLATFORMS: AboutPlatformItem[] = [
     description:
       'La plateforme publicitaire opérée et détenue par {companyLegalName} (aux côtés de Genuis SEO et Geniis) pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web / App SDK.',
     capabilities: [
-      '{channelsCount} canaux de diffusion (dont Sites Web Brand Safety 65–85 % & YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
+      '{channelsCount} canaux de diffusion (dont Sites Web Brand Safety & YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
       'Tag Web Zero-CLS (< 4 Ko), App Growth SDK (Android/iOS/Flutter/Unity/Web), Smart Links, QR Codes & Vitrines Locales avec carte trafic temps réel',
       'Studio Créa intégré (Moteur Interne Zéro-Perte & IA) : retouche et détourage local ou IA FLUX, 7 couleurs, 6 décors, catalogues QR, 646+ musiques libres de droits et vidéo 2.5D / Wan 2.1',
       'Validation des preuves P1–P4 anti-fraude, verrou YouTube 30 jours et zéro export des contacts WhatsApp',
@@ -1386,7 +1386,7 @@ export const DEFAULT_SUPPORTED_CHANNELS: SupportedChannelItem[] = [
   {
     name: 'Sites Web, App Growth SDK & Smart Links QR',
     models: 'CPM · CPV · CPC · CPL · CPA · CPD · Direct Deal',
-    detail: 'Tag universel Zero-CLS (< 4 Ko, WordPress/Shopify/React/APK), formats Image/Vidéo/Audio/Natif, filtres Brand Safety choisis par l’éditeur (+18, jeux, spiritualité, finance), part de revenus adaptative 65–85 %, Smart Links, QR Codes et fiches produits locales avec carte trafic en direct.',
+    detail: 'Tag universel Zero-CLS (< 4 Ko, WordPress/Shopify/React/APK), formats Image/Vidéo/Audio/Natif, filtres Brand Safety choisis par l’éditeur (+18, jeux, spiritualité, finance), partage de revenus adaptatif selon la qualité vérifiée du site, Smart Links, QR Codes et fiches produits locales avec carte trafic en direct.',
   },
 ];
 

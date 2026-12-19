@@ -7,6 +7,7 @@ import {
 } from '../modules/identity/auth.middleware.ts';
 import { isFeatureEnabled } from '../modules/asset-registry/assetRegistry.service.ts';
 import {
+  WebAdsInsufficientWalletError,
   adminSanctionWebsite,
   adminUpdatePlacement,
   adminUpdateWebCampaign,
@@ -197,6 +198,9 @@ webAdsRouter.post('/forecast', authenticateSession, (req, res) => {
     bidMinor: b.bidMinor != null ? Number(b.bidMinor) : undefined,
     currency: typeof b.currency === 'string' ? b.currency : 'XOF',
     countryCodes: Array.isArray(b.countryCodes) ? b.countryCodes : undefined,
+    formats: Array.isArray(b.formats) ? b.formats : undefined,
+    targetSiteCategories: Array.isArray(b.targetSiteCategories) ? b.targetSiteCategories : undefined,
+    conversionGoal: typeof b.conversionGoal === 'string' ? b.conversionGoal : undefined,
   });
   res.json({ forecast });
 });
@@ -382,6 +386,7 @@ webAdsRouter.post('/campaigns', authenticateSession, (req: AuthRequest, res) => 
     const campaign = createWebCampaign({
       advertiserUserId: req.user!.id,
       campaignId: typeof b.campaignId === 'string' ? b.campaignId : null,
+      clientId: typeof b.clientId === 'string' ? b.clientId : null,
       title: String(b.title || ''),
       objective: typeof b.objective === 'string' ? b.objective : 'traffic',
       destinationUrl: String(b.destinationUrl || ''),
@@ -422,17 +427,36 @@ webAdsRouter.post('/campaigns', authenticateSession, (req: AuthRequest, res) => 
       imageUrl: typeof b.imageUrl === 'string' ? b.imageUrl : '',
       studioAssetId: typeof b.studioAssetId === 'string' ? b.studioAssetId : null,
       dealKind: b.dealKind === 'direct_deal' || b.dealKind === 'sponsorship' ? b.dealKind : 'standard',
+      skipPayment: ADMIN_ROLES.includes(req.user!.role) && Boolean(b.skipPayment),
+      isAdmin: ADMIN_ROLES.includes(req.user!.role),
     });
     res.status(201).json({ campaign });
   } catch (err) {
+    if (err instanceof WebAdsInsufficientWalletError) {
+      res.status(402).json({
+        error: err.message,
+        code: err.code,
+        requiredAmountMinor: err.requiredAmountMinor,
+        availableMinor: err.availableMinor,
+        currency: err.currency,
+      });
+      return;
+    }
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création campagne Web.' });
   }
 });
 
 webAdsRouter.patch('/campaigns/:id/status', authenticateSession, (req: AuthRequest, res) => {
   try {
-    const status = req.body?.status === 'paused' || req.body?.status === 'completed' ? req.body.status : 'active';
-    const campaign = setWebCampaignStatus(String(req.params.id), req.user!.id, status);
+    const rawStatus = String(req.body?.status || '').trim();
+    if (!['active', 'paused', 'completed', 'cancelled', 'stopped'].includes(rawStatus)) {
+      res.status(400).json({ error: 'Statut de campagne Web invalide.' });
+      return;
+    }
+    const status = rawStatus as 'active' | 'paused' | 'completed' | 'cancelled' | 'stopped';
+    const campaign = setWebCampaignStatus(String(req.params.id), req.user!.id, status, {
+      isAdmin: ADMIN_ROLES.includes(req.user!.role),
+    });
     res.json({ campaign });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur statut campagne Web.' });
@@ -446,7 +470,7 @@ webAdsRouter.get('/my-analytics', authenticateSession, (req: AuthRequest, res) =
 });
 
 // Dynamic Publisher Terms & Admin-Configured Revenue Share Tiers (authenticated Publishers & Admins only)
-webAdsRouter.get('/publisher-terms', authenticateSession, (_req: AuthRequest, res) => {
+webAdsRouter.get('/publisher-terms', authenticateSession, requireRoles('publisher', ...ADMIN_ROLES), (_req: AuthRequest, res) => {
   const policy = getWebAdsGlobalPolicy();
   res.json({
     defaultStandardShareBps: policy.defaultStandardShareBps,
@@ -567,8 +591,8 @@ webAdsRouter.patch('/admin/campaigns/:id', authenticateSession, requireRoles(...
     const b = req.body || {};
     const campaign = adminUpdateWebCampaign(String(req.params.id), {
       status:
-        b.status === 'draft' || b.status === 'active' || b.status === 'paused' || b.status === 'completed'
-          ? b.status
+        ['draft', 'active', 'paused', 'completed', 'cancelled', 'stopped'].includes(String(b.status))
+          ? (b.status as 'draft' | 'active' | 'paused' | 'completed' | 'cancelled' | 'stopped')
           : undefined,
       adCategory: typeof b.adCategory === 'string' ? b.adCategory : undefined,
       sensitivityLevel:

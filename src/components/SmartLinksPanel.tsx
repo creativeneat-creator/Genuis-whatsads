@@ -100,7 +100,7 @@ export function SmartLinksPanel({ isAdminView = false }: { isAdminView?: boolean
     try {
       const res = await apiRequest<{ link: SmartLink; shortUrl: string }>('/api/v1/smart-links', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           title: form.title,
           targetUrlDefault: form.targetUrlDefault,
           targetUrlAndroid: form.targetUrlAndroid || undefined,
@@ -110,7 +110,7 @@ export function SmartLinksPanel({ isAdminView = false }: { isAdminView?: boolean
           customCode: form.customCode || undefined,
           utmSource: form.utmSource || 'whatsads',
           utmCampaign: form.utmCampaign || undefined,
-        }),
+        },
       });
       setForm({
         title: '',
@@ -315,14 +315,19 @@ export function SmartLinksPanel({ isAdminView = false }: { isAdminView?: boolean
         </div>
       </div>
 
-      {/* Analytics + Leaflet Map */}
+      {/* Unified Geo-Matrix Pro Analytics + Map */}
       {analytics && (
         <WebTrafficMapAndStats
           mode="smart_links"
-          title="Carte & Analytics des Smart Links"
+          viewerRole={(analytics as { ipVisibleToViewer?: boolean }).ipVisibleToViewer ? 'advertiser' : 'publisher'}
+          ipVisibleToViewer={Boolean((analytics as { ipVisibleToViewer?: boolean }).ipVisibleToViewer)}
+          title="Carte Geo-Matrix Pro & Forensics des Smart Links"
           byCountry={analytics.byCountry}
+          byCity={(analytics as WebAnalyticsPayload).byCity}
+          byDistrict={(analytics as WebAnalyticsPayload).byDistrict}
+          byOs={(analytics as WebAnalyticsPayload).byOs}
           dailySeries={analytics.dailySeries}
-          byDevice={analytics.byDevice}
+          byDevice={(analytics.byDevice || []).map((d) => ({ device: d.device, impressions: (d as { impressions?: number }).impressions ?? 0, clicks: d.clicks }))}
           recentEvents={analytics.recentEvents}
         />
       )}

@@ -258,7 +258,7 @@ function makeDefaultSiteForm() {
   };
 }
 
-export function WebAdsPublisherPanel() {
+export function WebAdsPublisherPanel({ currency = 'XOF' }: { currency?: string } = {}) {
   const [sites, setSites] = useState<Website[]>([]);
   const [placements, setPlacements] = useState<Placement[]>([]);
   const [stats, setStats] = useState<{ views: number; clicks: number; revenueMinor: number }>({
@@ -284,6 +284,14 @@ export function WebAdsPublisherPanel() {
   const [sendingContest, setSendingContest] = useState(false);
   const [subTab, setSubTab] = useState<'manage' | 'analytics' | 'scripts' | 'sdk'>('manage');
   const [webAnalytics, setWebAnalytics] = useState<WebAnalyticsPayload | null>(null);
+  const [publisherTerms, setPublisherTerms] = useState<{
+    defaultStandardShareBps: number;
+    defaultCertifiedShareBps: number;
+    defaultPremiumShareBps: number;
+    autoBotWarningThreshold: number;
+    autoBotFreezeThreshold: number;
+    autoBotSuspendThreshold: number;
+  } | null>(null);
   const [selectedAppKey, setSelectedAppKey] = useState<string | undefined>(undefined);
 
   const [showAdvancedSiteAdd, setShowAdvancedSiteAdd] = useState(false);
@@ -322,7 +330,7 @@ export function WebAdsPublisherPanel() {
     setLoading(true);
     setErr(null);
     try {
-      const [res, sugRes, dealsRes, analyticsRes] = await Promise.all([
+      const [res, sugRes, dealsRes, analyticsRes, termsRes] = await Promise.all([
         apiRequest<{
           sites: Website[];
           placements: Placement[];
@@ -335,12 +343,21 @@ export function WebAdsPublisherPanel() {
           deals: [] as PublisherDeal[],
         })),
         apiRequest<WebAnalyticsPayload>('/api/v1/web-ads/my-analytics').catch(() => null),
+        apiRequest<{
+          defaultStandardShareBps: number;
+          defaultCertifiedShareBps: number;
+          defaultPremiumShareBps: number;
+          autoBotWarningThreshold: number;
+          autoBotFreezeThreshold: number;
+          autoBotSuspendThreshold: number;
+        }>('/api/v1/web-ads/publisher-terms').catch(() => null),
       ]);
       setSites(res.sites || []);
       setPlacements(res.placements || []);
       setSuggestions(sugRes.suggestions || []);
       setDeals(dealsRes.deals || []);
       if (analyticsRes) setWebAnalytics(analyticsRes);
+      if (termsRes) setPublisherTerms(termsRes);
       setStats(res.stats30d || { views: 0, clicks: 0, revenueMinor: 0 });
       if (res.sites?.length && !plForm.websiteId) {
         setPlForm((p) => ({ ...p, websiteId: res.sites[0].id }));
@@ -363,7 +380,7 @@ export function WebAdsPublisherPanel() {
     try {
       await apiRequest('/api/v1/web-ads/sites', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           domain: siteForm.domain,
           siteName: siteForm.siteName,
           category: siteForm.category,
@@ -384,7 +401,7 @@ export function WebAdsPublisherPanel() {
           fallbackBehavior: siteForm.fallbackBehavior,
           allowCompetingAds: siteForm.allowCompetingAds,
           verificationMethod: siteForm.verificationMethod,
-        }),
+        },
       });
       setSiteForm(makeDefaultSiteForm());
       setShowAdvancedSiteAdd(false);
@@ -432,7 +449,7 @@ export function WebAdsPublisherPanel() {
     try {
       await apiRequest(`/api/v1/web-ads/sites/${siteId}`, {
         method: 'PATCH',
-        body: JSON.stringify({
+        body: {
           siteName: siteDraft.siteName,
           category: siteDraft.category,
           countryCode: siteDraft.countryCode,
@@ -452,7 +469,7 @@ export function WebAdsPublisherPanel() {
           fallbackBehavior: siteDraft.fallbackBehavior,
           allowCompetingAds: siteDraft.allowCompetingAds,
           status: siteDraft.status,
-        }),
+        },
       });
       setEditingSiteId(null);
       setSiteDraft(null);
@@ -471,7 +488,7 @@ export function WebAdsPublisherPanel() {
     try {
       const res = await apiRequest<{ verified: boolean; note: string }>(`/api/v1/web-ads/sites/${siteId}/verify`, {
         method: 'POST',
-        body: JSON.stringify({ method }),
+        body: { method },
       });
       if (res.verified) setMsg(res.note);
       else setErr(res.note);
@@ -502,7 +519,7 @@ export function WebAdsPublisherPanel() {
     try {
       await apiRequest(`/api/v1/web-ads/sites/${plForm.websiteId}/placements`, {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           name: plForm.name,
           format: plForm.format,
           width: Number(plForm.width || 728),
@@ -518,7 +535,7 @@ export function WebAdsPublisherPanel() {
           floorCpmMinor: Number(plForm.floorCpmMinor || 300),
           directDealPriceMinor: Number(plForm.directDealPriceMinor || 0),
           directDealDurationDays: Number(plForm.directDealDurationDays || 7),
-        }),
+        },
       });
       setMsg('Emplacement créé ! Copiez le snippet léger whatsads.js (< 4 Ko, anti-CLS) sur votre site.');
       await load();
@@ -563,7 +580,7 @@ export function WebAdsPublisherPanel() {
     try {
       await apiRequest(`/api/v1/web-ads/placements/${placementId}`, {
         method: 'PATCH',
-        body: JSON.stringify(placementDraft),
+        body: placementDraft,
       });
       setEditingPlacementId(null);
       setPlacementDraft(null);
@@ -604,7 +621,7 @@ export function WebAdsPublisherPanel() {
     try {
       const res = await apiRequest<{ note: string; suggestions: PlacementSuggestion[] }>(
         `/api/v1/web-intel/sites/${encodeURIComponent(siteId)}/auto-place`,
-        { method: 'POST', body: JSON.stringify({}) }
+        { method: 'POST', body: {} }
       );
       setSuggestions(res.suggestions || []);
       setMsg(`${res.note} Aucun emplacement n’est publié sans votre validation explicite.`);
@@ -621,7 +638,7 @@ export function WebAdsPublisherPanel() {
     try {
       await apiRequest(`/api/v1/web-intel/placement-suggestions/${encodeURIComponent(id)}/decide`, {
         method: 'POST',
-        body: JSON.stringify({ decision }),
+        body: { decision },
       });
       setMsg(
         decision === 'accepted'
@@ -641,7 +658,7 @@ export function WebAdsPublisherPanel() {
     try {
       const res = await apiRequest<QualityAnalysisResult>(`/api/v1/web-ads/sites/${encodeURIComponent(siteId)}/analyze`, {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: {},
       });
       setAnalysisResult(res);
       setMsg(res.note);
@@ -674,7 +691,7 @@ export function WebAdsPublisherPanel() {
     try {
       await apiRequest(`/api/v1/web-intel/sites/${encodeURIComponent(qualityBreakdown.websiteId)}/contest`, {
         method: 'POST',
-        body: JSON.stringify({ reason: contestReason, evidenceUrl: contestEvidence || undefined }),
+        body: { reason: contestReason, evidenceUrl: contestEvidence || undefined },
       });
       setContestReason('');
       setContestEvidence('');
@@ -847,7 +864,13 @@ export function WebAdsPublisherPanel() {
           </div>
           <h2 className="text-xl font-extrabold">Monétisez vos sites Web avec contrôle total sur les annonces</h2>
           <p className="text-xs text-slate-300 mt-1">
-            Script asynchrone <span className="font-mono text-emerald-300">/whatsads.js</span> (&lt; 4 Ko, zéro CLS), part éditeur <strong>65–85 %</strong> et filtrage Brand Safety temps réel (médias, thématiques, +18, domaines).
+            Script asynchrone <span className="font-mono text-emerald-300">/whatsads.js</span> (&lt; 4 Ko, zéro CLS), part éditeur{' '}
+            <strong>
+              {publisherTerms
+                ? `${Math.round(publisherTerms.defaultStandardShareBps / 100)}–${Math.round(publisherTerms.defaultPremiumShareBps / 100)} %`
+                : 'dynamique selon qualité'}
+            </strong>{' '}
+            et filtrage Brand Safety temps réel (médias, thématiques, +18, domaines).
           </p>
         </div>
         <button
@@ -891,27 +914,53 @@ export function WebAdsPublisherPanel() {
 
       {subTab === 'analytics' && (
         webAnalytics ? (
-          <WebTrafficMapAndStats
-            mode="web_ads"
-            title="Votre trafic Web réel, carte mondiale & journal des validations"
-            byCountry={webAnalytics.byCountry}
-            byDevice={webAnalytics.byDevice}
-            byFormat={webAnalytics.byFormat}
-            dailySeries={webAnalytics.dailySeries}
-            summary={webAnalytics.summary}
-            recentEvents={webAnalytics.recentEvents}
-          />
+          <div className="space-y-4">
+            {publisherTerms && (
+              <div className="rounded-xl border border-emerald-300 dark:border-emerald-700/60 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-emerald-900 dark:text-emerald-200">
+                  Grille de partage Éditeur (confidentielle) : Standard {Math.round(publisherTerms.defaultStandardShareBps / 100)}% · Certifié {Math.round(publisherTerms.defaultCertifiedShareBps / 100)}% · Premium {Math.round(publisherTerms.defaultPremiumShareBps / 100)}%
+                </span>
+                <span className="text-[11px] text-rose-700 dark:text-rose-300 font-semibold">
+                  Bots/Boost = 0 {currency} (avertissement dès {publisherTerms.autoBotWarningThreshold}, gel dès {publisherTerms.autoBotFreezeThreshold}, suspension dès {publisherTerms.autoBotSuspendThreshold} strike(s))
+                </span>
+              </div>
+            )}
+            <WebTrafficMapAndStats
+              mode="web_ads"
+              viewerRole="publisher"
+              currency={currency}
+              ipVisibleToViewer={false}
+              title="Votre trafic Web réel — Geo-Matrix Pro & Bouclier Anti-Bot (IP masquée)"
+              byCountry={webAnalytics.byCountry}
+              byCity={webAnalytics.byCity}
+              byDistrict={webAnalytics.byDistrict}
+              byCampaign={webAnalytics.byCampaign}
+              bySite={webAnalytics.bySite}
+              byDevice={webAnalytics.byDevice}
+              byOs={webAnalytics.byOs}
+              byBrowser={webAnalytics.byBrowser}
+              byLanguage={webAnalytics.byLanguage}
+              byObjective={webAnalytics.byObjective}
+              byAgeBracket={webAnalytics.byAgeBracket}
+              byGender={webAnalytics.byGender}
+              byFormat={webAnalytics.byFormat}
+              botAlerts={webAnalytics.botAlerts}
+              dailySeries={webAnalytics.dailySeries}
+              summary={webAnalytics.summary}
+              recentEvents={webAnalytics.recentEvents}
+            />
+          </div>
         ) : (
           <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center text-xs text-slate-400">
-            Chargement des statistiques Web et de la carte mondiale…
+            Chargement des statistiques Web et de la carte Geo-Matrix Pro…
           </div>
         )
       )}
 
       {subTab === 'scripts' && (
         <IntegrationScriptsHub
-          placementKey={placements[0]?.placementKey || 'wp_VOTRE_CLE'}
-          appKey={selectedAppKey || 'wak_VOTRE_APP_KEY'}
+          placementKey={placements[0]?.placementKey || ''}
+          appKey={selectedAppKey || ''}
         />
       )}
 
@@ -925,7 +974,7 @@ export function WebAdsPublisherPanel() {
         {[
           { label: 'Impressions Web (30j)', val: stats.views.toLocaleString('fr-FR') },
           { label: 'Clics valides', val: stats.clicks.toLocaleString('fr-FR') },
-          { label: 'Revenus Web (30j)', val: `${stats.revenueMinor.toLocaleString('fr-FR')} XOF` },
+          { label: 'Revenus Web (30j)', val: `${stats.revenueMinor.toLocaleString('fr-FR')} ${currency}` },
         ].map((k) => (
           <div key={k.label} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
             <div className="text-[11px] font-semibold text-slate-500">{k.label}</div>
@@ -1540,14 +1589,14 @@ export function WebAdsPublisherPanel() {
                 </select>
                 <input
                   type="number"
-                  placeholder="Floor CPM (XOF)"
+                  placeholder={`Floor CPM (${currency})`}
                   value={plForm.floorCpmMinor}
                   onChange={(e) => setPlForm((p) => ({ ...p, floorCpmMinor: e.target.value }))}
                   className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs tabular-nums"
                 />
                 <input
                   type="number"
-                  placeholder="Prix forfait Direct Deal (XOF)"
+                  placeholder={`Prix forfait Direct Deal (${currency})`}
                   value={plForm.directDealPriceMinor}
                   onChange={(e) => setPlForm((p) => ({ ...p, directDealPriceMinor: e.target.value }))}
                   className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs tabular-nums"
@@ -2015,7 +2064,7 @@ export function WebAdsPublisherPanel() {
             </div>
             <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 p-2.5">
               <div className="text-[10px] text-slate-500">eCPM observé</div>
-              <div className="font-extrabold">{qualityBreakdown.metrics.ecpmMinor} XOF</div>
+              <div className="font-extrabold">{qualityBreakdown.metrics.ecpmMinor} {currency}</div>
             </div>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">

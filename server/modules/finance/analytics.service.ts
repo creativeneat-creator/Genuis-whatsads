@@ -176,22 +176,46 @@ export function getAdminFinancialOverview(period: FinancialPeriod = '30d'): Admi
     .reduce((sum, po) => sum + Number(po.net_minor || 0), 0);
   const payoutFeesCollectedMinor = completedPayouts.reduce((sum, po) => sum + Number(po.fee_minor || 0), 0);
 
-  // 3. Campaigns & Active Escrow
+  // 3. Campaigns & Active Escrow (Social + Web Ads)
   const campaignQuery = startDate
     ? db.prepare('SELECT * FROM campaigns WHERE created_at >= ? ORDER BY created_at DESC').all(startDate)
     : db.prepare('SELECT * FROM campaigns ORDER BY created_at DESC').all();
   const campaigns = campaignQuery as any[];
-  const campaignSpendMinor = campaigns.reduce((sum, c) => sum + Number(c.budget_spent_minor || 0), 0);
-  const activeEscrowFromCampaigns = campaigns
-    .filter((c) => ['active', 'paused', 'pending_review'].includes(String(c.status || '')))
-    .reduce((sum, c) => sum + Math.max(0, Number(c.budget_total_minor || 0) - Number(c.budget_spent_minor || 0)), 0);
+  const webCampaignQuery = startDate
+    ? db.prepare('SELECT * FROM web_campaigns WHERE created_at >= ? ORDER BY created_at DESC').all(startDate)
+    : db.prepare('SELECT * FROM web_campaigns ORDER BY created_at DESC').all();
+  const webCampaigns = webCampaignQuery as any[];
+  const webEventsAdminAgg = (
+    startDate
+      ? db
+          .prepare(
+            "SELECT COALESCE(SUM(cost_minor), 0) AS spend_minor, COALESCE(SUM(publisher_earning_minor), 0) AS pub_minor, COALESCE(SUM(platform_fee_minor), 0) AS fee_minor FROM web_ad_events WHERE is_billable = 1 AND created_at >= ?"
+          )
+          .get(startDate)
+      : db
+          .prepare(
+            'SELECT COALESCE(SUM(cost_minor), 0) AS spend_minor, COALESCE(SUM(publisher_earning_minor), 0) AS pub_minor, COALESCE(SUM(platform_fee_minor), 0) AS fee_minor FROM web_ad_events WHERE is_billable = 1'
+          )
+          .get()
+  ) as { spend_minor?: number; pub_minor?: number; fee_minor?: number } | undefined;
+
+  const campaignSpendMinor =
+    campaigns.reduce((sum, c) => sum + Number(c.budget_spent_minor || 0), 0) +
+    webCampaigns.reduce((sum, wc) => sum + Number(wc.budget_spent_minor || 0), 0);
+  const activeEscrowFromCampaigns =
+    campaigns
+      .filter((c) => ['active', 'paused', 'pending_review'].includes(String(c.status || '')))
+      .reduce((sum, c) => sum + Math.max(0, Number(c.budget_total_minor || 0) - Number(c.budget_spent_minor || 0)), 0) +
+    webCampaigns
+      .filter((wc) => ['active', 'paused', 'pending_review'].includes(String(wc.status || '')))
+      .reduce((sum, wc) => sum + Math.max(0, Number(wc.budget_total_minor || 0) - Number(wc.budget_spent_minor || 0)), 0);
 
   // Inclure aussi les soldes cantonnés dans les portefeuilles annonceurs si pas déjà dans campagnes actives
   const walletEscrowRow = db
     .prepare("SELECT COALESCE(SUM(reserved_minor), 0) as total FROM wallets WHERE owner_type = 'advertiser'")
     .get() as { total: number } | undefined;
   const activeEscrowMinor = Math.max(activeEscrowFromCampaigns, Number(walletEscrowRow?.total || 0));
-  const totalCampaignsCount = campaigns.length;
+  const totalCampaignsCount = campaigns.length + webCampaigns.length;
 
   // 4. Grand Livre Réel (Recettes, Commissions, Reversements Éditeurs, Frais Passerelle)
   const ledgerAggRows = (
@@ -247,13 +271,14 @@ export function getAdminFinancialOverview(period: FinancialPeriod = '30d'): Admi
   const effectiveSpendMinor = Math.max(campaignSpendMinor, ledgerAdvertiserSpendMinor);
   const platformGrossRevenueMinor = effectiveSpendMinor > 0 ? effectiveSpendMinor : advertiserDepositsMinor;
 
-  // Coûts directs éditeurs et commissions nettes calculés depuis les écritures réelles ou les campagnes réelles
-  const estimatedCogsFromCampaigns = campaigns.reduce((sum, c) => {
-    const spent = Number(c.budget_spent_minor || 0);
-    if (spent <= 0) return sum;
-    const commBps = Number(c.commission_bps || 1500);
-    return sum + Math.round((spent * (10000 - commBps)) / 10000);
-  }, 0);
+  // Coûts directs éditeurs et commissions nettes calculés depuis les écritures réelles ou les campagnes réelles (Social + Web)
+  const estimatedCogsFromCampaigns =
+    campaigns.reduce((sum, c) => {
+      const spent = Number(c.budget_spent_minor || 0);
+      if (spent <= 0) return sum;
+      const commBps = Number(c.commission_bps || 1500);
+      return sum + Math.round((spent * (10000 - commBps)) / 10000);
+    }, 0) + Number(webEventsAdminAgg?.pub_minor || 0);
 
   const cogsMinor =
     ledgerPublisherCreditsMinor > 0
@@ -303,7 +328,14 @@ export function getAdminFinancialOverview(period: FinancialPeriod = '30d'): Admi
       : (db
           .prepare('SELECT COALESCE(SUM(budget_spent_minor), 0) as total FROM campaigns WHERE created_at >= ?')
           .get(startIso) as { total: number } | undefined);
-    const campSpent = Number(campRow?.total || 0);
+    const webRow = endIso
+      ? (db
+          .prepare('SELECT COALESCE(SUM(cost_minor), 0) as total FROM web_ad_events WHERE is_billable = 1 AND created_at >= ? AND created_at < ?')
+          .get(startIso, endIso) as { total: number } | undefined)
+      : (db
+          .prepare('SELECT COALESCE(SUM(cost_minor), 0) as total FROM web_ad_events WHERE is_billable = 1 AND created_at >= ?')
+          .get(startIso) as { total: number } | undefined);
+    const campSpent = Number(campRow?.total || 0) + Number(webRow?.total || 0);
     if (campSpent > 0) return campSpent;
 
     const depRow = endIso
@@ -349,12 +381,17 @@ export function getAdminFinancialOverview(period: FinancialPeriod = '30d'): Admi
       .reduce((sum, p) => sum + Number(p.amount_minor || 0), 0);
 
     const dayCamps = campaigns.filter((c) => (c.created_at || '').startsWith(dateStr));
-    const dayCamp = dayCamps.reduce((sum, c) => sum + Number(c.budget_spent_minor || 0), 0);
-    const dayMargin = dayCamps.reduce((sum, c) => {
-      const s = Number(c.budget_spent_minor || 0);
-      const bps = Number(c.commission_bps || 1500);
-      return sum + Math.round((s * bps) / 10000);
-    }, 0);
+    const dayWebCamps = webCampaigns.filter((wc) => (wc.created_at || '').startsWith(dateStr));
+    const dayCamp =
+      dayCamps.reduce((sum, c) => sum + Number(c.budget_spent_minor || 0), 0) +
+      dayWebCamps.reduce((sum, wc) => sum + Number(wc.budget_spent_minor || 0), 0);
+    const dayMargin =
+      dayCamps.reduce((sum, c) => {
+        const s = Number(c.budget_spent_minor || 0);
+        const bps = Number(c.commission_bps || 1500);
+        return sum + Math.round((s * bps) / 10000);
+      }, 0) +
+      dayWebCamps.reduce((sum, wc) => sum + Math.round(Number(wc.budget_spent_minor || 0) * 0.25), 0);
 
     const dayPo = completedPayouts
       .filter((po) => (po.completed_at || po.created_at || '').startsWith(dateStr))
@@ -398,6 +435,16 @@ export function getAdminFinancialOverview(period: FinancialPeriod = '30d'): Admi
     serviceStats[target].volumeMinor += vol;
     serviceStats[target].marginMinor += Math.round((vol * bps) / 10000);
     serviceStats[target].count += 1;
+  }
+
+  for (const wc of webCampaigns) {
+    const vol = Number(wc.budget_spent_minor || wc.budget_total_minor || 0);
+    serviceStats.web_partner.volumeMinor += vol;
+    serviceStats.web_partner.marginMinor += Math.round(vol * 0.25);
+    serviceStats.web_partner.count += 1;
+  }
+  if (Number(webEventsAdminAgg?.fee_minor || 0) > 0 && serviceStats.web_partner.marginMinor === 0) {
+    serviceStats.web_partner.marginMinor = Number(webEventsAdminAgg?.fee_minor || 0);
   }
 
   const totalServiceVolume = Object.values(serviceStats).reduce((s, x) => s + x.volumeMinor, 0);
@@ -692,10 +739,13 @@ export function getPublisherFinancialOverview(userId: string, period: FinancialP
   const country = db.prepare('SELECT currency FROM countries_compliance WHERE country_code = ?').get(user?.country_code || 'BJ') as { currency?: string } | undefined;
   const defaultCurrency = country?.currency || 'XOF';
 
-  let wallet = db.prepare("SELECT * FROM wallets WHERE owner_type = 'publisher' AND owner_id = ?").get(userId) as any;
-  if (!wallet) {
-    wallet = db.prepare('SELECT * FROM wallets WHERE owner_id = ?').get(userId) as any;
-  }
+  const pubWallets = db
+    .prepare("SELECT * FROM wallets WHERE owner_type = 'publisher' AND owner_id = ?")
+    .all(userId) as any[];
+  let wallet =
+    pubWallets.find((w) => String(w.currency || '').toUpperCase() === defaultCurrency.toUpperCase()) ||
+    pubWallets[0] ||
+    (db.prepare('SELECT * FROM wallets WHERE owner_id = ?').get(userId) as any);
   const currency = wallet?.currency || defaultCurrency;
 
   const pubProfile = db.prepare('SELECT id FROM publisher_profiles WHERE user_id = ?').get(userId) as any;
@@ -708,6 +758,50 @@ export function getPublisherFinancialOverview(userId: string, period: FinancialP
     : [];
   const reservations = reservationsQuery as any[];
 
+  // Real Web Ads events & revenue earned by this publisher's websites
+  const webEventsPub = (
+    startDate
+      ? db
+          .prepare(`
+            SELECT e.id, e.web_campaign_id, e.event_type, e.is_billable, e.quality_status,
+                   e.publisher_earning_minor, e.created_at,
+                   COALESCE(wc.title, 'Diffusion Web · ' || w.domain) AS campaign_title,
+                   COALESCE(wc.billing_model, 'CPM') AS billing_model,
+                   COALESCE(wc.status, 'active') AS campaign_status
+            FROM web_ad_events e
+            INNER JOIN websites w ON w.id = e.website_id
+            LEFT JOIN web_campaigns wc ON wc.id = e.web_campaign_id
+            WHERE w.publisher_user_id = ? AND e.is_preview = 0 AND e.created_at >= ?
+            ORDER BY e.created_at DESC
+          `)
+          .all(userId, startDate)
+      : db
+          .prepare(`
+            SELECT e.id, e.web_campaign_id, e.event_type, e.is_billable, e.quality_status,
+                   e.publisher_earning_minor, e.created_at,
+                   COALESCE(wc.title, 'Diffusion Web · ' || w.domain) AS campaign_title,
+                   COALESCE(wc.billing_model, 'CPM') AS billing_model,
+                   COALESCE(wc.status, 'active') AS campaign_status
+            FROM web_ad_events e
+            INNER JOIN websites w ON w.id = e.website_id
+            LEFT JOIN web_campaigns wc ON wc.id = e.web_campaign_id
+            WHERE w.publisher_user_id = ? AND e.is_preview = 0
+            ORDER BY e.created_at DESC
+          `)
+          .all(userId)
+  ) as Array<{
+    id: string;
+    web_campaign_id: string | null;
+    event_type: string;
+    is_billable: number;
+    quality_status: string;
+    publisher_earning_minor: number;
+    created_at: string;
+    campaign_title: string;
+    billing_model: string;
+    campaign_status: string;
+  }>;
+
   const entriesQuery = wallet?.id
     ? startDate
       ? db.prepare(`
@@ -715,14 +809,14 @@ export function getPublisherFinancialOverview(userId: string, period: FinancialP
           FROM ledger_entries le
           JOIN ledger_transactions lt ON le.transaction_id = lt.id
           WHERE le.wallet_id = ? AND le.created_at >= ?
-          ORDER BY le.created_at DESC LIMIT 50
+          ORDER BY le.created_at DESC
         `).all(wallet.id, startDate)
       : db.prepare(`
           SELECT le.*, lt.tx_type, lt.description
           FROM ledger_entries le
           JOIN ledger_transactions lt ON le.transaction_id = lt.id
           WHERE le.wallet_id = ?
-          ORDER BY le.created_at DESC LIMIT 50
+          ORDER BY le.created_at DESC
         `).all(wallet.id)
     : [];
   const entries = entriesQuery as any[];
@@ -760,26 +854,61 @@ export function getPublisherFinancialOverview(userId: string, period: FinancialP
       .reduce((sum, e) => sum + Number(e.amount_minor || 0), 0);
 
     const dayRes = reservations.filter((r) => (r.created_at || '').startsWith(dateStr));
-    const viewsCount = dayRes.reduce((s, r) => s + (r.verified_views || r.reported_views || 0), 0);
+    const dayWebEv = webEventsPub.filter((ev) => (ev.created_at || '').startsWith(dateStr) && ev.quality_status !== 'blocked');
+    const webViewsDay = dayWebEv.filter((ev) =>
+      ev.event_type === 'web_ad_impression' || ev.event_type === 'web_ad_viewable_impression'
+    ).length;
+    const webClicksDay = dayWebEv.filter((ev) => ev.event_type === 'web_ad_click').length;
+    const viewsCount = dayRes.reduce((s, r) => s + (r.verified_views || r.reported_views || 0), 0) + webViewsDay;
 
     timeSeries.push({
       date: dateStr,
       label,
       earnedMinor: dayCredits,
       viewsCount,
-      clicksCount: 0,
+      clicksCount: webClicksDay,
     });
   }
 
-  const breakdownByCampaign = reservations.map((r) => ({
-    campaignId: r.campaign_id,
-    campaignTitle: r.campaign_title || 'Campagne Publique',
-    billingModel: r.billing_model || 'CPV',
-    channelType: r.channel_type || 'whatsapp_status',
-    earnedMinor: r.allocated_budget_minor || 0,
-    status: r.status,
-    createdAt: r.created_at,
-  }));
+  const webByCampMap = new Map<
+    string,
+    { campaignId: string; campaignTitle: string; billingModel: string; channelType: string; earnedMinor: number; status: string; createdAt: string }
+  >();
+  let totalWebEarnedMinor = 0;
+  for (const ev of webEventsPub) {
+    if (ev.quality_status === 'blocked') continue;
+    const earned = ev.is_billable ? Number(ev.publisher_earning_minor || 0) : 0;
+    totalWebEarnedMinor += earned;
+    const key = ev.web_campaign_id || 'direct_web';
+    const existing = webByCampMap.get(key);
+    if (existing) {
+      existing.earnedMinor += earned;
+      if (ev.created_at > existing.createdAt) existing.createdAt = ev.created_at;
+    } else {
+      webByCampMap.set(key, {
+        campaignId: key,
+        campaignTitle: ev.campaign_title || 'Diffusion Web & Médias',
+        billingModel: ev.billing_model || 'CPM',
+        channelType: 'web_partner',
+        earnedMinor: earned,
+        status: ev.campaign_status || 'active',
+        createdAt: ev.created_at,
+      });
+    }
+  }
+
+  const breakdownByCampaign = [
+    ...reservations.map((r) => ({
+      campaignId: r.campaign_id,
+      campaignTitle: r.campaign_title || 'Campagne Publique',
+      billingModel: r.billing_model || 'CPV',
+      channelType: r.channel_type || 'whatsapp_status',
+      earnedMinor: r.allocated_budget_minor || 0,
+      status: r.status,
+      createdAt: r.created_at,
+    })),
+    ...Array.from(webByCampMap.values()).filter((c) => c.earnedMinor > 0),
+  ].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
   const channelTotals: Record<string, { label: string; amount: number }> = {
     whatsapp_status: { label: 'Statuts WhatsApp', amount: 0 },
@@ -788,7 +917,7 @@ export function getPublisherFinancialOverview(userId: string, period: FinancialP
     telegram: { label: 'Canaux Telegram', amount: 0 },
     instagram: { label: 'Instagram Stories', amount: 0 },
     facebook: { label: 'Pages Facebook', amount: 0 },
-    web_partner: { label: 'Sites Web & QR', amount: 0 },
+    web_partner: { label: 'Sites Web & QR', amount: totalWebEarnedMinor },
     bonuses: { label: 'Bonus & Récompenses', amount: bonusesEarnedMinor },
   };
 
@@ -806,7 +935,7 @@ export function getPublisherFinancialOverview(userId: string, period: FinancialP
 
   const totalChannelAmount = Object.values(channelTotals).reduce((s, x) => s + x.amount, 0);
   const breakdownByChannel = Object.entries(channelTotals)
-    .filter(([k, v]) => v.amount > 0 || ['whatsapp_status', 'whatsapp_channel', 'tiktok', 'telegram'].includes(k))
+    .filter(([k, v]) => v.amount > 0 || ['whatsapp_status', 'whatsapp_channel', 'tiktok', 'telegram', 'web_partner'].includes(k))
     .map(([k, v]) => ({
       channelKey: k,
       channelLabel: v.label,
@@ -814,7 +943,7 @@ export function getPublisherFinancialOverview(userId: string, period: FinancialP
       percentage: totalChannelAmount > 0 ? Math.round((v.amount / totalChannelAmount) * 100) : 0,
     }));
 
-  const detailedLedger = entries.map((e) => ({
+  const detailedLedger = entries.slice(0, 50).map((e) => ({
     id: e.id,
     txType: e.tx_type || 'TRANSACTION',
     description: e.description || 'Rémunération campagne',
@@ -836,10 +965,12 @@ export function getPublisherFinancialOverview(userId: string, period: FinancialP
       lockedDisputeMinor,
       penaltiesDeductedMinor,
       bonusesEarnedMinor,
-      completedCampaignsCount: reservations.filter((r) => r.status === 'completed' || r.status === 'validated').length,
+      completedCampaignsCount:
+        reservations.filter((r) => r.status === 'completed' || r.status === 'validated').length +
+        Array.from(webByCampMap.values()).filter((c) => c.earnedMinor > 0).length,
     },
     timeSeries,
-    breakdownByCampaign: breakdownByCampaign.slice(0, 15),
+    breakdownByCampaign: breakdownByCampaign.slice(0, 20),
     breakdownByChannel,
     detailedLedger,
   };

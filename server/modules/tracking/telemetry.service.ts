@@ -478,12 +478,21 @@ export function getWorldTrafficAnalytics(params: {
     pubId = pubRow?.id || '__none__';
   }
 
+  let filterPublisherUserId: string | null = null;
+  if (params.publisherId && params.publisherId !== 'ALL' && params.role !== 'publisher') {
+    const pubUserRow = db
+      .prepare('SELECT user_id FROM publisher_profiles WHERE id = ?')
+      .get(params.publisherId) as { user_id?: string } | undefined;
+    filterPublisherUserId = pubUserRow?.user_id || '__none__';
+  }
+
   const windowMin = Number(params.windowMinutes || 0);
   const cutoffIso = windowMin > 0 ? new Date(Date.now() - windowMin * 60_000).toISOString() : null;
 
-  const includeSocial = domainScope === 'all' || domainScope === 'social';
-  const includeWebAds = domainScope === 'all' || domainScope === 'web_ads';
-  const includeSmartLinks = domainScope === 'all' || domainScope === 'smart_links';
+  const hasWebsiteFilter = Boolean(params.websiteId && params.websiteId !== 'ALL');
+  const includeSocial = !hasWebsiteFilter && (domainScope === 'all' || domainScope === 'social');
+  const includeWebAds = domainScope === 'all' || domainScope === 'web_ads' || hasWebsiteFilter;
+  const includeSmartLinks = !hasWebsiteFilter && (domainScope === 'all' || domainScope === 'smart_links');
 
   let rows: Array<Record<string, unknown>> = [];
 
@@ -601,7 +610,7 @@ export function getWorldTrafficAnalytics(params: {
         COALESCE(wc.title, 'Diffusion Web · ' || w.domain) as campaign_title,
         'web_ads' as campaign_channel,
         w.country_code as campaign_country,
-        COALESCE(sc.client_id, ac.id) as campaign_client_id,
+        COALESCE(wc.client_id, sc.client_id, ac.id) as campaign_client_id,
         COALESCE(ac.name, sc.client_name) as campaign_client_name,
         w.domain as publisher_name,
         NULL as publisher_city, NULL as publisher_region, NULL as publisher_district,
@@ -623,7 +632,7 @@ export function getWorldTrafficAnalytics(params: {
       INNER JOIN websites w ON w.id = e.website_id
       LEFT JOIN web_campaigns wc ON wc.id = e.web_campaign_id
       LEFT JOIN campaigns sc ON sc.id = wc.campaign_id
-      LEFT JOIN agency_clients ac ON ac.id = sc.client_id
+      LEFT JOIN agency_clients ac ON ac.id = COALESCE(wc.client_id, sc.client_id)
       WHERE 1=1
     `;
     const wArgs: Array<string | number> = [];
@@ -632,8 +641,8 @@ export function getWorldTrafficAnalytics(params: {
         wSql += ' AND w.publisher_user_id = ?';
         wArgs.push(params.userId);
       } else if (isAgency) {
-        wSql += ` AND (wc.advertiser_user_id = ? OR sc.advertiser_user_id = ? OR sc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))`;
-        wArgs.push(params.userId, params.userId, params.userId);
+        wSql += ` AND (wc.advertiser_user_id = ? OR sc.advertiser_user_id = ? OR wc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?) OR sc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))`;
+        wArgs.push(params.userId, params.userId, params.userId, params.userId);
       } else {
         wSql += ' AND wc.advertiser_user_id = ?';
         wArgs.push(params.userId);
@@ -650,6 +659,22 @@ export function getWorldTrafficAnalytics(params: {
     if (params.campaignId && params.campaignId !== 'ALL') {
       wSql += ' AND e.web_campaign_id = ?';
       wArgs.push(params.campaignId);
+    }
+    if (params.clientId && params.clientId !== 'ALL') {
+      const matchedClient = db
+        .prepare('SELECT id, name FROM agency_clients WHERE id = ?')
+        .get(params.clientId) as { id: string; name: string } | undefined;
+      if (matchedClient) {
+        wSql += " AND (COALESCE(wc.client_id, sc.client_id) = ? OR (COALESCE(wc.client_id, sc.client_id) IS NULL AND LOWER(COALESCE(sc.client_name, '')) = LOWER(?)))";
+        wArgs.push(matchedClient.id, matchedClient.name);
+      } else {
+        wSql += " AND (COALESCE(wc.client_id, sc.client_id) = ? OR LOWER(COALESCE(sc.client_name, '')) = LOWER(?))";
+        wArgs.push(params.clientId, params.clientId);
+      }
+    }
+    if (filterPublisherUserId) {
+      wSql += ' AND w.publisher_user_id = ?';
+      wArgs.push(filterPublisherUserId);
     }
     if (params.countryCode && params.countryCode !== 'ALL') {
       wSql += ' AND UPPER(COALESCE(e.country_code, w.country_code)) = UPPER(?)';
@@ -686,7 +711,7 @@ export function getWorldTrafficAnalytics(params: {
         COALESCE(e.is_bot, 0) as is_bot_flagged,
         e.continent, e.country_code, e.region, e.city, e.district,
         e.latitude, e.longitude, e.device_type, e.device_os as os_name, e.browser_name,
-        e.connection_type, 'smart_links' as traffic_source, e.referrer_host, e.created_at,
+        'Direct / Web' as connection_type, 'smart_links' as traffic_source, e.referrer_host, e.created_at,
         'Smart Link · ' || l.title as campaign_title,
         'smart_links' as campaign_channel,
         e.country_code as campaign_country,
@@ -699,7 +724,7 @@ export function getWorldTrafficAnalytics(params: {
         COALESCE(e.is_repeat_visit, 0) as is_repeat_visit,
         e.visit_objective,
         NULL as age_bracket, NULL as gender,
-        e.isp_or_asn as s_isp_or_asn,
+        NULL as s_isp_or_asn,
         e.latency_ms as s_latency_ms,
         COALESCE(e.webrtc_leak, 0) as s_webrtc_leak,
         e.vpn_risk_score as s_vpn_risk_score,
@@ -709,9 +734,20 @@ export function getWorldTrafficAnalytics(params: {
       WHERE 1=1
     `;
     const sArgs: Array<string | number> = [];
+    if (params.clientId && params.clientId !== 'ALL' && params.clientId !== 'DIRECT') {
+      sSql += ' AND 1=0';
+    }
     if (!isAdmin) {
       sSql += ' AND l.owner_user_id = ?';
       sArgs.push(params.userId);
+    }
+    if (filterPublisherUserId) {
+      sSql += ' AND l.owner_user_id = ?';
+      sArgs.push(filterPublisherUserId);
+    }
+    if (params.campaignId && params.campaignId !== 'ALL') {
+      sSql += ' AND l.id = ?';
+      sArgs.push(params.campaignId);
     }
     if (cutoffIso) {
       sSql += ' AND e.created_at >= ?';
@@ -1193,46 +1229,51 @@ export function getWorldTrafficAnalytics(params: {
       .slice(0, 12);
 
   // Available scoped campaigns, agency clients & publishers (no arbitrary cap so every campaign is selectable)
-  const scopedCampaigns = isAdmin
-    ? (db
-        .prepare(
-          `SELECT c.id, c.title,
-                  COALESCE(c.client_id, ac.id, c.client_name) as client_id,
-                  COALESCE(ac.name, c.client_name) as client_name,
-                  c.status, c.channel_type
-           FROM campaigns c
-           LEFT JOIN agency_clients ac ON ac.id = c.client_id OR (c.client_id IS NULL AND c.client_name IS NOT NULL AND LOWER(ac.name) = LOWER(c.client_name))
-           ORDER BY c.created_at DESC`
-        )
-        .all() as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
-    : params.role === 'publisher'
-    ? (db
-        .prepare(
-          `SELECT DISTINCT c.id, c.title, c.client_id, c.client_name, c.status, c.channel_type
-           FROM campaigns c
-           JOIN reservations r ON r.campaign_id = c.id
-           WHERE r.publisher_id = ? ORDER BY c.created_at DESC`
-        )
-        .all(pubId!) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
-    : isAgency
-    ? (db
-        .prepare(
-          `SELECT c.id, c.title,
-                  COALESCE(c.client_id, ac.id, ac_name.id, c.client_name) as client_id,
-                  COALESCE(ac.name, ac_name.name, c.client_name) as client_name,
-                  c.status, c.channel_type
-           FROM campaigns c
-           LEFT JOIN agency_clients ac ON ac.id = c.client_id
-           LEFT JOIN agency_clients ac_name ON c.client_id IS NULL AND c.client_name IS NOT NULL AND LOWER(ac_name.name) = LOWER(c.client_name) AND ac_name.owner_user_id = ?
-           WHERE c.advertiser_user_id = ?
-              OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
-              OR c.client_name IN (SELECT name FROM agency_clients WHERE owner_user_id = ?)
-           ORDER BY c.created_at DESC`
-        )
-        .all(params.userId, params.userId, params.userId, params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
-    : (db
-        .prepare('SELECT id, title, client_id, client_name, status, channel_type FROM campaigns WHERE advertiser_user_id = ? ORDER BY created_at DESC')
-        .all(params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>);
+  const scopedCampaigns = (
+    isAdmin
+      ? (db
+          .prepare(
+            `SELECT c.id, c.title,
+                    COALESCE(c.client_id, ac.id, c.client_name) as client_id,
+                    COALESCE(ac.name, c.client_name) as client_name,
+                    c.status, c.channel_type
+             FROM campaigns c
+             LEFT JOIN agency_clients ac ON ac.id = c.client_id OR (c.client_id IS NULL AND c.client_name IS NOT NULL AND LOWER(ac.name) = LOWER(c.client_name))
+             ORDER BY c.created_at DESC`
+          )
+          .all() as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
+      : params.role === 'publisher'
+      ? (db
+          .prepare(
+            `SELECT DISTINCT c.id, c.title, c.client_id, c.client_name, c.status, c.channel_type
+             FROM campaigns c
+             JOIN reservations r ON r.campaign_id = c.id
+             WHERE r.publisher_id = ? ORDER BY c.created_at DESC`
+          )
+          .all(pubId!) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
+      : isAgency
+      ? (db
+          .prepare(
+            `SELECT c.id, c.title,
+                    COALESCE(c.client_id, ac.id, ac_name.id, c.client_name) as client_id,
+                    COALESCE(ac.name, ac_name.name, c.client_name) as client_name,
+                    c.status, c.channel_type
+             FROM campaigns c
+             LEFT JOIN agency_clients ac ON ac.id = c.client_id
+             LEFT JOIN agency_clients ac_name ON c.client_id IS NULL AND c.client_name IS NOT NULL AND LOWER(ac_name.name) = LOWER(c.client_name) AND ac_name.owner_user_id = ?
+             WHERE c.advertiser_user_id = ?
+                OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+                OR c.client_name IN (SELECT name FROM agency_clients WHERE owner_user_id = ?)
+             ORDER BY c.created_at DESC`
+          )
+          .all(params.userId, params.userId, params.userId, params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
+      : (db
+          .prepare('SELECT id, title, client_id, client_name, status, channel_type FROM campaigns WHERE advertiser_user_id = ? ORDER BY created_at DESC')
+          .all(params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
+  ).map((c) => ({
+    ...c,
+    campaign_domain: 'social' as const,
+  }));
 
   const scopedClients = isAdmin
     ? (db.prepare(`
@@ -1306,10 +1347,29 @@ export function getWorldTrafficAnalytics(params: {
               JOIN campaigns c ON c.id = r.campaign_id
               WHERE r.publisher_id IS NOT NULL
                 AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))
+            ) OR pp.user_id IN (
+              SELECT DISTINCT w.publisher_user_id
+              FROM web_ad_events e
+              JOIN websites w ON w.id = e.website_id
+              LEFT JOIN web_campaigns wc ON wc.id = e.web_campaign_id
+              LEFT JOIN campaigns sc ON sc.id = wc.campaign_id
+              WHERE w.publisher_user_id IS NOT NULL
+                AND (wc.advertiser_user_id = ? OR sc.advertiser_user_id = ? OR wc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?) OR sc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))
             )
             ORDER BY events_count DESC, pp.public_name ASC
           `)
-          .all(params.userId, params.userId, params.userId, params.userId, params.userId, params.userId) as Array<
+          .all(
+            params.userId,
+            params.userId,
+            params.userId,
+            params.userId,
+            params.userId,
+            params.userId,
+            params.userId,
+            params.userId,
+            params.userId,
+            params.userId
+          ) as Array<
           Record<string, unknown>
         >
       ).map((p) => ({
@@ -1581,14 +1641,270 @@ export function getWorldTrafficAnalytics(params: {
     .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt) || b.totalEvents - a.totalEvents)
     .slice(0, 150);
 
-  // Include web_campaigns inside scopedCampaigns when web_ads or all is active
-  const scopedWebCampaigns = includeWebAds
-    ? (isAdmin
-        ? (db.prepare("SELECT id, title, NULL as client_id, NULL as client_name, status, 'web_ads' as channel_type FROM web_campaigns ORDER BY created_at DESC LIMIT 80").all() as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
-        : params.role !== 'publisher'
-        ? (db.prepare("SELECT id, title, NULL as client_id, NULL as client_name, status, 'web_ads' as channel_type FROM web_campaigns WHERE advertiser_user_id = ? ORDER BY created_at DESC LIMIT 80").all(params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
-        : [])
-    : [];
+  // Include web_campaigns (always scoped with client_id + campaign_domain) across roles
+  const scopedWebCampaigns = (
+    isAdmin
+      ? (db
+          .prepare(`
+            SELECT wc.id, wc.title,
+                   COALESCE(wc.client_id, sc.client_id, ac.id, sc.client_name) as client_id,
+                   COALESCE(ac.name, sc.client_name) as client_name,
+                   wc.status, 'web_ads' as channel_type
+            FROM web_campaigns wc
+            LEFT JOIN campaigns sc ON sc.id = wc.campaign_id
+            LEFT JOIN agency_clients ac ON ac.id = COALESCE(wc.client_id, sc.client_id)
+            ORDER BY wc.created_at DESC
+            LIMIT 120
+          `)
+          .all() as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type: string }>)
+      : params.role === 'publisher'
+      ? (db
+          .prepare(`
+            SELECT DISTINCT wc.id, wc.title,
+                   NULL as client_id, NULL as client_name,
+                   wc.status, 'web_ads' as channel_type
+            FROM web_campaigns wc
+            WHERE wc.id IN (
+              SELECT DISTINCT e.web_campaign_id
+              FROM web_ad_events e
+              JOIN websites w ON w.id = e.website_id
+              WHERE w.publisher_user_id = ? AND e.web_campaign_id IS NOT NULL
+              UNION
+              SELECT DISTINCT wd.web_campaign_id
+              FROM web_deals wd
+              WHERE wd.publisher_user_id = ? AND wd.web_campaign_id IS NOT NULL
+            )
+            ORDER BY wc.created_at DESC
+            LIMIT 80
+          `)
+          .all(params.userId, params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type: string }>)
+      : isAgency
+      ? (db
+          .prepare(`
+            SELECT wc.id, wc.title,
+                   COALESCE(wc.client_id, sc.client_id, ac.id, sc.client_name) as client_id,
+                   COALESCE(ac.name, sc.client_name) as client_name,
+                   wc.status, 'web_ads' as channel_type
+            FROM web_campaigns wc
+            LEFT JOIN campaigns sc ON sc.id = wc.campaign_id
+            LEFT JOIN agency_clients ac ON ac.id = COALESCE(wc.client_id, sc.client_id)
+            WHERE wc.advertiser_user_id = ?
+               OR sc.advertiser_user_id = ?
+               OR wc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+               OR sc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+            ORDER BY wc.created_at DESC
+            LIMIT 120
+          `)
+          .all(params.userId, params.userId, params.userId, params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type: string }>)
+      : (db
+          .prepare("SELECT id, title, NULL as client_id, NULL as client_name, status, 'web_ads' as channel_type FROM web_campaigns WHERE advertiser_user_id = ? ORDER BY created_at DESC LIMIT 80")
+          .all(params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type: string }>)
+  ).map((c) => ({
+    ...c,
+    campaign_domain: 'web_ads' as const,
+  }));
+
+  const scopedSmartLinks = (
+    isAdmin
+      ? (db
+          .prepare("SELECT id, ('Smart Link · ' || title) as title, NULL as client_id, NULL as client_name, CASE WHEN active = 1 THEN 'active' ELSE 'paused' END as status, 'smart_links' as channel_type FROM smart_links ORDER BY created_at DESC LIMIT 80")
+          .all() as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type: string }>)
+      : (db
+          .prepare("SELECT id, ('Smart Link · ' || title) as title, NULL as client_id, NULL as client_name, CASE WHEN active = 1 THEN 'active' ELSE 'paused' END as status, 'smart_links' as channel_type FROM smart_links WHERE owner_user_id = ? ORDER BY created_at DESC LIMIT 80")
+          .all(params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type: string }>)
+  ).map((c) => ({
+    ...c,
+    campaign_domain: 'smart_links' as const,
+  }));
+
+  const scopedWebsites = isAdmin
+    ? (db
+        .prepare(`
+          SELECT w.id, w.domain, w.site_name, w.country_code, w.status,
+                 (SELECT COUNT(*) FROM web_ad_events e WHERE e.website_id = w.id) as events_count
+          FROM websites w
+          ORDER BY events_count DESC, w.created_at DESC
+          LIMIT 120
+        `)
+        .all() as Array<{ id: string; domain: string; site_name: string | null; country_code: string; status: string; events_count: number }>)
+    : params.role === 'publisher'
+    ? (db
+        .prepare(`
+          SELECT w.id, w.domain, w.site_name, w.country_code, w.status,
+                 (SELECT COUNT(*) FROM web_ad_events e WHERE e.website_id = w.id) as events_count
+          FROM websites w
+          WHERE w.publisher_user_id = ?
+          ORDER BY events_count DESC, w.created_at DESC
+        `)
+        .all(params.userId) as Array<{ id: string; domain: string; site_name: string | null; country_code: string; status: string; events_count: number }>)
+    : (db
+        .prepare(`
+          SELECT w.id, w.domain, w.site_name, w.country_code, w.status,
+                 COUNT(e.id) as events_count
+          FROM websites w
+          JOIN web_ad_events e ON e.website_id = w.id
+          LEFT JOIN web_campaigns wc ON wc.id = e.web_campaign_id
+          LEFT JOIN campaigns sc ON sc.id = wc.campaign_id
+          WHERE wc.advertiser_user_id = ?
+             OR sc.advertiser_user_id = ?
+             OR wc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+             OR sc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+          GROUP BY w.id, w.domain, w.site_name, w.country_code, w.status
+          ORDER BY events_count DESC, w.domain ASC
+          LIMIT 80
+        `)
+        .all(params.userId, params.userId, params.userId, params.userId) as Array<{ id: string; domain: string; site_name: string | null; country_code: string; status: string; events_count: number }>);
+
+  // Domain & Channel live counters (computed across current role/period/country/client/publisher BEFORE domainScope/trafficSource filtering)
+  const domainBySource: Record<string, number> = {};
+  let socialTotalCount = 0;
+  {
+    let scSql = `
+      SELECT LOWER(COALESCE(te.traffic_source, c.channel_type, 'whatsapp_status')) as src, COUNT(*) as cnt
+      FROM tracking_events te
+      JOIN campaigns c ON c.id = te.campaign_id
+      WHERE 1=1
+    `;
+    const scArgs: Array<string | number> = [];
+    if (!isAdmin) {
+      if (params.role === 'publisher') {
+        scSql += ' AND te.publisher_id = ?';
+        scArgs.push(pubId!);
+      } else if (isAgency) {
+        scSql += ' AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))';
+        scArgs.push(params.userId, params.userId);
+      } else {
+        scSql += ' AND c.advertiser_user_id = ?';
+        scArgs.push(params.userId);
+      }
+    }
+    if (cutoffIso) {
+      scSql += ' AND te.created_at >= ?';
+      scArgs.push(cutoffIso);
+    }
+    if (params.countryCode && params.countryCode !== 'ALL') {
+      scSql += ' AND UPPER(COALESCE(te.country_code, c.country_code)) = UPPER(?)';
+      scArgs.push(params.countryCode);
+    }
+    if (params.clientId && params.clientId !== 'ALL') {
+      const matchedClient = db
+        .prepare('SELECT id, name FROM agency_clients WHERE id = ?')
+        .get(params.clientId) as { id: string; name: string } | undefined;
+      if (matchedClient) {
+        scSql += " AND (c.client_id = ? OR (c.client_id IS NULL AND LOWER(COALESCE(c.client_name, '')) = LOWER(?)))";
+        scArgs.push(matchedClient.id, matchedClient.name);
+      } else {
+        scSql += " AND (c.client_id = ? OR LOWER(COALESCE(c.client_name, '')) = LOWER(?))";
+        scArgs.push(params.clientId, params.clientId);
+      }
+    }
+    if (params.publisherId && params.publisherId !== 'ALL' && params.role !== 'publisher') {
+      scSql += ' AND te.publisher_id = ?';
+      scArgs.push(params.publisherId);
+    }
+    scSql += ' GROUP BY src';
+    const scCounts = db.prepare(scSql).all(...scArgs) as Array<{ src: string; cnt: number }>;
+    for (const r of scCounts) {
+      const cnt = Number(r.cnt || 0);
+      const src = String(r.src || 'whatsapp_status');
+      domainBySource[src] = (domainBySource[src] || 0) + cnt;
+      socialTotalCount += cnt;
+    }
+  }
+
+  let webTotalCount = 0;
+  {
+    let wcSql = `
+      SELECT COUNT(*) as cnt
+      FROM web_ad_events e
+      INNER JOIN websites w ON w.id = e.website_id
+      LEFT JOIN web_campaigns wc ON wc.id = e.web_campaign_id
+      LEFT JOIN campaigns sc ON sc.id = wc.campaign_id
+      WHERE 1=1
+    `;
+    const wcArgs: Array<string | number> = [];
+    if (!isAdmin) {
+      if (params.role === 'publisher') {
+        wcSql += ' AND w.publisher_user_id = ?';
+        wcArgs.push(params.userId);
+      } else if (isAgency) {
+        wcSql += ` AND (wc.advertiser_user_id = ? OR sc.advertiser_user_id = ? OR wc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?) OR sc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))`;
+        wcArgs.push(params.userId, params.userId, params.userId, params.userId);
+      } else {
+        wcSql += ' AND wc.advertiser_user_id = ?';
+        wcArgs.push(params.userId);
+      }
+    }
+    if (cutoffIso) {
+      wcSql += ' AND e.created_at >= ?';
+      wcArgs.push(cutoffIso);
+    }
+    if (params.countryCode && params.countryCode !== 'ALL') {
+      wcSql += ' AND UPPER(COALESCE(e.country_code, w.country_code)) = UPPER(?)';
+      wcArgs.push(params.countryCode);
+    }
+    if (params.clientId && params.clientId !== 'ALL') {
+      const matchedClient = db
+        .prepare('SELECT id, name FROM agency_clients WHERE id = ?')
+        .get(params.clientId) as { id: string; name: string } | undefined;
+      if (matchedClient) {
+        wcSql += " AND (COALESCE(wc.client_id, sc.client_id) = ? OR (COALESCE(wc.client_id, sc.client_id) IS NULL AND LOWER(COALESCE(sc.client_name, '')) = LOWER(?)))";
+        wcArgs.push(matchedClient.id, matchedClient.name);
+      } else {
+        wcSql += " AND (COALESCE(wc.client_id, sc.client_id) = ? OR LOWER(COALESCE(sc.client_name, '')) = LOWER(?))";
+        wcArgs.push(params.clientId, params.clientId);
+      }
+    }
+    if (filterPublisherUserId) {
+      wcSql += ' AND w.publisher_user_id = ?';
+      wcArgs.push(filterPublisherUserId);
+    }
+    const wcRow = db.prepare(wcSql).get(...wcArgs) as { cnt?: number } | undefined;
+    webTotalCount = Number(wcRow?.cnt || 0);
+    if (webTotalCount > 0) domainBySource.web_ads = webTotalCount;
+  }
+
+  let smartLinksTotalCount = 0;
+  {
+    let slSql = `
+      SELECT COUNT(*) as cnt
+      FROM smart_link_events e
+      INNER JOIN smart_links l ON l.id = e.smart_link_id
+      WHERE 1=1
+    `;
+    const slArgs: Array<string | number> = [];
+    if (params.clientId && params.clientId !== 'ALL' && params.clientId !== 'DIRECT') {
+      slSql += ' AND 1=0';
+    }
+    if (!isAdmin) {
+      slSql += ' AND l.owner_user_id = ?';
+      slArgs.push(params.userId);
+    }
+    if (filterPublisherUserId) {
+      slSql += ' AND l.owner_user_id = ?';
+      slArgs.push(filterPublisherUserId);
+    }
+    if (cutoffIso) {
+      slSql += ' AND e.created_at >= ?';
+      slArgs.push(cutoffIso);
+    }
+    if (params.countryCode && params.countryCode !== 'ALL') {
+      slSql += ' AND UPPER(e.country_code) = UPPER(?)';
+      slArgs.push(params.countryCode);
+    }
+    const slRow = db.prepare(slSql).get(...slArgs) as { cnt?: number } | undefined;
+    smartLinksTotalCount = Number(slRow?.cnt || 0);
+    if (smartLinksTotalCount > 0) domainBySource.smart_links = smartLinksTotalCount;
+  }
+
+  const allScopedCampaigns =
+    domainScope === 'web_ads'
+      ? scopedWebCampaigns
+      : domainScope === 'smart_links'
+        ? scopedSmartLinks
+        : domainScope === 'social'
+          ? scopedCampaigns
+          : [...scopedCampaigns, ...scopedWebCampaigns, ...scopedSmartLinks];
 
   return {
     scope: isAdmin ? 'global_admin' : params.role,
@@ -1596,6 +1912,13 @@ export function getWorldTrafficAnalytics(params: {
     ipVisibleToViewer: includeRawIp,
     generatedAt: new Date().toISOString(),
     geoMatrixPrefs,
+    domainSummary: {
+      all: socialTotalCount + webTotalCount + smartLinksTotalCount,
+      social: socialTotalCount,
+      web_ads: webTotalCount,
+      smart_links: smartLinksTotalCount,
+      bySource: domainBySource,
+    },
     summary: {
       totalEvents: rows.length,
       uniqueSpectators: spectatorMap.size,
@@ -1625,7 +1948,8 @@ export function getWorldTrafficAnalytics(params: {
     liveEvents: liveEvents.slice(0, 300),
     byClient,
     spectatorProfiles,
-    campaigns: domainScope === 'web_ads' ? scopedWebCampaigns : [...scopedCampaigns, ...scopedWebCampaigns],
+    campaigns: allScopedCampaigns,
+    websites: scopedWebsites,
     clients: scopedClients,
     publishers: scopedPublishers,
     breakdowns: {

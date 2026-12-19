@@ -10,9 +10,11 @@ import {
   depositToAdvertiserWallet,
   getCampaignEscrowBreakdown,
   reserveCampaignBudget,
+  settleBillableTrackingEvent,
   verifyLedgerIntegrity,
 } from '../server/modules/finance/ledger.service.ts';
 import {
+  checkAndAutoCloseCampaignIfGoalReached,
   reconcileStoppedCampaignEscrow,
   stopCampaignWithEscrowProtection,
 } from '../server/modules/campaigns/collectiveGoal.service.ts';
@@ -627,6 +629,94 @@ try {
     const c1Final = db.prepare('SELECT status FROM campaigns WHERE id = ?').get(camp1Id) as { status: string };
     assert.equal(c1Final.status, 'cancelled', 'Camp 1 transitions stopping -> cancelled on T+24h snapshot completion');
     console.log('✅ Scenario 5 Passed: TikTok P3 stopping settlement caps at Camp 1 escrow & preserves Camp 2 wallet isolation.');
+  }
+
+  // =========================================================================
+  // SCENARIO 6: Collective-goal auto-close unlocks micro-remainder escrow & Admin rejection refunds escrow
+  // =========================================================================
+  {
+    const adv = createTestUser('advertiser', `adv_goal_rel_${suffix}`);
+    const pubGoal = createPublisher(`pub_goal_rel_${suffix}`);
+    const campGoalId = randomUUID();
+    depositToAdvertiserWallet({
+      userId: adv.userId,
+      currency: 'XOF',
+      amountMinor: 1000,
+      idempotencyKey: `dep_goal_rel_${suffix}`,
+      paymentId: `dep_goal_rel_${suffix}`,
+      description: 'Test collective goal micro-remainder unlock',
+    });
+    reserveCampaignBudget({
+      advertiserUserId: adv.userId,
+      campaignId: campGoalId,
+      currency: 'XOF',
+      amountMinor: 1000,
+    });
+    // CPV unitPrice 300, budget 1000 -> spent 900 leaves 100 F unspendable remainder!
+    db.prepare(`
+      INSERT INTO campaigns (
+        id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency,
+        budget_total_minor, budget_spent_minor, unit_price_minor, commission_bps,
+        country_code, targeting_json, targeting_summary, creative_json,
+        status, moderation_status, created_at, updated_at
+      ) VALUES (?, ?, 'Campagne Micro Remainder', 'express', 'awareness', 'CPV', 'whatsapp_status', 'XOF', 1000, 900, 300, 5150, 'BJ', '{}', 'BJ', '{}', 'active', 'approved', ?, ?)
+    `).run(campGoalId, adv.userId, pastIso, now);
+
+    // Settle 900 XOF through double-entry ledger (available=0, reserved=100, spent=900)
+    settleBillableTrackingEvent({
+      eventId: `ev_goal_rel_${suffix}`,
+      advertiserUserId: adv.userId,
+      publisherUserId: pubGoal.userId,
+      currency: 'XOF',
+      grossSpendMinor: 900,
+      commissionMinor: 225,
+      publisherNetMinor: 675,
+    });
+
+    const closed = checkAndAutoCloseCampaignIfGoalReached(campGoalId);
+    assert.equal(closed.closed, true, 'Campaign with remaining < unitPrice must auto-close');
+    const wGoal = getAdvWallet(adv.userId);
+    assert.equal(wGoal.reserved_minor, 0, 'Micro-remainder 100 XOF must unlock on auto-close');
+    assert.equal(wGoal.available_minor, 100, 'Advertiser must recover unspendable 100 XOF');
+
+    // Admin rejection on active Social campaign must cancel reservations & release escrow
+    const advMod = createTestUser('advertiser', `adv_mod_rej_${suffix}`);
+    const campModId = randomUUID();
+    depositToAdvertiserWallet({
+      userId: advMod.userId,
+      currency: 'XOF',
+      amountMinor: 5000,
+      idempotencyKey: `dep_mod_rej_${suffix}`,
+      paymentId: `dep_mod_rej_${suffix}`,
+      description: 'Test admin moderation reject refund',
+    });
+    reserveCampaignBudget({
+      advertiserUserId: advMod.userId,
+      campaignId: campModId,
+      currency: 'XOF',
+      amountMinor: 5000,
+    });
+    db.prepare(`
+      INSERT INTO campaigns (
+        id, advertiser_user_id, title, mode, objective, billing_model, channel_type, currency,
+        budget_total_minor, budget_spent_minor, unit_price_minor, commission_bps,
+        country_code, targeting_json, targeting_summary, creative_json,
+        status, moderation_status, created_at, updated_at
+      ) VALUES (?, ?, 'Campagne Social A Rejeter', 'express', 'awareness', 'CPC', 'facebook', 'XOF', 5000, 0, 100, 2500, 'BJ', '{}', 'BJ', '{}', 'active', 'pending_review', ?, ?)
+    `).run(campModId, advMod.userId, pastIso, now);
+
+    const modResp = await fetch(`${baseUrl}/admin/campaigns/${campModId}/moderate`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${admin.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ moderationStatus: 'rejected', note: 'Non conforme' }),
+    });
+    assert.equal(modResp.status, 200);
+    const modBody = (await modResp.json()) as { releasedMinor: number; nextStatus: string };
+    assert.equal(modBody.nextStatus, 'cancelled');
+    assert.equal(modBody.releasedMinor, 5000);
+    assert.equal(getAdvWallet(advMod.userId).available_minor, 5000);
+    assert.equal(getAdvWallet(advMod.userId).reserved_minor, 0);
+    console.log('✅ Scenario 6 Passed: Auto-close unlocks micro-remainder & admin moderation rejection refunds escrow.');
   }
 } finally {
   srv.close();

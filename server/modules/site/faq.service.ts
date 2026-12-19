@@ -1907,9 +1907,75 @@ function ensureDefaultFaqsSeeded(): void {
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }
+
+  // V25 Migration: Sites Web Geo-Matrix Pro, Visibilité IP stricte & Sanctions Anti-Bot
+  const v25Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v25_web_geomatrix_ip_bots_sanctions'")
+    .get() as { value?: string } | undefined;
+  if (!v25Flag || v25Flag.value !== 'true') {
+    const now = new Date().toISOString();
+    const v25Seeds = [
+      {
+        category: 'general',
+        question: 'Les Sites Web, App SDK et Smart Links sont-ils intégrés à la Carte Geo-Matrix Pro HD ?',
+        answer:
+          'Oui. Les Sites Web, les emplacements SDK et les Smart Links utilisent désormais le même moteur unifié **{{site_name}} Geo-Matrix Pro** que les réseaux sociaux : vue mondiale par pays, **Loupe HD OpenStreetMap / CARTO** jusqu’aux quartiers, anneaux isochrones (5–30 min), ventilation par campagne, visites réelles vs revisites, appareils/OS/navigateurs/langue et objectifs de chaque visite.',
+        tags: 'site web smart links geo-matrix pro loupe hd quartiers isochrones revisites metriques',
+        sortOrder: 8,
+      },
+      {
+        category: 'advertiser',
+        question: 'Qui peut voir l’adresse IP des visiteurs et comment fonctionnent les preuves SHA-256 + anti-VPN/WebRTC ?',
+        answer:
+          'Pour protéger la confidentialité tout en garantissant un audit complet, **l’adresse IP brute n’est jamais exposée à l’Éditeur**. Elle est consultable exclusivement par l’**Annonceur** (sur ses campagnes), l’**Agence** (sur son portefeuille) et l’**Admin**.\n\nChaque événement Web ou Smart Link (impressions, clics, conversions, blocages) passe par le contrôle anti-VPN / datacenter / fuite WebRTC et est scellé par une empreinte cryptographique **SHA-256** dans le journal forensique.',
+        tags: 'ip visibilite annonceur agence admin editeur sha-256 anti-vpn webrtc confidentialite',
+        sortOrder: 9,
+      },
+      {
+        category: 'publisher',
+        question: 'Que se passe-t-il si un site Web reçoit des bots, du boost artificiel ou du trafic VPN ?',
+        answer:
+          'Le **Bouclier Anti-Bot {{site_name}}** traite les Sites Web exactement comme les réseaux sociaux :\n- **0 FCFA payé** : tout clic, impression ou conversion détecté comme bot, ferme de clics (`≥ 5 clics/10 min` ou `≥ 30 imps/10 min`), datacenter ou fuite WebRTC est neutralisé et non rémunéré.\n- **Avertissements & sanctions progressives** : chaque incident incrémente le compteur de strikes du site et déclenche automatiquement un **avertissement**, puis le **gel des paiements (0 FCFA)** et enfin la **suspension automatique** du site si la fraude persiste.\n- Toutes les alertes et empreintes **SHA-256** sont visibles dans votre tableau de bord Web.',
+        tags: 'bots boost vpn sanction avertissement gel gains suspension zero paiement site web editeur',
+        sortOrder: 10,
+      },
+    ];
+
+    for (const item of v25Seeds) {
+      const existing = db
+        .prepare('SELECT id FROM faq_items WHERE question = ?')
+        .get(item.question) as { id?: string } | undefined;
+      if (existing?.id) {
+        db.prepare(
+          'UPDATE faq_items SET category = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?'
+        ).run(item.category, item.answer, item.tags, item.sortOrder, now, existing.id);
+      } else {
+        db.prepare(`
+          INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+        `).run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v25_web_geomatrix_ip_bots_sanctions', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
 }
 
-function applyDynamicSiteTokens(
+export function stripMarkdownForSchema(text: string): string {
+  return String(text || '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/__(.*?)__/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function applyDynamicSiteTokens(
   text: string,
   cfg: ReturnType<typeof getPublicSiteConfig>,
   pricing?: ResolvedPublicPricingSnapshot

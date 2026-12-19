@@ -727,6 +727,7 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS conversion_goal TEXT NOT NULL DEFAULT 'page_view';
     ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
     ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_note TEXT;
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS client_id TEXT;
   `);
   await activeClient.query(`
     DO $$

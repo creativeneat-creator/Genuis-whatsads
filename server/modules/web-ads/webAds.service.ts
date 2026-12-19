@@ -20,8 +20,36 @@ import {
 } from '../security/forensicDossier.service.ts';
 import { applyPublisherSanction } from '../compliance/compliance.service.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
-import { reserveCampaignBudget, settleBillableWebAdEvent } from '../finance/ledger.service.ts';
+import { releaseCampaignUnusedEscrow, reserveCampaignBudget, settleBillableWebAdEvent } from '../finance/ledger.service.ts';
+import { convertCurrencyMinor } from '../finance/currencyPricing.service.ts';
 import { ensureUserWallet } from '../identity/auth.service.ts';
+
+export class WebAdsInsufficientWalletError extends Error {
+  code = 'INSUFFICIENT_WALLET_BALANCE' as const;
+  requiredAmountMinor: number;
+  availableMinor: number;
+  currency: string;
+
+  constructor(params: { requiredAmountMinor: number; availableMinor: number; currency: string }) {
+    super(
+      `Solde insuffisant pour lancer la campagne Web (actuel : ${params.availableMinor} ${params.currency}, requis : ${params.requiredAmountMinor} ${params.currency}). Veuillez approvisionner votre portefeuille.`
+    );
+    this.name = 'WebAdsInsufficientWalletError';
+    this.requiredAmountMinor = params.requiredAmountMinor;
+    this.availableMinor = params.availableMinor;
+    this.currency = params.currency;
+  }
+}
+
+function getWebCampaignSpentTodayMinor(db: ReturnType<typeof getDb>, campaignId: string): number {
+  const todayUtcStart = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+  const row = db
+    .prepare(
+      "SELECT COALESCE(SUM(cost_minor), 0) AS spent FROM web_ad_events WHERE web_campaign_id = ? AND is_billable = 1 AND created_at >= ?"
+    )
+    .get(campaignId, todayUtcStart) as { spent?: number } | undefined;
+  return Math.max(0, Number(row?.spent || 0));
+}
 import {
   applyKAnonymityJitter,
   findDistrictInAtlas,
@@ -137,6 +165,7 @@ export interface WebPlacementRecord {
 export interface WebCampaignRecord {
   id: string;
   campaignId: string | null;
+  clientId: string | null;
   advertiserUserId: string;
   title: string;
   objective: string;
@@ -178,7 +207,7 @@ export interface WebCampaignRecord {
   imageUrl: string;
   studioAssetId: string | null;
   dealKind: 'standard' | 'direct_deal' | 'sponsorship';
-  status: 'draft' | 'active' | 'paused' | 'completed';
+  status: 'draft' | 'active' | 'paused' | 'completed' | 'cancelled' | 'stopped';
   createdAt: string;
   updatedAt: string;
 }
@@ -480,6 +509,7 @@ function mapCampaign(r: Record<string, unknown>): WebCampaignRecord {
   return {
     id: String(r.id),
     campaignId: r.campaign_id ? String(r.campaign_id) : null,
+    clientId: r.client_id ? String(r.client_id) : null,
     advertiserUserId: String(r.advertiser_user_id),
     title: String(r.title || ''),
     objective: String(r.objective || 'traffic'),
@@ -541,7 +571,7 @@ function mapCampaign(r: Record<string, unknown>): WebCampaignRecord {
     dealKind: (['standard', 'direct_deal', 'sponsorship'].includes(String(r.deal_kind))
       ? String(r.deal_kind)
       : 'standard') as WebCampaignRecord['dealKind'],
-    status: (['draft', 'active', 'paused', 'completed'].includes(String(r.status))
+    status: (['draft', 'active', 'paused', 'completed', 'cancelled', 'stopped'].includes(String(r.status))
       ? String(r.status)
       : 'active') as WebCampaignRecord['status'],
     createdAt: String(r.created_at),
@@ -930,6 +960,17 @@ export async function verifyPublisherWebsite(params: {
       verificationStatus: 'verified',
       metadata: { websiteId: site.id, domain: site.domain, verifiedBy: method },
     });
+    try {
+      sendNotification({
+        userId: site.publisherUserId,
+        title: `Site vérifié : ${site.domain}`,
+        body: `Votre site « ${site.siteName} » est vérifié (${method}). Intégrez /whatsads.js pour démarrer la monétisation et monter vers le palier Premium.`,
+        linkView: 'web_monetization',
+        dedupKey: `web_site_verified_${site.id}`,
+      });
+    } catch {
+      // Non-blocking notification
+    }
   } else {
     db.prepare(`
       UPDATE websites
@@ -1211,8 +1252,16 @@ export function listPublisherWebDeals(publisherUserId: string) {
 export function listAdvertiserWebCampaigns(advertiserUserId: string): WebCampaignRecord[] {
   const db = getDb();
   const rows = db
-    .prepare('SELECT * FROM web_campaigns WHERE advertiser_user_id = ? ORDER BY created_at DESC')
-    .all(advertiserUserId) as Array<Record<string, unknown>>;
+    .prepare(`
+      SELECT wc.*
+      FROM web_campaigns wc
+      LEFT JOIN campaigns c ON c.id = wc.campaign_id
+      WHERE wc.advertiser_user_id = ?
+         OR wc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+         OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+      ORDER BY wc.created_at DESC
+    `)
+    .all(advertiserUserId, advertiserUserId, advertiserUserId) as Array<Record<string, unknown>>;
   return rows.map(mapCampaign);
 }
 
@@ -1279,6 +1328,7 @@ function detectCampaignModeration(params: {
 export function createWebCampaign(params: {
   advertiserUserId: string;
   campaignId?: string | null;
+  clientId?: string | null;
   title: string;
   objective?: string;
   destinationUrl: string;
@@ -1316,10 +1366,89 @@ export function createWebCampaign(params: {
   imageUrl?: string;
   studioAssetId?: string | null;
   dealKind?: 'standard' | 'direct_deal' | 'sponsorship';
+  skipPayment?: boolean;
+  isAdmin?: boolean;
 }): WebCampaignRecord {
   const db = getDb();
   const dest = normalizeAssetUrl(params.destinationUrl);
   if (!dest) throw new Error('URL de destination invalide.');
+
+  let resolvedClientId: string | null = null;
+  if (params.campaignId) {
+    const parentCamp = db
+      .prepare('SELECT id, advertiser_user_id, client_id FROM campaigns WHERE id = ?')
+      .get(params.campaignId) as { id: string; advertiser_user_id: string; client_id?: string | null } | undefined;
+    if (!parentCamp) {
+      throw new Error('Campagne parente introuvable.');
+    }
+    if (!params.isAdmin && parentCamp.advertiser_user_id !== params.advertiserUserId) {
+      let isOwningAgency = false;
+      if (parentCamp.client_id) {
+        const clientRow = db
+          .prepare('SELECT owner_user_id FROM agency_clients WHERE id = ?')
+          .get(parentCamp.client_id) as { owner_user_id?: string } | undefined;
+        isOwningAgency = Boolean(clientRow?.owner_user_id && clientRow.owner_user_id === params.advertiserUserId);
+      }
+      if (!isOwningAgency) {
+        throw new Error('Accès refusé à la campagne parente spécifiée.');
+      }
+    }
+    resolvedClientId = parentCamp.client_id ? String(parentCamp.client_id) : null;
+  }
+
+  if (params.clientId) {
+    const reqClientId = String(params.clientId).trim();
+    if (reqClientId) {
+      const clientRow = db
+        .prepare('SELECT id, name, owner_user_id, budget_cap_minor, currency FROM agency_clients WHERE id = ?')
+        .get(reqClientId) as
+        | { id: string; name: string; owner_user_id: string; budget_cap_minor: number; currency: string }
+        | undefined;
+      if (!clientRow) {
+        throw new Error('Client agence introuvable.');
+      }
+      if (!params.isAdmin && clientRow.owner_user_id !== params.advertiserUserId) {
+        throw new Error('Accès refusé à ce client agence.');
+      }
+      resolvedClientId = clientRow.id;
+      const capMinor = Number(clientRow.budget_cap_minor || 0);
+      if (capMinor > 0) {
+        const monthPrefix = nowIso().slice(0, 7);
+        const socialMonthRows = db
+          .prepare(`
+            SELECT budget_total_minor, currency
+            FROM campaigns
+            WHERE client_id = ? AND substr(created_at, 1, 7) = ? AND status IN ('active', 'completed', 'paused', 'stopping')
+          `)
+          .all(clientRow.id, monthPrefix) as Array<{ budget_total_minor: number; currency: string }>;
+        const webMonthRows = db
+          .prepare(`
+            SELECT wc.budget_total_minor, wc.currency
+            FROM web_campaigns wc
+            LEFT JOIN campaigns c ON c.id = wc.campaign_id
+            WHERE COALESCE(wc.client_id, c.client_id) = ?
+              AND substr(wc.created_at, 1, 7) = ?
+              AND wc.status IN ('active', 'completed', 'paused')
+          `)
+          .all(clientRow.id, monthPrefix) as Array<{ budget_total_minor: number; currency: string }>;
+        const clientCurr = clientRow.currency || String(params.currency || 'XOF');
+        const allocatedMinor = [...socialMonthRows, ...webMonthRows].reduce(
+          (sum, r) => sum + convertCurrencyMinor(Number(r.budget_total_minor || 0), String(r.currency || clientCurr), clientCurr),
+          0
+        );
+        const requestedMinorInClientCurr = convertCurrencyMinor(
+          Math.max(500, Math.round(Number(params.budgetTotalMinor || 0))),
+          String(params.currency || 'XOF'),
+          clientCurr
+        );
+        if (allocatedMinor + requestedMinorInClientCurr > capMinor) {
+          throw new Error(
+            `Plafond mensuel dépassé pour le client ${clientRow.name} (${allocatedMinor.toLocaleString('fr-FR')} + ${requestedMinorInClientCurr.toLocaleString('fr-FR')} > ${capMinor.toLocaleString('fr-FR')} ${clientCurr}).`
+          );
+        }
+      }
+    }
+  }
 
   const creativeMediaType: WebAdMediaType =
     params.creativeMediaType &&
@@ -1356,6 +1485,22 @@ export function createWebCampaign(params: {
 
   const budgetTotal = Math.max(500, Math.round(Number(params.budgetTotalMinor || 0)));
   const budgetDaily = Math.max(250, Math.min(budgetTotal, Math.round(Number(params.budgetDailyMinor || budgetTotal / 5))));
+  const campCurrency = String(params.currency || 'XOF').toUpperCase().slice(0, 6);
+
+  if (!params.skipPayment) {
+    const advWalletId = ensureUserWallet('advertiser', params.advertiserUserId, campCurrency);
+    const wBal = db
+      .prepare('SELECT available_minor FROM wallets WHERE id = ?')
+      .get(advWalletId) as { available_minor?: number } | undefined;
+    const currentAvailable = Number(wBal?.available_minor || 0);
+    if (currentAvailable < budgetTotal) {
+      throw new WebAdsInsufficientWalletError({
+        requiredAmountMinor: budgetTotal,
+        availableMinor: currentAvailable,
+        currency: campCurrency,
+      });
+    }
+  }
   const defaultBid =
     billingModel === 'CPC'
       ? 50
@@ -1375,6 +1520,21 @@ export function createWebCampaign(params: {
       ? params.dealKind
       : 'standard';
 
+  let directDealPlacementRow: Record<string, unknown> | undefined;
+  if (params.targetPlacementId && (dealKind === 'direct_deal' || dealKind === 'sponsorship')) {
+    directDealPlacementRow = db
+      .prepare('SELECT * FROM web_placements WHERE id = ?')
+      .get(params.targetPlacementId) as Record<string, unknown> | undefined;
+    if (directDealPlacementRow) {
+      const minDealPrice = Number(directDealPlacementRow.direct_deal_price_minor || 0);
+      if (minDealPrice > 0 && budgetTotal < minDealPrice) {
+        throw new Error(
+          `Budget insuffisant pour cet emplacement en ${dealKind === 'sponsorship' ? 'Sponsoring' : 'Direct Deal'} (minimum requis : ${minDealPrice.toLocaleString('fr-FR')} ${String(directDealPlacementRow.currency || campCurrency)}).`
+        );
+      }
+    }
+  }
+
   const targetSiteCategories = cleanStringList(params.targetSiteCategories, ['ALL'], 20);
   const targetLanguages = cleanStringList(params.targetLanguages, ['ALL'], 10, true).map((l) => (l === 'all' ? 'ALL' : l));
   const targetDevices =
@@ -1387,7 +1547,7 @@ export function createWebCampaign(params: {
 
   db.prepare(`
     INSERT INTO web_campaigns (
-      id, campaign_id, advertiser_user_id, title, objective, destination_url,
+      id, campaign_id, client_id, advertiser_user_id, title, objective, destination_url,
       ad_category, sensitivity_level, creative_media_type, video_url, audio_url, media_duration_sec,
       brand_name, brand_logo_url, pricing_mode, billing_model, bid_minor, budget_total_minor, budget_daily_minor,
       budget_spent_minor, currency, country_codes_json, formats_json,
@@ -1396,10 +1556,11 @@ export function createWebCampaign(params: {
       starts_at, ends_at, utm_campaign, conversion_goal, moderation_status, moderation_note,
       target_placement_id, headline, body_text, cta_label, image_url, studio_asset_id, deal_kind, status,
       created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     params.campaignId || null,
+    resolvedClientId,
     params.advertiserUserId,
     String(params.title || 'Campagne Web').trim().slice(0, 120),
     String(params.objective || 'traffic').slice(0, 40),
@@ -1447,9 +1608,11 @@ export function createWebCampaign(params: {
 
   // If targeting a Direct Deal or Sponsorship placement, register active web_deals reservation
   if (params.targetPlacementId && (dealKind === 'direct_deal' || dealKind === 'sponsorship')) {
-    const pRow = db
-      .prepare('SELECT * FROM web_placements WHERE id = ?')
-      .get(params.targetPlacementId) as Record<string, unknown> | undefined;
+    const pRow =
+      directDealPlacementRow ||
+      (db
+        .prepare('SELECT * FROM web_placements WHERE id = ?')
+        .get(params.targetPlacementId) as Record<string, unknown> | undefined);
     if (pRow) {
       const dur = Math.max(1, Number(pRow.direct_deal_duration_days || 7));
       const starts = ts;
@@ -1477,25 +1640,46 @@ export function createWebCampaign(params: {
         ts
       );
       schedulePostgresTablesSync(['web_deals'], 600);
+      try {
+        sendNotification({
+          userId: String(pRow.publisher_user_id),
+          title: dealKind === 'sponsorship' ? 'Nouveau Sponsoring Web signé' : 'Nouveau Direct Deal Web signé',
+          body: `Une campagne « ${String(params.title || 'Campagne Web').trim().slice(0, 80)} » a réservé votre emplacement Web pour ${dur} jour(s).`,
+          linkView: 'web_monetization',
+          dedupKey: `web_deal_created_${id}_${String(pRow.id)}`,
+        });
+      } catch (notifErr) {
+        console.error('[WhatsAds Web Ads] Échec notification Direct Deal:', notifErr instanceof Error ? notifErr.message : notifErr);
+      }
     }
   }
 
-  try {
-    const campCurrency = String(params.currency || 'XOF').toUpperCase().slice(0, 6);
-    const advWalletId = ensureUserWallet('advertiser', params.advertiserUserId, campCurrency);
-    const wBal = db
-      .prepare('SELECT available_minor FROM wallets WHERE id = ?')
-      .get(advWalletId) as { available_minor?: number } | undefined;
-    if (Number(wBal?.available_minor || 0) >= budgetTotal) {
+  if (!params.skipPayment) {
+    try {
       reserveCampaignBudget({
         advertiserUserId: params.advertiserUserId,
         campaignId: id,
         currency: campCurrency,
         amountMinor: budgetTotal,
       });
+    } catch (reserveErr) {
+      const errMsg = reserveErr instanceof Error ? reserveErr.message : String(reserveErr);
+      console.error('[WhatsAds Web Escrow] Échec réservation budget campagne Web:', errMsg);
+      recordForensicIncident({
+        userId: params.advertiserUserId,
+        userRole: 'advertiser',
+        actorType: 'system',
+        channelType: 'web_ads',
+        sourceModule: 'web_ads_escrow_reserve',
+        incidentCategory: 'ledger_settlement_failure',
+        methodCode: 'WEB_ESCROW_RESERVE_ERROR',
+        severity: 'high',
+        actionTaken: 'reserve_error_recorded',
+        cause: `web_campaign ${id} : ${errMsg.slice(0, 220)}`,
+        reason: 'La réservation initiale de séquestre a échoué ; le règlement vérifiera le solde au fil de l’eau.',
+      });
+      throw reserveErr;
     }
-  } catch {
-    // Non-blocking fallback: settlement service automatically cascades available_minor/platform pool
   }
 
   schedulePostgresTablesSync(['web_campaigns', 'wallets'], 600);
@@ -1505,21 +1689,191 @@ export function createWebCampaign(params: {
 
 export function setWebCampaignStatus(
   campaignId: string,
-  advertiserUserId: string,
-  status: 'active' | 'paused' | 'completed'
+  actorUserId: string,
+  status: 'active' | 'paused' | 'completed' | 'cancelled' | 'stopped',
+  options?: { isAdmin?: boolean }
 ): WebCampaignRecord {
   const db = getDb();
   const row = db
-    .prepare('SELECT * FROM web_campaigns WHERE id = ? AND advertiser_user_id = ?')
-    .get(campaignId, advertiserUserId) as Record<string, unknown> | undefined;
+    .prepare('SELECT * FROM web_campaigns WHERE id = ?')
+    .get(campaignId) as Record<string, unknown> | undefined;
   if (!row) throw new Error('Campagne Web introuvable.');
+  const ownerUserId = String(row.advertiser_user_id || '');
+  if (!options?.isAdmin && ownerUserId !== actorUserId) {
+    let isOwningAgency = Boolean(
+      row.client_id &&
+        (db.prepare('SELECT owner_user_id FROM agency_clients WHERE id = ?').get(String(row.client_id)) as { owner_user_id?: string } | undefined)
+          ?.owner_user_id === actorUserId
+    );
+    if (!isOwningAgency && row.campaign_id) {
+      const parentCamp = db
+        .prepare('SELECT client_id FROM campaigns WHERE id = ?')
+        .get(String(row.campaign_id)) as { client_id?: string | null } | undefined;
+      if (parentCamp?.client_id) {
+        const clientRow = db
+          .prepare('SELECT owner_user_id FROM agency_clients WHERE id = ?')
+          .get(parentCamp.client_id) as { owner_user_id?: string } | undefined;
+        isOwningAgency = Boolean(clientRow?.owner_user_id && clientRow.owner_user_id === actorUserId);
+      }
+    }
+    if (!isOwningAgency) {
+      throw new Error('Campagne Web introuvable.');
+    }
+  }
+  const prevStatus = String(row.status || '');
+  if (['completed', 'cancelled', 'stopped'].includes(prevStatus) && (status === 'active' || status === 'paused')) {
+    throw new Error('Cette campagne Web est déjà clôturée ou arrêtée.');
+  }
   if (status === 'active' && String(row.moderation_status || 'approved') !== 'approved') {
     throw new Error('Cette campagne nécessite une validation Admin avant d’être activée.');
   }
-  db.prepare('UPDATE web_campaigns SET status = ?, updated_at = ? WHERE id = ?').run(status, nowIso(), campaignId);
-  schedulePostgresTablesSync(['web_campaigns'], 600);
+  const ts = nowIso();
+  const isTerminal = status === 'completed' || status === 'cancelled' || status === 'stopped';
+  db.prepare('UPDATE web_campaigns SET status = ?, updated_at = ? WHERE id = ?').run(status, ts, campaignId);
+
+  // Sync linked web_deals status with campaign lifecycle
+  if (status === 'paused') {
+    db.prepare("UPDATE web_deals SET status = 'paused', updated_at = ? WHERE web_campaign_id = ? AND status = 'active'").run(
+      ts,
+      campaignId
+    );
+  } else if (status === 'active') {
+    db.prepare("UPDATE web_deals SET status = 'active', updated_at = ? WHERE web_campaign_id = ? AND status = 'paused'").run(
+      ts,
+      campaignId
+    );
+  } else if (isTerminal) {
+    const dealTerminalStatus = status === 'completed' ? 'completed' : 'cancelled';
+    db.prepare(
+      "UPDATE web_deals SET status = ?, updated_at = ? WHERE web_campaign_id = ? AND status IN ('active', 'paused')"
+    ).run(dealTerminalStatus, ts, campaignId);
+  }
+
+  if (isTerminal && !['completed', 'cancelled', 'stopped'].includes(prevStatus)) {
+    const unusedMinor = Math.max(0, Number(row.budget_total_minor || 0) - Number(row.budget_spent_minor || 0));
+    if (unusedMinor > 0) {
+      try {
+        const released = releaseCampaignUnusedEscrow({
+          advertiserUserId: ownerUserId,
+          campaignId,
+          currency: String(row.currency || 'XOF'),
+          amountMinor: unusedMinor,
+          seq: 1,
+          actorUserId,
+          reason: `Libération séquestre ${status === 'completed' ? 'fin' : 'arrêt'} de campagne Web ${String(row.title || campaignId)}`,
+        });
+        if (released.releasedMinor > 0) {
+          schedulePostgresTablesSync(['wallets', 'ledger_transactions', 'ledger_entries'], 800);
+          sendNotification({
+            userId: ownerUserId,
+            title: 'Séquestre Web libéré',
+            body: `Campagne Web « ${String(row.title || campaignId)} » ${status === 'completed' ? 'clôturée' : 'arrêtée'} : ${released.releasedMinor.toLocaleString('fr-FR')} ${String(row.currency || 'XOF')} non dépensés restitués.`,
+            linkView: 'web_ads',
+            dedupKey: `web_camp_escrow_release_${campaignId}`,
+          });
+        }
+      } catch (releaseErr) {
+        const errMsg = releaseErr instanceof Error ? releaseErr.message : String(releaseErr);
+        console.error('[WhatsAds Web Escrow] Échec libération séquestre:', errMsg);
+      }
+    }
+  }
+
+  schedulePostgresTablesSync(['web_campaigns', 'web_deals'], 600);
   const updated = db.prepare('SELECT * FROM web_campaigns WHERE id = ?').get(campaignId) as Record<string, unknown>;
   return mapCampaign(updated);
+}
+
+/**
+ * Expires Web Campaigns past `ends_at` and expired `web_deals`, settling any delivered FORFAIT balance
+ * before marking completed and releasing unused escrow back to the advertiser/agency wallet.
+ */
+export function processWebCampaignLifecycle(): { expiredCampaigns: number; expiredDeals: number; settledForfaitDeals: number } {
+  const db = getDb();
+  const now = nowIso();
+  let expiredCampaigns = 0;
+  let expiredDeals = 0;
+  let settledForfaitDeals = 0;
+
+  // 1. Close expired active/paused web_deals whose duration elapsed
+  const dueDeals = db
+    .prepare(`
+      SELECT d.*, wc.billing_model, wc.budget_total_minor, wc.budget_spent_minor, wc.status AS camp_status,
+             wc.currency AS camp_currency, COALESCE(w.revenue_share_bps, 7500) AS share_bps
+      FROM web_deals d
+      LEFT JOIN web_campaigns wc ON wc.id = d.web_campaign_id
+      LEFT JOIN websites w ON w.id = d.website_id
+      WHERE d.status IN ('active', 'paused') AND d.ends_at <= ?
+    `)
+    .all(now) as Array<Record<string, unknown>>;
+
+  for (const deal of dueDeals) {
+    const dealId = String(deal.id);
+    const webCampId = deal.web_campaign_id ? String(deal.web_campaign_id) : null;
+    if (
+      webCampId &&
+      String(deal.billing_model || '') === 'FORFAIT' &&
+      String(deal.camp_status || '') === 'active'
+    ) {
+      const remMinor = Math.max(0, Number(deal.budget_total_minor || 0) - Number(deal.budget_spent_minor || 0));
+      const deliveredEv = db
+        .prepare("SELECT COUNT(*) AS cnt FROM web_ad_events WHERE web_campaign_id = ? AND quality_status != 'blocked' AND is_preview = 0")
+        .get(webCampId) as { cnt?: number } | undefined;
+      if (remMinor > 0 && Number(deliveredEv?.cnt || 0) > 0) {
+        const shareBps = Math.min(9500, Math.max(4000, Number(deal.share_bps || 7500)));
+        const pubNet = Math.round((remMinor * shareBps) / 10_000);
+        const comm = Math.max(0, remMinor - pubNet);
+        try {
+          settleBillableWebAdEvent({
+            eventId: `forfait_close_${dealId}`,
+            advertiserUserId: String(deal.advertiser_user_id),
+            publisherUserId: String(deal.publisher_user_id),
+            currency: String(deal.camp_currency || deal.currency || 'XOF'),
+            grossSpendMinor: remMinor,
+            commissionMinor: comm,
+            publisherNetMinor: pubNet,
+          });
+          db.prepare('UPDATE web_campaigns SET budget_spent_minor = budget_spent_minor + ?, updated_at = ? WHERE id = ?').run(
+            remMinor,
+            now,
+            webCampId
+          );
+          settledForfaitDeals += 1;
+        } catch (err) {
+          console.error('[WhatsAds Web Lifecycle] Échec règlement final FORFAIT deal:', err instanceof Error ? err.message : err);
+        }
+      }
+    }
+    db.prepare("UPDATE web_deals SET status = 'completed', updated_at = ? WHERE id = ?").run(now, dealId);
+    expiredDeals += 1;
+    if (webCampId && ['active', 'paused'].includes(String(deal.camp_status || ''))) {
+      try {
+        setWebCampaignStatus(webCampId, String(deal.advertiser_user_id), 'completed', { isAdmin: true });
+        expiredCampaigns += 1;
+      } catch {}
+    }
+  }
+
+  // 2. Complete any web_campaigns past ends_at
+  const dueCampaigns = db
+    .prepare(`
+      SELECT id, advertiser_user_id
+      FROM web_campaigns
+      WHERE status IN ('active', 'paused') AND ends_at IS NOT NULL AND ends_at <= ?
+    `)
+    .all(now) as Array<{ id: string; advertiser_user_id: string }>;
+
+  for (const wc of dueCampaigns) {
+    try {
+      setWebCampaignStatus(wc.id, wc.advertiser_user_id, 'completed', { isAdmin: true });
+      expiredCampaigns += 1;
+    } catch {}
+  }
+
+  if (expiredCampaigns > 0 || expiredDeals > 0 || settledForfaitDeals > 0) {
+    schedulePostgresTablesSync(['web_campaigns', 'web_deals', 'wallets', 'ledger_transactions', 'ledger_entries'], 600);
+  }
+  return { expiredCampaigns, expiredDeals, settledForfaitDeals };
 }
 
 // =============================================================================
@@ -1567,10 +1921,13 @@ function isCampaignCompatible(params: {
   if ((c.adCategory === 'adult_18' || c.sensitivityLevel === 'adult_18_plus') && !policy.allowAdult18Globally) return false;
   if (c.adCategory === 'gambling' && !policy.allowGamblingGlobally) return false;
 
-  // 2. Campaign schedule window
+  // 2. Campaign schedule window & daily budget cap
   if (!isPreview) {
     if (c.startsAt && c.startsAt > nowIsoStr) return false;
     if (c.endsAt && c.endsAt < nowIsoStr) return false;
+    if (c.budgetDailyMinor > 0 && getWebCampaignSpentTodayMinor(getDb(), c.id) >= c.budgetDailyMinor) {
+      return false;
+    }
   }
 
   // 3. Publisher Website & Placement Content Category Rules (Allowlist / Blocklist)
@@ -1775,10 +2132,18 @@ export function selectAdForPlacement(params: {
         })) {
           return false;
         }
-        const ecpm = normalizeEcpm(c);
-        return ecpm >= placement.floorCpmMinor || isPreview;
+        const ecpmInPlacementCurrency = convertCurrencyMinor(
+          normalizeEcpm(c),
+          c.currency || 'XOF',
+          placement.currency || 'XOF'
+        );
+        return ecpmInPlacementCurrency >= placement.floorCpmMinor || isPreview;
       })
-      .sort((a, b) => normalizeEcpm(b) - normalizeEcpm(a));
+      .sort(
+        (a, b) =>
+          convertCurrencyMinor(normalizeEcpm(b), b.currency || 'XOF', placement.currency || 'XOF') -
+          convertCurrencyMinor(normalizeEcpm(a), a.currency || 'XOF', placement.currency || 'XOF')
+      );
 
     if (eligible.length > 0) {
       const winner = eligible[0];
@@ -1969,14 +2334,14 @@ function enforceWebBotAndBoostSanction(params: {
 
   // Log fraud alert visible in Admin Fraud Queue & Publisher Web Alerts
   db.prepare(`
-    INSERT INTO fraud_alerts (id, campaign_id, publisher_id, alert_type, severity, details_json, resolved, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+    INSERT INTO fraud_alerts (id, severity, alert_type, campaign_id, user_id, details_json, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'open', ?)
   `).run(
     randomUUID(),
-    params.webCampaignId || null,
-    params.websiteId,
-    params.reasonCode,
     params.reasonCode.includes('BOOST') || params.reasonCode.includes('VPN') ? 'high' : 'medium',
+    params.reasonCode,
+    params.webCampaignId || null,
+    params.publisherUserId,
     JSON.stringify({
       domain: params.domain,
       websiteId: params.websiteId,
@@ -2120,7 +2485,7 @@ export function recordWebAdEvent(params: {
     .prepare(`
       SELECT p.id, p.website_id, p.publisher_user_id,
              w.domain, w.site_name, w.revenue_share_bps, w.country_code, w.status AS site_status,
-             w.sanction_status, w.bot_strike_count
+             w.sanction_status, w.bot_strike_count, w.quality_score, w.verification_status
       FROM web_placements p
       INNER JOIN websites w ON w.id = p.website_id
       WHERE p.placement_key = ?
@@ -2294,11 +2659,20 @@ export function recordWebAdEvent(params: {
 
     if (isBillable && params.webCampaignId) {
       const cRow = db
-        .prepare('SELECT advertiser_user_id, currency, billing_model, bid_minor, budget_total_minor, budget_spent_minor FROM web_campaigns WHERE id = ?')
+        .prepare('SELECT advertiser_user_id, currency, billing_model, bid_minor, budget_total_minor, budget_daily_minor, budget_spent_minor, target_placement_id, status FROM web_campaigns WHERE id = ?')
         .get(params.webCampaignId) as Record<string, unknown> | undefined;
-      if (cRow) {
+      if (!cRow || String(cRow.status || '') !== 'active') {
+        isBillable = false;
+        costMinor = 0;
+        qualityReason = cRow ? 'campaign_not_active' : 'campaign_not_found';
+      } else {
         const bm = String(cRow.billing_model);
         const bid = Number(cRow.bid_minor || 0);
+        const isDeliveryHit =
+          params.eventType === 'web_ad_impression' ||
+          params.eventType === 'web_ad_viewable_impression' ||
+          params.eventType === 'web_ad_click';
+
         if (bm === 'CPC' && params.eventType === 'web_ad_click') {
           costMinor = bid;
         } else if (bm === 'CPM' && params.eventType === 'web_ad_impression') {
@@ -2311,23 +2685,74 @@ export function recordWebAdEvent(params: {
           costMinor = Math.max(1, bid);
         } else if (bm === 'CPA' && (params.eventType === 'web_purchase' || params.eventType === 'web_conversion_validated')) {
           costMinor = Math.max(1, bid);
+        } else if (bm === 'CPD' && isDeliveryHit) {
+          const spentToday = getWebCampaignSpentTodayMinor(db, params.webCampaignId);
+          costMinor = Math.max(0, bid - spentToday);
+        } else if (bm === 'FORFAIT' && isDeliveryHit) {
+          const dealRow = db
+            .prepare("SELECT duration_days FROM web_deals WHERE web_campaign_id = ? AND status = 'active' LIMIT 1")
+            .get(params.webCampaignId) as { duration_days?: number } | undefined;
+          const totalBud = Math.max(1, Number(cRow.budget_total_minor || 0));
+          const dailyTarget = dealRow?.duration_days
+            ? Math.max(1, Math.round(totalBud / Math.max(1, Number(dealRow.duration_days))))
+            : Math.max(1, bid || totalBud);
+          const spentToday = getWebCampaignSpentTodayMinor(db, params.webCampaignId);
+          costMinor = Math.max(0, dailyTarget - spentToday);
         }
+
         const remaining = Math.max(0, Number(cRow.budget_total_minor || 0) - Number(cRow.budget_spent_minor || 0));
         if (costMinor > remaining) {
           costMinor = remaining;
         }
+        const dailyCap = Number(cRow.budget_daily_minor || 0);
+        if (dailyCap > 0 && costMinor > 0) {
+          const spentToday = getWebCampaignSpentTodayMinor(db, params.webCampaignId);
+          const dailyRemaining = Math.max(0, dailyCap - spentToday);
+          if (dailyRemaining <= 0) {
+            costMinor = 0;
+            isBillable = false;
+            qualityReason = 'daily_budget_cap_reached';
+          } else if (costMinor > dailyRemaining) {
+            costMinor = dailyRemaining;
+          }
+        }
+        if (costMinor <= 0) {
+          isBillable = false;
+          if (!qualityReason) {
+            qualityReason =
+              remaining <= 0
+                ? 'budget_total_exhausted'
+                : bm === 'CPD' || bm === 'FORFAIT'
+                  ? 'daily_forfait_already_settled'
+                  : 'non_billable_event_type';
+          }
+        }
         if (costMinor > 0) {
-          const shareBps = Math.min(9500, Math.max(4000, Number(pRow.revenue_share_bps || 7500)));
+          const policy = getWebAdsGlobalPolicy();
+          const qScore = Number(pRow.quality_score ?? 65);
+          const isVerified = String(pRow.verification_status || '') === 'verified';
+          const tierShareBps =
+            qScore >= 85 && isVerified
+              ? policy.defaultPremiumShareBps
+              : isVerified || qScore >= 60
+                ? policy.defaultCertifiedShareBps
+                : policy.defaultStandardShareBps;
+          const storedShareBps = Number(pRow.revenue_share_bps || 0);
+          const effectiveRawBps =
+            storedShareBps > 0 && Math.abs(storedShareBps - policy.defaultCertifiedShareBps) > 50
+              ? storedShareBps
+              : tierShareBps;
+          const shareBps = Math.min(9500, Math.max(4000, effectiveRawBps));
           pubEarningMinor = Math.round((costMinor * shareBps) / 10_000);
           feeMinor = Math.max(0, costMinor - pubEarningMinor);
           db.prepare(`
             UPDATE web_campaigns
             SET budget_spent_minor = budget_spent_minor + ?,
-                status = CASE WHEN budget_spent_minor + ? >= budget_total_minor THEN 'completed' ELSE status END,
                 updated_at = ?
             WHERE id = ?
-          `).run(costMinor, costMinor, nowIso(), params.webCampaignId);
+          `).run(costMinor, nowIso(), params.webCampaignId);
 
+          let settlementOk = false;
           try {
             settleBillableWebAdEvent({
               eventId: idem,
@@ -2338,10 +2763,56 @@ export function recordWebAdEvent(params: {
               commissionMinor: feeMinor,
               publisherNetMinor: pubEarningMinor,
             });
-          } catch {
-            // Preserve event write if ledger balance unavailable in test flow
+            settlementOk = true;
+          } catch (settlementErr) {
+            const errMsg = settlementErr instanceof Error ? settlementErr.message : String(settlementErr);
+            console.error('[WhatsAds Web Ledger] Échec du règlement Grand Livre sur événement Web:', errMsg);
+            recordForensicIncident({
+              userId: String(pRow.publisher_user_id),
+              userRole: 'publisher',
+              actorType: 'system',
+              channelType: 'web_ads',
+              sourceModule: 'web_ads_ledger_settlement',
+              incidentCategory: 'ledger_settlement_failure',
+              methodCode: 'WEB_LEDGER_SETTLE_ERROR',
+              severity: 'high',
+              actionTaken: 'settlement_flagged_zero_accrual',
+              cause: `${params.webCampaignId || websiteId} : ${errMsg.slice(0, 220)}`,
+              reason: `Échec de crédit Grand Livre pour l’événement Web ${idem} (brut=${costMinor}, net=${pubEarningMinor}).`,
+              ipAddress: cleanIp === '0.0.0.0' ? null : cleanIp,
+              userAgent: params.userAgent,
+              requestPath: '/api/v1/web-ads/track',
+              httpStatus: 500,
+              headers: params.headers,
+            });
+            db.prepare(`
+              UPDATE web_campaigns
+              SET budget_spent_minor = MAX(0, budget_spent_minor - ?),
+                  updated_at = ?
+              WHERE id = ?
+            `).run(costMinor, nowIso(), params.webCampaignId);
+            costMinor = 0;
+            pubEarningMinor = 0;
+            feeMinor = 0;
+            isBillable = false;
+            qualityStatus = 'orange';
+            qualityReason = 'ledger_settlement_retry_required';
           }
-          schedulePostgresTablesSync(['web_campaigns', 'wallets', 'ledger_transactions', 'ledger_entries'], 1000);
+          if (settlementOk) {
+            const remainingAfter = Math.max(0, remaining - costMinor);
+            const minUnitCost =
+              bm === 'CPM' || bm === 'vCPM'
+                ? Math.max(1, Math.round(bid / 1000))
+                : bm === 'CPD' || bm === 'FORFAIT'
+                  ? 1
+                  : Math.max(1, bid);
+            if (remainingAfter === 0 || (remainingAfter > 0 && remainingAfter < minUnitCost)) {
+              try {
+                setWebCampaignStatus(params.webCampaignId, String(cRow.advertiser_user_id), 'completed', { isAdmin: true });
+              } catch {}
+            }
+            schedulePostgresTablesSync(['web_campaigns', 'web_deals', 'wallets', 'ledger_transactions', 'ledger_entries'], 1000);
+          }
         }
       }
     }
@@ -2686,6 +3157,9 @@ export function computeWebCampaignForecast(params: {
   bidMinor?: number;
   currency?: string;
   countryCodes?: string[];
+  formats?: string[];
+  targetSiteCategories?: string[];
+  conversionGoal?: string;
 }) {
   const db = getDb();
   const budget = Math.max(500, Math.round(Number(params.budgetTotalMinor || 15000)));
@@ -2694,24 +3168,59 @@ export function computeWebCampaignForecast(params: {
     ? params.billingModel
     : 'CPM';
   const defaultBid =
-    bm === 'CPC' ? 50 : bm === 'CPV' ? 20 : bm === 'CPL' ? 250 : bm === 'CPA' ? 800 : bm === 'vCPM' ? 600 : 450;
+    bm === 'CPC' ? 50 : bm === 'CPV' ? 20 : bm === 'CPL' ? 250 : bm === 'CPA' ? 800 : bm === 'vCPM' ? 600 : bm === 'CPD' ? 2500 : 450;
   const bid = Math.max(10, Math.round(Number(params.bidMinor || defaultBid)));
   const currency = String(params.currency || 'XOF').toUpperCase().slice(0, 6);
+  const countries = Array.isArray(params.countryCodes)
+    ? params.countryCodes.map((c) => String(c || '').trim().toUpperCase().slice(0, 2)).filter(Boolean)
+    : [];
+  const filterByCountry = countries.length > 0 && !countries.includes('ALL');
+  const requestedFormats = Array.isArray(params.formats)
+    ? params.formats.map((f) => String(f || '').trim()).filter((f) => f && f !== 'ALL')
+    : [];
+  const requestedCategories = Array.isArray(params.targetSiteCategories)
+    ? params.targetSiteCategories.map((c) => String(c || '').trim()).filter((c) => c && c !== 'ALL')
+    : [];
 
-  const netStats = db
+  const placementRows = db
     .prepare(`
-      SELECT
-        COUNT(DISTINCT p.id) AS active_placements,
-        COUNT(DISTINCT w.id) AS active_sites,
-        AVG(w.revenue_share_bps) AS avg_share_bps
+      SELECT p.id, p.format, p.floor_cpm_minor, w.id AS website_id, w.country_code, w.audience_countries_json,
+             w.category, w.revenue_share_bps
       FROM web_placements p
       INNER JOIN websites w ON w.id = p.website_id
       WHERE p.active = 1 AND w.status = 'active'
     `)
-    .get() as { active_placements?: number; active_sites?: number; avg_share_bps?: number };
+    .all() as Array<Record<string, unknown>>;
 
-  const activePlacements = Number(netStats?.active_placements || 0);
-  const avgShareBps = Math.min(8500, Math.max(6500, Math.round(Number(netStats?.avg_share_bps || 7500))));
+  const matchingPlacements = placementRows.filter((r) => {
+    if (filterByCountry) {
+      const siteCc = String(r.country_code || '').toUpperCase();
+      const audCcs = safeJsonArray(r.audience_countries_json, []).map((x) => x.toUpperCase());
+      const matchesCountry = countries.some((cc) => cc === siteCc || audCcs.includes(cc));
+      if (!matchesCountry) return false;
+    }
+    if (requestedFormats.length > 0 && !requestedFormats.includes(String(r.format || ''))) {
+      return false;
+    }
+    if (requestedCategories.length > 0 && !requestedCategories.includes(String(r.category || ''))) {
+      return false;
+    }
+    return true;
+  });
+
+  const activePlacements = matchingPlacements.length;
+  const activeSites = new Set(matchingPlacements.map((r) => String(r.website_id))).size;
+  const avgShareRaw =
+    matchingPlacements.length > 0
+      ? matchingPlacements.reduce((s, r) => s + Number(r.revenue_share_bps || 7500), 0) / matchingPlacements.length
+      : 7500;
+  const avgShareBps = Math.min(8500, Math.max(6500, Math.round(avgShareRaw)));
+
+  const estimatedDays = Math.max(1, Math.ceil(budget / daily));
+  const geoScopeMult = filterByCountry
+    ? Math.min(1.35, Math.max(0.85, 0.85 + countries.length * 0.12))
+    : 1.25;
+  const formatMult = requestedFormats.length > 0 ? Math.min(1.2, 0.85 + requestedFormats.length * 0.08) : 1;
 
   let baseImpressions = 0;
   if (bm === 'CPM') baseImpressions = Math.round((budget / bid) * 1000);
@@ -2720,13 +3229,24 @@ export function computeWebCampaignForecast(params: {
   else if (bm === 'CPV') baseImpressions = Math.round((budget / bid) / 0.28);
   else if (bm === 'CPL') baseImpressions = Math.round((budget / bid) / 0.005);
   else if (bm === 'CPA') baseImpressions = Math.round((budget / bid) / 0.002);
-  else baseImpressions = Math.round((budget / 450) * 1000);
+  else if (bm === 'CPD') {
+    const activeDays = Math.max(1, Math.round(budget / Math.max(50, bid)));
+    baseImpressions = Math.round(activeDays * 2200 * geoScopeMult * formatMult);
+  } else {
+    // FORFAIT
+    const effectiveEcpm = Math.max(250, Math.min(1200, bid > 100 ? Math.round(bid * 0.05) : 420));
+    baseImpressions = Math.round((budget / effectiveEcpm) * 1000 * geoScopeMult);
+  }
+
+  baseImpressions = Math.max(100, Math.round(baseImpressions * (bm === 'CPD' || bm === 'FORFAIT' ? 1 : geoScopeMult * formatMult)));
+  const goalCvrBoost =
+    params.conversionGoal === 'whatsapp' ? 1.25 : params.conversionGoal === 'lead' ? 1.15 : params.conversionGoal === 'purchase' ? 0.85 : 1;
 
   const mkScenario = (label: string, mult: number, ctr: number, cvr: number) => {
     const impressions = Math.max(100, Math.round(baseImpressions * mult));
     const viewableImpressions = Math.round(impressions * (bm === 'vCPM' ? 0.78 : 0.66));
     const clicks = Math.max(1, Math.round(impressions * ctr));
-    const conversions = Math.max(0, Math.round(clicks * cvr));
+    const conversions = Math.max(0, Math.round(clicks * cvr * goalCvrBoost));
     return { label, impressions, viewableImpressions, clicks, conversions };
   };
 
@@ -2736,9 +3256,10 @@ export function computeWebCampaignForecast(params: {
     bidMinor: bid,
     budgetTotalMinor: budget,
     budgetDailyMinor: daily,
-    estimatedDays: Math.max(1, Math.ceil(budget / daily)),
+    estimatedDays,
+    targetedCountries: filterByCountry ? countries : ['ALL'],
     eligibleInventory: {
-      activeSites: Number(netStats?.active_sites || 0),
+      activeSites,
       activePlacements,
     },
     estimatedPublisherSharePct: Number((avgShareBps / 100).toFixed(1)),
@@ -2751,7 +3272,7 @@ export function computeWebCampaignForecast(params: {
       favorable: mkScenario('Favorable', 1.32, 0.026, 0.075),
     },
     disclaimer:
-      'Estimations indicatives basées sur des hypothèses prudentes du réseau Web. Aucun résultat n’est garanti.',
+      'Estimations indicatives basées sur l’inventaire compatible sélectionné et des hypothèses prudentes. Aucun résultat n’est garanti.',
   };
 }
 
@@ -3089,7 +3610,9 @@ function aggregateWebEventsAnalytics(
 
   const recentAlerts = db
     .prepare(`
-      SELECT f.id, f.alert_type, f.severity, f.details_json, f.resolved, f.created_at
+      SELECT f.id, f.alert_type, f.severity, f.details_json,
+             CASE WHEN f.status != 'open' THEN 1 ELSE 0 END AS resolved,
+             f.created_at
       FROM fraud_alerts f
       WHERE f.alert_type IN ('WEB_BOT_BLOCKED', 'WEB_BOOST_TRAFFIC_BLOCKED', 'WEB_VPN_PROXY_BLOCKED')
       ORDER BY f.created_at DESC
@@ -3283,15 +3806,19 @@ export function getAdvertiserWebAnalytics(advertiserUserId: string, webCampaignI
 }
 
 export function getAgencyWebAnalytics(agencyUserId: string, webCampaignId?: string) {
-  const baseScope = `(c.advertiser_user_id = ? OR c.campaign_id IN (
-    SELECT id FROM campaigns WHERE advertiser_user_id = ? OR client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
-  ))`;
+  const baseScope = `(c.advertiser_user_id = ?
+    OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+    OR c.campaign_id IN (
+      SELECT id FROM campaigns WHERE advertiser_user_id = ? OR client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+    ))`;
   if (webCampaignId) {
-    return aggregateWebEventsAnalytics(`${baseScope} AND c.id = ?`, [agencyUserId, agencyUserId, agencyUserId, webCampaignId], {
-      includeRawIp: true,
-    });
+    return aggregateWebEventsAnalytics(
+      `${baseScope} AND c.id = ?`,
+      [agencyUserId, agencyUserId, agencyUserId, agencyUserId, webCampaignId],
+      { includeRawIp: true }
+    );
   }
-  return aggregateWebEventsAnalytics(baseScope, [agencyUserId, agencyUserId, agencyUserId], {
+  return aggregateWebEventsAnalytics(baseScope, [agencyUserId, agencyUserId, agencyUserId, agencyUserId], {
     includeRawIp: true,
   });
 }
@@ -3647,7 +4174,7 @@ export function adminUpdatePlacement(
 export function adminUpdateWebCampaign(
   campaignId: string,
   patch: {
-    status?: 'draft' | 'active' | 'paused' | 'completed';
+    status?: 'draft' | 'active' | 'paused' | 'completed' | 'cancelled' | 'stopped';
     adCategory?: string;
     sensitivityLevel?: AdSensitivityLevel;
     moderationStatus?: 'approved' | 'pending_review' | 'rejected';
@@ -3663,12 +4190,24 @@ export function adminUpdateWebCampaign(
     patch.moderationStatus && ['approved', 'pending_review', 'rejected'].includes(patch.moderationStatus)
       ? patch.moderationStatus
       : existing.moderationStatus;
-  let status =
-    patch.status && ['draft', 'active', 'paused', 'completed'].includes(patch.status) ? patch.status : existing.status;
-  if (moderationStatus === 'rejected') status = 'paused';
-  if (patch.moderationStatus === 'approved' && !patch.status && existing.status === 'paused') {
-    status = 'active';
+  let targetStatus: WebCampaignRecord['status'] =
+    patch.status && ['draft', 'active', 'paused', 'completed', 'cancelled', 'stopped'].includes(patch.status)
+      ? patch.status
+      : existing.status;
+
+  if (moderationStatus === 'rejected' && !patch.status) {
+    targetStatus = 'cancelled';
+  } else if (patch.moderationStatus === 'approved' && !patch.status && existing.status === 'paused') {
+    targetStatus = 'active';
   }
+
+  if (
+    ['completed', 'cancelled', 'stopped'].includes(existing.status) &&
+    ['draft', 'active', 'paused'].includes(targetStatus)
+  ) {
+    throw new Error('Impossible de réactiver ou modifier vers un état actif une campagne Web déjà clôturée ou annulée.');
+  }
+
   const adCategory = patch.adCategory ? String(patch.adCategory).slice(0, 60) : existing.adCategory;
   const sensitivityLevel: AdSensitivityLevel =
     patch.sensitivityLevel && ['standard', 'sensitive', 'adult_18_plus'].includes(patch.sensitivityLevel)
@@ -3680,9 +4219,18 @@ export function adminUpdateWebCampaign(
 
   db.prepare(`
     UPDATE web_campaigns
-    SET status = ?, ad_category = ?, sensitivity_level = ?, moderation_status = ?, moderation_note = ?, updated_at = ?
+    SET ad_category = ?, sensitivity_level = ?, moderation_status = ?, moderation_note = ?, updated_at = ?
     WHERE id = ?
-  `).run(status, adCategory, sensitivityLevel, moderationStatus, moderationNote, nowIso(), campaignId);
+  `).run(adCategory, sensitivityLevel, moderationStatus, moderationNote, nowIso(), campaignId);
+
+  if (targetStatus !== existing.status) {
+    if (targetStatus === 'draft') {
+      db.prepare('UPDATE web_campaigns SET status = ?, updated_at = ? WHERE id = ?').run('draft', nowIso(), campaignId);
+    } else {
+      return setWebCampaignStatus(campaignId, existing.advertiserUserId, targetStatus, { isAdmin: true });
+    }
+  }
+
   schedulePostgresTablesSync(['web_campaigns'], 600);
   return mapCampaign(db.prepare('SELECT * FROM web_campaigns WHERE id = ?').get(campaignId) as Record<string, unknown>);
 }

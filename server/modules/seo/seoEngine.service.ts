@@ -18,6 +18,7 @@ import { fetchFromCloudflareR2, uploadBufferToCloudflareR2 } from '../media/clou
 import { compressImageBuffer, compressVideoBuffer } from '../media/mediaOptimizer.service.ts';
 import { GoogleGenAI } from '@google/genai';
 import { getGscAdminConfig } from './googleSearchConsole.service.ts';
+import { applyDynamicSiteTokens, stripMarkdownForSchema } from '../site/faq.service.ts';
 
 export const SEO_CHANNEL_CATALOG: Array<{
   slug: string;
@@ -2790,9 +2791,14 @@ export function renderProgrammaticGeoChannelHtml(params: {
     )
     .get(countryCode) as { total: number; reach: number };
 
-  const activeFaqs = db
-    .prepare('SELECT question, answer FROM faq_items WHERE active = 1 ORDER BY sort_order ASC LIMIT 6')
-    .all() as Array<{ question: string; answer: string }>;
+  const activeFaqs = (
+    db
+      .prepare('SELECT question, answer FROM faq_items WHERE active = 1 ORDER BY sort_order ASC LIMIT 6')
+      .all() as Array<{ question: string; answer: string }>
+  ).map((f) => ({
+    question: applyDynamicSiteTokens(String(f.question || ''), cfg),
+    answer: applyDynamicSiteTokens(String(f.answer || ''), cfg),
+  }));
 
   const localKeywords = db
     .prepare(
@@ -2803,7 +2809,10 @@ export function renderProgrammaticGeoChannelHtml(params: {
     )
     .all(countryCode, channel.channelType) as Array<{ keyword: string }>;
 
-  const canonical = `${params.baseUrl.replace(/\/+$/, '')}/pub/${countryCode.toLowerCase()}/${channel.slug}`;
+  const cleanBase = params.baseUrl.replace(/\/+$/, '');
+  const canonical = `${cleanBase}/pub/${countryCode.toLowerCase()}/${channel.slug}`;
+  const rawOgImg = cfg.ogImageUrl || cfg.siteLogoUrl || '/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp';
+  const ogImageAbs = /^https?:\/\//i.test(rawOgImg) ? rawOgImg : `${cleanBase}${rawOgImg.startsWith('/') ? rawOgImg : `/${rawOgImg}`}`;
   const title = `${channel.headlineAction} au ${countryMeta.countryName} (${countryMeta.defaultCity}) | ${cfg.siteName}`;
   const desc = `${channel.summary} Démarrez au ${countryMeta.countryName} avec paiements sécurisés, tarifs transparents et protection anti-fraude.`;
   const metaKeywords = Array.from(
@@ -2819,7 +2828,7 @@ export function renderProgrammaticGeoChannelHtml(params: {
     '@type': 'Service',
     name: `${channel.headlineAction} — ${countryMeta.countryName}`,
     description: desc,
-    provider: { '@type': 'Organization', name: cfg.siteName, url: params.baseUrl },
+    provider: { '@type': 'Organization', name: cfg.siteName, url: cleanBase },
     areaServed: { '@type': 'Country', name: countryMeta.countryName },
     url: canonical,
   });
@@ -2829,8 +2838,8 @@ export function renderProgrammaticGeoChannelHtml(params: {
     '@type': 'FAQPage',
     mainEntity: activeFaqs.map((f) => ({
       '@type': 'Question',
-      name: f.question,
-      acceptedAnswer: { '@type': 'Answer', text: f.answer },
+      name: stripMarkdownForSchema(f.question),
+      acceptedAnswer: { '@type': 'Answer', text: stripMarkdownForSchema(f.answer) },
     })),
   });
 
@@ -2844,10 +2853,18 @@ export function renderProgrammaticGeoChannelHtml(params: {
   <meta name="keywords" content="${escapeHtml(metaKeywords)}" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="${escapeHtml(canonical)}" />
+  <link rel="alternate" hreflang="fr" href="${escapeHtml(canonical)}" />
+  <link rel="alternate" hreflang="x-default" href="${escapeHtml(canonical)}" />
+  <meta property="og:site_name" content="${escapeHtml(cfg.siteName || 'WhatsAds')}" />
   <meta property="og:title" content="${escapeHtml(title)}" />
   <meta property="og:description" content="${escapeHtml(desc)}" />
+  <meta property="og:image" content="${escapeHtml(ogImageAbs)}" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="${escapeHtml(canonical)}" />
+  <meta name="twitter:card" content="${escapeHtml(cfg.twitterCard || 'summary_large_image')}" />
+  <meta name="twitter:title" content="${escapeHtml(title)}" />
+  <meta name="twitter:description" content="${escapeHtml(desc)}" />
+  <meta name="twitter:image" content="${escapeHtml(ogImageAbs)}" />
   <script type="application/ld+json">${jsonLd}</script>
   <script type="application/ld+json">${faqJsonLd}</script>
   <style>
@@ -2868,7 +2885,7 @@ export function renderProgrammaticGeoChannelHtml(params: {
       <div class="kicker">${escapeHtml(cfg.siteName)} · ${escapeHtml(countryMeta.countryName)} (${escapeHtml(countryMeta.defaultCity)})</div>
       <h1>${escapeHtml(channel.headlineAction)} au ${escapeHtml(countryMeta.countryName)}</h1>
       <p>${escapeHtml(channel.summary)}</p>
-      <a class="cta" href="/?page=contact">Lancer une campagne ${escapeHtml(channel.label)} au ${escapeHtml(countryMeta.countryName)}</a>
+      <a class="cta" href="/?intent=launch_campaign&channel=${encodeURIComponent(channel.slug)}&country=${encodeURIComponent(countryCode)}">Lancer une campagne ${escapeHtml(channel.label)} au ${escapeHtml(countryMeta.countryName)}</a>
     </header>
 
     <section class="grid">
@@ -2900,7 +2917,7 @@ export function renderProgrammaticGeoChannelHtml(params: {
       ${activeFaqs
         .map(
           (f) =>
-            `<article style="margin-bottom:14px"><h3 style="font-size:16px;margin:0 0 4px">${escapeHtml(f.question)}</h3><p style="margin:0;color:#475569">${escapeHtml(f.answer)}</p></article>`
+            `<article style="margin-bottom:14px"><h3 style="font-size:16px;margin:0 0 4px">${escapeHtml(stripMarkdownForSchema(f.question))}</h3><p style="margin:0;color:#475569">${escapeHtml(stripMarkdownForSchema(f.answer))}</p></article>`
         )
         .join('')}
     </section>
@@ -2918,9 +2935,12 @@ export function renderCreatorShowcaseSsrHtml(baseUrl: string, slug: string): str
   if (!creator) return null;
   const cfg = getPublicSiteConfig();
   const countryMeta = WORLD_COUNTRY_META[creator.countryCode] || WORLD_COUNTRY_META.BJ;
-  const canonical = `${baseUrl.replace(/\/+$/, '')}/createur/${creator.slug}`;
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const canonical = `${cleanBase}/createur/${creator.slug}`;
   const title = `${creator.publicName} — Créateur Vérifié (${creator.city || countryMeta.defaultCity}, ${countryMeta.countryName}) | ${cfg.siteName}`;
   const desc = `${creator.bio} Audience estimée : ${creator.declaredAudienceSize.toLocaleString('fr-FR')} · Score de confiance : ${creator.trustScore}/100.`;
+  const rawOg = cfg.ogImageUrl || cfg.siteLogoUrl || '/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp';
+  const ogImageAbs = /^https?:\/\//i.test(rawOg) ? rawOg : `${cleanBase}${rawOg.startsWith('/') ? rawOg : `/${rawOg}`}`;
 
   const jsonLd = safeJsonLd({
     '@context': 'https://schema.org',
@@ -2946,8 +2966,17 @@ export function renderCreatorShowcaseSsrHtml(baseUrl: string, slug: string): str
   <meta name="description" content="${escapeHtml(desc)}" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="${escapeHtml(canonical)}" />
+  <meta property="og:site_name" content="${escapeHtml(cfg.siteName || 'WhatsAds')}" />
+  <meta property="og:type" content="profile" />
+  <meta property="og:url" content="${escapeHtml(canonical)}" />
   <meta property="og:title" content="${escapeHtml(title)}" />
   <meta property="og:description" content="${escapeHtml(desc)}" />
+  <meta property="og:image" content="${escapeHtml(ogImageAbs)}" />
+  <meta name="twitter:card" content="${escapeHtml(cfg.twitterCard || 'summary_large_image')}" />
+  <meta name="twitter:title" content="${escapeHtml(title)}" />
+  <meta name="twitter:description" content="${escapeHtml(desc)}" />
+  <meta name="twitter:image" content="${escapeHtml(ogImageAbs)}" />
+  ${cfg.twitterSite ? `<meta name="twitter:site" content="${escapeHtml(cfg.twitterSite)}" />` : ''}
   <script type="application/ld+json">${jsonLd}</script>
 </head>
 <body style="font-family:system-ui,sans-serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.6;color:#0f172a">
@@ -2968,15 +2997,62 @@ export function renderCreatorShowcaseSsrHtml(baseUrl: string, slug: string): str
 export function buildStructuredSeoBundle(baseUrl: string, reqPath = '/') {
   const cfg = getPublicSiteConfig();
   const db = getDb();
-  const faqs = db
-    .prepare('SELECT id, category, question, answer, tags, sort_order FROM faq_items WHERE active = 1 ORDER BY sort_order ASC LIMIT 12')
-    .all() as Array<{ id: string; category: string; question: string; answer: string; tags: string; sort_order: number }>;
+  const faqs = (
+    db
+      .prepare('SELECT id, category, question, answer, tags, sort_order FROM faq_items WHERE active = 1 ORDER BY sort_order ASC LIMIT 12')
+      .all() as Array<{ id: string; category: string; question: string; answer: string; tags: string; sort_order: number }>
+  ).map((f) => ({
+    ...f,
+    question: applyDynamicSiteTokens(String(f.question || ''), cfg),
+    answer: applyDynamicSiteTokens(String(f.answer || ''), cfg),
+  }));
 
   const cleanBase = baseUrl.replace(/\/+$/, '');
-  const cleanPath = !reqPath || reqPath === '/' ? '/' : reqPath.startsWith('/') ? reqPath : `/${reqPath}`;
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(
+      reqPath.startsWith('http')
+        ? reqPath
+        : `http://localhost${reqPath.startsWith('/') ? '' : '/'}${reqPath}`
+    );
+  } catch {
+    parsedUrl = new URL('http://localhost/');
+  }
+  const pathname = parsedUrl.pathname || '/';
+  const pageParam = (parsedUrl.searchParams.get('page') || '').trim().toLowerCase();
+  const knownQueryPages: Record<string, { label: string; title: string; description: string }> = {
+    about: {
+      label: 'À propos',
+      title: `À propos de ${cfg.siteName || 'WhatsAds'} — Régie Publicitaire & Monétisation Locale`,
+      description: `Découvrez la mission, la gouvernance, le moteur d’allocation multi-éditeurs et les garanties de confiance de ${cfg.siteName || 'WhatsAds'}.`,
+    },
+    contact: {
+      label: 'Contact',
+      title: `Contact & Support Direct — ${cfg.siteName || 'WhatsAds'}`,
+      description: `Contactez l’équipe ${cfg.siteName || 'WhatsAds'} pour vos campagnes annonceurs, comptes agences, intégrations SDK ou assistance éditeurs.`,
+    },
+    privacy: {
+      label: 'Confidentialité',
+      title: `Politique de Confidentialité & Protection des Données — ${cfg.siteName || 'WhatsAds'}`,
+      description: `Engagements RGPD, confidentialité SHA-256 des spectateurs et gestion des consentements sur ${cfg.siteName || 'WhatsAds'}.`,
+    },
+    terms: {
+      label: 'Conditions',
+      title: `Conditions Générales d’Utilisation & Charte Financière — ${cfg.siteName || 'WhatsAds'}`,
+      description: `Règles de séquestre financier, partages de revenus éditeurs et conformité publicitaire de ${cfg.siteName || 'WhatsAds'}.`,
+    },
+  };
+  const matchedQueryPage = pathname === '/' && pageParam && knownQueryPages[pageParam] ? knownQueryPages[pageParam] : null;
+  const cleanPath = matchedQueryPage ? `/?page=${pageParam}` : pathname === '/' ? '/' : pathname;
   const isCustomCanonical = Boolean(cfg.seoCanonicalUrl && cfg.seoCanonicalUrl.trim());
   const baseCanonical = isCustomCanonical ? cfg.seoCanonicalUrl.replace(/\/+$/, '') : cleanBase;
   const canonical = cleanPath === '/' ? `${baseCanonical}/` : `${baseCanonical}${cleanPath}`;
+  const pageTitle = matchedQueryPage
+    ? matchedQueryPage.title
+    : cfg.seoTitle || `${cfg.siteName} — Publicité WhatsApp & Réseaux`;
+  const pageDescription = matchedQueryPage
+    ? matchedQueryPage.description
+    : cfg.seoDescription || cfg.siteDescription;
   const resolveAbsoluteUrl = (u: string) => {
     if (!u) return `${cleanBase}/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp`;
     if (/^https?:\/\//i.test(u)) return u;
@@ -2991,7 +3067,7 @@ export function buildStructuredSeoBundle(baseUrl: string, reqPath = '/') {
     '@type': 'Organization',
     name: cfg.siteName || 'WhatsAds',
     legalName: cfg.companyLegalName || 'GROUPE GENUIS BOX SARL',
-    description: cfg.seoDescription || cfg.siteDescription,
+    description: pageDescription,
     url: `${baseCanonical}/`,
     logo: logoAbs,
     email: cfg.contactEmail,
@@ -3010,7 +3086,7 @@ export function buildStructuredSeoBundle(baseUrl: string, reqPath = '/') {
     applicationCategory: 'BusinessApplication',
     operatingSystem: 'Web, Android, iOS',
     url: canonical,
-    description: cfg.seoDescription || cfg.siteDescription,
+    description: pageDescription,
     publisher: {
       '@type': 'Organization',
       name: cfg.companyLegalName || cfg.siteName || 'WhatsAds',
@@ -3032,15 +3108,7 @@ export function buildStructuredSeoBundle(baseUrl: string, reqPath = '/') {
             {
               '@type': 'ListItem',
               position: 2,
-              name: cleanPath.includes('about')
-                ? 'À propos'
-                : cleanPath.includes('contact')
-                ? 'Contact'
-                : cleanPath.includes('privacy')
-                ? 'Confidentialité'
-                : cleanPath.includes('terms')
-                ? 'Conditions'
-                : 'Page',
+              name: matchedQueryPage ? matchedQueryPage.label : 'Page',
               item: canonical,
             },
           ]
@@ -3055,10 +3123,10 @@ export function buildStructuredSeoBundle(baseUrl: string, reqPath = '/') {
           '@type': 'FAQPage',
           mainEntity: faqs.slice(0, 12).map((f) => ({
             '@type': 'Question',
-            name: f.question,
+            name: stripMarkdownForSchema(f.question),
             acceptedAnswer: {
               '@type': 'Answer',
-              text: f.answer,
+              text: stripMarkdownForSchema(f.answer),
             },
           })),
         }
@@ -3069,6 +3137,8 @@ export function buildStructuredSeoBundle(baseUrl: string, reqPath = '/') {
     faqs,
     cleanBase,
     canonical,
+    pageTitle,
+    pageDescription,
     ogImageAbs,
     logoAbs,
     orgSchema,
@@ -3083,6 +3153,8 @@ export function injectDynamicSeoIntoHtml(rawHtml: string, baseUrl: string, reqPa
     cfg,
     faqs,
     canonical,
+    pageTitle,
+    pageDescription,
     ogImageAbs,
     orgSchema,
     webAppSchema,
@@ -3090,14 +3162,14 @@ export function injectDynamicSeoIntoHtml(rawHtml: string, baseUrl: string, reqPa
     faqSchema,
   } = buildStructuredSeoBundle(baseUrl, reqPath);
 
-  const safeTitle = escapeHtml(cfg.seoTitle || `${cfg.siteName} — Publicité WhatsApp & Réseaux`);
-  const safeDesc = escapeHtml(cfg.seoDescription || cfg.siteDescription);
+  const safeTitle = escapeHtml(pageTitle);
+  const safeDesc = escapeHtml(pageDescription);
   const safeKw = escapeHtml(cfg.seoKeywords || '');
   const safeAuthor = escapeHtml(cfg.seoAuthor || cfg.companyLegalName || cfg.siteName);
   const safeRobots = escapeHtml(cfg.seoRobotsMeta || 'index, follow');
   const safeCanonical = escapeHtml(canonical);
-  const safeOgTitle = escapeHtml(cfg.ogTitle || cfg.seoTitle);
-  const safeOgDesc = escapeHtml(cfg.ogDescription || cfg.seoDescription);
+  const safeOgTitle = escapeHtml(pageTitle === (cfg.seoTitle || `${cfg.siteName} — Publicité WhatsApp & Réseaux`) ? cfg.ogTitle || pageTitle : pageTitle);
+  const safeOgDesc = escapeHtml(pageDescription === (cfg.seoDescription || cfg.siteDescription) ? cfg.ogDescription || pageDescription : pageDescription);
   const safeOgImage = escapeHtml(ogImageAbs);
   const safeSiteName = escapeHtml(cfg.siteName || 'WhatsAds');
   const safeFavicon = escapeHtml(cfg.siteFaviconUrl || '/icon.svg');
@@ -3131,9 +3203,6 @@ export function injectDynamicSeoIntoHtml(rawHtml: string, baseUrl: string, reqPa
   });
 
   const headInjected = [
-    reqPath === '/'
-      ? `<link rel="preload" as="image" href="/src/assets/images/african_restaurant_mama_1795442424807.jpg" fetchpriority="high" />`
-      : '',
     `<title>${safeTitle}</title>`,
     `<meta name="description" content="${safeDesc}" />`,
     safeKw ? `<meta name="keywords" content="${safeKw}" />` : '',
@@ -3184,6 +3253,8 @@ export function renderBotHomepageSsrHtml(baseUrl: string, reqPath: string): stri
     cfg,
     faqs,
     canonical,
+    pageTitle,
+    pageDescription,
     ogImageAbs,
     orgSchema,
     webAppSchema,
@@ -3196,27 +3267,44 @@ export function renderBotHomepageSsrHtml(baseUrl: string, reqPath: string): stri
   const breadcrumbLd = safeJsonLd(breadcrumbSchema);
   const faqLd = faqSchema ? safeJsonLd(faqSchema) : '';
 
+  let publishedStorefronts: Array<{ slug: string; business_name: string; city: string; country_code: string }> = [];
+  try {
+    publishedStorefronts = getDb()
+      .prepare(`
+        SELECT slug, business_name, city, country_code
+        FROM local_businesses
+        WHERE is_published = 1 AND status = 'active'
+        ORDER BY updated_at DESC
+        LIMIT 10
+      `)
+      .all() as Array<{ slug: string; business_name: string; city: string; country_code: string }>;
+  } catch {
+    publishedStorefronts = [];
+  }
+  const priorityCountryLinks = SEO_PRIORITY_COUNTRIES.slice(0, 8);
+
   return `<!DOCTYPE html>
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(cfg.seoTitle)}</title>
-  <meta name="description" content="${escapeHtml(cfg.seoDescription)}" />
+  <title>${escapeHtml(pageTitle)}</title>
+  <meta name="description" content="${escapeHtml(pageDescription)}" />
   <meta name="keywords" content="${escapeHtml(cfg.seoKeywords)}" />
   <meta name="author" content="${escapeHtml(cfg.seoAuthor)}" />
   <meta name="robots" content="${escapeHtml(cfg.seoRobotsMeta || 'index, follow')}" />
   <link rel="canonical" href="${escapeHtml(canonical)}" />
   <meta property="og:site_name" content="${escapeHtml(cfg.siteName)}" />
-  <meta property="og:title" content="${escapeHtml(cfg.ogTitle || cfg.seoTitle)}" />
-  <meta property="og:description" content="${escapeHtml(cfg.ogDescription || cfg.seoDescription)}" />
+  <meta property="og:title" content="${escapeHtml(cfg.ogTitle || pageTitle)}" />
+  <meta property="og:description" content="${escapeHtml(cfg.ogDescription || pageDescription)}" />
   <meta property="og:image" content="${escapeHtml(ogImageAbs)}" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="${escapeHtml(canonical)}" />
   <meta name="twitter:card" content="${escapeHtml(cfg.twitterCard || 'summary_large_image')}" />
-  <meta name="twitter:title" content="${escapeHtml(cfg.ogTitle || cfg.seoTitle)}" />
-  <meta name="twitter:description" content="${escapeHtml(cfg.ogDescription || cfg.seoDescription)}" />
+  <meta name="twitter:title" content="${escapeHtml(cfg.ogTitle || pageTitle)}" />
+  <meta name="twitter:description" content="${escapeHtml(cfg.ogDescription || pageDescription)}" />
   <meta name="twitter:image" content="${escapeHtml(ogImageAbs)}" />
+  ${cfg.twitterSite ? `<meta name="twitter:site" content="${escapeHtml(cfg.twitterSite)}" />` : ''}
   ${cfg.schemaJsonLdEnabled ? `<script type="application/ld+json">${orgLd}</script>` : ''}
   ${cfg.schemaJsonLdEnabled ? `<script type="application/ld+json">${webAppLd}</script>` : ''}
   ${cfg.schemaJsonLdEnabled ? `<script type="application/ld+json">${breadcrumbLd}</script>` : ''}
@@ -3224,19 +3312,44 @@ export function renderBotHomepageSsrHtml(baseUrl: string, reqPath: string): stri
 </head>
 <body>
   <main style="font-family:system-ui,sans-serif;max-width:960px;margin:32px auto;padding:0 20px;line-height:1.6">
-    <h1>${escapeHtml(cfg.seoTitle)}</h1>
+    <h1>${escapeHtml(pageTitle)}</h1>
     <p>${escapeHtml(cfg.siteDescription)}</p>
     <section>
       <h2>Canaux et solutions par pays</h2>
       <ul>
         ${SEO_CHANNEL_CATALOG.map((c) => `<li><a href="/pub/bj/${c.slug}">${escapeHtml(c.label)}</a> — ${escapeHtml(c.summary)}</li>`).join('')}
       </ul>
+      <p>
+        Marchés prioritaires :
+        ${priorityCountryLinks
+          .map((cc) => {
+            const meta = WORLD_COUNTRY_META[cc] || WORLD_COUNTRY_META.BJ;
+            return `<a href="/pub/${cc.toLowerCase()}/whatsapp-status">${escapeHtml(meta.countryName)} (${escapeHtml(cc)})</a>`;
+          })
+          .join(' · ')}
+      </p>
     </section>
+    ${
+      publishedStorefronts.length > 0
+        ? `<section>
+      <h2>Vitrines locales vérifiées</h2>
+      <ul>
+        ${publishedStorefronts
+          .map(
+            (st) =>
+              `<li><a href="/vitrine/${encodeURIComponent(st.slug)}">${escapeHtml(st.business_name)}</a> (${escapeHtml(st.city || '')} ${escapeHtml(st.country_code || '')})</li>`
+          )
+          .join('')}
+      </ul>
+    </section>`
+        : ''
+    }
     <section>
       <h2>Questions fréquentes</h2>
       ${faqs.map((f) => `<article><h3>${escapeHtml(f.question)}</h3><p>${escapeHtml(f.answer)}</p></article>`).join('')}
     </section>
     <footer>
+      <p><a href="/?page=about">À propos</a> · <a href="/?page=contact">Contact</a> · <a href="/?page=privacy">Confidentialité</a> · <a href="/?page=terms">Conditions</a> · <a href="/sitemap.xml">Sitemap</a></p>
       <p>${escapeHtml(cfg.siteTagline)} · ${escapeHtml(cfg.contactAddress)} · ${escapeHtml(cfg.contactEmail)}</p>
     </footer>
   </main>

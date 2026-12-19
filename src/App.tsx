@@ -253,10 +253,12 @@ export default function App() {
   });
   const [view, setView] = useState<'public' | 'auth' | 'workspace' | 'legal' | 'contact' | 'about'>(() => {
     try {
-      const p = new URLSearchParams(window.location.search).get('page');
+      const sp = new URLSearchParams(window.location.search);
+      const p = sp.get('page');
       if (p === 'privacy' || p === 'terms') return 'legal';
       if (p === 'contact') return 'contact';
       if (p === 'about') return 'about';
+      if (sp.get('intent') === 'launch_campaign') return 'auth';
     } catch {
       // ignore URL parsing errors
     }
@@ -274,8 +276,14 @@ export default function App() {
   const [contactReturnView, setContactReturnView] = useState<'public' | 'auth' | 'legal' | 'about'>('public');
   const [aboutReturnView, setAboutReturnView] = useState<'public' | 'auth' | 'contact' | 'legal'>('public');
   const [contactPrefillQuestion, setContactPrefillQuestion] = useState<string>('');
-  const [authIntent, setAuthIntent] = useState<{ mode: 'login' | 'register'; role?: 'advertiser' | 'publisher' | 'agency' }>({
-    mode: 'login',
+  const [authIntent, setAuthIntent] = useState<{ mode: 'login' | 'register'; role?: 'advertiser' | 'publisher' | 'agency' }>(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('intent') === 'launch_campaign') {
+        return { mode: 'register', role: 'advertiser' };
+      }
+    } catch {}
+    return { mode: 'login' };
   });
   const [showOnboardingGuide, setShowOnboardingGuide] = useState<boolean>(false);
   const [advisorOpen, setAdvisorOpen] = useState<boolean>(false);
@@ -443,7 +451,11 @@ export default function App() {
   const [publisherTabNonce, setPublisherTabNonce] = useState(0);
   const [notifications, setNotifications] = useState<AppNotificationItem[]>([]);
   const [liveTrackingEvent, setLiveTrackingEvent] = useState<WorldTrafficEvent | null>(null);
-  const [mapPreset, setMapPreset] = useState<{ clientId?: string; campaignId?: string }>({});
+  const [mapPreset, setMapPreset] = useState<{
+    clientId?: string;
+    campaignId?: string;
+    domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links';
+  }>({});
   const [showNotifs, setShowNotifs] = useState(false);
   const [showMobileMenuDrawer, setShowMobileMenuDrawer] = useState(false);
   const [showLandingPageWhileLoggedIn, setShowLandingPageWhileLoggedIn] = useState(false);
@@ -874,7 +886,14 @@ export default function App() {
       } catch {}
     }
 
-    if (restoredTab) {
+    let hasLaunchIntent = false;
+    try {
+      hasLaunchIntent = new URLSearchParams(window.location.search).get('intent') === 'launch_campaign';
+    } catch {}
+
+    if (hasLaunchIntent && (authedUser.role === 'advertiser' || authedUser.role === 'agency')) {
+      setActiveTab('builder');
+    } else if (restoredTab) {
       setActiveTab(restoredTab);
     } else if (isRoleAdmin) {
       setActiveTab('admin');
@@ -2270,6 +2289,7 @@ export default function App() {
                 compactMobile
                 initialClientId={mapPreset.clientId}
                 initialCampaignId={mapPreset.campaignId}
+                initialDomainScope={mapPreset.domainScope}
               />
             )}
           </Suspense>

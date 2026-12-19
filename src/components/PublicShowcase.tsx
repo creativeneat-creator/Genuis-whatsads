@@ -329,7 +329,7 @@ const HERO_ENTREPRENEURS = [
     tagline: 'Commerce connecté & sites médias certifiés',
     city: 'Cotonou, Bénin',
     avatarEmoji: '🌐',
-    metric: '+320 visites qualifiées · Revenu éditeur 65–85 %',
+    metric: '+320 visites qualifiées · Brand Safety vérifié',
     badge: 'Sites Web & Médias · Brand Safety 100 %',
     statLabel: 'Trafic web',
     statValue: '+320 clics / sem.',
@@ -647,7 +647,6 @@ export function PublicShowcase({
   const [simTiktokBioLink, setSimTiktokBioLink] = useState<boolean>(true);
   const [simTiktokQrOverlay, setSimTiktokQrOverlay] = useState<boolean>(true);
   const [simSyncGoalsToBudget, setSimSyncGoalsToBudget] = useState<boolean>(true);
-  const [simWebSharePct, setSimWebSharePct] = useState<65 | 75 | 85>(75);
   const [simWebBrandSafety, setSimWebBrandSafety] = useState<string>('Standard (Tout Public)');
   const [simWebSmartLinkEnabled, setSimWebSmartLinkEnabled] = useState<boolean>(true);
   const [simWebSdkEnabled, setSimWebSdkEnabled] = useState<boolean>(false);
@@ -1032,7 +1031,6 @@ export function PublicShowcase({
         targetComments: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetComments : 0,
         tiktokBioLink: simChannel === 'tiktok' ? simTiktokBioLink : undefined,
         tiktokQrOverlay: simChannel === 'tiktok' ? simTiktokQrOverlay : undefined,
-        webSharePct: simChannel === 'web_partner' ? simWebSharePct : undefined,
         webBrandSafety: simChannel === 'web_partner' ? simWebBrandSafety : undefined,
         webSmartLinkEnabled: simChannel === 'web_partner' ? simWebSmartLinkEnabled : undefined,
         webSdkEnabled: simChannel === 'web_partner' ? simWebSdkEnabled : undefined,
@@ -1040,7 +1038,9 @@ export function PublicShowcase({
       },
     })
       .then(setAdvSimResult)
-      .catch(() => {});
+      .catch((err) => {
+        console.warn('[PublicShowcase] Advertiser simulation error:', err);
+      });
   }, [
     advBudget,
     advUnitPrice,
@@ -1080,7 +1080,6 @@ export function PublicShowcase({
     simTargetComments,
     simTiktokBioLink,
     simTiktokQrOverlay,
-    simWebSharePct,
     simWebBrandSafety,
     simWebSmartLinkEnabled,
     simWebSdkEnabled,
@@ -1124,14 +1123,15 @@ export function PublicShowcase({
         targetComments: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetComments : 0,
         tiktokBioLink: simChannel === 'tiktok' ? simTiktokBioLink : undefined,
         tiktokQrOverlay: simChannel === 'tiktok' ? simTiktokQrOverlay : undefined,
-        webSharePct: simChannel === 'web_partner' ? simWebSharePct : undefined,
         webBrandSafety: simChannel === 'web_partner' ? simWebBrandSafety : undefined,
         webSmartLinkEnabled: simChannel === 'web_partner' ? simWebSmartLinkEnabled : undefined,
         webSdkEnabled: simChannel === 'web_partner' ? simWebSdkEnabled : undefined,
       },
     })
       .then(setPubSimResult)
-      .catch(() => {});
+      .catch((err) => {
+        console.warn('[PublicShowcase] Publisher simulation error:', err);
+      });
   }, [
     pubAudience,
     pubCampaigns,
@@ -1166,7 +1166,6 @@ export function PublicShowcase({
     simTargetComments,
     simTiktokBioLink,
     simTiktokQrOverlay,
-    simWebSharePct,
     simWebBrandSafety,
     simWebSmartLinkEnabled,
     simWebSdkEnabled,
@@ -2706,44 +2705,18 @@ export function PublicShowcase({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="font-extrabold text-amber-300 block">
-                      Sites Web, App SDK &amp; Smart Links — Rétribution Adaptative 65–85 % &amp; Brand Safety
+                      Sites Web, App SDK &amp; Smart Links — Geo-Matrix Pro &amp; Brand Safety
                     </span>
                     <span className="text-[11px] text-slate-300">
-                      Tag universel Zero-CLS (&lt; 4 Ko, WordPress/Shopify/React/APK), filtres éditeur par catégorie (+18, jeux, spiritualité, finance) et mesure Map temps réel.
+                      Tag universel Zero-CLS (&lt; 4 Ko, WordPress/Shopify/React/APK), filtres par catégorie, protection anti-bot / anti-VPN et mesure HD par quartiers.
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200">
-                    Part éditeur : {simWebSharePct} %
+                  <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-emerald-200">
+                    Scellé SHA-256
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-slate-300 mb-1">
-                      Palier Qualité Site (Part Revenus Éditeur)
-                    </label>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {([
-                        { pct: 65 as const, label: '65 % Standard' },
-                        { pct: 75 as const, label: '75 % Certifié' },
-                        { pct: 85 as const, label: '85 % Premium' },
-                      ]).map((tier) => (
-                        <button
-                          key={tier.pct}
-                          type="button"
-                          onClick={() => setSimWebSharePct(tier.pct)}
-                          className={`py-2 px-1.5 rounded-lg border text-[10.5px] font-bold transition-all ${
-                            simWebSharePct === tier.pct
-                              ? 'border-amber-400 bg-amber-500/20 text-white'
-                              : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
-                          }`}
-                        >
-                          {tier.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[10.5px] font-bold text-slate-300 mb-1">
                       Filtre Brand Safety &amp; Catégories Web
@@ -3580,7 +3553,7 @@ export function PublicShowcase({
                     </div>
                     <div className="text-[10px] text-emerald-700 font-semibold mt-1">
                       {pubSimResult?.webPublisherSharePct
-                        ? `Part site ${pubSimResult.webPublisherSharePct} % (65–85 % selon qualité)`
+                        ? 'Revenus nets calculés selon le palier éditeur actif'
                         : pubSimResult?.goalsNetBonusMinor && pubSimResult.goalsNetBonusMinor > 0
                         ? `Dont ~${formatMoney(pubSimResult.goalsNetBonusMinor, simActiveCurrency)} sur objectifs`
                         : simBillingModel === 'CPV'

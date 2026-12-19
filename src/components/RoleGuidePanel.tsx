@@ -512,7 +512,10 @@ export function RoleGuidePanel({
                   • <strong>Chaîne WhatsApp / Telegram</strong> : Publication directe avec lien cliquable <code>/t/...</code> et preuve URL / capture d’écran des vues réelles.
                 </li>
                 <li>
-                  • <strong>Facebook, Instagram &amp; Sites Web / Blogs</strong> : Publication du post, Reel/Story ou bannière avec lien traçable <code>/t/...</code> ou QR Code WhatsAds et validation sur preuve vérifiable.
+                  • <strong>Facebook, Instagram &amp; Réseaux Sociaux</strong> : Publication du post, Reel/Story avec lien traçable <code>/t/...</code> ou QR Code WhatsAds et validation sur preuve vérifiable.
+                </li>
+                <li>
+                  • <strong>Sites Web, App Growth SDK &amp; Smart Links QR</strong> : Intégrez le script asynchrone <code>/whatsads.js</code> (&lt; 4 Ko, zéro CLS) et <code>/whatsads-consent.js</code> sur tout CMS/framework, configurez le Brand Safety granulaire (formats Image/Vidéo/Audio/Natif, catégories, +18, domaines bloqués) et monetisez via CPM, vCPM, CPV, CPC, CPL, CPA ou Direct Deals. Les <strong>Smart Links &amp; QR</strong> centralisent vos redirections multi-appareils sur la même carte Geo-Matrix Pro HD.
                 </li>
               </ul>
             </div>
@@ -699,6 +702,25 @@ export function RoleGuidePanel({
                     : 'Visualisez en direct la provenance réelle de vos vues et clics jusqu’au niveau quartier sous K-anonymat (zéro donnée personnelle exposée). En parallèle, chaque événement spectateur est archivé en SHA-256 par le Service Juridique WhatsAds pour garantir qu’aucun clic VPN, bot ou doublon ne vous est facturé.'}
                 </p>
               </div>
+            </div>
+
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2 text-slate-700 dark:text-slate-300">
+              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Sites Web, Bouclier Anti-Bot, Confidentialité IP &amp; Partage Dynamique</span>
+              </div>
+              <ul className="space-y-1 leading-relaxed">
+                <li>• <strong>Carte Unifiée Geo-Matrix Pro (Web &amp; Smart Links)</strong> : Même moteur haute définition par pays, villes, quartiers et isochrones que les réseaux sociaux, avec métriques complètes (impressions valides, visites réelles vs revisites, objectifs, appareils, OS, navigateur, langue, latence, SHA-256).</li>
+                <li>• <strong>Règle stricte de visibilité IP (RBAC)</strong> : L’adresse IP visiteur est sécurisée en base et consultable <strong>exclusivement</strong> par l’Annonceur, l’Agence et l’Admin. Elle est <strong>toujours masquée</strong> côté Éditeur pour protéger la vie privée.</li>
+                <li>• <strong>Anti-VPN / WebRTC &amp; Sanctions Bots</strong> : Détection temps réel des bots, proxys, VPN, fuites WebRTC et boosts artificiels. Tout événement frauduleux est payé <strong>0</strong> et incrémente les strikes automatiques (avertissement → gel des gains → suspension).</li>
+                {role === 'publisher' ? (
+                  <li>• <strong>Partage Éditeur Confidentiel &amp; Gains Unifiés</strong> : Votre grille dynamique (<em>Standard / Certifié / Premium</em>) est consultable uniquement dans votre onglet <em>Sites Web → Trafic, Map &amp; Validations</em>. Vos revenus Web sont réglés en double entrée et consolidés directement dans votre onglet <strong>Gains</strong> (par canal, campagne et courbe quotidienne).</li>
+                ) : role === 'agency' ? (
+                  <li>• <strong>Pilotage Multi-Clients Web &amp; Smart Links</strong> : Retrouvez l’IP, le hash SHA-256, les alertes anti-bot et la performance Web/Smart Links de vos clients dans l’onglet <em>Carte des Visites</em> et prouvez en 1 clic que 100 % des fraudes sont neutralisées à 0.</li>
+                ) : (
+                  <li>• <strong>Protection Budget Web &amp; Libération de Séquestre</strong> : Vos campagnes Web réservent leur budget via le Grand Livre. En cas de clôture, tout budget non dépensé est restitué automatiquement dans votre solde disponible avec notification in-app.</li>
+                )}
+              </ul>
             </div>
 
             {role === 'agency' && (

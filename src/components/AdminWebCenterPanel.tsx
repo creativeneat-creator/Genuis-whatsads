@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Globe,
@@ -76,7 +76,7 @@ interface AdminCampaign {
   budgetTotalMinor: number;
   budgetSpentMinor: number;
   currency: string;
-  status: 'draft' | 'active' | 'paused' | 'completed';
+  status: 'draft' | 'active' | 'paused' | 'completed' | 'cancelled' | 'stopped';
 }
 
 interface WebAdsGlobalPolicy {
@@ -85,6 +85,12 @@ interface WebAdsGlobalPolicy {
   globallyBlockedCategories: string[];
   requireModerationCategories: string[];
   autoDetectSensitiveKeywords: boolean;
+  defaultStandardShareBps?: number;
+  defaultCertifiedShareBps?: number;
+  defaultPremiumShareBps?: number;
+  autoBotWarningThreshold?: number;
+  autoBotFreezeThreshold?: number;
+  autoBotSuspendThreshold?: number;
   updatedAt: string;
 }
 
@@ -163,7 +169,7 @@ export function AdminWebCenterPanel() {
     try {
       await apiRequest(`/api/v1/web-ads/admin/sites/${id}`, {
         method: 'PATCH',
-        body: JSON.stringify(patch),
+        body: patch,
       });
       setMsg(label);
       setEditingSiteId(null);
@@ -178,7 +184,7 @@ export function AdminWebCenterPanel() {
     try {
       await apiRequest(`/api/v1/web-ads/admin/placements/${id}`, {
         method: 'PATCH',
-        body: JSON.stringify(patch),
+        body: patch,
       });
       await load();
     } catch (e) {
@@ -192,7 +198,7 @@ export function AdminWebCenterPanel() {
     try {
       await apiRequest(`/api/v1/web-ads/admin/campaigns/${id}`, {
         method: 'PATCH',
-        body: JSON.stringify(patch),
+        body: patch,
       });
       setMsg(label);
       await load();
@@ -208,7 +214,7 @@ export function AdminWebCenterPanel() {
     try {
       const res = await apiRequest<{ policy: WebAdsGlobalPolicy }>('/api/v1/web-ads/admin/policy', {
         method: 'PUT',
-        body: JSON.stringify(next),
+        body: next,
       });
       setGlobalPolicy(res.policy);
       setMsg('Politique globale Brand Safety & modération mise à jour sur toute la plateforme.');
@@ -216,6 +222,30 @@ export function AdminWebCenterPanel() {
       setErr(e instanceof Error ? e.message : 'Erreur mise à jour politique globale.');
     } finally {
       setSavingPolicy(false);
+    }
+  };
+
+  const sanctionSite = async (
+    websiteId: string,
+    action: 'warning' | 'freeze_payout' | 'suspend' | 'ban' | 'rehabilitate'
+  ) => {
+    setErr(null);
+    setMsg(null);
+    try {
+      await apiRequest(`/api/v1/web-ads/admin/sites/${websiteId}/sanction`, {
+        method: 'POST',
+        body: {
+          action,
+          reason:
+            action === 'rehabilitate'
+              ? 'Réhabilitation après audit trafic Admin'
+              : `Action Admin anti-bot / trafic artificiel (${action})`,
+        },
+      });
+      setMsg(`Sanction « ${action} » appliquée sur le site.`);
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Erreur sanction du site.');
     }
   };
 
@@ -317,8 +347,8 @@ export function AdminWebCenterPanel() {
                   </tr>
                 ) : (
                   filteredSites.map((s) => (
-                    <>
-                      <tr key={s.id} className="hover:bg-slate-800/30">
+                    <React.Fragment key={s.id}>
+                      <tr className="hover:bg-slate-800/30">
                         <td className="px-3 py-2.5">
                           <div className="font-bold text-white">{s.domain}</div>
                           <div className="text-[10px] text-slate-400">{s.publisherEmail || '—'} · {s.placementsCount} empl. · {s.countryCode}</div>
@@ -457,7 +487,7 @@ export function AdminWebCenterPanel() {
                           </td>
                         </tr>
                       )}
-                    </>
+                    </React.Fragment>
                   ))
                 )}
               </tbody>
@@ -600,7 +630,7 @@ export function AdminWebCenterPanel() {
                     </td>
                     <td className="px-3 py-2.5 text-right">
                       <div className="inline-flex flex-wrap justify-end gap-1.5">
-                        {c.moderationStatus !== 'approved' && (
+                        {c.moderationStatus !== 'approved' && !['completed', 'cancelled', 'stopped'].includes(c.status) && (
                           <button
                             type="button"
                             onClick={() =>
@@ -615,34 +645,51 @@ export function AdminWebCenterPanel() {
                             Approuver
                           </button>
                         )}
-                        {c.moderationStatus !== 'rejected' && (
+                        {c.moderationStatus !== 'rejected' && c.status !== 'completed' && (
                           <button
                             type="button"
                             onClick={() =>
                               updateCampaign(
                                 c.id,
-                                { moderationStatus: 'rejected', status: 'paused', moderationNote: 'Refusée par la modération Admin.' },
-                                `Campagne "${c.title}" rejetée.`
+                                { moderationStatus: 'rejected', status: 'cancelled', moderationNote: 'Refusée par la modération Admin.' },
+                                `Campagne "${c.title}" rejetée et reliquat séquestre restitué.`
                               )
                             }
                             className="px-2.5 py-1 rounded bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 text-[10px] font-bold cursor-pointer"
                           >
-                            Rejeter
+                            Rejeter &amp; Rembourser
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateCampaign(
-                              c.id,
-                              { status: c.status === 'active' ? 'paused' : 'active' },
-                              `Statut de "${c.title}" mis à jour.`
-                            )
-                          }
-                          className="px-2.5 py-1 rounded bg-slate-800 text-slate-200 hover:bg-slate-700 text-[10px] font-bold cursor-pointer"
-                        >
-                          {c.status === 'active' ? 'Pause' : 'Activer'}
-                        </button>
+                        {['active', 'paused', 'draft'].includes(c.status) && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCampaign(
+                                  c.id,
+                                  { status: c.status === 'active' ? 'paused' : 'active' },
+                                  `Statut de "${c.title}" mis à jour.`
+                                )
+                              }
+                              className="px-2.5 py-1 rounded bg-slate-800 text-slate-200 hover:bg-slate-700 text-[10px] font-bold cursor-pointer"
+                            >
+                              {c.status === 'active' ? 'Pause' : 'Activer'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCampaign(
+                                  c.id,
+                                  { status: 'cancelled' },
+                                  `Campagne "${c.title}" arrêtée et séquestre non consommé débloqué.`
+                                )
+                              }
+                              className="px-2.5 py-1 rounded bg-rose-950/60 text-rose-200 border border-rose-500/30 hover:bg-rose-900/60 text-[10px] font-bold cursor-pointer"
+                            >
+                              Arrêter
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -771,6 +818,121 @@ export function AdminWebCenterPanel() {
             </div>
           </div>
 
+          <div className="rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-3">
+            <div className="text-xs font-bold text-emerald-400">
+              Parts Revenus Éditeurs Globales (invisibles sur la page d’accueil — affichées uniquement chez l’Éditeur & CGU)
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="text-slate-400">Palier Standard (%)</span>
+                <input
+                  type="number"
+                  min={40}
+                  max={90}
+                  step={1}
+                  value={Math.round((globalPolicy.defaultStandardShareBps ?? 6500) / 100)}
+                  onChange={(e) =>
+                    setGlobalPolicy({
+                      ...globalPolicy,
+                      defaultStandardShareBps: Math.min(9000, Math.max(4000, Number(e.target.value || 65) * 100)),
+                    })
+                  }
+                  className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-white font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-400">Palier Certifié (%)</span>
+                <input
+                  type="number"
+                  min={40}
+                  max={95}
+                  step={1}
+                  value={Math.round((globalPolicy.defaultCertifiedShareBps ?? 7500) / 100)}
+                  onChange={(e) =>
+                    setGlobalPolicy({
+                      ...globalPolicy,
+                      defaultCertifiedShareBps: Math.min(9500, Math.max(4000, Number(e.target.value || 75) * 100)),
+                    })
+                  }
+                  className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-white font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-400">Palier Premium (%)</span>
+                <input
+                  type="number"
+                  min={40}
+                  max={95}
+                  step={1}
+                  value={Math.round((globalPolicy.defaultPremiumShareBps ?? 8500) / 100)}
+                  onChange={(e) =>
+                    setGlobalPolicy({
+                      ...globalPolicy,
+                      defaultPremiumShareBps: Math.min(9500, Math.max(4000, Number(e.target.value || 85) * 100)),
+                    })
+                  }
+                  className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-white font-mono"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-rose-300 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-950/30 p-4 space-y-3">
+            <div className="text-xs font-bold text-rose-800 dark:text-rose-300">
+              Seuils Automatiques Bouclier Anti-Bot &amp; Sanctions (0 payé)
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="text-slate-400">Avertissement (strikes)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={globalPolicy.autoBotWarningThreshold ?? 1}
+                  onChange={(e) =>
+                    setGlobalPolicy({
+                      ...globalPolicy,
+                      autoBotWarningThreshold: Math.max(1, Number(e.target.value || 1)),
+                    })
+                  }
+                  className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-white font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-400">Gel des gains (strikes)</span>
+                <input
+                  type="number"
+                  min={2}
+                  max={100}
+                  value={globalPolicy.autoBotFreezeThreshold ?? 3}
+                  onChange={(e) =>
+                    setGlobalPolicy({
+                      ...globalPolicy,
+                      autoBotFreezeThreshold: Math.max(2, Number(e.target.value || 3)),
+                    })
+                  }
+                  className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-white font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-400">Suspension auto (strikes)</span>
+                <input
+                  type="number"
+                  min={3}
+                  max={200}
+                  value={globalPolicy.autoBotSuspendThreshold ?? 6}
+                  onChange={(e) =>
+                    setGlobalPolicy({
+                      ...globalPolicy,
+                      autoBotSuspendThreshold: Math.max(3, Number(e.target.value || 6)),
+                    })
+                  }
+                  className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-white font-mono"
+                />
+              </label>
+            </div>
+          </div>
+
           <div className="flex justify-end">
             <button
               type="button"
@@ -787,13 +949,27 @@ export function AdminWebCenterPanel() {
       {subTab === 'traffic' && analytics && (
         <WebTrafficMapAndStats
           mode="web_ads"
-          title="Supervision globale du trafic Web, validations et anti-fraude"
+          viewerRole="admin"
+          ipVisibleToViewer={analytics.ipVisibleToViewer ?? true}
+          title="Supervision globale Geo-Matrix Pro — Trafic Web, Bots & Sanctions"
           byCountry={analytics.byCountry}
+          byCity={analytics.byCity}
+          byDistrict={analytics.byDistrict}
+          byCampaign={analytics.byCampaign}
+          bySite={analytics.bySite}
           byDevice={analytics.byDevice}
+          byOs={analytics.byOs}
+          byBrowser={analytics.byBrowser}
+          byLanguage={analytics.byLanguage}
+          byObjective={analytics.byObjective}
+          byAgeBracket={analytics.byAgeBracket}
+          byGender={analytics.byGender}
           byFormat={analytics.byFormat}
+          botAlerts={analytics.botAlerts}
           dailySeries={analytics.dailySeries}
           summary={analytics.summary}
           recentEvents={analytics.recentEvents}
+          onSanctionSite={sanctionSite}
         />
       )}
 

@@ -25,6 +25,7 @@ import {
   computeEffectiveCommissionBps,
   getCampaignEscrowBreakdown,
   getUserPrimaryCurrency,
+  releaseCampaignUnusedEscrow,
   reserveCampaignBudget,
   settleForfaitReservation,
 } from '../modules/finance/ledger.service.ts';
@@ -67,6 +68,23 @@ import {
   grantCampaignStudioCashbackIfEligible,
 } from '../modules/ai-studio/studioConfigAndBilling.service.ts';
 import type { CreativeData, TargetingGroup } from '../../src/types/whatsads.ts';
+import { SENSITIVE_KEYWORD_PATTERNS } from '../../shared/webAdsTaxonomy.ts';
+
+function canManageCampaign(
+  db: ReturnType<typeof getDb>,
+  user: NonNullable<AuthRequest['user']>,
+  camp: { advertiser_user_id: string; client_id?: string | null }
+): boolean {
+  if (ADMIN_ROLES.includes(user.role)) return true;
+  if (camp.advertiser_user_id === user.id) return true;
+  if (camp.client_id) {
+    const clientRow = db
+      .prepare('SELECT owner_user_id FROM agency_clients WHERE id = ?')
+      .get(camp.client_id) as { owner_user_id: string } | undefined;
+    if (clientRow && clientRow.owner_user_id === user.id) return true;
+  }
+  return false;
+}
 
 export const campaignsRouter = Router();
 
@@ -339,7 +357,9 @@ function promoteCampaignAssets30DayRetention(campaignId: string, creativeJson: s
       if (parsedCreative.audioAssetId) {
         assetIdMatches.add(String(parsedCreative.audioAssetId));
       }
-    } catch {}
+    } catch (parseErr) {
+      console.error('[WhatsAds Media] creative_json invalide lors de la rétention:', parseErr instanceof Error ? parseErr.message : parseErr);
+    }
 
     for (const mediaId of mediaIdMatches) {
       db.prepare(`
@@ -360,7 +380,9 @@ function promoteCampaignAssets30DayRetention(campaignId: string, creativeJson: s
     if (mediaIdMatches.size > 0 || assetIdMatches.size > 0) {
       schedulePostgresTablesSync(['media_assets', 'ai_studio_assets'], 300);
     }
-  } catch {}
+  } catch (err) {
+    console.error('[WhatsAds Media] Échec prolongation rétention médias campagne:', err instanceof Error ? err.message : err);
+  }
 }
 
 // Public read stream for persisted media assets (streams from Cloudflare R2 or local fallback)
@@ -623,11 +645,12 @@ campaignsRouter.post('/forecast', authenticateSession, async (req: AuthRequest, 
   try {
     await ensureDynamicConfigFreshFromSupabase();
     await ensureOperationalTablesFreshFromSupabase('campaign_forecast', ['publisher_profiles', 'campaigns'], 20_000);
-    const { countryCode, channelType, billingModel, budgetMinor, unitPriceMinor, currency, avgOrderValueMinor, campaignId, targeting } = req.body ?? {};
+    const { countryCode, targetCountries, channelType, billingModel, budgetMinor, unitPriceMinor, currency, avgOrderValueMinor, campaignId, targeting } = req.body ?? {};
     const result = generateCampaignForecast({
       userId: req.user!.id,
       campaignId,
       countryCode: String(countryCode || 'BJ'),
+      targetCountries: Array.isArray(targetCountries) ? targetCountries.map(String) : undefined,
       channelType: channelType || 'whatsapp_status',
       billingModel: billingModel || 'CPC',
       budgetMinor: Math.max(0, Math.round(Number(budgetMinor || 0))),
@@ -875,7 +898,7 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
     const targetCountries: string[] = cleanedTargetCountries.length > 0 ? cleanedTargetCountries : ['BJ'];
     const countryCode: string = targetCountries[0];
     const requestedCurrency = normalizeCurrencyCode(String(body.currency || 'XOF'));
-    const isAdminActor = req.user!.role.includes('admin');
+    const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
     const skipPayment = isAdminActor && Boolean(body.skipPayment);
     const antiVpnCfg = getAntiVpnSettings();
     const userPrimaryCurrency = getUserPrimaryCurrency(req.user!.id, requestedCurrency);
@@ -1081,8 +1104,19 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
     const startDate = body.startDate ? String(body.startDate) : now;
     const computedEndDate =
       body.endDate || new Date(new Date(startDate).getTime() + durationDays * 24 * 3600 * 1000).toISOString();
-    const status = launchNow ? 'active' : 'draft';
-    const moderationStatus = launchNow ? 'approved' : 'pending_review';
+    const matchedSensitivePattern = SENSITIVE_KEYWORD_PATTERNS.find((pat) => pat.regex.test(combinedText));
+    const creativeFlags = creative as unknown as { isAdult?: boolean; sensitive?: boolean };
+    const requiresManualModeration =
+      !isAdminActor &&
+      (Boolean(body.requiresReview) ||
+        Boolean(matchedSensitivePattern) ||
+        Boolean(creativeFlags?.isAdult || creativeFlags?.sensitive));
+    const status = !launchNow ? 'draft' : requiresManualModeration ? 'paused' : 'active';
+    const moderationStatus = !launchNow
+      ? 'pending_review'
+      : requiresManualModeration
+        ? 'pending_review'
+        : 'approved';
 
     const requestedClientId = body.clientId ? String(body.clientId).trim() : null;
     let resolvedClientId: string | null = null;
@@ -1093,26 +1127,46 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
         .get(requestedClientId) as
         | { id: string; name: string; company_name: string | null; owner_user_id: string; budget_cap_minor: number; currency: string }
         | undefined;
-      if (clientRow && (clientRow.owner_user_id === req.user!.id || isAdminActor)) {
-        resolvedClientId = clientRow.id;
-        if (!resolvedClientName) {
-          resolvedClientName = clientRow.company_name ? `${clientRow.name} (${clientRow.company_name})` : clientRow.name;
-        }
-        if (launchNow && Number(clientRow.budget_cap_minor || 0) > 0) {
-          const monthPrefix = now.slice(0, 7);
-          const monthRow = db
-            .prepare(`
-              SELECT COALESCE(SUM(budget_total_minor), 0) as allocated
-              FROM campaigns
-              WHERE client_id = ? AND substr(created_at, 1, 7) = ? AND status IN ('active', 'completed', 'paused')
-            `)
-            .get(clientRow.id, monthPrefix) as { allocated: number };
-          if (Number(monthRow.allocated || 0) + budgetTotalMinor > Number(clientRow.budget_cap_minor)) {
-            res.status(400).json({
-              error: `Plafond mensuel dépassé pour le client ${clientRow.name} (${Number(monthRow.allocated || 0).toLocaleString()} + ${budgetTotalMinor.toLocaleString()} > ${Number(clientRow.budget_cap_minor).toLocaleString()} ${clientRow.currency}).`,
-            });
-            return;
-          }
+      if (!clientRow) {
+        res.status(404).json({ error: 'Client agence introuvable.' });
+        return;
+      }
+      if (clientRow.owner_user_id !== req.user!.id && !isAdminActor) {
+        res.status(403).json({ error: 'Accès refusé à ce client agence.' });
+        return;
+      }
+      resolvedClientId = clientRow.id;
+      if (!resolvedClientName) {
+        resolvedClientName = clientRow.company_name ? `${clientRow.name} (${clientRow.company_name})` : clientRow.name;
+      }
+      if (launchNow && Number(clientRow.budget_cap_minor || 0) > 0) {
+        const monthPrefix = now.slice(0, 7);
+        const socialMonthRows = db
+          .prepare(`
+            SELECT budget_total_minor, currency
+            FROM campaigns
+            WHERE client_id = ? AND substr(created_at, 1, 7) = ? AND status IN ('active', 'completed', 'paused', 'stopping')
+          `)
+          .all(clientRow.id, monthPrefix) as Array<{ budget_total_minor: number; currency: string }>;
+        const webMonthRows = db
+          .prepare(`
+            SELECT wc.budget_total_minor, wc.currency
+            FROM web_campaigns wc
+            LEFT JOIN campaigns c ON c.id = wc.campaign_id
+            WHERE COALESCE(wc.client_id, c.client_id) = ? AND substr(wc.created_at, 1, 7) = ? AND wc.status IN ('active', 'completed', 'paused')
+          `)
+          .all(clientRow.id, monthPrefix) as Array<{ budget_total_minor: number; currency: string }>;
+        const clientCurr = clientRow.currency || currency;
+        const allocatedMinor = [...socialMonthRows, ...webMonthRows].reduce(
+          (sum, r) => sum + convertCurrencyMinor(Number(r.budget_total_minor || 0), String(r.currency || clientCurr), clientCurr),
+          0
+        );
+        const requestedMinorInClientCurr = convertCurrencyMinor(budgetTotalMinor, currency, clientCurr);
+        if (allocatedMinor + requestedMinorInClientCurr > Number(clientRow.budget_cap_minor)) {
+          res.status(400).json({
+            error: `Plafond mensuel dépassé pour le client ${clientRow.name} (${allocatedMinor.toLocaleString()} + ${requestedMinorInClientCurr.toLocaleString()} > ${Number(clientRow.budget_cap_minor).toLocaleString()} ${clientCurr}).`,
+          });
+          return;
         }
       }
     }
@@ -1443,7 +1497,9 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
       try {
         recordWeeklyActivityStreak(req.user!.id);
         rewardReferralIfQualified(req.user!.id);
-      } catch {}
+      } catch (gamificationErr) {
+        console.error('[WhatsAds Campaigns] Erreur mise à jour streak/parrainage:', gamificationErr instanceof Error ? gamificationErr.message : gamificationErr);
+      }
 
       if (body.isFlashBrief) {
         try {
@@ -1483,7 +1539,9 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
             currency,
             channelType,
           });
-        } catch {}
+        } catch (flashErr) {
+          console.error('[WhatsAds Campaigns] Erreur diffusion notification Flash Brief:', flashErr instanceof Error ? flashErr.message : flashErr);
+        }
       }
     }
 
@@ -1497,7 +1555,10 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
     });
 
     if (launchNow) {
-      promoteCampaignAssets30DayRetention(campaignId, JSON.stringify(body.creative || {}), body.variants_json || null);
+      const variantsForRetention = JSON.stringify(
+        cleanedAbVariants.length > 0 ? cleanedAbVariants : Array.isArray(body.variants) ? body.variants : []
+      );
+      promoteCampaignAssets30DayRetention(campaignId, JSON.stringify(body.creative || {}), variantsForRetention);
     }
 
     schedulePostgresTablesSync(
@@ -1542,10 +1603,10 @@ campaignsRouter.get('/:campaignId/forecast-reality', authenticateSession, async 
     );
     const db = getDb();
     const camp = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(req.params.campaignId) as
-      | { id: string; advertiser_user_id: string; budget_spent_minor: number }
+      | { id: string; advertiser_user_id: string; client_id?: string | null; budget_spent_minor: number }
       | undefined;
 
-    if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    if (!camp || !canManageCampaign(db, req.user!, camp)) {
       res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
       return;
     }
@@ -1608,10 +1669,10 @@ campaignsRouter.get('/:campaignId/tracking', authenticateSession, async (req: Au
       15_000
     );
     const db = getDb();
-    const camp = db.prepare('SELECT advertiser_user_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
-      | { advertiser_user_id: string }
+    const camp = db.prepare('SELECT id, advertiser_user_id, client_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+      | { id: string; advertiser_user_id: string; client_id?: string | null }
       | undefined;
-    if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    if (!camp || !canManageCampaign(db, req.user!, camp)) {
       res.status(404).json({ error: 'Campagne introuvable.' });
       return;
     }
@@ -1634,9 +1695,12 @@ campaignsRouter.get('/:campaignId/escrow-status', authenticateSession, async (re
       ['campaigns', 'reservations', 'worth_cases', 'wallets', 'ledger_transactions', 'ledger_entries'],
       10_000
     );
+    const db = getDb();
+    const campRow = db
+      .prepare('SELECT id, advertiser_user_id, client_id FROM campaigns WHERE id = ?')
+      .get(req.params.campaignId) as { id: string; advertiser_user_id: string; client_id?: string | null } | undefined;
     const breakdown = getCampaignEscrowBreakdown(req.params.campaignId);
-    const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
-    if (!breakdown || (breakdown.advertiserUserId !== req.user!.id && !isAdminActor)) {
+    if (!breakdown || !campRow || !canManageCampaign(db, req.user!, campRow)) {
       res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
       return;
     }
@@ -1652,10 +1716,9 @@ campaignsRouter.post('/:campaignId/stop', authenticateSession, async (req: AuthR
     await ensureOperationalTablesFreshFromSupabase('campaign_stop', ['campaigns', 'reservations', 'wallets'], 5_000);
     const db = getDb();
     const camp = db
-      .prepare('SELECT id, advertiser_user_id FROM campaigns WHERE id = ?')
-      .get(req.params.campaignId) as { id: string; advertiser_user_id: string } | undefined;
-    const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
-    if (!camp || (camp.advertiser_user_id !== req.user!.id && !isAdminActor)) {
+      .prepare('SELECT id, advertiser_user_id, client_id FROM campaigns WHERE id = ?')
+      .get(req.params.campaignId) as { id: string; advertiser_user_id: string; client_id?: string | null } | undefined;
+    if (!camp || !canManageCampaign(db, req.user!, camp)) {
       res.status(403).json({ error: 'Accès refusé.' });
       return;
     }
@@ -1690,11 +1753,12 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
   }
   const db = getDb();
   const camp = db
-    .prepare('SELECT id, advertiser_user_id, status as current_status, channel_type, billing_model, currency, commission_bps, budget_total_minor, budget_spent_minor, is_admin_sponsored FROM campaigns WHERE id = ?')
+    .prepare('SELECT id, advertiser_user_id, client_id, status as current_status, channel_type, billing_model, currency, commission_bps, budget_total_minor, budget_spent_minor, is_admin_sponsored FROM campaigns WHERE id = ?')
     .get(req.params.campaignId) as
     | {
         id: string;
         advertiser_user_id: string;
+        client_id?: string | null;
         current_status: string;
         channel_type: string;
         billing_model: string;
@@ -1706,7 +1770,7 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
       }
     | undefined;
   const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !isAdminActor)) {
+  if (!camp || !canManageCampaign(db, req.user!, camp)) {
     res.status(403).json({ error: 'Accès refusé.' });
     return;
   }
@@ -1756,46 +1820,142 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
       return;
     }
   }
+  if (status === 'completed') {
+    const openCasesRow = db
+      .prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM worth_cases
+        WHERE campaign_id = ? AND status IN ('open', 'in_review', 'investigating', 'appealed')
+      `)
+      .get(camp.id) as { cnt?: number } | undefined;
+    if (Number(openCasesRow?.cnt || 0) > 0) {
+      res.status(409).json({
+        error: `Clôture impossible : ${Number(openCasesRow?.cnt || 0)} litige(s) de preuve ouvert(s) bloquent encore le séquestre de cette campagne.`,
+      });
+      return;
+    }
+
+    if (String(camp.billing_model || '').toUpperCase() === 'FORFAIT') {
+      const now = new Date().toISOString();
+      const forfaitRows = db
+        .prepare(`
+          SELECT r.id, r.allocated_budget_minor, pp.user_id as publisher_user_id
+          FROM reservations r
+          JOIN publisher_profiles pp ON pp.id = r.publisher_id
+          WHERE r.campaign_id = ? AND r.status IN ('published_declared', 'accepted')
+        `)
+        .all(camp.id) as Array<{ id: string; allocated_budget_minor: number; publisher_user_id: string }>;
+
+      const escrowBefore = getCampaignEscrowBreakdown(camp.id);
+      let remaining =
+        Number(camp.is_admin_sponsored || 0) === 1
+          ? Number.MAX_SAFE_INTEGER
+          : escrowBefore
+          ? escrowBefore.escrowRemainingMinor
+          : Math.max(0, Number(camp.budget_total_minor || 0) - Number(camp.budget_spent_minor || 0));
+
+      let failedSettlements = 0;
+      for (const fRow of forfaitRows) {
+        const gross = Math.min(remaining, Number(fRow.allocated_budget_minor || 0));
+        if (gross > 0) {
+          try {
+            const settled = settleForfaitReservation({
+              reservationId: fRow.id,
+              campaignId: camp.id,
+              advertiserUserId: camp.advertiser_user_id,
+              publisherUserId: fRow.publisher_user_id,
+              currency: camp.currency || 'XOF',
+              grossSpendMinor: gross,
+              commissionBps: Number(camp.commission_bps || 1500),
+              isAdminSponsored: Number(camp.is_admin_sponsored || 0) === 1,
+            });
+            if (!settled.deduplicated) remaining -= gross;
+            db.prepare("UPDATE reservations SET status = 'completed', updated_at = ? WHERE id = ?").run(now, fRow.id);
+          } catch (settleErr) {
+            failedSettlements += 1;
+            console.error(
+              `[WhatsAds Campaigns] Échec règlement FORFAIT réservation ${fRow.id} sur clôture campagne ${camp.id}:`,
+              settleErr instanceof Error ? settleErr.message : settleErr
+            );
+          }
+        } else {
+          db.prepare("UPDATE reservations SET status = 'completed', updated_at = ? WHERE id = ?").run(now, fRow.id);
+        }
+      }
+
+      db.prepare("UPDATE reservations SET status = 'cancelled', updated_at = ? WHERE campaign_id = ? AND status = 'proposed'").run(now, camp.id);
+
+      const finalStatus = failedSettlements > 0 ? 'stopping' : 'completed';
+      db.prepare('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?').run(finalStatus, now, camp.id);
+
+      if (failedSettlements === 0 && Number(camp.is_admin_sponsored || 0) !== 1) {
+        const escrowAfter = getCampaignEscrowBreakdown(camp.id);
+        const releasable = escrowAfter ? escrowAfter.escrowRemainingMinor : Math.max(0, remaining);
+        if (releasable > 0) {
+          try {
+            releaseCampaignUnusedEscrow({
+              advertiserUserId: camp.advertiser_user_id,
+              campaignId: camp.id,
+              currency: camp.currency || 'XOF',
+              amountMinor: releasable,
+              seq: (escrowAfter?.releaseTxCount || 0) + 1,
+              actorUserId: req.user!.id,
+              reason: `Libération séquestre clôture campagne FORFAIT ${camp.id}`,
+            });
+          } catch (relErr) {
+            console.error(
+              `[WhatsAds Campaigns] Échec libération séquestre clôture FORFAIT ${camp.id}:`,
+              relErr instanceof Error ? relErr.message : relErr
+            );
+          }
+        }
+      }
+
+      schedulePostgresTablesSync(
+        ['campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'ai_studio_wallets', 'ai_studio_transactions'],
+        200
+      );
+      invalidatePublicTrustCache();
+      triggerBridgeWebhookAsync({ campaignId: camp.id, event: 'campaign.paused', force: true });
+      res.json({ updated: true, status: finalStatus, failedSettlements });
+      return;
+    }
+
+    const stopResult = stopCampaignWithEscrowProtection({
+      campaignId: camp.id,
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      reason: 'Clôture demandée via changement de statut avec protection du séquestre.',
+    });
+    const resolvedStatus = stopResult.finalStatus === 'cancelled' ? 'completed' : stopResult.finalStatus;
+    if (stopResult.finalStatus === 'cancelled') {
+      db.prepare("UPDATE campaigns SET status = 'completed', updated_at = ? WHERE id = ?").run(
+        new Date().toISOString(),
+        camp.id
+      );
+    }
+    schedulePostgresTablesSync(
+      [
+        'campaigns',
+        'reservations',
+        'wallets',
+        'ledger_transactions',
+        'ledger_entries',
+        'worth_cases',
+        'notifications',
+        'ai_studio_wallets',
+        'ai_studio_transactions',
+      ],
+      200
+    );
+    invalidatePublicTrustCache();
+    triggerBridgeWebhookAsync({ campaignId: camp.id, event: 'campaign.paused', force: true });
+    res.json({ updated: true, status: resolvedStatus, ...stopResult });
+    return;
+  }
+
   const now = new Date().toISOString();
   db.prepare('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?').run(status, now, camp.id);
-
-  if (status === 'completed' && String(camp.billing_model || '').toUpperCase() === 'FORFAIT') {
-    const forfaitRows = db
-      .prepare(`
-        SELECT r.id, r.allocated_budget_minor, pp.user_id as publisher_user_id
-        FROM reservations r
-        JOIN publisher_profiles pp ON pp.id = r.publisher_id
-        WHERE r.campaign_id = ? AND r.status IN ('published_declared', 'accepted')
-      `)
-      .all(camp.id) as Array<{ id: string; allocated_budget_minor: number; publisher_user_id: string }>;
-
-    db.prepare("UPDATE reservations SET status = 'completed', updated_at = ? WHERE campaign_id = ? AND status IN ('published_declared', 'accepted')").run(now, camp.id);
-    const escrowBefore = getCampaignEscrowBreakdown(camp.id);
-    let remaining =
-      Number(camp.is_admin_sponsored || 0) === 1
-        ? Number.MAX_SAFE_INTEGER
-        : escrowBefore
-        ? escrowBefore.escrowRemainingMinor
-        : Math.max(0, Number(camp.budget_total_minor || 0) - Number(camp.budget_spent_minor || 0));
-    for (const fRow of forfaitRows) {
-      const gross = Math.min(remaining, Number(fRow.allocated_budget_minor || 0));
-      if (gross > 0) {
-        try {
-          const settled = settleForfaitReservation({
-            reservationId: fRow.id,
-            campaignId: camp.id,
-            advertiserUserId: camp.advertiser_user_id,
-            publisherUserId: fRow.publisher_user_id,
-            currency: camp.currency || 'XOF',
-            grossSpendMinor: gross,
-            commissionBps: Number(camp.commission_bps || 1500),
-            isAdminSponsored: Number(camp.is_admin_sponsored || 0) === 1,
-          });
-          if (!settled.deduplicated) remaining -= gross;
-        } catch {}
-      }
-    }
-  }
   if (
     status === 'active' &&
     camp.current_status === 'draft' &&
@@ -1890,11 +2050,11 @@ campaignsRouter.get('/:campaignId/ab-variants', authenticateSession, async (req:
     );
     const db = getDb();
     const camp = db
-      .prepare('SELECT id, advertiser_user_id, ab_test_enabled, ab_auto_allocate, ab_winner_variant_id FROM campaigns WHERE id = ?')
+      .prepare('SELECT id, advertiser_user_id, client_id, ab_test_enabled, ab_auto_allocate, ab_winner_variant_id FROM campaigns WHERE id = ?')
       .get(req.params.campaignId) as
-      | { id: string; advertiser_user_id: string; ab_test_enabled: number; ab_auto_allocate: number; ab_winner_variant_id: string | null }
+      | { id: string; advertiser_user_id: string; client_id?: string | null; ab_test_enabled: number; ab_auto_allocate: number; ab_winner_variant_id: string | null }
       | undefined;
-    if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    if (!camp || !canManageCampaign(db, req.user!, camp)) {
       res.status(404).json({ error: 'Campagne introuvable.' });
       return;
     }
@@ -1915,10 +2075,10 @@ campaignsRouter.get('/:campaignId/ab-variants', authenticateSession, async (req:
 campaignsRouter.post('/:campaignId/ab-variants/evaluate', authenticateSession, async (req: AuthRequest, res) => {
   await ensureOperationalTablesFreshFromSupabase('ab_eval', ['campaigns', 'campaign_ab_variants', 'tracking_events'], 5_000);
   const db = getDb();
-  const camp = db.prepare('SELECT id, advertiser_user_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
-    | { id: string; advertiser_user_id: string }
+  const camp = db.prepare('SELECT id, advertiser_user_id, client_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+    | { id: string; advertiser_user_id: string; client_id?: string | null }
     | undefined;
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+  if (!camp || !canManageCampaign(db, req.user!, camp)) {
     res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
     return;
   }
@@ -1938,11 +2098,11 @@ campaignsRouter.get('/:campaignId/capi-kit', authenticateSession, async (req: Au
     );
     const db = getDb();
     const camp = db
-      .prepare('SELECT id, title, advertiser_user_id, currency, creative_json, ecommerce_config_json FROM campaigns WHERE id = ?')
+      .prepare('SELECT id, title, advertiser_user_id, client_id, currency, creative_json, ecommerce_config_json FROM campaigns WHERE id = ?')
       .get(req.params.campaignId) as
-      | { id: string; title: string; advertiser_user_id: string; currency: string; creative_json: string; ecommerce_config_json: string | null }
+      | { id: string; title: string; advertiser_user_id: string; client_id?: string | null; currency: string; creative_json: string; ecommerce_config_json: string | null }
       | undefined;
-    if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+    if (!camp || !canManageCampaign(db, req.user!, camp)) {
       res.status(404).json({ error: 'Campagne introuvable.' });
       return;
     }
@@ -1987,10 +2147,10 @@ campaignsRouter.get('/:campaignId/capi-kit', authenticateSession, async (req: Au
 
 campaignsRouter.post('/:campaignId/capi-test', authenticateSession, (req: AuthRequest, res) => {
   const db = getDb();
-  const camp = db.prepare('SELECT id, advertiser_user_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
-    | { id: string; advertiser_user_id: string }
+  const camp = db.prepare('SELECT id, advertiser_user_id, client_id FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+    | { id: string; advertiser_user_id: string; client_id?: string | null }
     | undefined;
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+  if (!camp || !canManageCampaign(db, req.user!, camp)) {
     res.status(404).json({ error: 'Campagne introuvable.' });
     return;
   }
@@ -2083,27 +2243,38 @@ campaignsRouter.post('/:campaignId/tiktok-ugc/:reservationId/review', authentica
 
   const db = getDb();
   const camp = db
-    .prepare('SELECT id, title, advertiser_user_id FROM campaigns WHERE id = ?')
-    .get(req.params.campaignId) as { id: string; title: string; advertiser_user_id: string } | undefined;
+    .prepare('SELECT id, title, advertiser_user_id, client_id FROM campaigns WHERE id = ?')
+    .get(req.params.campaignId) as { id: string; title: string; advertiser_user_id: string; client_id?: string | null } | undefined;
 
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
+  if (!camp || !canManageCampaign(db, req.user!, camp)) {
     res.status(404).json({ error: 'Campagne introuvable ou accès refusé.' });
     return;
   }
 
   const reservation = db
     .prepare(`
-      SELECT r.id, r.ugc_draft_status, pp.user_id as publisher_user_id
+      SELECT r.id, r.status, r.ugc_draft_status, pp.user_id as publisher_user_id
       FROM reservations r
       JOIN publisher_profiles pp ON pp.id = r.publisher_id
       WHERE r.id = ? AND r.campaign_id = ?
     `)
     .get(req.params.reservationId, camp.id) as
-    | { id: string; ugc_draft_status: string; publisher_user_id: string }
+    | { id: string; status: string; ugc_draft_status: string | null; publisher_user_id: string }
     | undefined;
 
   if (!reservation) {
     res.status(404).json({ error: 'Réservation créateur introuvable.' });
+    return;
+  }
+
+  if (['cancelled', 'rejected', 'completed'].includes(String(reservation.status || '').toLowerCase())) {
+    res.status(409).json({ error: `Revue impossible : la réservation est déjà au statut « ${reservation.status} ».` });
+    return;
+  }
+
+  const currentDraftStatus = String(reservation.ugc_draft_status || '').toLowerCase();
+  if (!['pending_review', 'submitted', 'revision_requested'].includes(currentDraftStatus)) {
+    res.status(409).json({ error: 'Aucun brouillon vidéo TikTok soumis n’est en attente de revue pour ce créateur.' });
     return;
   }
 
@@ -2251,7 +2422,9 @@ campaignsRouter.get('/:campaignId/studio-media', authenticateSession, async (req
           if (typeof sid === 'string' && sid.trim()) studioIds.add(sid.trim());
         }
       }
-    } catch {}
+    } catch (parseErr) {
+      console.error('[WhatsAds Media] creative_json invalide (studio assets):', parseErr instanceof Error ? parseErr.message : parseErr);
+    }
 
     const allOwnerAssets = db
       .prepare(
@@ -2300,7 +2473,9 @@ campaignsRouter.get('/:campaignId/studio-media', authenticateSession, async (req
         let meta: Record<string, unknown> = {};
         try {
           meta = JSON.parse(a.metadata_json || '{}');
-        } catch {}
+        } catch (metaErr) {
+          console.error('[WhatsAds Media] metadata_json invalide (studio asset):', metaErr instanceof Error ? metaErr.message : metaErr);
+        }
         const downloadStatus = getAiStudioAssetDownloadEligibility({
           ...a,
           campaign_id: camp.id,

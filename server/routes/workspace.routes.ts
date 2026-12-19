@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getDb } from '../db/client.ts';
+import { getDb, withTransaction } from '../db/client.ts';
 import {
   deleteRemoteAutomatedTestArtifacts,
   deleteRemotePostgresRow,
@@ -30,7 +30,7 @@ import {
 import { purgeAutomatedTestArtifacts, purgeTemporaryTestAccounts } from '../modules/identity/testAccounts.seed.ts';
 import { authenticateSession, extractSessionTokenFromRequest, requireCapability, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { DEFAULT_ROLE_CAPABILITIES } from '../modules/identity/roleCapabilities.ts';
-import { getCampaignEscrowBreakdown, settleWorthDocumentedViews, verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
+import { getCampaignEscrowBreakdown, releaseCampaignUnusedEscrow, settleWorthDocumentedViews, verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
 import { decryptSensitivePii, encryptSensitivePii } from '../modules/security/piiCrypto.ts';
 import {
   getUserLegalDossierDetail,
@@ -687,6 +687,26 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
     `)
     .all(req.user!.id) as Array<Record<string, unknown>>;
 
+  const webCampaignRows = db
+    .prepare(`
+      SELECT wc.id, wc.campaign_id, wc.title, wc.objective, wc.billing_model, wc.currency,
+             wc.budget_total_minor, wc.budget_spent_minor, wc.status, wc.created_at,
+             wc.country_codes_json, wc.formats_json,
+             COALESCE(wc.client_id, c.client_id) as client_id,
+             COALESCE(ac.name, c.client_name) as client_name,
+             (SELECT COUNT(*) FROM web_ad_events we WHERE we.web_campaign_id = wc.id AND we.event_type = 'web_ad_click' AND we.quality_status != 'blocked') as valid_clicks,
+             (SELECT COUNT(*) FROM web_ad_events we WHERE we.web_campaign_id = wc.id AND we.event_type IN ('web_lead', 'web_signup') AND we.quality_status != 'blocked') as valid_leads,
+             (SELECT COUNT(*) FROM web_ad_events we WHERE we.web_campaign_id = wc.id AND we.event_type IN ('web_purchase', 'web_conversion_validated') AND we.quality_status != 'blocked') as valid_conversions,
+             (SELECT COUNT(*) FROM web_ad_events we WHERE we.web_campaign_id = wc.id AND we.event_type = 'web_ad_impression' AND we.quality_status != 'blocked') as verified_views
+      FROM web_campaigns wc
+      LEFT JOIN campaigns c ON c.id = wc.campaign_id
+      LEFT JOIN agency_clients ac ON ac.id = COALESCE(wc.client_id, c.client_id)
+      WHERE wc.advertiser_user_id = ?
+         OR COALESCE(wc.client_id, c.client_id) IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+      ORDER BY wc.created_at DESC
+    `)
+    .all(req.user!.id, req.user!.id) as Array<Record<string, unknown>>;
+
   const clientRows = db
     .prepare(`
       SELECT * FROM agency_clients
@@ -697,25 +717,59 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
 
   const clients = clientRows.map((cl) => {
     const cid = String(cl.id);
+    const clientCurr = String(cl.currency || 'XOF');
     const linkedCampaigns = campaigns.filter(
       (c) => String(c.client_id || '') === cid || (!c.client_id && String(c.client_name || '').toLowerCase() === String(cl.name).toLowerCase())
     );
-    const totalBudgetMinor = linkedCampaigns.reduce((s, c) => s + Number(c.budget_total_minor || 0), 0);
-    const totalSpentMinor = linkedCampaigns.reduce((s, c) => s + Number(c.budget_spent_minor || 0), 0);
+    const linkedWebCampaigns = webCampaignRows.filter(
+      (wc) => String(wc.client_id || '') === cid || (!wc.client_id && String(wc.client_name || '').toLowerCase() === String(cl.name).toLowerCase())
+    );
+    const socialBudgetMinor = linkedCampaigns.reduce(
+      (s, c) => s + convertCurrencyMinor(Number(c.budget_total_minor || 0), String(c.currency || clientCurr), clientCurr),
+      0
+    );
+    const webBudgetMinor = linkedWebCampaigns.reduce(
+      (s, wc) => s + convertCurrencyMinor(Number(wc.budget_total_minor || 0), String(wc.currency || clientCurr), clientCurr),
+      0
+    );
+    const totalBudgetMinor = socialBudgetMinor + webBudgetMinor;
+    const socialSpentMinor = linkedCampaigns.reduce(
+      (s, c) => s + convertCurrencyMinor(Number(c.budget_spent_minor || 0), String(c.currency || clientCurr), clientCurr),
+      0
+    );
+    const webSpentMinor = linkedWebCampaigns.reduce(
+      (s, wc) => s + convertCurrencyMinor(Number(wc.budget_spent_minor || 0), String(wc.currency || clientCurr), clientCurr),
+      0
+    );
+    const totalSpentMinor = socialSpentMinor + webSpentMinor;
     const effectiveFeeBps = cl.custom_fee_bps !== null && cl.custom_fee_bps !== undefined ? Number(cl.custom_fee_bps) : defaultFeeBps;
     const estimatedFeeMinor = Math.round((totalSpentMinor * effectiveFeeBps) / 10000);
-    const validClicks = linkedCampaigns.reduce((s, c) => s + Number(c.valid_clicks || 0), 0);
-    const validLeads = linkedCampaigns.reduce((s, c) => s + Number(c.valid_leads || 0), 0);
-    const validConversions = linkedCampaigns.reduce((s, c) => s + Number(c.valid_conversions || 0), 0);
+    const validClicks =
+      linkedCampaigns.reduce((s, c) => s + Number(c.valid_clicks || 0), 0) +
+      linkedWebCampaigns.reduce((s, wc) => s + Number(wc.valid_clicks || 0), 0);
+    const validLeads =
+      linkedCampaigns.reduce((s, c) => s + Number(c.valid_leads || 0), 0) +
+      linkedWebCampaigns.reduce((s, wc) => s + Number(wc.valid_leads || 0), 0);
+    const validConversions =
+      linkedCampaigns.reduce((s, c) => s + Number(c.valid_conversions || 0), 0) +
+      linkedWebCampaigns.reduce((s, wc) => s + Number(wc.valid_conversions || 0), 0);
     const reportedViews = linkedCampaigns.reduce((s, c) => s + Number(c.reported_views || 0), 0);
-    const verifiedViews = linkedCampaigns.reduce((s, c) => s + Number(c.verified_views || 0), 0);
-    const estimatedViews = linkedCampaigns.reduce((s, c) => s + Number(c.estimated_views || 0), 0);
+    const verifiedViews =
+      linkedCampaigns.reduce((s, c) => s + Number(c.verified_views || 0), 0) +
+      linkedWebCampaigns.reduce((s, wc) => s + Number(wc.verified_views || 0), 0);
+    const estimatedViews =
+      linkedCampaigns.reduce((s, c) => s + Number(c.estimated_views || 0), 0) +
+      linkedWebCampaigns.reduce((s, wc) => s + Number(wc.verified_views || 0), 0);
 
     const capMinor = Number(cl.budget_cap_minor || 0);
     const currentMonthPrefix = new Date().toISOString().slice(0, 7);
-    const spentThisMonthMinor = linkedCampaigns
-      .filter((c) => String(c.created_at || '').startsWith(currentMonthPrefix))
-      .reduce((s, c) => s + Number(c.budget_spent_minor || 0), 0);
+    const spentThisMonthMinor =
+      linkedCampaigns
+        .filter((c) => String(c.created_at || '').startsWith(currentMonthPrefix))
+        .reduce((s, c) => s + convertCurrencyMinor(Number(c.budget_spent_minor || 0), String(c.currency || clientCurr), clientCurr), 0) +
+      linkedWebCampaigns
+        .filter((wc) => String(wc.created_at || '').startsWith(currentMonthPrefix))
+        .reduce((s, wc) => s + convertCurrencyMinor(Number(wc.budget_spent_minor || 0), String(wc.currency || clientCurr), clientCurr), 0);
     const usagePercent = capMinor > 0 ? Math.min(100, Math.round((spentThisMonthMinor / capMinor) * 100)) : 0;
     const capAlertLevel = capMinor > 0 ? (usagePercent >= 100 ? 'cap_100' : usagePercent >= 80 ? 'warning_80' : 'ok') : 'ok';
 
@@ -723,9 +777,11 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
       ...cl,
       share_active: Number(cl.share_active || 0) === 1,
       effectiveFeeBps,
-      campaignsCount: linkedCampaigns.length,
+      campaignsCount: linkedCampaigns.length + linkedWebCampaigns.length,
+      webCampaignsCount: linkedWebCampaigns.length,
       totalBudgetMinor,
       totalSpentMinor,
+      webSpentMinor,
       spentThisMonthMinor,
       usagePercent,
       capAlertLevel,
@@ -743,8 +799,19 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
     .prepare("SELECT available_minor, reserved_minor, spent_minor, currency FROM wallets WHERE owner_type = 'advertiser' AND owner_id = ? ORDER BY available_minor DESC LIMIT 1")
     .get(req.user!.id) as { available_minor?: number; reserved_minor?: number; spent_minor?: number; currency?: string } | undefined;
 
-  const totalManagedBudgetMinor = campaigns.reduce((s, c) => s + Number(c.budget_total_minor || 0), 0);
-  const totalManagedSpentMinor = campaigns.reduce((s, c) => s + Number(c.budget_spent_minor || 0), 0);
+  const agencyPrimaryCurrency = String(wallet?.currency || 'XOF');
+  const totalManagedBudgetMinor =
+    campaigns.reduce((s, c) => s + Number(c.budget_total_minor || 0), 0) +
+    webCampaignRows.reduce(
+      (s, wc) => s + convertCurrencyMinor(Number(wc.budget_total_minor || 0), String(wc.currency || agencyPrimaryCurrency), agencyPrimaryCurrency),
+      0
+    );
+  const totalManagedSpentMinor =
+    campaigns.reduce((s, c) => s + Number(c.budget_spent_minor || 0), 0) +
+    webCampaignRows.reduce(
+      (s, wc) => s + convertCurrencyMinor(Number(wc.budget_spent_minor || 0), String(wc.currency || agencyPrimaryCurrency), agencyPrimaryCurrency),
+      0
+    );
   const totalAgencyFeesEarnedMinor = Math.round((totalManagedSpentMinor * defaultFeeBps) / 10000);
   const invoices = db
     .prepare(`
@@ -787,6 +854,7 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
     members,
     clients,
     campaigns: enrichedAgencyCampaigns,
+    webCampaigns: webCampaignRows,
     invoices,
     financialSummary: {
       defaultFeeBps,
@@ -883,18 +951,52 @@ workspaceRouter.post('/agency/invoices/generate', authenticateSession, requireRo
         `)
         .all(req.user!.id, month) as Array<Record<string, unknown>>);
 
-  const lineItems = campRows.map((c) => {
-    const baseMinor =
+  const webCampRows = targetClient
+    ? (db
+        .prepare(`
+          SELECT wc.id, wc.title, COALESCE(wc.client_id, c.client_id) as client_id,
+                 COALESCE(ac.name, c.client_name, ?) as client_label,
+                 wc.billing_model, 'web_ads' as channel_type,
+                 wc.budget_total_minor, wc.budget_spent_minor, wc.currency
+          FROM web_campaigns wc
+          LEFT JOIN campaigns c ON c.id = wc.campaign_id
+          LEFT JOIN agency_clients ac ON ac.id = COALESCE(wc.client_id, c.client_id)
+          WHERE (wc.advertiser_user_id = ? OR COALESCE(wc.client_id, c.client_id) = ?)
+            AND COALESCE(wc.client_id, c.client_id) = ?
+            AND substr(wc.created_at, 1, 7) = ?
+        `)
+        .all(targetClient.name, req.user!.id, targetClient.id, targetClient.id, month) as Array<Record<string, unknown>>)
+    : (db
+        .prepare(`
+          SELECT wc.id, wc.title, COALESCE(wc.client_id, c.client_id) as client_id,
+                 COALESCE(ac.name, c.client_name, 'Direct') as client_label,
+                 wc.billing_model, 'web_ads' as channel_type, wc.budget_total_minor, wc.budget_spent_minor, wc.currency
+          FROM web_campaigns wc
+          LEFT JOIN campaigns c ON c.id = wc.campaign_id
+          LEFT JOIN agency_clients ac ON ac.id = COALESCE(wc.client_id, c.client_id)
+          WHERE (
+            wc.advertiser_user_id = ?
+            OR COALESCE(wc.client_id, c.client_id) IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+          )
+            AND substr(wc.created_at, 1, 7) = ?
+        `)
+        .all(req.user!.id, req.user!.id, month) as Array<Record<string, unknown>>);
+
+  const currency = targetClient?.currency || String(campRows[0]?.currency || webCampRows[0]?.currency || 'XOF');
+
+  const lineItems = [...campRows, ...webCampRows].map((c) => {
+    const rawBaseMinor =
       type === 'proforma'
         ? Math.max(Number(c.budget_total_minor || 0), Number(c.budget_spent_minor || 0))
         : Number(c.budget_spent_minor || 0);
+    const amountMinor = convertCurrencyMinor(rawBaseMinor, String(c.currency || currency), currency);
     return {
       campaignId: String(c.id),
       title: String(c.title),
       clientName: String(c.client_label || targetClient?.name || 'Client'),
       billingModel: String(c.billing_model || 'CPC'),
       channelType: String(c.channel_type || 'whatsapp_status'),
-      amountMinor: baseMinor,
+      amountMinor,
     };
   });
 
@@ -904,7 +1006,6 @@ workspaceRouter.post('/agency/invoices/generate', authenticateSession, requireRo
   const safeTaxRate = Math.max(0, Math.min(30, Number(taxRatePercent || 0)));
   const taxMinor = Math.round(((subtotalMinor + agencyFeeMinor) * safeTaxRate) / 100);
   const totalMinor = subtotalMinor + agencyFeeMinor + taxMinor;
-  const currency = targetClient?.currency || String(campRows[0]?.currency || 'XOF');
 
   const id = randomUUID();
   const now = new Date().toISOString();
@@ -1183,7 +1284,7 @@ workspaceRouter.get('/public/client-report/:shareToken', async (req, res) => {
   try {
   await ensureOperationalTablesFreshFromSupabase(
     'client_report',
-    ['agency_clients', 'organizations', 'campaigns', 'reservations'],
+    ['agency_clients', 'organizations', 'campaigns', 'reservations', 'web_campaigns', 'web_ad_events'],
     15_000
   );
   const token = String(req.params.shareToken || '').trim();
@@ -1208,7 +1309,7 @@ workspaceRouter.get('/public/client-report/:shareToken', async (req, res) => {
     return;
   }
 
-  const campaigns = db
+  const socialCampaigns = db
     .prepare(`
       SELECT c.id, c.title, c.objective, c.billing_model, c.channel_type, c.country_code,
              c.currency, c.budget_total_minor, c.budget_spent_minor, c.status, c.duration_days, c.start_date, c.end_date,
@@ -1228,12 +1329,58 @@ workspaceRouter.get('/public/client-report/:shareToken', async (req, res) => {
     `)
     .all(String(client.id), String(client.name)) as Array<Record<string, unknown>>;
 
-  const campaignIds = campaigns.map((c) => String(c.id));
+  const webCampaignsRaw = db
+    .prepare(`
+      SELECT wc.id, wc.title, wc.objective, wc.billing_model, 'web_ads' as channel_type,
+             wc.country_codes_json, wc.currency, wc.budget_total_minor, wc.budget_spent_minor,
+             wc.status, wc.starts_at as start_date, wc.ends_at as end_date, wc.created_at,
+             (SELECT COUNT(*) FROM web_ad_events we WHERE we.web_campaign_id = wc.id AND we.event_type = 'web_ad_click' AND we.quality_status != 'blocked') as valid_clicks,
+             (SELECT COUNT(*) FROM web_ad_events we WHERE we.web_campaign_id = wc.id AND we.event_type IN ('web_lead', 'web_signup') AND we.quality_status != 'blocked') as valid_leads,
+             (SELECT COUNT(*) FROM web_ad_events we WHERE we.web_campaign_id = wc.id AND we.event_type IN ('web_purchase', 'web_conversion_validated') AND we.quality_status != 'blocked') as valid_conversions,
+             0 as reported_views,
+             (SELECT COUNT(*) FROM web_ad_events we WHERE we.web_campaign_id = wc.id AND we.event_type = 'web_ad_impression' AND we.quality_status != 'blocked') as verified_views,
+             (SELECT COUNT(*) FROM web_ad_events we WHERE we.web_campaign_id = wc.id AND we.event_type = 'web_ad_impression' AND we.quality_status != 'blocked') as estimated_views
+      FROM web_campaigns wc
+      LEFT JOIN campaigns c ON c.id = wc.campaign_id
+      WHERE wc.client_id = ?
+         OR c.client_id = ?
+         OR (c.client_id IS NULL AND LOWER(COALESCE(c.client_name, '')) = LOWER(?))
+      ORDER BY wc.created_at DESC
+    `)
+    .all(String(client.id), String(client.id), String(client.name)) as Array<Record<string, unknown>>;
+
+  const webCampaigns = webCampaignsRaw.map((wc): Record<string, unknown> => {
+    let primaryCountry = String(client.country_code || 'BJ');
+    try {
+      const parsed = JSON.parse(String(wc.country_codes_json || '[]'));
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed[0]) {
+        primaryCountry = String(parsed[0]).toUpperCase();
+      }
+    } catch {
+      // keep default
+    }
+    const startMs = wc.start_date ? new Date(String(wc.start_date)).getTime() : NaN;
+    const endMs = wc.end_date ? new Date(String(wc.end_date)).getTime() : NaN;
+    const durationDays =
+      Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+        ? Math.max(1, Math.round((endMs - startMs) / (24 * 3600 * 1000)))
+        : 7;
+    return {
+      ...wc,
+      country_code: primaryCountry,
+      duration_days: durationDays,
+    };
+  });
+
+  const campaigns = [...socialCampaigns, ...webCampaigns];
+
+  const socialCampaignIds = socialCampaigns.map((c) => String(c.id));
+  const webCampaignIds = webCampaigns.map((wc) => String(wc.id));
   let events: Array<Record<string, unknown>> = [];
   let blockedEventsCount = 0;
-  if (campaignIds.length > 0) {
-    const placeholders = campaignIds.map(() => '?').join(',');
-    events = db
+  if (socialCampaignIds.length > 0) {
+    const placeholders = socialCampaignIds.map(() => '?').join(',');
+    const socialEvents = db
       .prepare(`
         SELECT te.id, te.campaign_id, te.event_type, te.status, te.ip_hash, te.continent, te.country_code,
                te.city, te.district, te.device_type, te.os_name, te.browser_name, te.connection_type,
@@ -1245,12 +1392,41 @@ workspaceRouter.get('/public/client-report/:shareToken', async (req, res) => {
         ORDER BY te.created_at DESC
         LIMIT 200
       `)
-      .all(...campaignIds) as Array<Record<string, unknown>>;
+      .all(...socialCampaignIds) as Array<Record<string, unknown>>;
+    events.push(...socialEvents);
     const blockedRow = db
       .prepare(`SELECT COUNT(*) as cnt FROM tracking_events WHERE campaign_id IN (${placeholders}) AND (status = 'rejected' OR is_bot_flagged = 1)`)
-      .get(...campaignIds) as { cnt: number };
-    blockedEventsCount = Number(blockedRow?.cnt || 0);
+      .get(...socialCampaignIds) as { cnt: number };
+    blockedEventsCount += Number(blockedRow?.cnt || 0);
   }
+
+  if (webCampaignIds.length > 0) {
+    const webPlaceholders = webCampaignIds.map(() => '?').join(',');
+    const webEvents = db
+      .prepare(`
+        SELECT we.id, we.web_campaign_id as campaign_id, we.event_type, we.quality_status as status,
+               we.ip_hash, we.continent, we.country_code, we.city, we.district,
+               we.device_type, we.os_name, we.browser_name, we.connection_type,
+               'web_ads' as traffic_source, we.created_at,
+               wc.title as campaign_title
+        FROM web_ad_events we
+        JOIN web_campaigns wc ON wc.id = we.web_campaign_id
+        WHERE we.web_campaign_id IN (${webPlaceholders})
+          AND we.quality_status != 'blocked'
+          AND we.is_preview = 0
+        ORDER BY we.created_at DESC
+        LIMIT 200
+      `)
+      .all(...webCampaignIds) as Array<Record<string, unknown>>;
+    events.push(...webEvents);
+    const webBlockedRow = db
+      .prepare(`SELECT COUNT(*) as cnt FROM web_ad_events WHERE web_campaign_id IN (${webPlaceholders}) AND quality_status = 'blocked' AND is_preview = 0`)
+      .get(...webCampaignIds) as { cnt: number };
+    blockedEventsCount += Number(webBlockedRow?.cnt || 0);
+  }
+
+  events.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  events = events.slice(0, 200);
 
   const byCountry = new Map<string, number>();
   const byCity = new Map<string, number>();
@@ -2152,30 +2328,105 @@ workspaceRouter.post('/admin/campaigns/:id/moderate', authenticateSession, requi
     return;
   }
   const db = getDb();
-  const nextStatus = moderationStatus === 'approved' ? 'active' : 'paused';
-  const reasonsJson = JSON.stringify(Array.isArray(reasons) ? reasons : []);
+  const existing = db
+    .prepare('SELECT id, advertiser_user_id, title, status, currency, budget_total_minor, budget_spent_minor, COALESCE(is_admin_sponsored, 0) as is_admin_sponsored FROM campaigns WHERE id = ?')
+    .get(req.params.id) as
+    | {
+        id: string;
+        advertiser_user_id: string;
+        title: string;
+        status: string;
+        currency: string;
+        budget_total_minor: number;
+        budget_spent_minor: number;
+        is_admin_sponsored: number;
+      }
+    | undefined;
 
-  db.prepare('UPDATE campaigns SET moderation_status = ?, moderation_note = ?, moderation_reasons_json = ?, status = ?, updated_at = ? WHERE id = ?').run(
-    moderationStatus,
-    note ? String(note) : null,
-    reasonsJson,
-    nextStatus,
-    new Date().toISOString(),
-    req.params.id
-  );
-
-  const campaign = db.prepare('SELECT advertiser_user_id, title FROM campaigns WHERE id = ?').get(req.params.id) as { advertiser_user_id: string; title: string } | undefined;
-  if (campaign) {
-    const titleStatus = moderationStatus === 'approved' ? 'approuvée avec succès' : moderationStatus === 'needs_revision' ? 'nécessite des modifications' : 'refusée';
-    sendNotification({
-      userId: campaign.advertiser_user_id,
-      title: `Campagne "${campaign.title}" : ${titleStatus}`,
-      body: note || (moderationStatus === 'needs_revision' ? 'Veuillez corriger les éléments signalés par l’équipe de conformité WhatsAds.' : 'Statut de modération mis à jour.'),
-      channel: 'in_app',
-      dedupKey: `mod_${req.params.id}_${Date.now()}`,
-      linkView: 'overview',
-    });
+  if (!existing) {
+    res.status(404).json({ error: 'Campagne introuvable.' });
+    return;
   }
+  if (['completed', 'cancelled', 'stopping'].includes(existing.status) && moderationStatus !== 'rejected') {
+    res.status(400).json({ error: 'Impossible de rouvrir ou modifier la modération d’une campagne clôturée ou annulée.' });
+    return;
+  }
+  if (existing.status === 'completed' && moderationStatus === 'rejected') {
+    res.status(400).json({ error: 'Impossible de rejeter une campagne déjà terminée.' });
+    return;
+  }
+
+  const nextStatus =
+    moderationStatus === 'approved'
+      ? 'active'
+      : moderationStatus === 'rejected'
+      ? 'cancelled'
+      : 'paused';
+  const reasonsJson = JSON.stringify(Array.isArray(reasons) ? reasons : []);
+  const now = new Date().toISOString();
+  let releasedMinor = 0;
+
+  withTransaction((database) => {
+    database
+      .prepare('UPDATE campaigns SET moderation_status = ?, moderation_note = ?, moderation_reasons_json = ?, status = ?, updated_at = ? WHERE id = ?')
+      .run(
+        moderationStatus,
+        note ? String(note) : null,
+        reasonsJson,
+        nextStatus,
+        now,
+        req.params.id
+      );
+
+    if (moderationStatus === 'rejected') {
+      database
+        .prepare(`
+          UPDATE reservations
+          SET status = 'cancelled',
+              proof_note = COALESCE(proof_note, 'Campagne refusée par la modération WhatsAds.'),
+              updated_at = ?
+          WHERE campaign_id = ? AND status IN ('proposed', 'accepted', 'published_declared')
+        `)
+        .run(now, req.params.id);
+
+      const breakdown = getCampaignEscrowBreakdown(req.params.id);
+      if (breakdown && !breakdown.isAdminSponsored && breakdown.escrowRemainingMinor > 0) {
+        const rel = releaseCampaignUnusedEscrow({
+          advertiserUserId: existing.advertiser_user_id,
+          campaignId: existing.id,
+          currency: breakdown.currency,
+          amountMinor: breakdown.escrowRemainingMinor,
+          seq: breakdown.releaseTxCount + 1,
+          actorUserId: req.user!.id,
+          reason: `Modération refusée "${existing.title}" : déblocage séquestre non consommé`,
+        });
+        releasedMinor = rel.releasedMinor;
+      }
+    }
+  });
+
+  const titleStatus =
+    moderationStatus === 'approved'
+      ? 'approuvée avec succès'
+      : moderationStatus === 'needs_revision'
+      ? 'nécessite des modifications'
+      : 'refusée & clôturée';
+  const refundNote =
+    moderationStatus === 'rejected' && releasedMinor > 0
+      ? ` ${releasedMinor.toLocaleString('fr-FR')} ${existing.currency || 'XOF'} de séquestre ont été restitués sur votre solde disponible.`
+      : '';
+  sendNotification({
+    userId: existing.advertiser_user_id,
+    title: `Campagne "${existing.title}" : ${titleStatus}`,
+    body:
+      (note ||
+        (moderationStatus === 'needs_revision'
+          ? 'Veuillez corriger les éléments signalés par l’équipe de conformité WhatsAds.'
+          : 'Statut de modération mis à jour.')) + refundNote,
+    channel: 'in_app',
+    dedupKey: `mod_${req.params.id}_${Date.now()}`,
+    linkView: 'overview',
+  });
 
   logAudit({
     actorUserId: req.user!.id,
@@ -2183,15 +2434,20 @@ workspaceRouter.post('/admin/campaigns/:id/moderate', authenticateSession, requi
     action: `CAMPAIGN_${moderationStatus.toUpperCase()}`,
     targetType: 'campaign',
     targetId: req.params.id,
-    details: { moderationStatus, note, reasons },
+    details: { moderationStatus, note, reasons, nextStatus, releasedMinor },
   });
-  schedulePostgresTablesSync(['campaigns', 'notifications', 'audit_logs'], 250);
+  schedulePostgresTablesSync(
+    moderationStatus === 'rejected'
+      ? ['campaigns', 'reservations', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications', 'audit_logs']
+      : ['campaigns', 'notifications', 'audit_logs'],
+    250
+  );
   triggerBridgeWebhookAsync({
     campaignId: req.params.id,
     event: moderationStatus === 'approved' ? 'campaign.approved' : 'campaign.rejected',
     force: true,
   });
-  res.json({ updated: true, moderationStatus });
+  res.json({ updated: true, moderationStatus, nextStatus, releasedMinor });
 });
 
 // Admin user action (suspend, activate, sanction, update role/KYC)
@@ -3496,7 +3752,7 @@ workspaceRouter.put('/advertiser/campaigns/:id/resubmit', authenticateSession, r
     | { id: string; advertiser_user_id: string; status: string; moderation_status: string }
     | undefined;
 
-  if (!camp || (camp.advertiser_user_id !== req.user!.id && !req.user!.role.includes('admin'))) {
+  if (!camp || (camp.advertiser_user_id !== req.user!.id && !ADMIN_ROLES.includes(req.user!.role))) {
     res.status(403).json({ error: 'Accès interdit à cette campagne.' });
     return;
   }
@@ -3558,7 +3814,7 @@ workspaceRouter.put('/agency/organization', authenticateSession, requireRoles('a
   const orgMember = db
     .prepare("SELECT id FROM organization_members WHERE organization_id = ? AND user_id = ? AND status = 'active'")
     .get(organizationId, req.user!.id);
-  if (!orgMember && !req.user!.role.includes('admin')) {
+  if (!orgMember && !ADMIN_ROLES.includes(req.user!.role)) {
     res.status(403).json({ error: 'Permission refusée pour modifier cette agence.' });
     return;
   }

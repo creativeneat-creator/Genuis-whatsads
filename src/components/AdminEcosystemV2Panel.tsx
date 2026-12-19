@@ -198,7 +198,7 @@ export function AdminEcosystemV2Panel() {
       const res = await apiRequest<{
         simulations: ShadowSimRow[];
         summary: { sitesCount: number; avgBeforePct: number; avgAfterPct: number; smallSampleProtectedCount: number };
-      }>('/api/v1/web-intel/revenue-policy/simulate', { method: 'POST', body: JSON.stringify({}) });
+      }>('/api/v1/web-intel/revenue-policy/simulate', { method: 'POST', body: {} });
       setShadowRows(res.simulations || []);
       setMessage(
         `Simulation Shadow Mode : ${res.summary.sitesCount} site(s), part moyenne ${res.summary.avgBeforePct}% → ${res.summary.avgAfterPct}% (${res.summary.smallSampleProtectedCount} petit(s) échantillon(s) protégé(s)). Aucune valeur modifiée.`
@@ -216,7 +216,7 @@ export function AdminEcosystemV2Panel() {
     try {
       const res = await apiRequest<{ updatedSites: number; policy: RevenuePolicy; simulations: ShadowSimRow[] }>(
         '/api/v1/web-intel/revenue-policy/apply',
-        { method: 'POST', body: JSON.stringify({}) }
+        { method: 'POST', body: {} }
       );
       setPolicy(res.policy);
       setShadowRows(res.simulations || []);
@@ -234,7 +234,7 @@ export function AdminEcosystemV2Panel() {
     try {
       const res = await apiRequest<{ scannedCampaigns: number; newAlertsCreated: number; openAlerts: GuardAlert[] }>(
         '/api/v1/web-intel/budget-guard/scan',
-        { method: 'POST', body: JSON.stringify({}) }
+        { method: 'POST', body: {} }
       );
       setGuardAlerts(res.openAlerts || []);
       setMessage(`Budget Guard : ${res.scannedCampaigns} campagne(s) vérifiée(s), ${res.newAlertsCreated} nouvelle(s) alerte(s).`);
@@ -249,7 +249,7 @@ export function AdminEcosystemV2Panel() {
     try {
       await apiRequest(`/api/v1/web-intel/budget-guard/alerts/${encodeURIComponent(alertId)}/pause`, {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: {},
       });
       setMessage('Campagne mise en pause pour protéger le budget annonceur.');
       await loadIntel();
@@ -262,11 +262,11 @@ export function AdminEcosystemV2Panel() {
     try {
       await apiRequest(`/api/v1/web-intel/contestations/${encodeURIComponent(id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({
+        body: {
           status,
           adminNote: status === 'accepted' ? 'Révisé positivement par l’administration.' : 'Maintenu après vérification.',
           adjustedScore: status === 'accepted' ? 84 : undefined,
-        }),
+        },
       });
       setMessage(`Contestation ${status === 'accepted' ? 'acceptée' : 'rejetée'}.`);
       await loadIntel();
@@ -279,7 +279,7 @@ export function AdminEcosystemV2Panel() {
     try {
       await apiRequest(`/api/v1/v2/flags/${encodeURIComponent(flagKey)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ enabled }),
+        body: { enabled },
       });
       await load();
     } catch (err) {
@@ -296,7 +296,7 @@ export function AdminEcosystemV2Panel() {
         delivered: number;
         failed: number;
         skippedReason?: string;
-      }>('/api/v1/v2/assets/sync-now', { method: 'POST', body: JSON.stringify({}) });
+      }>('/api/v1/v2/assets/sync-now', { method: 'POST', body: {} });
       setMessage(
         res.skippedReason
           ? res.skippedReason

@@ -1,5 +1,6 @@
 import { getDb } from '../../db/client.ts';
 import { getPublicSiteConfig } from '../site/siteConfig.service.ts';
+import { ADMIN_ROLES } from '../identity/auth.middleware.ts';
 import { getUserPayoutPinRecord } from '../identity/auth.service.ts';
 import {
   getAiStudioAdminConfig,
@@ -459,9 +460,7 @@ export function searchDatabaseTips(
   const isPublisher = role === 'publisher' || role === 'creator' || role === 'influencer';
   const isAdvertiser = role === 'advertiser' || role === 'client';
   const isAgency = role === 'agency';
-  const isAdmin =
-    role.includes('admin') ||
-    ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(role);
+  const isAdmin = (ADMIN_ROLES as readonly string[]).includes(role);
 
   const normQuery = normalizeText(query);
   const queryTokens = tokenizeText(normQuery, true);
@@ -613,9 +612,7 @@ function buildTipTemplatesAndActions(
   const normalizedRole = (role || 'visitor').toLowerCase();
   const isPublisher = normalizedRole === 'publisher' || normalizedRole === 'creator' || normalizedRole === 'influencer';
   const isAgency = normalizedRole === 'agency';
-  const isAdmin =
-    normalizedRole.includes('admin') ||
-    ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(normalizedRole);
+  const isAdmin = (ADMIN_ROLES as readonly string[]).includes(normalizedRole);
 
   const copyableTemplates: AdvisorCopyableTemplate[] = [];
   for (const tip of tips) {
@@ -972,7 +969,7 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
         }
 
         // AI Studio personal wallet & assets summary (strictly scoped to user_id)
-        if (u.role === 'advertiser' || u.role === 'agency' || u.role.includes('admin')) {
+        if (u.role === 'advertiser' || u.role === 'agency' || (ADMIN_ROLES as readonly string[]).includes(String(u.role || '').toLowerCase())) {
           try {
             const stWallet = db
               .prepare(
@@ -1175,9 +1172,7 @@ export function evaluateAdvisorMessage(input: {
   const isAdvertiser = role === 'advertiser' || role === 'client';
   const isPublisher = role === 'publisher' || role === 'creator' || role === 'influencer';
   const isAgency = role === 'agency';
-  const isAdmin =
-    role.includes('admin') ||
-    ['support', 'moderator', 'superviseur', 'financier', 'analyst', 'compliance_officer'].includes(role);
+  const isAdmin = (ADMIN_ROLES as readonly string[]).includes(role);
 
   const ctx = inspectPlatformAndOwnContext(input.userId, role);
   const memory = input.userMemory;

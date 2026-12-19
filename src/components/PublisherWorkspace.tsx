@@ -521,6 +521,7 @@ export function PublisherWorkspace({
   const [walletDirFilter, setWalletDirFilter] = useState('ALL');
 
   const [data, setData] = useState<PublisherMeResponse | null>(null);
+  const [webSummary, setWebSummary] = useState<{ sitesCount: number; views: number; clicks: number; revenueMinor: number } | null>(null);
   const [walletData, setWalletData] = useState<WalletResponse>({ wallet: null, entries: [], payouts: [] });
   const [slotsPlanner, setSlotsPlanner] = useState<{
     slotsPerDay: number;
@@ -823,6 +824,20 @@ export function PublisherWorkspace({
           setWithdrawDest(pref.account || '');
           setWithdrawAccountName(pref.accountName || '');
         }
+      })
+      .catch(() => {});
+
+    apiRequest<{
+      sites?: Array<unknown>;
+      stats30d?: { views?: number; clicks?: number; revenueMinor?: number };
+    }>('/api/v1/web-ads/my-sites')
+      .then((res) => {
+        setWebSummary({
+          sitesCount: Array.isArray(res?.sites) ? res.sites.length : 0,
+          views: Number(res?.stats30d?.views || 0),
+          clicks: Number(res?.stats30d?.clicks || 0),
+          revenueMinor: Number(res?.stats30d?.revenueMinor || 0),
+        });
       })
       .catch(() => {});
 
@@ -2130,6 +2145,48 @@ export function PublisherWorkspace({
 
                   {/* Per-Channel Opportunities & Missing Channels Prompt */}
                   {renderChannelOpportunityCard()}
+
+                  {/* Synchronized Web Ads & Smart Links Summary Card */}
+                  {webSummary && (
+                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                          <Globe className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                            <span>Sites Web &amp; SDK (/whatsads.js)</span>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
+                              {webSummary.sitesCount} site(s)
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
+                            {webSummary.views.toLocaleString('fr-FR')} vues · {webSummary.clicks.toLocaleString('fr-FR')} clics ·{' '}
+                            <strong className="text-emerald-700 dark:text-emerald-300">
+                              {formatMoney(webSummary.revenueMinor, currency)}
+                            </strong>{' '}
+                            (30j, consolidés dans Gains)
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('wallet')}
+                          className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-emerald-400 cursor-pointer"
+                        >
+                          Voir Gains
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('web_monetization')}
+                          className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Gérer Sites Web
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Native 2x2 Action Tiles Grid (2 rows instead of 4 vertical rows on mobile) */}
                   <div className="grid grid-cols-2 gap-2.5">
@@ -3917,7 +3974,7 @@ export function PublisherWorkspace({
               {/* TAB: MONÉTISATION SITES WEB (V2) */}
               {activeTab === 'web_monetization' && (
                 <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Publisher Web Center…</div>}>
-                  <LazyWebAdsPublisherPanel />
+                  <LazyWebAdsPublisherPanel currency={currency} />
                 </Suspense>
               )}
 
@@ -5976,6 +6033,8 @@ export function PublisherWorkspace({
             setActiveTab('community');
           } else if (hint.includes('tip') || hint.includes('astuce')) {
             setActiveTab('tips');
+          } else if (hint.includes('web_monetization') || hint.includes('direct deal') || hint.includes('site vérifié') || hint.includes('sponsoring web') || hint.includes('whatsads.js')) {
+            setActiveTab('web_monetization');
           } else if (hint.includes('traffic_map') || hint.includes('visite')) {
             setActiveTab('traffic_map');
           } else {

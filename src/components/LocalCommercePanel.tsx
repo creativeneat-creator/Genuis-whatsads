@@ -231,7 +231,7 @@ export function LocalCommercePanel({
       const payload = { ...bizForm, id: showNewBizForm && !bizForm.id ? undefined : bizForm.id || undefined };
       const res = await apiRequest<{ business: Business }>('/api/v1/local-commerce/businesses', {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: payload,
       });
       setFeedback('Vitrine enregistrée et indexée dans le registre d’actifs canoniques (SEO prêt).');
       setShowNewBizForm(false);
@@ -252,14 +252,14 @@ export function LocalCommercePanel({
     try {
       await apiRequest(`/api/v1/local-commerce/businesses/${selectedBiz.id}/products`, {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           itemType: prodForm.itemType,
           title: prodForm.title,
           description: prodForm.description,
           priceMinor: Number(prodForm.priceMinor || 0),
           imageUrl: prodForm.imageUrl,
           studioAssetId: prodForm.studioAssetId || null,
-        }),
+        },
       });
       setProdForm({ itemType: 'product', title: '', description: '', priceMinor: '', imageUrl: '', studioAssetId: '' });
       setFeedback('Produit / service ajouté au catalogue public.');
@@ -286,7 +286,7 @@ export function LocalCommercePanel({
     try {
       await apiRequest(`/api/v1/local-commerce/orders/${orderId}`, {
         method: 'PATCH',
-        body: JSON.stringify({ status, confirmedAmountMinor: amount }),
+        body: { status, confirmedAmountMinor: amount },
       });
       setFeedback(
         status === 'confirmed_sale'
@@ -321,7 +321,7 @@ export function LocalCommercePanel({
       const targetUrl = `${window.location.origin}/vitrine/${selectedBiz.slug}?product=${encodeURIComponent(prod.id)}`;
       const created = await apiRequest<{ link: { id: string } }>('/api/v1/smart-links', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           businessId: selectedBiz.id,
           productId: prod.id,
           title: `${selectedBiz.businessName} — ${prod.title}`.slice(0, 95),
@@ -329,7 +329,7 @@ export function LocalCommercePanel({
           utmSource: 'local_commerce_qr',
           utmMedium: 'product_qr',
           utmCampaign: selectedBiz.slug,
-        }),
+        },
       });
       const qr = await apiRequest<{ shortUrl: string; qrDataUrl: string }>(
         `/api/v1/smart-links/${created.link.id}/qr`

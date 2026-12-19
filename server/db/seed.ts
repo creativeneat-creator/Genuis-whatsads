@@ -1163,6 +1163,159 @@ Modèle 2 — Restauration / Offre Flash Locale :
     ).run(now);
   }
 
+  // 5e. Seed Web Ads, Smart Links, App SDK, Geo-Matrix Pro, Anti-Bot & IP RBAC tips (Publisher / Advertiser / Agency)
+  const webTipsMigration = db
+    .prepare("SELECT version FROM schema_migrations WHERE version = 'v8_seed_web_geomatrix_smartlinks_tips'")
+    .get() as { version: string } | undefined;
+
+  if (!webTipsMigration) {
+    const webEcosystemTips = [
+      // PUBLISHER TIPS
+      {
+        id: 'tip-pub-web-zero-cls-brand-safety',
+        role: 'publisher',
+        category: 'monetization',
+        badge: 'Sites Web · Zero-CLS',
+        title: 'Monétisez vos sites sans ralentir le SEO grâce à /whatsads.js (< 4 Ko) & Brand Safety',
+        body: 'Intégrez le script asynchrone /whatsads.js et /whatsads-consent.js sur WordPress, Shopify ou React : zéro saut de mise en page (Zero-CLS). Activez les filtres Brand Safety (formats Image/Vidéo/Audio/Natif, blocage +18/concurrents/crypto) pour garder une audience fidèle et monter vers le palier Certifié puis Premium.',
+        copyTemplate: `Astuce Monétisation Web WhatsAds :
+• Ajoutez vos sites dans « Sites Web → Sites, Filtres & Emplacements »
+• Copiez le script < 4 Ko + le bandeau consentement (/whatsads-consent.js)
+• Bloquez les thématiques sensibles pour préserver la confiance de vos lecteurs
+• Vos gains Web arrivent automatiquement dans l'onglet « Gains » (canal Sites Web & QR) !`,
+      },
+      {
+        id: 'tip-pub-web-antibot-strikes',
+        role: 'publisher',
+        category: 'compliance',
+        badge: 'Anti-Bot · 0 payé',
+        title: 'Protégez votre compte : évitez les échanges de clics, VPN et autosurfs (0 payé)',
+        body: 'Le bouclier anti-bot WhatsAds analyse l’User-Agent, le VPN/proxy, les fuites WebRTC, le fuseau horaire et la latence. Tout trafic artificiel est payé 0 et déclenche des strikes automatiques (avertissement → gel des gains → suspension). Privilégiez toujours le trafic organique et les emplacements au-dessus de la ligne de flottaison pour maximiser votre eCPM.',
+        copyTemplate: `Règle d'or Éditeur Web :
+Ne partagez jamais vos bannières dans des groupes d'échange de clics. Un trafic naturel vérifié débloque un meilleur eCPM, des Direct Deals rémunérateurs et le palier Premium sans risque de gel !`,
+      },
+      {
+        id: 'tip-pub-web-direct-deals-sdk',
+        role: 'publisher',
+        category: 'earnings_boost',
+        badge: 'Direct Deals & SDK',
+        title: 'Multipliez vos revenus avec les Direct Deals forfaitaires et l’App Growth SDK',
+        body: 'En plus des enchères CPM/CPC, activez l’option Direct Deal ou Sponsoring sur vos emplacements phares (header, milieu d’article). Vous êtes notifié dès qu’un annonceur signe. Vous avez une app mobile (Android/iOS/Flutter/Unity) ? Reliez-la via l’onglet App Growth & SDK pour monétiser aussi vos écrans in-app.',
+        copyTemplate: `Proposition Direct Deal à envoyer à un commerce local :
+« Bonjour, mon site [Nom du site] reçoit [Volume] lecteurs locaux par mois sur [Ville/Quartier]. Je peux vous réserver une bannière exclusive 7 ou 30 jours via WhatsAds avec preuve Geo-Matrix Pro certifiée et blocage anti-bot inclus. Intéressé ? »`,
+      },
+      // ADVERTISER TIPS
+      {
+        id: 'tip-adv-web-geomatrix-isochrones',
+        role: 'advertiser',
+        category: 'targeting',
+        badge: 'Geo-Matrix Pro Web',
+        title: 'Ciblez vos campagnes Web par quartiers & isochrones (5–30 min) sans payer les bots',
+        body: 'Dans « Campagnes Web → Carte Geo-Matrix Pro », vérifiez la provenance réelle de vos impressions, visites uniques et revisites jusqu’au niveau quartier. Chaque événement est scellé en SHA-256 et vérifié anti-VPN/WebRTC : les bots sont bloqués à 0 et les fonds non dépensés sont restitués automatiquement lorsque vous clôturez la campagne.',
+        copyTemplate: `Checklist Lancement Campagne Web Rentable :
+1. Définir un objectif clair (trafic, lead, achat ou WhatsApp)
+2. Sélectionner les pays/appareils/catégories de sites compatibles
+3. Exclure les domaines non pertinents et fixer un frequency cap/jour
+4. Contrôler les visites uniques vs revisites et les IP suspectes dans la carte Geo-Matrix Pro`,
+      },
+      {
+        id: 'tip-adv-smart-links-qr',
+        role: 'advertiser',
+        category: 'conversion',
+        badge: 'Smart Links & QR',
+        title: 'Centralisez vos campagnes physiques & digitales avec les Smart Links & QR Codes',
+        body: 'Un Smart Link WhatsAds redirige intelligemment selon l’appareil et le pays, génère un QR Code haute définition pour vos flyers/boutiques et consolide chaque scan dans la Carte des Visites unifiée (source « Smart Links & QR »). Vous distinguez facilement les visites uniques des revisites et les objectifs atteints.',
+        copyTemplate: `Idée de déploiement Smart Link & QR :
+• Flyer / Packaging / Vitrine boutique : QR Code relié au Smart Link WhatsAds
+• Bio Instagram / TikTok / Statut WA : même lien court pour suivre les clics
+• Consultez « Carte des Visites → Smart Links & QR » pour voir quels quartiers convertissent le mieux !`,
+      },
+      {
+        id: 'tip-adv-web-direct-deal-vcpm',
+        role: 'advertiser',
+        category: 'budget_protection',
+        badge: 'vCPM & Séquestre',
+        title: 'Combinez vCPM, exclusions de domaines et clôture propre pour maîtriser votre ROI',
+        body: 'Utilisez le modèle vCPM (facturé uniquement quand la bannière est réellement visible à l’écran) pour tester de nouveaux sites médias, puis passez en Direct Deal sur les domaines les plus rentables. À la fin de l’opération, passez la campagne sur « Clôturée » pour libérer instantanément le séquestre non consommé.',
+        copyTemplate: `Routine Hebdomadaire Annonceur Web :
+• Mettre en pause les formats à faible CTR
+• Vérifier l’onglet « Bots & VPN bloqués » (vous devez voir 0 facturé)
+• Réinvestir sur les 3 meilleurs sites/quartiers via un Direct Deal 7 jours`,
+      },
+      // AGENCY TIPS
+      {
+        id: 'tip-agency-web-ip-sha256-proof',
+        role: 'agency',
+        category: 'client_trust',
+        badge: 'Preuve IP & SHA-256',
+        title: 'Prouvez la transparence totale de vos achats Web avec IP visible et scellé SHA-256',
+        body: 'Dans l’onglet « Carte des Visites » de l’espace Agence, vous accédez en exclusivité (avec Annonceurs et Admins) aux adresses IP visiteurs, au score de risque VPN/WebRTC, à la latence et aux empreintes SHA-256 des campagnes Web et Smart Links de vos clients. Exportez ou présentez ces preuves pour démontrer que 100 % du budget va à de vrais humains.',
+        copyTemplate: `Message bilan client Agence (Web Ads & Smart Links) :
+« Bonjour [Client], voici le point transparence de votre campagne Web :
+• Trafic filtré anti-bot/VPN/WebRTC : [X] bots bloqués à 0
+• Visites réelles certifiées (scellées SHA-256) : [Y]
+• Top quartiers performants : [Quartier 1], [Quartier 2]
+• Budget non dépensé : 100 % sécurisé sous séquestre WhatsAds. »`,
+      },
+      {
+        id: 'tip-agency-cross-channel-web-wa',
+        role: 'agency',
+        category: 'agency_margin',
+        badge: 'Synergie Multi-Canaux',
+        title: 'Vendez des packs hybrides Statut WhatsApp + Sites Web + Smart Links QR à vos clients',
+        body: 'Combinez la puissance de proximité des Statuts WhatsApp avec le volume récurrent des Sites Web (/whatsads.js) et des Smart Links QR en magasin. Grâce au filtre unifié de la Carte des Visites (« Tous Réseaux », « Sites Web », « Smart Links & QR »), vous pilotez l’ensemble du tunnel d’acquisition depuis un seul cockpit.',
+        copyTemplate: `Offre Pack Agence 360° WhatsAds :
+1. Notoriété locale : Statuts WhatsApp & Chaînes ciblées quartiers
+2. Trafic continu : Bannières Web Brand Safety (facturation CPM/vCPM/CPC)
+3. Conversion boutique : Smart Links & QR Codes comptoir
+4. Bilan unifié : Carte Geo-Matrix Pro + preuve SHA-256 anti-fraude`,
+      },
+      {
+        id: 'tip-agency-web-brand-safety-audit',
+        role: 'agency',
+        category: 'quality_control',
+        badge: 'Brand Safety Premium',
+        title: 'Sécurisez l’image des marques exigeantes avec le ciblage Brand Safety & score qualité',
+        body: 'Avant de lancer une campagne Web pour un client bancaire, santé ou corporate, relevez le score qualité minimal des sites ciblés, excluez les catégories sensibles et utilisez le suivi par appareil, OS, navigateur et langue. Cette rigueur réduit le gaspillage budgétaire et valorise votre accompagnement agence.',
+        copyTemplate: `Protocole Qualité Agence avant mise en ligne :
+• Score qualité site minimum ≥ 70
+• Catégories sensibles exclues (+18, jeux d'argent, etc.)
+• Langue et appareils alignés sur la page de destination mobile
+• Alerte SEO Guard / Smart Links vérifiée avant diffusion`,
+      },
+    ];
+
+    const upsertWebTip = db.prepare(`
+      INSERT INTO tips_and_tricks (
+        id, target_role, category, title, badge_label, content_type, media_url, body_text, copy_template, active, pinned_priority_until, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, 'text', NULL, ?, ?, 1, NULL, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        badge_label = excluded.badge_label,
+        body_text = excluded.body_text,
+        copy_template = excluded.copy_template,
+        updated_at = excluded.updated_at
+    `);
+    for (const tip of webEcosystemTips) {
+      upsertWebTip.run(
+        tip.id,
+        tip.role,
+        tip.category,
+        tip.title,
+        tip.badge,
+        tip.body,
+        tip.copyTemplate,
+        now,
+        now
+      );
+    }
+
+    db.prepare(
+      "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('v8_seed_web_geomatrix_smartlinks_tips', ?)"
+    ).run(now);
+  }
+
   // 6. Seed & Consolidate Advertiser Payment Methods configurable by Admin
   // Unified Mobile Money (FeexPay) replaces separate operator cards while preserving Card & Bank Transfer untouched
   const legacyMobileRows = db

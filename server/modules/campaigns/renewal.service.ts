@@ -12,6 +12,7 @@ import {
   reconcileStoppedCampaignEscrow,
   resolveAdaptiveGraceHours,
 } from './collectiveGoal.service.ts';
+import { processWebCampaignLifecycle } from '../web-ads/webAds.service.ts';
 
 const TWENTY_FOUR_HOURS_MS = 24 * 3600 * 1000;
 
@@ -270,8 +271,10 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
           }
         }
 
-        if (wasStopping) {
-          reconcileStoppedCampaignEscrow(camp.id);
+        try {
+          reconcileStoppedCampaignEscrow(camp.id, { forceFinalizeCompleted: !wasStopping });
+        } catch (escrowErr) {
+          console.warn('[WhatsAds Renewal] Erreur réconciliation séquestre expiration:', escrowErr);
         }
       }
     }
@@ -436,7 +439,12 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
         solidarityRemindersSent += 1;
       }
     }
-  } catch {}
+  } catch (reminderErr) {
+    console.error(
+      '[WhatsAds Renewal] Erreur lors de l’envoi des rappels de solidarité:',
+      reminderErr instanceof Error ? reminderErr.message : reminderErr
+    );
+  }
 
   try {
     const activeCampIds = db
@@ -446,7 +454,22 @@ export function processCampaignAutoRenewals(): RenewalRunSummary {
       const closed = checkAndAutoCloseCampaignIfGoalReached(c.id);
       if (closed.closed) expiredCampaigns += 1;
     }
-  } catch {}
+  } catch (autoCloseErr) {
+    console.error(
+      '[WhatsAds Renewal] Erreur lors de la clôture automatique par objectif atteint:',
+      autoCloseErr instanceof Error ? autoCloseErr.message : autoCloseErr
+    );
+  }
+
+  try {
+    const webLifecycle = processWebCampaignLifecycle();
+    expiredCampaigns += Number(webLifecycle.expiredCampaigns || 0);
+  } catch (webLifecycleErr) {
+    console.error(
+      '[WhatsAds Renewal] Erreur lors du cycle de vie des campagnes Web:',
+      webLifecycleErr instanceof Error ? webLifecycleErr.message : webLifecycleErr
+    );
+  }
 
   return { expiredCampaigns, renewedReservations, settledCpdDays, solidarityRemindersSent };
 }

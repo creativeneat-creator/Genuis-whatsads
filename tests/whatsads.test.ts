@@ -196,8 +196,8 @@ seedReferenceData();
 const syncResult = syncReferenceAggregates(true);
 const inventory = getDatabaseInventory();
 
-assert.equal(ALL_TABLES_ORDER.length, 89, 'ALL_TABLES_ORDER must declare exactly 89 tables');
-assert.equal(inventory.totalTables, 89, 'All 89 enterprise tables must exist in SQLite');
+assert.equal(ALL_TABLES_ORDER.length, 127, 'ALL_TABLES_ORDER must declare exactly 127 tables');
+assert.equal(inventory.totalTables, 127, 'All 127 enterprise tables must exist in SQLite');
 assert.equal(syncResult.ledgerBalanced, true, 'Synced ledger integrity must remain balanced');
 
 // Verify strict SQLite <-> PostgreSQL DDL parity
@@ -2847,7 +2847,7 @@ try {
 // TEST SUITE 20: ADVISOR AI, RAG KNOWLEDGE, COURTESY SHIELD & ONBOARDING
 // ============================================================================
 {
-  assert.equal(ALL_TABLES_ORDER.length, 89, 'Enterprise tables count must strictly equal 89');
+  assert.equal(ALL_TABLES_ORDER.length, 127, 'Enterprise tables count must strictly equal 127');
 
   const pricingEval = evaluateAdvisorMessage({
     userMessage: 'Combien pour 1000 vues en CPV ?',

@@ -44,6 +44,11 @@ import { CommunityWorkspacePanel } from './CommunityWorkspacePanel.tsx';
 import { RoleGuidePanel } from './RoleGuidePanel.tsx';
 import { AgencySpectatorsPanel } from './AgencySpectatorsPanel.tsx';
 import { WorldTrafficMap, type WorldTrafficEvent } from './WorldTrafficMap.tsx';
+import { WebTrafficMapAndStats, type WebAnalyticsPayload } from './WebTrafficMapAndStats.tsx';
+
+const LazyWebCampaignStudioPanel = React.lazy(() =>
+  import('./WebCampaignStudioPanel.tsx').then((m) => ({ default: m.WebCampaignStudioPanel }))
+);
 
 export interface AgencyClientItem {
   id: string;
@@ -161,6 +166,24 @@ interface AgencyData {
       durationDays?: number;
     } | null;
   }>;
+  webCampaigns?: Array<{
+    id: string;
+    campaign_id?: string | null;
+    title: string;
+    objective?: string;
+    billing_model?: string;
+    currency: string;
+    budget_total_minor: number;
+    budget_spent_minor: number;
+    status: string;
+    created_at: string;
+    client_id?: string | null;
+    client_name?: string | null;
+    valid_clicks?: number;
+    valid_leads?: number;
+    valid_conversions?: number;
+    verified_views?: number;
+  }>;
   financialSummary?: {
     defaultFeeBps: number;
     totalManagedBudgetMinor: number;
@@ -180,10 +203,10 @@ export function AgencyWorkspace({
 }: {
   onInspectMap?: (opts: { clientId?: string; campaignId?: string }) => void;
   liveIncomingEvent?: WorldTrafficEvent | null;
-  requestedTab?: 'clients' | 'overview' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile';
+  requestedTab?: 'clients' | 'overview' | 'web_ads' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile';
   requestedTabNonce?: number;
 } = {}) {
-  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile'>(
+  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'web_ads' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile'>(
     requestedTab || 'clients'
   );
 
@@ -194,6 +217,7 @@ export function AgencyWorkspace({
   }, [requestedTab, requestedTabNonce]);
   const [selectedWorkspaceClientId, setSelectedWorkspaceClientId] = useState<string>('ALL');
   const [selectedWorkspaceCampaignId, setSelectedWorkspaceCampaignId] = useState<string>('ALL');
+  const [mapDomainPreset, setMapDomainPreset] = useState<'all' | 'social' | 'web_ads' | 'smart_links'>('all');
   const [selectedTikTokClientId, setSelectedTikTokClientId] = useState<string>('');
   const [data, setData] = useState<AgencyData | null>(null);
   const [invoicesList, setInvoicesList] = useState<AgencyInvoiceItem[]>([]);
@@ -222,6 +246,7 @@ export function AgencyWorkspace({
   const [inviteRole, setInviteRole] = useState('media_buyer');
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [webAnalytics, setWebAnalytics] = useState<WebAnalyticsPayload | null>(null);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
   // Client Filter & Modal State
@@ -271,7 +296,9 @@ export function AgencyWorkspace({
     } | null = null;
     try {
       preview = await apiRequest(`/api/v1/campaigns/${c.id}/escrow-status`);
-    } catch {}
+    } catch (previewErr) {
+      console.warn('[WhatsAds Agency] Impossible de prévisualiser le séquestre:', previewErr);
+    }
     const curr = preview?.currency || c.currency;
     const releasable = preview?.releasableNowMinor ?? Math.max(0, c.budget_total_minor - c.budget_spent_minor);
     const locked = preview?.lockedCommitmentMinor ?? 0;
@@ -313,6 +340,35 @@ export function AgencyWorkspace({
     });
   };
 
+  const handleStopAgencyWebCampaign = (wc: NonNullable<AgencyData['webCampaigns']>[number]) => {
+    askConfirm({
+      title: `Arrêter la campagne Web « ${wc.title} » ?`,
+      message:
+        'La diffusion sur les sites partenaires sera immédiatement stoppée et le reliquat non consommé sera restitué sur le solde disponible.',
+      confirmLabel: 'Arrêter & Restituer',
+      danger: true,
+      onConfirm: async () => {
+        setErr(null);
+        setMsg(null);
+        try {
+          const res = await apiRequest<{ unlockedEscrowMinor?: number }>(`/api/v1/web-ads/campaigns/${wc.id}/status`, {
+            method: 'PATCH',
+            body: { status: 'cancelled' },
+          });
+          const unlocked = Number(res.unlockedEscrowMinor || 0);
+          setMsg(
+            unlocked > 0
+              ? `Campagne Web « ${wc.title} » arrêtée : ${formatMoney(unlocked, wc.currency)} restitués sur le solde disponible.`
+              : `Campagne Web « ${wc.title} » arrêtée définitivement.`
+          );
+          loadAgency();
+        } catch (e: unknown) {
+          setErr(e instanceof Error ? e.message : 'Erreur lors de l’arrêt de la campagne Web.');
+        }
+      },
+    });
+  };
+
   const loadAgency = useCallback(() => {
     apiRequest<AgencyData>('/api/v1/agency/overview')
       .then((res) => {
@@ -335,7 +391,16 @@ export function AgencyWorkspace({
           setBillingAddress(org0.billing_address || '');
         }
       })
-      .catch(() => {});
+      .catch((loadErr: unknown) => {
+        setErr(loadErr instanceof Error ? loadErr.message : 'Erreur chargement espace agence.');
+      });
+    apiRequest<WebAnalyticsPayload>('/api/v1/web-ads/agency/analytics')
+      .then((aRes) => {
+        if (aRes) setWebAnalytics(aRes);
+      })
+      .catch((analyticsErr: unknown) => {
+        console.warn('[WhatsAds Agency] Erreur chargement analytics Web:', analyticsErr);
+      });
   }, []);
 
   const handleGenerateInvoice = async (e: FormEvent) => {
@@ -732,6 +797,13 @@ export function AgencyWorkspace({
     return matchesSmartQuery(campaignSearchQuery, c.title, c.client_name, c.objective, c.status);
   });
 
+  const filteredWebCampaigns = (data.webCampaigns || []).filter((wc) => {
+    if (selectedWorkspaceClientId !== 'ALL' && wc.client_id !== selectedWorkspaceClientId) return false;
+    if (campaignStatusFilter !== 'ALL' && wc.status !== campaignStatusFilter) return false;
+    if (campaignClientFilter !== 'ALL' && (wc.client_id || 'DIRECT') !== campaignClientFilter) return false;
+    return matchesSmartQuery(campaignSearchQuery, wc.title, wc.client_name, wc.objective, wc.status);
+  });
+
   const filteredInvoices = invoicesList.filter(
     (inv) => selectedWorkspaceClientId === 'ALL' || inv.client_id === selectedWorkspaceClientId
   );
@@ -818,6 +890,17 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('web_ads')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
+              activeTab === 'web_ads'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5 text-emerald-600" /> Campagnes Web
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('spectators')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'spectators'
@@ -829,7 +912,10 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('map')}
+            onClick={() => {
+              setMapDomainPreset('all');
+              setActiveTab('map');
+            }}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'map'
                 ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
@@ -1070,6 +1156,7 @@ export function AgencyWorkspace({
                           onClick={() => {
                             setSelectedWorkspaceClientId(client.id);
                             setSelectedWorkspaceCampaignId('ALL');
+                            setMapDomainPreset('all');
                             setActiveTab('map');
                           }}
                           title="Voir ce client sur la Carte Trafic Monde"
@@ -1339,6 +1426,18 @@ export function AgencyWorkspace({
         </div>
       )}
 
+      {/* TAB: CAMPAGNES WEB (SIMULATION & LANCEMENT) */}
+      {activeTab === 'web_ads' && (
+        <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Web Campaign Studio…</div>}>
+          <LazyWebCampaignStudioPanel
+            currency={data?.financialSummary?.currency || defaultCurrency || 'XOF'}
+            clients={clientsList}
+            selectedClientId={selectedWorkspaceClientId !== 'ALL' ? selectedWorkspaceClientId : undefined}
+            onCampaignUpdated={loadAgency}
+          />
+        </React.Suspense>
+      )}
+
       {/* TAB: SPECTATEURS & TRAFIC TEMPS RÉEL PAR CLIENT */}
       {activeTab === 'spectators' && (
         <AgencySpectatorsPanel
@@ -1363,8 +1462,36 @@ export function AgencyWorkspace({
             compactMobile
             initialClientId={selectedWorkspaceClientId !== 'ALL' ? selectedWorkspaceClientId : undefined}
             initialCampaignId={selectedWorkspaceCampaignId !== 'ALL' ? selectedWorkspaceCampaignId : undefined}
+            initialDomainScope={mapDomainPreset}
             liveIncomingEvent={liveIncomingEvent}
           />
+          {webAnalytics && (
+            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-5">
+              <WebTrafficMapAndStats
+                mode="web_ads"
+                viewerRole="agency"
+                ipVisibleToViewer={webAnalytics.ipVisibleToViewer ?? true}
+                title="Campagnes Sites Web & Smart Links — Geo-Matrix Pro (IP & SHA-256 inclus)"
+                byCountry={webAnalytics.byCountry}
+                byCity={webAnalytics.byCity}
+                byDistrict={webAnalytics.byDistrict}
+                byCampaign={webAnalytics.byCampaign}
+                bySite={webAnalytics.bySite}
+                byDevice={webAnalytics.byDevice}
+                byOs={webAnalytics.byOs}
+                byBrowser={webAnalytics.byBrowser}
+                byLanguage={webAnalytics.byLanguage}
+                byObjective={webAnalytics.byObjective}
+                byAgeBracket={webAnalytics.byAgeBracket}
+                byGender={webAnalytics.byGender}
+                byFormat={webAnalytics.byFormat}
+                botAlerts={webAnalytics.botAlerts}
+                dailySeries={webAnalytics.dailySeries}
+                summary={webAnalytics.summary}
+                recentEvents={webAnalytics.recentEvents}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -1373,7 +1500,7 @@ export function AgencyWorkspace({
         <RoleGuidePanel
           role="agency"
           onNavigateTab={(t) => {
-            if (t === 'clients' || t === 'overview' || t === 'spectators' || t === 'map' || t === 'invoices' || t === 'guide' || t === 'community' || t === 'tips' || t === 'profile') {
+            if (t === 'clients' || t === 'overview' || t === 'web_ads' || t === 'spectators' || t === 'map' || t === 'invoices' || t === 'guide' || t === 'community' || t === 'tips' || t === 'profile') {
               setActiveTab(t);
             }
           }}
@@ -1855,8 +1982,15 @@ export function AgencyWorkspace({
             <div className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-5 space-y-4 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-sm font-bold text-slate-900">
-                  Campagnes Gérées ({data.campaigns.length})
+                  Campagnes Gérées ({data.campaigns.length} Social · {data.webCampaigns?.length || 0} Web)
                 </h4>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('web_ads')}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  + Campagne Web
+                </button>
               </div>
 
               <SmartFilterBar
@@ -1999,6 +2133,7 @@ export function AgencyWorkspace({
                                     setSelectedWorkspaceClientId(c.client_id);
                                   }
                                   setSelectedWorkspaceCampaignId(c.id);
+                                  setMapDomainPreset('social');
                                   setActiveTab('map');
                                 }}
                                 title="Voir cette campagne sur la Carte Trafic Monde"
@@ -2026,6 +2161,96 @@ export function AgencyWorkspace({
                       })}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {filteredWebCampaigns.length > 0 && (
+                <div className="pt-3 border-t border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h5 className="text-xs font-extrabold text-slate-800">
+                      Campagnes Sites Web gérées ({filteredWebCampaigns.length})
+                    </h5>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('web_ads')}
+                      className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                    >
+                      Ouvrir Web Studio →
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                        <tr>
+                          <th className="py-2.5 px-3">Campagne Web / Client</th>
+                          <th className="py-2.5 px-2">Statut</th>
+                          <th className="py-2.5 px-3 text-right">Imp. / Clics</th>
+                          <th className="py-2.5 px-3 text-right">Budget engagé</th>
+                          <th className="py-2.5 px-3 text-right">Dépensé</th>
+                          <th className="py-2.5 px-2 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredWebCampaigns.map((wc) => (
+                          <tr key={wc.id} className="hover:bg-slate-50">
+                            <td className="py-2 px-3">
+                              <div className="font-semibold text-slate-900">{wc.title}</div>
+                              <div className="text-slate-500 font-mono text-[11px]">
+                                {wc.client_name || 'Compte propre'} · Web Ads ({wc.billing_model || 'CPM'})
+                              </div>
+                            </td>
+                            <td className="py-2 px-2 font-mono">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  wc.status === 'cancelled' || wc.status === 'stopped'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : wc.status === 'active'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {wc.status === 'cancelled' ? 'Arrêtée' : wc.status}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                              {Number(wc.verified_views || 0).toLocaleString('fr-FR')} imp · {Number(wc.valid_clicks || 0)} cl
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
+                              {formatMoney(wc.budget_total_minor, wc.currency)}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-700 font-bold">
+                              {formatMoney(wc.budget_spent_minor, wc.currency)}
+                            </td>
+                            <td className="py-2 px-2 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                {['active', 'paused', 'draft'].includes(wc.status) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStopAgencyWebCampaign(wc)}
+                                    className="px-2 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Square className="w-3 h-3" /> Arrêter
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (wc.client_id) setSelectedWorkspaceClientId(wc.client_id);
+                                    setSelectedWorkspaceCampaignId(wc.id);
+                                    setMapDomainPreset('web_ads');
+                                    setActiveTab('map');
+                                  }}
+                                  className="px-2.5 py-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Globe className="w-3 h-3" /> Carte
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>

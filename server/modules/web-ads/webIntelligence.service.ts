@@ -877,8 +877,19 @@ export async function runAdToSeoBudgetGuardScan(ownerUserId?: string): Promise<{
   const db = getDb();
   const campaigns = ownerUserId
     ? (db
-        .prepare("SELECT id, title, destination_url, advertiser_user_id FROM web_campaigns WHERE status = 'active' AND advertiser_user_id = ? LIMIT 30")
-        .all(ownerUserId) as Array<Record<string, unknown>>)
+        .prepare(`
+          SELECT wc.id, wc.title, wc.destination_url, wc.advertiser_user_id
+          FROM web_campaigns wc
+          LEFT JOIN campaigns c ON c.id = wc.campaign_id
+          WHERE wc.status = 'active'
+            AND (
+              wc.advertiser_user_id = ?
+              OR wc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+              OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+            )
+          LIMIT 30
+        `)
+        .all(ownerUserId, ownerUserId, ownerUserId) as Array<Record<string, unknown>>)
     : (db
         .prepare("SELECT id, title, destination_url, advertiser_user_id FROM web_campaigns WHERE status = 'active' LIMIT 30")
         .all() as Array<Record<string, unknown>>);
@@ -1024,13 +1035,16 @@ export function listBudgetGuardAlerts(filter: {
           SELECT a.*, c.title AS campaign_title, c.status AS campaign_status, c.advertiser_user_id
           FROM ad_seo_guard_alerts a
           INNER JOIN web_campaigns c ON c.id = a.web_campaign_id
+          LEFT JOIN campaigns pc ON pc.id = c.campaign_id
           WHERE c.advertiser_user_id = ?
+             OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
+             OR pc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?)
           ORDER BY CASE a.status WHEN 'open' THEN 0 ELSE 1 END ASC,
                    CASE a.severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END ASC,
                    a.created_at DESC
           LIMIT 40
         `)
-        .all(filter.advertiserUserId || '') as Array<Record<string, unknown>>);
+        .all(filter.advertiserUserId || '', filter.advertiserUserId || '', filter.advertiserUserId || '') as Array<Record<string, unknown>>);
   return rows.map(mapGuardAlert);
 }
 
@@ -1042,27 +1056,45 @@ export function pauseCampaignFromBudgetGuard(
   const db = getDb();
   const row = db
     .prepare(`
-      SELECT a.*, c.advertiser_user_id
+      SELECT a.*, c.advertiser_user_id, c.status AS campaign_status, c.client_id, pc.client_id AS parent_client_id
       FROM ad_seo_guard_alerts a
       INNER JOIN web_campaigns c ON c.id = a.web_campaign_id
+      LEFT JOIN campaigns pc ON pc.id = c.campaign_id
       WHERE a.id = ?
     `)
     .get(alertId) as Record<string, unknown> | undefined;
   if (!row) throw new Error('Alerte Budget Guard introuvable.');
-  if (!isAdmin && String(row.advertiser_user_id) !== actorUserId) {
+  let isAllowed = isAdmin || String(row.advertiser_user_id) === actorUserId;
+  if (!isAllowed) {
+    const cid = row.client_id ? String(row.client_id) : row.parent_client_id ? String(row.parent_client_id) : '';
+    if (cid) {
+      const cl = db.prepare('SELECT owner_user_id FROM agency_clients WHERE id = ?').get(cid) as
+        | { owner_user_id?: string }
+        | undefined;
+      isAllowed = Boolean(cl?.owner_user_id && cl.owner_user_id === actorUserId);
+    }
+  }
+  if (!isAllowed) {
     throw new Error('Accès refusé à cette alerte.');
   }
 
   const ts = nowIso();
-  db.prepare("UPDATE web_campaigns SET status = 'paused', updated_at = ? WHERE id = ?").run(
-    ts,
-    String(row.web_campaign_id)
-  );
+  const campStatus = String(row.campaign_status || '');
+  if (!['completed', 'cancelled', 'stopped'].includes(campStatus)) {
+    db.prepare("UPDATE web_campaigns SET status = 'paused', updated_at = ? WHERE id = ?").run(
+      ts,
+      String(row.web_campaign_id)
+    );
+    db.prepare("UPDATE web_deals SET status = 'paused', updated_at = ? WHERE web_campaign_id = ? AND status = 'active'").run(
+      ts,
+      String(row.web_campaign_id)
+    );
+  }
   db.prepare("UPDATE ad_seo_guard_alerts SET status = 'paused_campaign', resolved_at = ? WHERE id = ?").run(
     ts,
     alertId
   );
-  schedulePostgresTablesSync(['web_campaigns', 'ad_seo_guard_alerts'], 600);
+  schedulePostgresTablesSync(['web_campaigns', 'web_deals', 'ad_seo_guard_alerts'], 600);
 
   const updated = db
     .prepare(`

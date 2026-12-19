@@ -9,6 +9,8 @@ import {
   type CampaignEscrowBreakdown,
 } from '../finance/ledger.service.ts';
 import { clawbackUnusedCampaignStudioCashback } from '../ai-studio/studioConfigAndBilling.service.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { convertCurrencyMinor } from '../finance/currencyPricing.service.ts';
 
 export interface CollectiveGoalState {
   campaignId: string;
@@ -485,6 +487,12 @@ export function checkAndAutoCloseCampaignIfGoalReached(campaignId: string): {
         closeReason,
       },
     });
+
+    try {
+      reconcileStoppedCampaignEscrow(campaignId, { forceFinalizeCompleted: true });
+    } catch (reconcileErr) {
+      console.warn('[WhatsAds CollectiveGoal] Erreur déblocage reliquat séquestre à la clôture:', reconcileErr);
+    }
   }
 
   return {
@@ -525,17 +533,32 @@ export function inviteWaveTwoPublisherOnReject(
 
   if (!camp || camp.status !== 'active') return { invitedPublisherId: null };
 
+  const escrow = getCampaignEscrowBreakdown(campaignId);
+  if (escrow && !escrow.isAdminSponsored && escrow.releasableNowMinor < freedBudgetMinor) {
+    return { invitedPublisherId: null };
+  }
+
   let creative: { format?: string; language?: string } = {};
   let targeting: Parameters<typeof matchPublishersForCampaign>[0]['targeting'];
   try {
     creative = JSON.parse(camp.creative_json || '{}');
-  } catch {}
+  } catch (parseErr) {
+    console.error(
+      `[WhatsAds Wave2] JSON creative invalide pour campagne ${campaignId}:`,
+      parseErr instanceof Error ? parseErr.message : parseErr
+    );
+  }
   try {
     const parsedTargeting = JSON.parse(camp.targeting_json || '{}');
     if (parsedTargeting && Array.isArray(parsedTargeting.conditions)) {
       targeting = parsedTargeting as Parameters<typeof matchPublishersForCampaign>[0]['targeting'];
     }
-  } catch {}
+  } catch (parseErr) {
+    console.error(
+      `[WhatsAds Wave2] JSON targeting invalide pour campagne ${campaignId}:`,
+      parseErr instanceof Error ? parseErr.message : parseErr
+    );
+  }
 
   const existingPubRows = db
     .prepare('SELECT DISTINCT publisher_id FROM reservations WHERE campaign_id = ?')
@@ -551,7 +574,20 @@ export function inviteWaveTwoPublisherOnReject(
     targeting,
   });
 
-  const nextMatch = matches.find((m) => !existingSet.has(m.publisherId));
+  const campCurrency = String(camp.currency || 'XOF');
+  const nextMatch = matches.find((m) => {
+    if (existingSet.has(m.publisherId)) return false;
+    if (Number(m.remainingSlots || 0) <= 0) return false;
+    if (String(camp.billing_model || '').toUpperCase() === 'FORFAIT' && Number(m.effectiveRateForfaitMinor || 0) > 0) {
+      const convertedForfait = convertCurrencyMinor(
+        Number(m.effectiveRateForfaitMinor),
+        String(m.currency || campCurrency),
+        campCurrency
+      );
+      if (convertedForfait > freedBudgetMinor) return false;
+    }
+    return true;
+  });
   if (!nextMatch) return { invitedPublisherId: null };
 
   const pubUser = db
@@ -590,6 +626,8 @@ export function inviteWaveTwoPublisherOnReject(
     channel: 'in_app',
     linkView: 'publisher',
   });
+
+  schedulePostgresTablesSync(['reservations', 'notifications'], 400);
 
   return { invitedPublisherId: nextMatch.publisherId };
 }

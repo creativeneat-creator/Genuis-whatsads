@@ -137,7 +137,7 @@ export function SocialNetworksShowcase({ rules: initialRules, defaultCurrency }:
       badge: 'Le plus populaire',
       description:
         `Vos annonces visuelles et textuelles s’affichent directement sur les statuts WhatsApp de créateurs certifiés en CPV (dès ${pricing.formatted.minCpv}/vue), CPD (Par Jour) ou CPC/CPA.`,
-      metrics: `Jusqu’à 2 500 vues / statut · ≥ ${pricing.formatted.minPublisherNetCpv}/vue net`,
+      metrics: `Dès ${pricing.formatted.minPublisherNetCpv}/vue net vérifié`,
       cpcIndicatif: resolvePrice('whatsapp_status', `${pricing.formatted.minCpv}/vue ou ${pricing.formatted.minCpc}/clic`),
     },
     {
@@ -150,7 +150,7 @@ export function SocialNetworksShowcase({ rules: initialRules, defaultCurrency }:
       badge: 'Engagement élevé',
       description:
         'Diffusion ciblée au sein des chaînes d’information et de bons plans suivies par des communautés fidèles.',
-      metrics: 'Taux d’ouverture > 38%',
+      metrics: 'Audience abonnée vérifiée',
       cpcIndicatif: resolvePrice('whatsapp_channels', `${pricing.formatted.minCpc}/clic · ${pricing.formatted.minCpd}/j`),
     },
     {
@@ -249,9 +249,9 @@ export function SocialNetworksShowcase({ rules: initialRules, defaultCurrency }:
       icon: Globe,
       color:
         'bg-slate-100 text-slate-800 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700',
-      badge: 'Partenaires certifiés',
-      description: 'Sites d’actualités, blogs spécialisés et portails partenaires du groupe Genuis Box.',
-      metrics: 'Trafic web qualifié',
+      badge: 'Brand Safety & SHA-256',
+      description: 'Sites d’actualités, blogs spécialisés et médias indépendants vérifiés avec filtrage anti-bot, anti-VPN/WebRTC et carte Geo-Matrix Pro.',
+      metrics: 'Trafic web certifié & visibilité réelle',
       cpcIndicatif: resolvePrice('web_media', `${pricing.formatted.minCpc}/clic · ${pricing.formatted.minCpd}/j`),
     },
   ];

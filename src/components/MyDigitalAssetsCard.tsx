@@ -54,7 +54,7 @@ export function MyDigitalAssetsCard() {
     try {
       await apiRequest('/api/v1/v2/my-assets', {
         method: 'POST',
-        body: JSON.stringify({ label, url, assetKind }),
+        body: { label, url, assetKind },
       });
       setLabel('');
       setUrl('');

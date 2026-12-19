@@ -86,7 +86,7 @@ export function AppGrowthSdkPanel({ onSelectAppKey }: { onSelectAppKey?: (key: s
     try {
       const res = await apiRequest<{ app: SdkApp }>('/api/v1/sdk/apps', {
         method: 'POST',
-        body: JSON.stringify(form),
+        body: form,
       });
       setForm({ appName: '', platform: 'android', bundleId: '', consentMode: 'opt_in', allowedFormats: ['banner', 'native', 'rewarded'] });
       setMsg(`Application "${res.app.appName}" enregistrée ! Clé SDK prête.`);
@@ -111,7 +111,7 @@ export function AppGrowthSdkPanel({ onSelectAppKey }: { onSelectAppKey?: (key: s
     try {
       await apiRequest(`/api/v1/sdk/apps/${app.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ consentMode: nextMode }),
+        body: { consentMode: nextMode },
       });
       await load();
     } catch (e) {

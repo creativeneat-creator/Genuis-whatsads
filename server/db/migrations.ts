@@ -2728,6 +2728,7 @@ export function runMigrations(): void {
   try { db.exec("ALTER TABLE web_campaigns ADD COLUMN conversion_goal TEXT NOT NULL DEFAULT 'page_view'"); } catch {}
   try { db.exec("ALTER TABLE web_campaigns ADD COLUMN moderation_status TEXT NOT NULL DEFAULT 'approved'"); } catch {}
   try { db.exec("ALTER TABLE web_campaigns ADD COLUMN moderation_note TEXT"); } catch {}
+  try { db.exec("ALTER TABLE web_campaigns ADD COLUMN client_id TEXT"); } catch {}
 
   // Enterprise Web Ads, Smart Links & SDK Full Geo-Matrix Telemetry, SHA-256 Forensics, Bot Sanctions & Website Sonde Consentie
   try { db.exec("ALTER TABLE websites ADD COLUMN calibration_token TEXT"); } catch {}

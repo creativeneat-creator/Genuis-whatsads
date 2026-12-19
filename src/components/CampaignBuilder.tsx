@@ -822,6 +822,7 @@ export function CampaignBuilder({
           method: 'POST',
           body: {
             countryCode,
+            targetCountries,
             channelType,
             billingModel,
             budgetMinor: budgetTotalMinor,
@@ -1496,9 +1497,31 @@ export function CampaignBuilder({
                     value="web_partner"
                     disabled={Boolean(!isAdminUser && channelStatus?.pausedChannels?.web_partner)}
                   >
-                    Sites &amp; Apps partenaires{channelStatus?.pausedChannels?.web_partner ? ' [En pause]' : ''}
+                    Articles &amp; Sites partenaires (Réservation manuelle){channelStatus?.pausedChannels?.web_partner ? ' [En pause]' : ''}
                   </option>
                 </select>
+                {channelType === 'web_partner' && onOpenWebCampaignStudio && (
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] bg-violet-50 border border-violet-200 text-violet-900 rounded-lg px-2.5 py-1.5">
+                    <span>
+                      Pour des bannières/natives automatiques sur les sites équipés de <code className="font-mono">/whatsads.js</code>, utilisez le Web Campaign Studio.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenWebCampaignStudio({
+                          name: title || creative.headline || undefined,
+                          url:
+                            creative.destinationUrl && creative.destinationUrl !== 'https://exemple-boutique.com'
+                              ? creative.destinationUrl
+                              : undefined,
+                        })
+                      }
+                      className="px-2 py-1 rounded bg-violet-600 hover:bg-violet-500 text-white font-bold cursor-pointer shrink-0"
+                    >
+                      Ouvrir Web Studio →
+                    </button>
+                  </div>
+                )}
                 {!isAdminUser && (channelStatus?.campaignsLaunchPaused || channelStatus?.pausedChannels?.[channelType]) && (
                   <p className="mt-1.5 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
                     {channelStatus?.campaignsLaunchPaused

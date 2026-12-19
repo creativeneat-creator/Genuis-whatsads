@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Tag,
   Upload,
   Volume2,
@@ -22,6 +23,7 @@ import {
 import { apiRequest } from '../lib/api.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
 import { MyDigitalAssetsCard } from './MyDigitalAssetsCard.tsx';
+import { WebTrafficMapAndStats, type WebAnalyticsPayload } from './WebTrafficMapAndStats.tsx';
 import {
   StudioProtectedAudio,
   StudioProtectedImage,
@@ -60,7 +62,8 @@ interface WebCampaign {
   headline: string;
   moderationStatus: 'approved' | 'pending_review' | 'rejected';
   moderationNote: string | null;
-  status: 'draft' | 'active' | 'paused' | 'completed';
+  clientId?: string | null;
+  status: 'draft' | 'active' | 'paused' | 'completed' | 'cancelled' | 'stopped';
 }
 
 interface ForecastScenario {
@@ -123,13 +126,26 @@ interface GuardAlertItem {
 interface WebCampaignStudioPanelProps {
   initialPrefill?: { url?: string; name?: string } | null;
   onOpenAiStudio?: () => void;
+  currency?: string;
+  clients?: Array<{ id: string; name: string; currency?: string }>;
+  selectedClientId?: string;
+  onCampaignUpdated?: () => void;
 }
 
-export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCampaignStudioPanelProps = {}) {
+export function WebCampaignStudioPanel({
+  initialPrefill,
+  onOpenAiStudio,
+  currency,
+  clients,
+  selectedClientId,
+  onCampaignUpdated,
+}: WebCampaignStudioPanelProps = {}) {
+  const effectiveCurrency = (currency || 'XOF').toUpperCase();
   const [campaigns, setCampaigns] = useState<WebCampaign[]>([]);
   const [marketplace, setMarketplace] = useState<MarketplacePlacement[]>([]);
   const [studioAssets, setStudioAssets] = useState<StudioAssetOption[]>([]);
   const [guardAlerts, setGuardAlerts] = useState<GuardAlertItem[]>([]);
+  const [webAnalytics, setWebAnalytics] = useState<WebAnalyticsPayload | null>(null);
   const [scanningGuard, setScanningGuard] = useState(false);
   const [mode, setMode] = useState<'simple' | 'expert'>('simple');
   const [showTargeting, setShowTargeting] = useState(false);
@@ -137,6 +153,7 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
   const [saving, setSaving] = useState(false);
   const [forecast, setForecast] = useState<WebForecast | null>(null);
   const [forecastLoading, setForecastLoading] = useState(false);
+  const [forecastErr, setForecastErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -206,7 +223,12 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
     studioAssetId: '',
     dealKind: 'standard' as 'standard' | 'direct_deal' | 'sponsorship',
     targetPlacementId: '',
+    clientId: selectedClientId || '',
   });
+
+  useEffect(() => {
+    setForm((p) => ({ ...p, clientId: selectedClientId || '' }));
+  }, [selectedClientId]);
 
   useEffect(() => {
     if (initialPrefill?.url || initialPrefill?.name) {
@@ -225,7 +247,7 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [cRes, mRes, bizRes, gRes] = await Promise.all([
+      const [cRes, mRes, bizRes, gRes, aRes] = await Promise.all([
         apiRequest<{ campaigns: WebCampaign[] }>('/api/v1/web-ads/my-campaigns'),
         apiRequest<{ placements: MarketplacePlacement[] }>('/api/v1/web-ads/marketplace'),
         apiRequest<{ studioAssets: StudioAssetOption[] }>('/api/v1/local-commerce/my-businesses').catch(() => ({
@@ -234,11 +256,13 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
         apiRequest<{ alerts: GuardAlertItem[] }>('/api/v1/web-intel/budget-guard/alerts').catch(() => ({
           alerts: [] as GuardAlertItem[],
         })),
+        apiRequest<WebAnalyticsPayload>('/api/v1/web-ads/advertiser/analytics').catch(() => null),
       ]);
       setCampaigns(cRes.campaigns || []);
       setMarketplace(mRes.placements || []);
       setStudioAssets(bizRes.studioAssets || []);
       setGuardAlerts(gRes.alerts || []);
+      if (aRes) setWebAnalytics(aRes);
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Erreur chargement Web Campaign Studio.');
     } finally {
@@ -356,7 +380,7 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
     try {
       const res = await apiRequest<{ campaign: WebCampaign }>('/api/v1/web-ads/campaigns', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           title: form.title,
           objective: form.objective,
           destinationUrl: form.destinationUrl,
@@ -373,6 +397,7 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
           bidMinor: Number(form.bidMinor || 500),
           budgetTotalMinor: Number(form.budgetTotalMinor || 15000),
           budgetDailyMinor: Number(form.budgetDailyMinor || 3000),
+          currency: effectiveCurrency,
           countryCodes: form.countryCodes
             .split(',')
             .map((c) => c.trim().toUpperCase().slice(0, 2))
@@ -399,7 +424,8 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
           studioAssetId: form.studioAssetId || null,
           targetPlacementId: form.targetPlacementId || null,
           dealKind: form.dealKind,
-        }),
+          clientId: form.clientId || null,
+        },
       });
       setForm((p) => ({
         ...p,
@@ -420,6 +446,7 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
         setMsg('Campagne Web créée et éligible sur les sites partenaires compatibles !');
       }
       await load();
+      onCampaignUpdated?.();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : 'Erreur création campagne Web.');
     } finally {
@@ -428,15 +455,42 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
   };
 
   const toggleStatus = async (c: WebCampaign) => {
+    if (['completed', 'cancelled', 'stopped'].includes(c.status)) return;
+    setErr(null);
+    setMsg(null);
     try {
       const next = c.status === 'active' ? 'paused' : 'active';
       await apiRequest(`/api/v1/web-ads/campaigns/${c.id}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: next }),
+        body: { status: next },
       });
+      setMsg(next === 'paused' ? `Campagne "${c.title}" mise en pause.` : `Campagne "${c.title}" réactivée.`);
       await load();
+      onCampaignUpdated?.();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : 'Erreur statut.');
+    }
+  };
+
+  const stopWebCampaign = async (c: WebCampaign) => {
+    if (!['active', 'paused', 'draft'].includes(c.status)) return;
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ unlockedEscrowMinor?: number }>(`/api/v1/web-ads/campaigns/${c.id}/status`, {
+        method: 'PATCH',
+        body: { status: 'cancelled' },
+      });
+      const unlocked = Number(res.unlockedEscrowMinor || 0);
+      setMsg(
+        unlocked > 0
+          ? `Campagne Web "${c.title}" arrêtée : ${unlocked.toLocaleString('fr-FR')} ${c.currency} de séquestre non consommé restitués sur votre solde disponible.`
+          : `Campagne Web "${c.title}" arrêtée définitivement.`
+      );
+      await load();
+      onCampaignUpdated?.();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Erreur lors de l’arrêt de la campagne Web.');
     }
   };
 
@@ -458,7 +512,7 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
     try {
       const res = await apiRequest<{ scannedCampaigns: number; newAlertsCreated: number; openAlerts: GuardAlertItem[] }>(
         '/api/v1/web-intel/budget-guard/scan',
-        { method: 'POST', body: JSON.stringify({}) }
+        { method: 'POST', body: {} }
       );
       setGuardAlerts(res.openAlerts || []);
       setMsg(`Budget Guard : ${res.scannedCampaigns} campagne(s) vérifiée(s), ${res.newAlertsCreated} nouvelle(s) alerte(s).`);
@@ -471,20 +525,27 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
 
   const computeForecast = async () => {
     setForecastLoading(true);
+    setForecastErr(null);
     try {
       const res = await apiRequest<{ forecast: WebForecast }>('/api/v1/web-ads/forecast', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           budgetTotalMinor: Number(form.budgetTotalMinor || 15000),
           budgetDailyMinor: Number(form.budgetDailyMinor || 3000),
           billingModel: form.billingModel,
           bidMinor: Number(form.bidMinor || 500),
+          currency: effectiveCurrency,
           countryCodes: form.countryCodes.split(',').map((c) => c.trim().toUpperCase()).filter(Boolean),
-        }),
+          formats: form.formats.length ? form.formats : ['banner', 'native'],
+          targetSiteCategories: form.targetSiteCategories.length ? form.targetSiteCategories : ['ALL'],
+          conversionGoal: form.conversionGoal,
+        },
       });
       setForecast(res.forecast);
     } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : 'Erreur calcul prévisions.');
+      const message = e2 instanceof Error ? e2.message : 'Erreur calcul prévisions.';
+      setForecastErr(message);
+      setErr(message);
     } finally {
       setForecastLoading(false);
     }
@@ -494,7 +555,7 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
     try {
       await apiRequest(`/api/v1/web-intel/budget-guard/alerts/${encodeURIComponent(alertId)}/pause`, {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: {},
       });
       setMsg('Campagne mise en pause pour protéger votre budget.');
       await load();
@@ -578,6 +639,26 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
               <option value="local">Commerce local</option>
             </select>
           </div>
+
+          {clients && clients.length > 0 && (
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                Client Agence (facturation, plafond mensuel &amp; rapport public)
+              </label>
+              <select
+                value={form.clientId}
+                onChange={(e) => setForm((p) => ({ ...p, clientId: e.target.value }))}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs"
+              >
+                <option value="">Compte propre Agence (aucun client rattaché)</option>
+                {clients.map((cl) => (
+                  <option key={cl.id} value={cl.id}>
+                    {cl.name}{cl.currency ? ` (${cl.currency})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Category & Sensitivity Declaration (Mandatory for Brand Safety Matching) */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2.5">
@@ -1174,10 +1255,16 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
             </div>
           )}
 
+          {forecastErr && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-[11px] font-semibold text-rose-700 dark:text-rose-200">
+              {forecastErr}
+            </div>
+          )}
+
           {forecast && (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 p-3 space-y-2">
               <div className="flex items-center justify-between text-[11px] font-bold">
-                <span>Prévisions indicatives ({forecast.estimatedDays} j · part éditeurs ~{forecast.estimatedPublisherSharePct}%)</span>
+                <span>Prévisions indicatives ({forecast.estimatedDays} j · {forecast.currency})</span>
                 <span className="text-slate-500">Confiance : {forecast.confidenceLevel}</span>
               </div>
               <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums">
@@ -1329,21 +1416,44 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
                     {c.budgetSpentMinor.toLocaleString('fr-FR')} / {c.budgetTotalMinor.toLocaleString('fr-FR')} {c.currency}
                   </td>
                   <td className="py-2.5 pr-3 text-[11px]">
-                    <div className={`font-bold ${c.status === 'active' ? 'text-emerald-600' : 'text-slate-500'}`}>
+                    <div
+                      className={`font-bold ${
+                        c.status === 'active'
+                          ? 'text-emerald-600'
+                          : c.status === 'cancelled' || c.status === 'stopped'
+                          ? 'text-rose-600'
+                          : 'text-slate-500'
+                      }`}
+                    >
                       {c.status} · {c.moderationStatus === 'pending_review' ? 'En modération' : c.moderationStatus === 'rejected' ? 'Rejetée' : 'Approuvée'}
                     </div>
                     {c.moderationNote && <div className="text-[10px] text-amber-600 max-w-[200px] truncate">{c.moderationNote}</div>}
                   </td>
                   <td className="py-2.5 text-right">
-                    <button
-                      type="button"
-                      disabled={c.moderationStatus === 'rejected' || c.moderationStatus === 'pending_review'}
-                      onClick={() => toggleStatus(c)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      {c.status === 'active' ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                      {c.status === 'active' ? 'Pause' : 'Reprendre'}
-                    </button>
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        disabled={
+                          c.moderationStatus === 'rejected' ||
+                          c.moderationStatus === 'pending_review' ||
+                          ['completed', 'cancelled', 'stopped'].includes(c.status)
+                        }
+                        onClick={() => toggleStatus(c)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {c.status === 'active' ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                        {c.status === 'active' ? 'Pause' : 'Reprendre'}
+                      </button>
+                      {['active', 'paused', 'draft'].includes(c.status) && (
+                        <button
+                          type="button"
+                          onClick={() => stopWebCampaign(c)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:border-rose-900 dark:text-rose-300 text-[11px] font-bold cursor-pointer"
+                        >
+                          <Square className="w-3 h-3" /> Arrêter
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -1356,6 +1466,34 @@ export function WebCampaignStudioPanel({ initialPrefill, onOpenAiStudio }: WebCa
           </table>
         </div>
       </div>
+
+      {webAnalytics && (
+        <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-5">
+          <WebTrafficMapAndStats
+            mode="web_ads"
+            viewerRole="advertiser"
+            ipVisibleToViewer={webAnalytics.ipVisibleToViewer ?? true}
+            title="Carte Geo-Matrix Pro & Analytics de vos campagnes Web (IP & SHA-256 inclus)"
+            byCountry={webAnalytics.byCountry}
+            byCity={webAnalytics.byCity}
+            byDistrict={webAnalytics.byDistrict}
+            byCampaign={webAnalytics.byCampaign}
+            bySite={webAnalytics.bySite}
+            byDevice={webAnalytics.byDevice}
+            byOs={webAnalytics.byOs}
+            byBrowser={webAnalytics.byBrowser}
+            byLanguage={webAnalytics.byLanguage}
+            byObjective={webAnalytics.byObjective}
+            byAgeBracket={webAnalytics.byAgeBracket}
+            byGender={webAnalytics.byGender}
+            byFormat={webAnalytics.byFormat}
+            botAlerts={webAnalytics.botAlerts}
+            dailySeries={webAnalytics.dailySeries}
+            summary={webAnalytics.summary}
+            recentEvents={webAnalytics.recentEvents}
+          />
+        </div>
+      )}
 
       <MyDigitalAssetsCard />
 

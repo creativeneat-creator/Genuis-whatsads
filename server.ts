@@ -1036,9 +1036,8 @@ app.use('/api', (err: unknown, req: express.Request, res: express.Response, _nex
   const errCode = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
   if (
     errMsg.includes('malformed') ||
-    errMsg.includes('ERR_SQLITE_ERROR') ||
     errMsg.includes('SQLITE_CORRUPT') ||
-    errCode === 'ERR_SQLITE_ERROR'
+    errMsg.includes('SQLITE_NOTADB')
   ) {
     console.warn('[WhatsAds DB] Malformed database error detected in request, executing self-healing database repair...');
     repairDatabaseIfMalformed();
@@ -1287,7 +1286,7 @@ async function startServer() {
         await ensureDynamicConfigFreshFromSupabase();
         const rawHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
         const transformed = await vite.transformIndexHtml(req.originalUrl || '/', rawHtml);
-        const seoHtml = injectDynamicSeoIntoHtml(transformed, resolvePublicBaseUrl(req), req.path || '/');
+        const seoHtml = injectDynamicSeoIntoHtml(transformed, resolvePublicBaseUrl(req), req.originalUrl || req.path || '/');
         res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
       } catch (err) {
         next(err);
@@ -1308,7 +1307,7 @@ async function startServer() {
       }
       try {
         await ensureDynamicConfigFreshFromSupabase();
-        const seoHtml = injectDynamicSeoIntoHtml(cachedProdHtml, resolvePublicBaseUrl(req), req.path || '/');
+        const seoHtml = injectDynamicSeoIntoHtml(cachedProdHtml, resolvePublicBaseUrl(req), req.originalUrl || req.path || '/');
         res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').setHeader('Cache-Control', 'no-cache').send(seoHtml);
       } catch {
         res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(cachedProdHtml);

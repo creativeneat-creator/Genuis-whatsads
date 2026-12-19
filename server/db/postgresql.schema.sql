@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS users (
   mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   mfa_secret TEXT,
   kyc_status TEXT NOT NULL DEFAULT 'unverified',
+  has_seen_onboarding INTEGER NOT NULL DEFAULT 0,
   deletion_requested_at TIMESTAMPTZ,
   status TEXT NOT NULL DEFAULT 'active',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -539,6 +540,13 @@ CREATE TABLE IF NOT EXISTS support_tickets (
   message TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open',
   admin_reply TEXT,
+  conversation_json TEXT,
+  role_context TEXT DEFAULT 'visitor',
+  is_live_chat INTEGER NOT NULL DEFAULT 0,
+  requires_human INTEGER NOT NULL DEFAULT 0,
+  assigned_agent_id TEXT,
+  unread_admin INTEGER NOT NULL DEFAULT 0,
+  unread_user INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -755,6 +763,10 @@ CREATE TABLE IF NOT EXISTS faq_items (
   helpful_yes INTEGER NOT NULL DEFAULT 0,
   helpful_no INTEGER NOT NULL DEFAULT 0,
   views_count INTEGER NOT NULL DEFAULT 0,
+  doc_type TEXT DEFAULT 'text',
+  source_filename TEXT,
+  file_url TEXT,
+  extracted_tokens TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -2568,6 +2580,7 @@ ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS utm_campaign TEXT NOT NULL DE
 ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS conversion_goal TEXT NOT NULL DEFAULT 'page_view';
 ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
 ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_note TEXT;
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS client_id TEXT;
 
 -- Enterprise Web Ads, Smart Links & SDK Full Geo-Matrix Telemetry, SHA-256 Forensics, Bot Sanctions & Website Sonde Consentie
 ALTER TABLE websites ADD COLUMN IF NOT EXISTS calibration_token TEXT;

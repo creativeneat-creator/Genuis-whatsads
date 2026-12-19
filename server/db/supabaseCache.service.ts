@@ -411,9 +411,16 @@ function upsertRemoteRowsIntoSqlite(
 ): void {
   const db = getDb();
   const safeName = tableName.replace(/"/g, '""');
-  const localCols = db.prepare(`PRAGMA table_info("${safeName}")`).all() as Array<{ name: string }>;
+  const localCols = db.prepare(`PRAGMA table_info("${safeName}")`).all() as Array<{
+    name: string;
+    notnull: number;
+    dflt_value: string | null;
+  }>;
   if (localCols.length === 0) return;
   const localColSet = new Set(localCols.map((c) => c.name));
+  const requiredNotNullCols = new Set(
+    localCols.filter((c) => c.notnull === 1 && c.dflt_value === null).map((c) => c.name)
+  );
 
   withTransaction((database) => {
     database.exec('PRAGMA foreign_keys = OFF;');
@@ -434,6 +441,12 @@ function upsertRemoteRowsIntoSqlite(
           const remoteIds: Array<string | number> = [];
           for (const row of remoteRows) {
             const vals = sharedCols.map((col) => normalizeRemoteValue(tableName, col, row[col]));
+            const violatesNotNull = sharedCols.some(
+              (col, idx) => requiredNotNullCols.has(col) && (vals[idx] === null || vals[idx] === undefined)
+            );
+            if (violatesNotNull) {
+              continue;
+            }
             stmt.run(...vals);
             const pkVal = normalizeRemoteValue(tableName, pkCol, row[pkCol]);
             if (pkVal !== null) remoteIds.push(pkVal);

@@ -42,8 +42,8 @@ console.log('🧪 Starting Multi-Country Weighted Pricing, Anti-VPN & Legal Fore
 runMigrations();
 const db = getDb();
 
-// Ensure 89 enterprise tables parity
-assert.strictEqual(ALL_TABLES_ORDER.length, 89, `Expected 89 tables, got ${ALL_TABLES_ORDER.length}`);
+// Ensure 127 enterprise tables parity
+assert.strictEqual(ALL_TABLES_ORDER.length, 127, `Expected 127 tables, got ${ALL_TABLES_ORDER.length}`);
 
 // Seed isolated test accounts + publisher profile + wallets
 const suffix = Date.now();

@@ -82,6 +82,8 @@ import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
 import { SmartFilterBar, matchesSmartQuery } from './SmartFilterBar.tsx';
 import { PublisherTierBadge, getInitials } from './PublisherMarketplaceCard.tsx';
 import { AdminSiteSettingsPanel } from './AdminSiteSettingsPanel.tsx';
+import { AdminEcosystemV2Panel } from './AdminEcosystemV2Panel.tsx';
+import { AdminWebCenterPanel } from './AdminWebCenterPanel.tsx';
 import type { TipItem } from './TipsPanel.tsx';
 import {
   TIP_CATEGORIES,
@@ -163,6 +165,8 @@ export type AdminSection =
   | 'settings'
   | 'site_settings'
   | 'seo_war_room'
+  | 'ecosystem_v2'
+  | 'web_center'
   | 'moderation'
   | 'worth_control_room'
   | 'community'
@@ -2284,6 +2288,8 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
             {tab === 'settings' && <Settings className="w-4 h-4" />}
             {tab === 'site_settings' && <Globe className="w-4 h-4" />}
             {tab === 'seo_war_room' && <Sparkles className="w-4 h-4 text-emerald-400" />}
+            {tab === 'ecosystem_v2' && <Globe className="w-4 h-4 text-emerald-400" />}
+            {tab === 'web_center' && <Globe className="w-4 h-4 text-emerald-400" />}
             {tab === 'moderation' && <ShieldCheck className="w-4 h-4" />}
             {tab === 'worth_control_room' && <ShieldCheck className="w-4 h-4 text-emerald-400" />}
             {tab === 'community' && <Trophy className="w-4 h-4 text-amber-400" />}
@@ -2313,6 +2319,8 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               {tab === 'settings' && 'Configuration Globale, Barèmes AdTech & OAuth'}
               {tab === 'site_settings' && 'Réglages Site, Contact, SEO Complet, Analytics, SMTP & OTP'}
               {tab === 'seo_war_room' && 'Genuis SEO War Room · Audit IA, Mots-Clés, Concurrence & Croisement GA4'}
+              {tab === 'ecosystem_v2' && 'Écosystème V2 · Registre Canonique, Feature Flags, Supabase Low-Egress & RMND'}
+              {tab === 'web_center' && 'Admin Web Center · Sites Web, Emplacements, Campagnes, Carte Trafic, SDK & Smart Links'}
               {tab === 'moderation' && `Modération des Campagnes (${pendingModerationCount})`}
               {tab === 'worth_control_room' && 'WhatsAds Control Room · Preuves WA, TikTok & YouTube Protection ($0.00)'}
               {tab === 'community' && 'WhatsAds Community · Défis, XP, Certifs & Parrainage'}
@@ -5653,6 +5661,10 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
           onError={setErr}
         />
       )}
+
+      {/* TAB: ECOSYSTEME V2 (REGISTRE CANONIQUE, FEATURE FLAGS, LOW-EGRESS & RMND) */}
+      {tab === 'ecosystem_v2' && <AdminEcosystemV2Panel />}
+      {tab === 'web_center' && <AdminWebCenterPanel />}
 
       {/* TAB: ROLES & CAPACITES DEFINISSABLES (Financier, Superviseur, Modérateur...) */}
       {tab === 'roles' && (

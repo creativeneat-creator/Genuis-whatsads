@@ -118,10 +118,10 @@ const PRIVACY_ARTICLES: PrivacyArticle[] = [
     id: 'responsable',
     num: '01',
     title: 'Responsable de traitement & champ d’application',
-    summary: '{siteName} est opéré par {companyLegalName} (écosystème Genuis SEO, Genuis Reach, Geniis & {siteName}) pour les annonceurs, éditeurs et agences.',
+    summary: '{siteName} est opéré par {companyLegalName} (écosystème Genuis SEO, Geniis & {siteName}) pour les annonceurs, éditeurs et agences.',
     bullets: [
-      'La présente Politique de Confidentialité décrit la manière dont {siteName} (une plateforme détenue par {companyLegalName}, aux côtés de Genuis SEO, Genuis Reach et Geniis) collecte, utilise, protège et conserve vos données personnelles sur le site web, les tableaux de bord professionnels et les applications mobiles associées.',
-      'Elle s’applique à l’ensemble des utilisateurs : Annonceurs, Éditeurs & Influenceurs, Agences partenaires, Visiteurs de liens de suivi publicitaire et destinataires de rapports clients partagés.',
+      'La présente Politique de Confidentialité décrit la manière dont {siteName} (une plateforme détenue par {companyLegalName}, aux côtés de Genuis SEO et Geniis) collecte, utilise, protège et conserve vos données personnelles sur le site web, les tableaux de bord professionnels et les applications mobiles associées.',
+      'Elle s’applique à l’ensemble des utilisateurs : Annonceurs, Éditeurs Web & Influenceurs, Agences partenaires, Visiteurs de liens de suivi publicitaire (Smart Links / QR) et destinataires de rapports clients partagés.',
       'En créant un compte ou en utilisant nos services, vous reconnaissez avoir pris connaissance des engagements décrits ci-dessous.',
     ],
   },
@@ -132,8 +132,8 @@ const PRIVACY_ARTICLES: PrivacyArticle[] = [
     summary: 'Seules les informations strictement nécessaires à la diffusion, aux paiements et à la sécurité sont collectées.',
     bullets: [
       'Données d’identité et de compte : nom complet, adresse e-mail personnelle ou professionnelle, numéro de téléphone mobile, pays parmi plus de {countriesCount} États et indicatifs internationaux, devise principale et raison sociale ou nom public de canal.',
-      'Données Éditeurs & Influenceurs : type de canal (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Web), catégorie de contenu, langue d’audience, créneaux horaires de publication, preuves de statut ou Proof-of-Watch YouTube et coordonnées de versement.',
-      'Données Annonceurs & Agences : créations publicitaires (visuels, vidéos, URL YouTube/TikTok, textes, liens de destination), budgets engagés, coordonnées des clients gérés par une agence (nom, contact, plafond budgétaire et mode de facturation).',
+      'Données Éditeurs & Sites Web : type de canal (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web ou Application via SDK), URL/domaine vérifié, préférences Brand Safety (catégories & formats image/vidéo/audio/natif acceptés), langue d’audience, preuves de statut ou Proof-of-Watch YouTube et coordonnées de versement.',
+      'Données Annonceurs & Agences : créations publicitaires (visuels, vidéos, audios, URL YouTube/TikTok, textes, liens Smart Link / QR et vitrines locales), budgets engagés, coordonnées des clients gérés par une agence (nom, contact, plafond budgétaire et mode de facturation).',
       'Données financières & sécurité des comptes : historique complet des mouvements du Grand Livre à double entrée (dépôts, séquestres, gains validés, récupérations anti-triche 30j, litiges ciblés, demandes de retrait), ainsi que les éléments de sécurisation de vos accès, sans jamais stocker en clair vos mots de passe, numéros complets de carte bancaire ou codes secrets Mobile Money.',
     ],
   },
@@ -166,11 +166,11 @@ const PRIVACY_ARTICLES: PrivacyArticle[] = [
     id: 'telemetrie-tracking',
     num: '05',
     title: 'Télémétrie publicitaire, liens de suivi & Carte Trafic Monde',
-    summary: 'Mesure transparente des clics, leads et ventes sans suivi publicitaire cross-site abusif.',
+    summary: 'Mesure transparente des clics, vues Web Zero-CLS, SDK applicatif, Smart Links QR et ventes sans pistage abusif.',
     bullets: [
-      'Lorsqu’un internaute clique sur un lien {siteName} ou scanne un QR Code de campagne, le serveur de télémétrie enregistre les métadonnées techniques strictement nécessaires : horodatage, zone géographique approximative, type d’appareil, navigateur, source de diffusion et indice d’authenticité. {siteName} lutte activement contre l’usage de VPN, de proxys et de trafic automatisé afin de préserver la fiabilité des campagnes et de la facturation locale.',
-      'Les données techniques utilisées pour l’anti-fraude et la déduplication sont hachées ou tronquées dans les journaux analytiques ; elles ne servent jamais à constituer des profils commerciaux nominatifs des visiteurs.',
-      'Les rapports partagés avec les clients d’agences (liens de rapport en direct) n’exposent que des indicateurs agrégés et des événements techniques anonymisés.',
+      'Lorsqu’un internaute clique sur un Smart Link {siteName}, scanne un QR Code de vitrine locale ou interagit avec un script Web Zero-CLS (< 4 Ko) ou un SDK applicatif consenti, le serveur de télémétrie enregistre uniquement les métadonnées techniques nécessaires : horodatage, zone géographique approximative (carte trafic), type d’appareil, source de diffusion et indice d’authenticité. {siteName} lutte activement contre les VPN, proxys et trafic automatisé afin de préserver l’équité de la facturation locale.',
+      'Les données techniques utilisées pour l’anti-fraude, la gestion du consentement et la déduplication sont hachées ou tronquées dans les journaux analytiques ; elles ne servent jamais à constituer des profils commerciaux nominatifs des visiteurs.',
+      'Les rapports partagés avec les clients d’agences (liens de rapport en direct) et les analytiques éditeurs web n’exposent que des indicateurs agrégés et des événements techniques anonymisés.',
     ],
   },
   {
@@ -258,12 +258,12 @@ const PUBLISHER_RULES: LegalRuleItem[] = [
     body: 'Les paiements et le déblocage des gains vers le solde disponible s’effectuent uniquement pour les campagnes intégralement terminées et validées après vérification de conformité des preuves (CPV, CPM, CPC, CPL, CPA, Forfait ou CPD). Pour protéger vos fonds, chaque retrait fait l’objet d’une confirmation sécurisée directe. Les demandes sont traitées sous {withdrawalSla} ouvrées maximum (Fast-Track pour score ≥ 75 ou 3 vagues quotidiennes). Ce délai peut excéder {withdrawalSla} si un audit de sécurité approfondi est requis (suspicions de fraude, captures altérées, activité non conforme). L’annulation des frais à {withdrawalFeeGracePct} s’applique exclusivement lorsque le retard au-delà de {withdrawalSla} résulte d’une faute interne directe de {siteName} (hors panne opérateur Mobile Money/bancaire ou coordonnées erronées).',
   },
   {
-    title: '7. Respect des audiences & contenus refusés',
-    body: 'Vous conservez la liberté de refuser toute campagne incompatible avec votre ligne éditoriale. En contrepartie, vous devez respecter la vie privée de vos contacts et ne jamais exporter ni divulguer de données personnelles privées.',
+    title: '7. Respect des audiences, Brand Safety Web & choix granulaire des annonces',
+    body: 'Vous conservez la liberté de refuser toute campagne incompatible avec votre ligne éditoriale. Sur le canal Web Éditeur, vous configurez avec précision vos filtres Brand Safety : formats médias autorisés (Image, Vidéo, Audio, Natif, Interstitiel), catégories thématiques acceptées ou bloquées (commerce, tech, jeux, spiritualité, finance, santé, rencontres, contenu +18 opt-in, jeux d’argent ou crypto) et fréquence maximale d’affichage. Vous devez respecter la vie privée de vos audiences et ne jamais exporter ni divulguer de données personnelles privées.',
   },
   {
-    title: '8. Gestion, modification et suppression des canaux de diffusion',
-    body: 'L’éditeur peut ajouter et gérer ses canaux (WhatsApp Statut, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web) en renseignant obligatoirement les spécifications exactes exigées. Tout canal actuellement en cours d’utilisation sur une annonce active ou en attente ne peut être ni modifié ni supprimé afin de préserver l’intégrité financière et contractuelle de la campagne.',
+    title: '8. Gestion des canaux, Sites Web (script < 4 Ko) & part de revenus adaptative (65–85 %)',
+    body: 'L’éditeur peut ajouter et gérer ses canaux (WhatsApp Statut, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web ou Application SDK) en vérifiant la propriété du domaine/compte et en intégrant les scripts officiels disponibles pour tout CMS ou framework. Sur Web Ads, la part de revenus reversée à l’éditeur s’ajuste de façon transparente entre 65 % et 85 % selon la qualité vérifiée du site, la vue réelle, les Direct Deals et l’intégrité du trafic. Tout canal utilisé sur une annonce active ne peut être ni modifié ni supprimé avant clôture.',
   },
   {
     title: '9. YouTube Power-Boost : CPV Vidéo YouTube (≠ Statut WA) & Pénalité de désabonnement 30j',
@@ -281,8 +281,8 @@ const ADVERTISER_RULES: LegalRuleItem[] = [
     body: 'Les Annonceurs peuvent lancer des campagnes en Mode Express (4 étapes) ou Mode Avancé (15 étapes) avec prévisualisation en direct. Vous êtes seul responsable de l’exactitude des prix, promotions, disponibilités produits et liens de redirection (WhatsApp, boutique web, formulaire ou QR Code).',
   },
   {
-    title: '2. Contenus autorisés & interdictions strictes',
-    body: 'Sont formellement interdits sur {siteName} : les produits illicites ou contrefaits, les promesses financières mensongères ou schémas pyramidaux, les médicaments non autorisés, les contenus haineux, violents, sexuellement explicites ou usurpant l’identité d’une marque ou d’une administration. Toute campagne non conforme est bloquée par la modération.',
+    title: '2. Contenus autorisés, classification Brand Safety & interdictions strictes',
+    body: 'Sont formellement interdits sur {siteName} : les produits illicites ou contrefaits, les promesses financières mensongères ou schémas pyramidaux, les médicaments non autorisés, les contenus haineux, violents ou usurpant l’identité d’une marque ou d’une administration. Sur le réseau Web Ads, chaque annonceur doit déclarer avec loyauté la thématique et le niveau Brand Safety de sa campagne (y compris les verticales sensibles ou +18 opt-in qui ne sont diffusées exclusivement que sur les sites éditeurs les ayant explicitement autorisées). Toute fausse déclaration entraîne le blocage immédiat par la modération.',
   },
   {
     title: '3. Financement préalable dans votre devise (Pays X), ciblage international (Pays Y) & séquestre',
@@ -447,7 +447,7 @@ const FALLBACK_UNIVERSAL_RULES: UniversalRuleItem[] = [
   {
     id: 'scope',
     title: '1. Objet, portée mondiale ({countriesCount}+ pays) & inscription Bi-Canal',
-    text: '{siteName} fournit une infrastructure technologique de mise en relation publicitaire, d’attribution temps réel et de gestion comptable multi-devises dans plus de {countriesCount} pays exploitée par {companyLegalName} (écosystème Genuis SEO, Genuis Reach, Geniis et {siteName}). L’inscription s’effectue par e-mail vérifié (protégé contre les adresses jetables) ou par numéro mobile SIM réel (vérifié par SMS OTP unique avec filtrage anti-VoIP) et est réservée aux personnes majeures ou entités légalement constituées.',
+    text: '{siteName} fournit une infrastructure technologique de mise en relation publicitaire, d’attribution temps réel (Smart Links, QR & App SDK) et de gestion comptable multi-devises dans plus de {countriesCount} pays exploitée par {companyLegalName} (écosystème Genuis SEO, Geniis et {siteName}). L’inscription s’effectue par e-mail vérifié (protégé contre les adresses jetables) ou par numéro mobile SIM réel (vérifié par SMS OTP unique avec filtrage anti-VoIP) et est réservée aux personnes majeures ou entités légalement constituées.',
   },
   {
     id: 'ledger',

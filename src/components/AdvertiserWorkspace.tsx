@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState, type FormEvent } from 'react';
+import React, { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   BarChart3,
   Check,
@@ -38,9 +38,11 @@ import {
   BookOpen,
   Square,
   Lock,
+  Store,
   Film,
   Music2,
   Image as ImageIcon,
+  Link2,
 } from 'lucide-react';
 import { ApiError, apiRequest, getAuthToken } from '../lib/api.ts';
 import type { PayoutMethodType, PayoutPreference } from '../types/whatsads.ts';
@@ -54,6 +56,16 @@ import { AppDownloadLinksBar } from './AppDownloadLinksBar.tsx';
 import { TikTokConnectPanel } from './TikTokConnectPanel.tsx';
 import { CommunityWorkspacePanel } from './CommunityWorkspacePanel.tsx';
 import { RoleGuidePanel } from './RoleGuidePanel.tsx';
+
+const LazyLocalCommercePanel = React.lazy(() =>
+  import('./LocalCommercePanel.tsx').then((m) => ({ default: m.LocalCommercePanel }))
+);
+const LazyWebCampaignStudioPanel = React.lazy(() =>
+  import('./WebCampaignStudioPanel.tsx').then((m) => ({ default: m.WebCampaignStudioPanel }))
+);
+const LazySmartLinksPanel = React.lazy(() =>
+  import('./SmartLinksPanel.tsx').then((m) => ({ default: m.SmartLinksPanel }))
+);
 
 interface CampaignItem {
   id: string;
@@ -138,28 +150,42 @@ const DEFAULT_ADVERTISER_PROFILE: AdvertiserProfile = {
 
 export function AdvertiserWorkspace({
   onCreateCampaign,
+  onOpenStudio,
   initialTab = 'campaigns',
   requestedTab,
   requestedTabNonce,
+  initialWebPrefill,
   onUserFullNameChange,
 }: {
-  onCreateCampaign?: () => void;
-  initialTab?: 'campaigns' | 'guide' | 'community' | 'profile' | 'tips';
-  requestedTab?: 'campaigns' | 'guide' | 'community' | 'profile' | 'tips';
+  onCreateCampaign?: (prefill?: { url?: string; name?: string }) => void;
+  onOpenStudio?: () => void;
+  initialTab?: 'campaigns' | 'web_ads' | 'local_commerce' | 'smart_links' | 'guide' | 'community' | 'profile' | 'tips';
+  requestedTab?: 'campaigns' | 'web_ads' | 'local_commerce' | 'smart_links' | 'guide' | 'community' | 'profile' | 'tips';
   requestedTabNonce?: number;
+  initialWebPrefill?: { url?: string; name?: string } | null;
   onUserFullNameChange?: (fullName: string) => void;
 }) {
-  const [activeTab, setActiveTab] = useState<'campaigns' | 'guide' | 'community' | 'profile' | 'tips'>(
-    requestedTab || initialTab
+  const [activeTab, setActiveTab] = useState<'campaigns' | 'web_ads' | 'local_commerce' | 'smart_links' | 'guide' | 'community' | 'profile' | 'tips'>(
+    requestedTab && requestedTabNonce && requestedTabNonce > 0 ? requestedTab : initialTab
   );
+  const [webAdsPrefill, setWebAdsPrefill] = useState<{ url?: string; name?: string } | null>(initialWebPrefill || null);
+  const prevInitialTabRef = useRef(initialTab);
   useEffect(() => {
-    setActiveTab(initialTab);
+    if (prevInitialTabRef.current !== initialTab) {
+      prevInitialTabRef.current = initialTab;
+      setActiveTab(initialTab);
+    }
   }, [initialTab]);
   useEffect(() => {
     if (requestedTab && requestedTabNonce && requestedTabNonce > 0) {
       setActiveTab(requestedTab);
     }
   }, [requestedTab, requestedTabNonce]);
+  useEffect(() => {
+    if (initialWebPrefill?.url || initialWebPrefill?.name) {
+      setWebAdsPrefill(initialWebPrefill);
+    }
+  }, [initialWebPrefill]);
 
   const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
   const [filteredCampaigns, setFilteredCampaigns] = useState<CampaignItem[]>([]);
@@ -973,6 +999,39 @@ export function AdvertiserWorkspace({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('local_commerce')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'local_commerce'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Store className="w-3.5 h-3.5 text-emerald-600" /> Local Commerce
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('web_ads')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'web_ads'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5 text-emerald-600" /> Campagnes Web
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('smart_links')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              activeTab === 'smart_links'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5 text-emerald-600" /> Smart Links &amp; QR
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('community')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'community'
@@ -1151,7 +1210,7 @@ export function AdvertiserWorkspace({
               {onCreateCampaign && (
                 <button
                   type="button"
-                  onClick={onCreateCampaign}
+                  onClick={() => onCreateCampaign?.()}
                   className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-2xl transition-colors"
                 >
                   <PlusCircle className="w-3.5 h-3.5" />
@@ -1183,7 +1242,7 @@ export function AdvertiserWorkspace({
                     {onCreateCampaign && (
                       <button
                         type="button"
-                        onClick={onCreateCampaign}
+                        onClick={() => onCreateCampaign?.()}
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
                       >
                         <PlusCircle className="w-3.5 h-3.5" />
@@ -2216,7 +2275,16 @@ export function AdvertiserWorkspace({
           role="advertiser"
           onCreateCampaign={onCreateCampaign}
           onNavigateTab={(t) => {
-            if (t === 'campaigns' || t === 'guide' || t === 'community' || t === 'profile' || t === 'tips') {
+            if (
+              t === 'campaigns' ||
+              t === 'local_commerce' ||
+              t === 'web_ads' ||
+              t === 'smart_links' ||
+              t === 'guide' ||
+              t === 'community' ||
+              t === 'profile' ||
+              t === 'tips'
+            ) {
               setActiveTab(t);
             }
           }}
@@ -2228,8 +2296,39 @@ export function AdvertiserWorkspace({
         <CommunityWorkspacePanel mode="advertiser" onWalletUpdated={loadCampaigns} />
       )}
 
+      {/* TAB: LOCAL COMMERCE NETWORK */}
+      {activeTab === 'local_commerce' && (
+        <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Local Commerce…</div>}>
+          <LazyLocalCommercePanel
+            onOpenStudio={onOpenStudio}
+            onPromoteStorefront={(url, name) => onCreateCampaign?.({ url, name })}
+            onPromoteStorefrontWeb={(url, name) => {
+              setWebAdsPrefill({ url, name });
+              setActiveTab('web_ads');
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {/* TAB: WHATSADS WEB CAMPAIGN STUDIO (V2) */}
+      {activeTab === 'web_ads' && (
+        <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Web Campaign Studio…</div>}>
+          <LazyWebCampaignStudioPanel
+            initialPrefill={webAdsPrefill}
+            onOpenAiStudio={onOpenStudio}
+          />
+        </React.Suspense>
+      )}
+
+      {/* TAB: SMART LINKS & QR (LOT 7) */}
+      {activeTab === 'smart_links' && (
+        <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Smart Links &amp; QR…</div>}>
+          <LazySmartLinksPanel />
+        </React.Suspense>
+      )}
+
       {/* TAB 3: ASTUCES & GUIDES */}
-      {activeTab === 'tips' && <TipsPanel onCreateCampaign={onCreateCampaign} />}
+      {activeTab === 'tips' && <TipsPanel onCreateCampaign={() => onCreateCampaign?.()} />}
 
       {/* TAB 3: PROFIL ANNONCEUR & INFOS PERSONNELLES */}
       {activeTab === 'profile' && (

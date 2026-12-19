@@ -117,23 +117,24 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   copyrightText: 'Copyright {year} {siteName} / {companyLegalName}.',
   contactAddress: 'Cotonou (BÉNIN)',
   contactHours: 'Lun – Sam · 08h00 – 20h00 (WAT)',
-  seoTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Médias | Genuis Box',
+  seoTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Sites Web',
   seoDescription:
-    'Lancez vos campagnes sur WhatsApp, TikTok, YouTube et réseaux. Suivi anti-fraude en temps réel et paiements sécurisés multi-devises | Genuis Box.',
+    'Lancez vos campagnes sur WhatsApp, TikTok, YouTube et Sites Web avec Brand Safety, App SDK, Smart Links et séquestre #ESC | Genuis Box.',
   seoKeywords:
-    'WhatsAds, publicité WhatsApp, statut WhatsApp, monétisation audience, marketing Bénin, Cotonou, Afrique, agences publicitaires, Groupe Genuis Box',
+    'WhatsAds, publicité WhatsApp, statut WhatsApp, régie pub site web, Brand Safety, App Growth SDK, Smart Link QR, YouTube Power-Boost, monétisation site web, Genuis Box, Bénin, Afrique',
   seoAuthor: 'Groupe Genuis Box',
   seoRobotsMeta: 'index, follow',
   seoCanonicalUrl: '',
-  ogTitle: 'WhatsAds — Transformez chaque conversation en ventes vérifiées',
+  ogTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Sites Web',
   ogDescription:
-    'Connectez annonceurs, créateurs et agences sur WhatsApp, TikTok, Telegram, Facebook et Instagram avec suivi anti-fraude et Grand Livre comptable protégé.',
+    'Connectez annonceurs, éditeurs web, créateurs et agences : Statuts WhatsApp, TikTok, YouTube, Sites Web 65–85 %, App SDK et Smart Links QR sous séquestre #ESC.',
   ogImageUrl: '/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp',
   twitterCard: 'summary_large_image',
   twitterSite: '@whatsads',
   schemaJsonLdEnabled: true,
   genuisSeoEnabled: true,
-  genuisSeoFocusKeywords: 'publicité whatsapp, monétiser statut whatsapp, régie publicitaire bénin',
+  genuisSeoFocusKeywords:
+    'publicité whatsapp, monétiser site web afrique, monétiser statut whatsapp, régie publicitaire bénin, smart link qr',
   googleAnalyticsId: '',
   googleTagManagerId: '',
   genuisAnalyticsEnabled: true,
@@ -253,6 +254,36 @@ function loadSystemSettingsMap(): Record<string, string> {
   const map: Record<string, string> = {};
   for (const r of rows) {
     map[r.key] = r.value;
+  }
+  if (map.seo_v2_web_ads_refresh !== 'true') {
+    try {
+      const customized = getAdminCustomizedSettingKeys();
+      const now = new Date().toISOString();
+      const upsert = db.prepare(`
+        INSERT INTO system_settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+      `);
+      const refreshPairs: Array<[string, string]> = [
+        ['site_description', DEFAULT_PUBLIC_SITE_CONFIG.siteDescription],
+        ['seo_title', DEFAULT_PUBLIC_SITE_CONFIG.seoTitle],
+        ['seo_description', DEFAULT_PUBLIC_SITE_CONFIG.seoDescription],
+        ['seo_keywords', DEFAULT_PUBLIC_SITE_CONFIG.seoKeywords],
+        ['seo_og_title', DEFAULT_PUBLIC_SITE_CONFIG.ogTitle],
+        ['seo_og_description', DEFAULT_PUBLIC_SITE_CONFIG.ogDescription],
+        ['genuis_seo_focus_keywords', DEFAULT_PUBLIC_SITE_CONFIG.genuisSeoFocusKeywords],
+      ];
+      for (const [k, v] of refreshPairs) {
+        if (!customized.has(k) && map[k] !== undefined) {
+          upsert.run(k, v, now);
+          map[k] = v;
+        }
+      }
+      upsert.run('seo_v2_web_ads_refresh', 'true', now);
+      map.seo_v2_web_ads_refresh = 'true';
+    } catch {
+      // ignore if read-only
+    }
   }
   cachedSystemSettingsMap = map;
   return map;
@@ -789,6 +820,22 @@ export function renderSitemapXml(baseUrl: string): string {
         priority: '0.7',
       });
     }
+    const bizRows = db
+      .prepare(
+        `SELECT slug, updated_at
+         FROM businesses
+         WHERE status = 'published' AND slug IS NOT NULL AND LENGTH(slug) > 0
+         ORDER BY updated_at DESC
+         LIMIT 500`
+      )
+      .all() as Array<{ slug: string }>;
+    for (const b of bizRows) {
+      urls.push({
+        loc: `${cleanBase}/vitrine/${encodeURIComponent(b.slug)}`,
+        changefreq: 'weekly',
+        priority: '0.8',
+      });
+    }
   } catch {
     // non-blocking if DB not migrated yet
   }
@@ -922,10 +969,10 @@ export const DEFAULT_PRIVACY_ARTICLES: PrivacyArticle[] = [
     id: 'responsable',
     num: '01',
     title: 'Responsable de traitement & champ d’application',
-    summary: '{siteName} est opéré par {companyLegalName} (écosystème Genuis SEO, Genuis Reach, Geniis & {siteName}) pour les annonceurs, éditeurs et agences.',
+    summary: '{siteName} est opéré par {companyLegalName} (écosystème Genuis SEO, Geniis & {siteName}) pour les annonceurs, éditeurs et agences.',
     bullets: [
-      'La présente Politique de Confidentialité décrit la manière dont {siteName} (une plateforme détenue par {companyLegalName}, aux côtés de Genuis SEO, Genuis Reach et Geniis) collecte, utilise, protège et conserve vos données personnelles sur le site web, les tableaux de bord professionnels et les applications mobiles associées.',
-      'Elle s’applique à l’ensemble des utilisateurs : Annonceurs, Éditeurs & Influenceurs, Agences partenaires, Visiteurs de liens de suivi publicitaire et destinataires de rapports clients partagés.',
+      'La présente Politique de Confidentialité décrit la manière dont {siteName} (une plateforme détenue par {companyLegalName}, aux côtés de Genuis SEO et Geniis) collecte, utilise, protège et conserve vos données personnelles sur le site web, les tableaux de bord professionnels et les applications mobiles associées.',
+      'Elle s’applique à l’ensemble des utilisateurs : Annonceurs, Éditeurs Web & Influenceurs, Agences partenaires, Visiteurs de liens de suivi publicitaire (Smart Links / QR) et destinataires de rapports clients partagés.',
       'En créant un compte ou en utilisant nos services, vous reconnaissez avoir pris connaissance des engagements décrits ci-dessous.',
     ],
   },
@@ -936,8 +983,8 @@ export const DEFAULT_PRIVACY_ARTICLES: PrivacyArticle[] = [
     summary: 'Seules les informations strictement nécessaires à la diffusion, aux paiements et à la sécurité sont collectées.',
     bullets: [
       'Données d’identité et de compte : nom complet, adresse e-mail personnelle ou professionnelle, numéro de téléphone mobile, pays parmi plus de {countriesCount} États et indicatifs internationaux, devise principale et raison sociale ou nom public de canal.',
-      'Données Éditeurs & Influenceurs : type de canal (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Web), catégorie de contenu, langue d’audience, créneaux horaires de publication, preuves de statut ou Proof-of-Watch YouTube et coordonnées de versement.',
-      'Données Annonceurs & Agences : créations publicitaires (visuels, vidéos, URL YouTube/TikTok, textes, liens de destination), budgets engagés, coordonnées des clients gérés par une agence (nom, contact, plafond budgétaire et mode de facturation).',
+      'Données Éditeurs & Sites Web : type de canal (Statut WhatsApp, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web ou Application via SDK), URL/domaine vérifié, préférences Brand Safety (catégories & formats image/vidéo/audio/natif acceptés), langue d’audience, preuves de statut ou Proof-of-Watch YouTube et coordonnées de versement.',
+      'Données Annonceurs & Agences : créations publicitaires (visuels, vidéos, audios, URL YouTube/TikTok, textes, liens Smart Link / QR et vitrines locales), budgets engagés, coordonnées des clients gérés par une agence (nom, contact, plafond budgétaire et mode de facturation).',
       'Données financières & sécurité des comptes : historique complet des mouvements du Grand Livre à double entrée (dépôts, séquestres, gains validés, récupérations anti-triche 30j, litiges ciblés, demandes de retrait), ainsi que les éléments de sécurisation de vos accès, sans jamais stocker en clair vos mots de passe, numéros complets de carte bancaire ou codes secrets Mobile Money.',
     ],
   },
@@ -1062,12 +1109,12 @@ export const DEFAULT_PUBLISHER_RULES: LegalRuleItem[] = [
     body: 'Les paiements et le déblocage des gains vers le solde disponible s’effectuent uniquement pour les campagnes intégralement terminées et validées après vérification de conformité des preuves (CPV, CPM, CPC, CPL, CPA, Forfait ou CPD). Pour protéger vos fonds, chaque retrait fait l’objet d’une confirmation sécurisée directe. Les demandes sont traitées sous {withdrawalSla} ouvrées maximum (Fast-Track pour score ≥ 75 ou 3 vagues quotidiennes). Ce délai peut excéder {withdrawalSla} si un audit de sécurité approfondi est requis (suspicions de fraude, captures altérées, activité non conforme). L’annulation des frais à {withdrawalFeeGracePct} s’applique exclusivement lorsque le retard au-delà de {withdrawalSla} résulte d’une faute interne directe de {siteName} (hors panne opérateur Mobile Money/bancaire ou coordonnées erronées).',
   },
   {
-    title: '7. Respect des audiences & contenus refusés',
-    body: 'Vous conservez la liberté de refuser toute campagne incompatible avec votre ligne éditoriale. En contrepartie, vous devez respecter la vie privée de vos contacts et ne jamais exporter ni divulguer de données personnelles privées.',
+    title: '7. Respect des audiences, Brand Safety Web & choix granulaire des annonces',
+    body: 'Vous conservez la liberté de refuser toute campagne incompatible avec votre ligne éditoriale. Sur le canal Web Éditeur, vous configurez avec précision vos filtres Brand Safety : formats médias autorisés (Image, Vidéo, Audio, Natif, Interstitiel), catégories thématiques acceptées ou bloquées (commerce, tech, jeux, spiritualité, finance, santé, rencontres, contenu +18 opt-in, jeux d’argent ou crypto) et fréquence maximale d’affichage. Vous devez respecter la vie privée de vos audiences et ne jamais exporter ni divulguer de données personnelles privées.',
   },
   {
-    title: '8. Gestion, modification et suppression des canaux de diffusion',
-    body: 'L’éditeur peut ajouter et gérer ses canaux (WhatsApp Statut, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web) en renseignant obligatoirement les spécifications exactes exigées. Tout canal actuellement en cours d’utilisation sur une annonce active ou en attente ne peut être ni modifié ni supprimé afin de préserver l’intégrité financière et contractuelle de la campagne.',
+    title: '8. Gestion des canaux, Sites Web (script < 4 Ko) & part de revenus adaptative (65–85 %)',
+    body: 'L’éditeur peut ajouter et gérer ses canaux (WhatsApp Statut, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web ou Application SDK) en vérifiant la propriété du domaine/compte et en intégrant les scripts officiels disponibles pour tout CMS ou framework. Sur Web Ads, la part de revenus reversée à l’éditeur s’ajuste de façon transparente entre 65 % et 85 % selon la qualité vérifiée du site, la vue réelle, les Direct Deals et l’intégrité du trafic. Tout canal utilisé sur une annonce active ne peut être ni modifié ni supprimé avant clôture.',
   },
   {
     title: '9. YouTube Power-Boost : CPV Vidéo YouTube (≠ Statut WA) & Pénalité de désabonnement 30j',
@@ -1085,8 +1132,8 @@ export const DEFAULT_ADVERTISER_RULES: LegalRuleItem[] = [
     body: 'Les Annonceurs peuvent lancer des campagnes en Mode Express (4 étapes) ou Mode Avancé (15 étapes) avec prévisualisation en direct. Vous êtes seul responsable de l’exactitude des prix, promotions, disponibilités produits et liens de redirection (WhatsApp, boutique web, formulaire ou QR Code).',
   },
   {
-    title: '2. Contenus autorisés & interdictions strictes',
-    body: 'Sont formlement interdits sur {siteName} : les produits illicites ou contrefaits, les promesses financières mensongères ou schémas pyramidaux, les médicaments non autorisés, les contenus haineux, violents, sexuellement explicites ou usurpant l’identité d’une marque ou d’une administration. Toute campagne non conforme est bloquée par la modération.',
+    title: '2. Contenus autorisés, classification Brand Safety & interdictions strictes',
+    body: 'Sont formellement interdits sur {siteName} : les produits illicites ou contrefaits, les promesses financières mensongères ou schémas pyramidaux, les médicaments non autorisés, les contenus haineux, violents ou usurpant l’identité d’une marque ou d’une administration. Sur le réseau Web Ads, chaque annonceur doit déclarer avec loyauté la thématique et le niveau Brand Safety de sa campagne (y compris les verticales sensibles ou +18 opt-in qui ne sont diffusées exclusivement que sur les sites éditeurs les ayant explicitement autorisées). Toute fausse déclaration entraîne le blocage immédiat par la modération.',
   },
   {
     title: '3. Financement préalable dans votre devise (Pays X), ciblage international (Pays Y) & séquestre',
@@ -1245,25 +1292,8 @@ export const DEFAULT_ABOUT_PLATFORMS: AboutPlatformItem[] = [
     ],
   },
   {
-    id: 'reach',
-    index: '02',
-    name: 'Genuis Reach',
-    shortLabel: 'Audience & Social',
-    role: 'Acquisition, Audience & Orchestration Sociale',
-    audience: 'Marques, créateurs & relais d’opinion',
-    synergyStep: 'Amplification sociale & distribution multi-pays',
-    highlight: false,
-    description:
-      'Pôle dédié à l’amplification d’audience, à la structuration des relais de diffusion et à la mise en relation stratégique entre annonceurs, créateurs et communautés actives.',
-    capabilities: [
-      'Structuration des réseaux de diffusion et d’influence multi-pays',
-      'Matching d’audience par géographie, langue et centres d’intérêts',
-      'Pilotage de la portée organique et sociale des marques',
-    ],
-  },
-  {
     id: 'geniis',
-    index: '03',
+    index: '02',
     name: 'Geniis',
     shortLabel: 'Intelligence & Solutions',
     role: 'Solutions Digitales, Automatisation & Croissance Intelligente',
@@ -1271,27 +1301,27 @@ export const DEFAULT_ABOUT_PLATFORMS: AboutPlatformItem[] = [
     synergyStep: 'Automatisation, expérience client & produits intelligents',
     highlight: false,
     description:
-      'Nouvel actif stratégique du groupe {companyLegalName}, Geniis conçoit des solutions logicielles intelligentes, des outils d’automatisation opérationnelle et des expériences numériques connectées à l’écosystème {companyLegalName}.',
+      'Actif stratégique du groupe {companyLegalName}, Geniis conçoit des solutions logicielles intelligentes, des outils d’automatisation opérationnelle et des expériences numériques connectées à l’écosystème {companyLegalName}.',
     capabilities: [
       'Outils digitaux et automatisation intelligente au service des entreprises et créateurs',
-      'Synergie native avec Genuis SEO, Genuis Reach et {siteName} pour convertir l’audience en croissance mesurable',
+      'Synergie native avec Genuis SEO et {siteName} pour convertir l’audience en croissance mesurable',
       'Architecture moderne pensée pour les marchés africains et internationaux',
     ],
   },
   {
     id: 'whatsads',
-    index: '04',
+    index: '03',
     name: '{siteName}',
     shortLabel: 'Régie & Séquestre V1',
     role: 'Régie Publicitaire Multi-Canaux & Séquestre #ESC ({siteName} V1)',
-    audience: 'Commerçants, agences & éditeurs vérifiés',
-    synergyStep: 'Monétisation vérifiée P1–P4 & paiement sous séquestre',
+    audience: 'Commerçants, agences, sites web & éditeurs vérifiés',
+    synergyStep: 'Monétisation vérifiée P1–P4, Web Ads & paiement sous séquestre',
     highlight: true,
     description:
-      'La plateforme publicitaire opérée et détenue par {companyLegalName} (aux côtés de Genuis SEO, Genuis Reach et Geniis) pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web.',
+      'La plateforme publicitaire opérée et détenue par {companyLegalName} (aux côtés de Genuis SEO et Geniis) pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web / App SDK.',
     capabilities: [
-      '{channelsCount} canaux de diffusion (dont YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
-      'Séquestre #ESC bloqué avant publication et Grand Livre comptable à double entrée',
+      '{channelsCount} canaux de diffusion (dont Sites Web Brand Safety 65–85 % & YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
+      'Tag Web Zero-CLS (< 4 Ko), App Growth SDK (Android/iOS/Flutter/Unity/Web), Smart Links, QR Codes & Vitrines Locales avec carte trafic temps réel',
       'Studio Créa intégré (Moteur Interne Zéro-Perte & IA) : retouche et détourage local ou IA FLUX, 7 couleurs, 6 décors, catalogues QR, 646+ musiques libres de droits et vidéo 2.5D / Wan 2.1',
       'Validation des preuves P1–P4 anti-fraude, verrou YouTube 30 jours et zéro export des contacts WhatsApp',
     ],
@@ -1354,9 +1384,9 @@ export const DEFAULT_SUPPORTED_CHANNELS: SupportedChannelItem[] = [
     detail: 'Stories, publications sponsorisées et redirections directes vers WhatsApp Business ou boutique en ligne.',
   },
   {
-    name: 'Sites Web Partenaires & Kit QR Boutique',
-    models: 'CPC · CPM · CPL · CPA · CPD',
-    detail: 'Bannières éditoriales web et affichage QR en point de vente physique pour relier trafic local et ventes.',
+    name: 'Sites Web, App Growth SDK & Smart Links QR',
+    models: 'CPM · CPV · CPC · CPL · CPA · CPD · Direct Deal',
+    detail: 'Tag universel Zero-CLS (< 4 Ko, WordPress/Shopify/React/APK), formats Image/Vidéo/Audio/Natif, filtres Brand Safety choisis par l’éditeur (+18, jeux, spiritualité, finance), part de revenus adaptative 65–85 %, Smart Links, QR Codes et fiches produits locales avec carte trafic en direct.',
   },
 ];
 
@@ -1385,7 +1415,7 @@ export const DEFAULT_UNIVERSAL_RULES: UniversalRuleItem[] = [
   {
     id: 'scope',
     title: '1. Objet, portée mondiale ({countriesCount}+ pays) & inscription Bi-Canal',
-    text: '{siteName} fournit une infrastructure technologique de mise en relation publicitaire, d’attribution temps réel et de gestion comptable multi-devises dans plus de {countriesCount} pays exploitée par {companyLegalName} (écosystème Genuis SEO, Genuis Reach, Geniis et {siteName}). L’inscription s’effectue par e-mail vérifié (protégé contre les adresses jetables) ou par numéro mobile SIM réel (vérifié par SMS OTP unique avec filtrage anti-VoIP) et est réservée aux personnes majeures ou entités légalement constituées.',
+    text: '{siteName} fournit une infrastructure technologique de mise en relation publicitaire, d’attribution temps réel (Smart Links, QR & App SDK) et de gestion comptable multi-devises dans plus de {countriesCount} pays exploitée par {companyLegalName} (écosystème Genuis SEO, Geniis et {siteName}). L’inscription s’effectue par e-mail vérifié (protégé contre les adresses jetables) ou par numéro mobile SIM réel (vérifié par SMS OTP unique avec filtrage anti-VoIP) et est réservée aux personnes majeures ou entités légalement constituées.',
   },
   {
     id: 'ledger',
@@ -1586,15 +1616,89 @@ export function getDynamicLegalContent(): DynamicLegalContent {
     }
   }
 
+  let publisherRules = safeParseJson<LegalRuleItem[]>(map.legal_publisher_rules, DEFAULT_PUBLISHER_RULES);
+  let supportedChannels = safeParseJson<SupportedChannelItem[]>(map.about_supported_channels, DEFAULT_SUPPORTED_CHANNELS);
+
+  if (map.legal_v3_no_genuis_reach_web_ads !== 'true') {
+    const stripReach = (txt: string) =>
+      txt
+        .replace(/,\s*Genuis\s*Reach/gi, '')
+        .replace(/Genuis\s*Reach\s*,\s*/gi, '')
+        .replace(/\s*et\s*Genuis\s*Reach/gi, '')
+        .replace(/Genuis\s*Reach/gi, '');
+
+    if (Array.isArray(aboutPlatforms)) {
+      aboutPlatforms = aboutPlatforms
+        .filter((p) => p.id !== 'reach' && !/genuis\s*reach/i.test(String(p.name || '')))
+        .map((p, idx) => {
+          const defMatch = DEFAULT_ABOUT_PLATFORMS.find((d) => d.id === p.id);
+          return defMatch
+            ? { ...defMatch, index: String(idx + 1).padStart(2, '0') }
+            : {
+                ...p,
+                index: String(idx + 1).padStart(2, '0'),
+                description: stripReach(p.description),
+                capabilities: Array.isArray(p.capabilities) ? p.capabilities.map(stripReach) : p.capabilities,
+              };
+        });
+    }
+    if (Array.isArray(privacyArticles)) {
+      privacyArticles = privacyArticles.map((a) => ({
+        ...a,
+        summary: stripReach(a.summary),
+        bullets: Array.isArray(a.bullets) ? a.bullets.map(stripReach) : a.bullets,
+      }));
+    }
+    if (Array.isArray(universalRules)) {
+      universalRules = universalRules.map((u) => ({
+        ...u,
+        text: stripReach(u.text),
+      }));
+    }
+    if (Array.isArray(supportedChannels)) {
+      const webIdx = supportedChannels.findIndex((c) => /sites web/i.test(c.name));
+      const defWeb = DEFAULT_SUPPORTED_CHANNELS[DEFAULT_SUPPORTED_CHANNELS.length - 1];
+      if (webIdx >= 0 && defWeb) {
+        supportedChannels = supportedChannels.map((c, idx) => (idx === webIdx ? defWeb : c));
+      }
+    }
+    if (Array.isArray(publisherRules) && !JSON.stringify(publisherRules).includes('Brand Safety')) {
+      publisherRules = DEFAULT_PUBLISHER_RULES;
+    }
+    if (Array.isArray(advertiserRules) && !JSON.stringify(advertiserRules).includes('Brand Safety')) {
+      advertiserRules = DEFAULT_ADVERTISER_RULES;
+    }
+
+    try {
+      const db = getDb();
+      const now = new Date().toISOString();
+      const upsert = db.prepare(`
+        INSERT INTO system_settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+      `);
+      if (map.about_platforms) upsert.run('about_platforms', JSON.stringify(aboutPlatforms), now);
+      if (map.legal_privacy_articles) upsert.run('legal_privacy_articles', JSON.stringify(privacyArticles), now);
+      if (map.legal_universal_rules) upsert.run('legal_universal_rules', JSON.stringify(universalRules), now);
+      if (map.about_supported_channels) upsert.run('about_supported_channels', JSON.stringify(supportedChannels), now);
+      if (map.legal_publisher_rules) upsert.run('legal_publisher_rules', JSON.stringify(publisherRules), now);
+      if (map.legal_advertiser_rules) upsert.run('legal_advertiser_rules', JSON.stringify(advertiserRules), now);
+      upsert.run('legal_v3_no_genuis_reach_web_ads', 'true', now);
+      invalidateSiteSettingsRamCache();
+    } catch {
+      // ignore if DB read-only
+    }
+  }
+
   return {
     privacyArticles,
-    publisherRules: safeParseJson<LegalRuleItem[]>(map.legal_publisher_rules, DEFAULT_PUBLISHER_RULES),
+    publisherRules,
     advertiserRules,
     agencyRules,
     tenClauses: safeParseJson<TenClauseItem[]>(map.legal_ten_clauses, DEFAULT_TEN_CLAUSES),
     aboutPlatforms,
     architecturePillars: safeParseJson<ArchitecturePillarItem[]>(map.about_architecture_pillars, DEFAULT_ARCHITECTURE_PILLARS),
-    supportedChannels: safeParseJson<SupportedChannelItem[]>(map.about_supported_channels, DEFAULT_SUPPORTED_CHANNELS),
+    supportedChannels,
     privacySteps: safeParseJson<PrivacyStepItem[]>(map.legal_privacy_steps, DEFAULT_PRIVACY_STEPS),
     universalRules,
     antiMonopoly: {

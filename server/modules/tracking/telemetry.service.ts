@@ -451,6 +451,7 @@ export function saveUserGeoMatrixPrefs(userId: string, role: string, incoming: P
 export function getWorldTrafficAnalytics(params: {
   userId: string;
   role: string;
+  domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links';
   windowMinutes?: number;
   eventType?: string;
   status?: string;
@@ -459,12 +460,15 @@ export function getWorldTrafficAnalytics(params: {
   clientId?: string;
   trafficSource?: string;
   publisherId?: string;
+  websiteId?: string;
 }) {
   const db = getDb();
   const isAdmin =
     params.role.includes('admin') ||
     ['moderator', 'support', 'analyst', 'compliance_officer'].includes(params.role);
   const isAgency = params.role === 'agency';
+  const includeRawIp = params.role !== 'publisher';
+  const domainScope = params.domainScope || 'all';
 
   let pubId: string | null = null;
   if (params.role === 'publisher') {
@@ -477,82 +481,264 @@ export function getWorldTrafficAnalytics(params: {
   const windowMin = Number(params.windowMinutes || 0);
   const cutoffIso = windowMin > 0 ? new Date(Date.now() - windowMin * 60_000).toISOString() : null;
 
-  let sql = `
-    SELECT te.id, te.campaign_id, te.publisher_id, te.event_type, te.status, te.rejection_reason,
-           te.ip_hash, te.ua_hash, te.metadata_json,
-           te.is_bot_flagged, te.continent, te.country_code, te.region, te.city, te.district,
-           te.latitude, te.longitude, te.device_type, te.os_name, te.browser_name,
-           te.connection_type, te.traffic_source, te.referrer_host, te.created_at,
-           c.title as campaign_title, c.channel_type as campaign_channel, c.country_code as campaign_country,
-           COALESCE(c.client_id, ac_name.id) as campaign_client_id,
-           COALESCE(ac.name, ac_name.name, c.client_name) as campaign_client_name,
-           pp.public_name as publisher_name, pp.city as publisher_city, pp.region as publisher_region, pp.district as publisher_district
-    FROM tracking_events te
-    JOIN campaigns c ON c.id = te.campaign_id
-    LEFT JOIN agency_clients ac ON ac.id = c.client_id
-    LEFT JOIN agency_clients ac_name ON c.client_id IS NULL AND c.client_name IS NOT NULL AND LOWER(ac_name.name) = LOWER(c.client_name) AND ac_name.owner_user_id = c.advertiser_user_id
-    LEFT JOIN publisher_profiles pp ON pp.id = te.publisher_id
-    WHERE 1=1
-  `;
-  const sqlParams: Array<string | number> = [];
+  const includeSocial = domainScope === 'all' || domainScope === 'social';
+  const includeWebAds = domainScope === 'all' || domainScope === 'web_ads';
+  const includeSmartLinks = domainScope === 'all' || domainScope === 'smart_links';
 
-  if (!isAdmin) {
-    if (params.role === 'publisher') {
+  let rows: Array<Record<string, unknown>> = [];
+
+  if (includeSocial && (!params.trafficSource || (params.trafficSource !== 'web_ads' && params.trafficSource !== 'smart_links'))) {
+    let sql = `
+      SELECT te.id, te.campaign_id, te.publisher_id, te.event_type, te.status, te.rejection_reason,
+             te.ip_hash, te.ua_hash, te.metadata_json,
+             te.is_bot_flagged, te.continent, te.country_code, te.region, te.city, te.district,
+             te.latitude, te.longitude, te.device_type, te.os_name, te.browser_name,
+             te.connection_type, te.traffic_source, te.referrer_host, te.created_at,
+             c.title as campaign_title, c.channel_type as campaign_channel, c.country_code as campaign_country,
+             COALESCE(c.client_id, ac_name.id) as campaign_client_id,
+             COALESCE(ac.name, ac_name.name, c.client_name) as campaign_client_name,
+             pp.public_name as publisher_name, pp.city as publisher_city, pp.region as publisher_region, pp.district as publisher_district,
+             NULL as ip_address, NULL as evidence_sha256, NULL as language, 0 as is_repeat_visit, NULL as visit_objective,
+             NULL as age_bracket, NULL as gender, 'social' as event_domain
+      FROM tracking_events te
+      JOIN campaigns c ON c.id = te.campaign_id
+      LEFT JOIN agency_clients ac ON ac.id = c.client_id
+      LEFT JOIN agency_clients ac_name ON c.client_id IS NULL AND c.client_name IS NOT NULL AND LOWER(ac_name.name) = LOWER(c.client_name) AND ac_name.owner_user_id = c.advertiser_user_id
+      LEFT JOIN publisher_profiles pp ON pp.id = te.publisher_id
+      WHERE 1=1
+    `;
+    const sqlParams: Array<string | number> = [];
+
+    if (!isAdmin) {
+      if (params.role === 'publisher') {
+        sql += ' AND te.publisher_id = ?';
+        sqlParams.push(pubId!);
+      } else if (isAgency) {
+        sql += ' AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))';
+        sqlParams.push(params.userId, params.userId);
+      } else {
+        sql += ' AND c.advertiser_user_id = ?';
+        sqlParams.push(params.userId);
+      }
+    }
+
+    if (cutoffIso) {
+      sql += ' AND te.created_at >= ?';
+      sqlParams.push(cutoffIso);
+    }
+    if (params.eventType && params.eventType !== 'all') {
+      sql += ' AND te.event_type = ?';
+      sqlParams.push(params.eventType);
+    }
+    if (params.status && params.status !== 'all') {
+      sql += ' AND te.status = ?';
+      sqlParams.push(params.status);
+    }
+    if (params.countryCode && params.countryCode !== 'ALL') {
+      sql += ' AND UPPER(COALESCE(te.country_code, c.country_code)) = UPPER(?)';
+      sqlParams.push(params.countryCode);
+    }
+    if (params.campaignId && params.campaignId !== 'ALL') {
+      sql += ' AND te.campaign_id = ?';
+      sqlParams.push(params.campaignId);
+    }
+    if (params.clientId && params.clientId !== 'ALL') {
+      const matchedClient = db
+        .prepare('SELECT id, name FROM agency_clients WHERE id = ?')
+        .get(params.clientId) as { id: string; name: string } | undefined;
+      if (matchedClient) {
+        sql += " AND (c.client_id = ? OR (c.client_id IS NULL AND LOWER(COALESCE(c.client_name, '')) = LOWER(?)))";
+        sqlParams.push(matchedClient.id, matchedClient.name);
+      } else {
+        sql += " AND (c.client_id = ? OR LOWER(COALESCE(c.client_name, '')) = LOWER(?))";
+        sqlParams.push(params.clientId, params.clientId);
+      }
+    }
+    if (params.trafficSource && params.trafficSource !== 'ALL') {
+      sql += ' AND LOWER(COALESCE(te.traffic_source, c.channel_type)) = LOWER(?)';
+      sqlParams.push(params.trafficSource);
+    }
+    if (params.publisherId && params.publisherId !== 'ALL' && params.role !== 'publisher') {
       sql += ' AND te.publisher_id = ?';
-      sqlParams.push(pubId!);
-    } else if (isAgency) {
-      sql += ' AND (c.advertiser_user_id = ? OR c.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))';
-      sqlParams.push(params.userId, params.userId);
-    } else {
-      sql += ' AND c.advertiser_user_id = ?';
-      sqlParams.push(params.userId);
+      sqlParams.push(params.publisherId);
+    }
+
+    sql += ' ORDER BY te.created_at DESC LIMIT 2000';
+    rows = rows.concat(db.prepare(sql).all(...sqlParams) as Array<Record<string, unknown>>);
+  }
+
+  if (includeWebAds && (!params.trafficSource || params.trafficSource === 'ALL' || params.trafficSource === 'web_ads')) {
+    let wSql = `
+      SELECT
+        e.id,
+        COALESCE(e.web_campaign_id, 'web_direct') as campaign_id,
+        w.id as publisher_id,
+        CASE
+          WHEN e.event_type IN ('web_ad_impression', 'web_ad_viewable_impression') THEN 'impression'
+          WHEN e.event_type IN ('web_ad_click', 'web_whatsapp_click', 'web_phone_click') THEN 'click'
+          WHEN e.event_type IN ('web_lead', 'web_signup') THEN 'lead'
+          ELSE 'conversion'
+        END as event_type,
+        CASE WHEN e.quality_status = 'green' THEN 'validated' ELSE 'rejected' END as status,
+        e.quality_reason as rejection_reason,
+        e.ip_hash, e.ua_hash,
+        NULL as metadata_json,
+        COALESCE(e.is_bot_flagged, 0) as is_bot_flagged,
+        e.continent,
+        COALESCE(e.country_code, w.country_code, 'BJ') as country_code,
+        e.region,
+        e.city,
+        e.district,
+        e.latitude,
+        e.longitude,
+        e.device_type,
+        e.os_name,
+        e.browser_name,
+        e.connection_type,
+        'web_ads' as traffic_source,
+        e.referrer_host,
+        e.created_at,
+        COALESCE(wc.title, 'Diffusion Web · ' || w.domain) as campaign_title,
+        'web_ads' as campaign_channel,
+        w.country_code as campaign_country,
+        COALESCE(sc.client_id, ac.id) as campaign_client_id,
+        COALESCE(ac.name, sc.client_name) as campaign_client_name,
+        w.domain as publisher_name,
+        NULL as publisher_city, NULL as publisher_region, NULL as publisher_district,
+        e.ip_address,
+        e.evidence_sha256,
+        e.language,
+        COALESCE(e.is_repeat_visit, 0) as is_repeat_visit,
+        e.visit_objective,
+        e.age_bracket,
+        e.gender,
+        e.isp_or_asn as w_isp_or_asn,
+        e.latency_ms as w_latency_ms,
+        COALESCE(e.webrtc_leak, 0) as w_webrtc_leak,
+        e.browser_timezone as w_browser_timezone,
+        e.browser_locale as w_browser_locale,
+        e.vpn_risk_score as w_vpn_risk_score,
+        'web_ads' as event_domain
+      FROM web_ad_events e
+      INNER JOIN websites w ON w.id = e.website_id
+      LEFT JOIN web_campaigns wc ON wc.id = e.web_campaign_id
+      LEFT JOIN campaigns sc ON sc.id = wc.campaign_id
+      LEFT JOIN agency_clients ac ON ac.id = sc.client_id
+      WHERE 1=1
+    `;
+    const wArgs: Array<string | number> = [];
+    if (!isAdmin) {
+      if (params.role === 'publisher') {
+        wSql += ' AND w.publisher_user_id = ?';
+        wArgs.push(params.userId);
+      } else if (isAgency) {
+        wSql += ` AND (wc.advertiser_user_id = ? OR sc.advertiser_user_id = ? OR sc.client_id IN (SELECT id FROM agency_clients WHERE owner_user_id = ?))`;
+        wArgs.push(params.userId, params.userId, params.userId);
+      } else {
+        wSql += ' AND wc.advertiser_user_id = ?';
+        wArgs.push(params.userId);
+      }
+    }
+    if (cutoffIso) {
+      wSql += ' AND e.created_at >= ?';
+      wArgs.push(cutoffIso);
+    }
+    if (params.websiteId && params.websiteId !== 'ALL') {
+      wSql += ' AND w.id = ?';
+      wArgs.push(params.websiteId);
+    }
+    if (params.campaignId && params.campaignId !== 'ALL') {
+      wSql += ' AND e.web_campaign_id = ?';
+      wArgs.push(params.campaignId);
+    }
+    if (params.countryCode && params.countryCode !== 'ALL') {
+      wSql += ' AND UPPER(COALESCE(e.country_code, w.country_code)) = UPPER(?)';
+      wArgs.push(params.countryCode);
+    }
+    wSql += ' ORDER BY e.created_at DESC LIMIT 1500';
+    const webRows = db.prepare(wSql).all(...wArgs) as Array<Record<string, unknown>>;
+    for (const wr of webRows) {
+      if (params.eventType && params.eventType !== 'all' && String(wr.event_type) !== params.eventType) continue;
+      if (params.status && params.status !== 'all' && String(wr.status) !== params.status) continue;
+      wr.metadata_json = JSON.stringify({
+        ispOrAsn: wr.w_isp_or_asn || null,
+        latencyMs: wr.w_latency_ms != null ? Number(wr.w_latency_ms) : null,
+        webrtcLeak: Number(wr.w_webrtc_leak || 0) === 1,
+        browserTimezone: wr.w_browser_timezone || null,
+        browserLocale: wr.w_browser_locale || null,
+        vpnRiskScore: wr.w_vpn_risk_score != null ? Number(wr.w_vpn_risk_score) : null,
+        evidenceSha256: wr.evidence_sha256 || null,
+      });
+      rows.push(wr);
     }
   }
 
-  if (cutoffIso) {
-    sql += ' AND te.created_at >= ?';
-    sqlParams.push(cutoffIso);
-  }
-  if (params.eventType && params.eventType !== 'all') {
-    sql += ' AND te.event_type = ?';
-    sqlParams.push(params.eventType);
-  }
-  if (params.status && params.status !== 'all') {
-    sql += ' AND te.status = ?';
-    sqlParams.push(params.status);
-  }
-  if (params.countryCode && params.countryCode !== 'ALL') {
-    sql += ' AND UPPER(COALESCE(te.country_code, c.country_code)) = UPPER(?)';
-    sqlParams.push(params.countryCode);
-  }
-  if (params.campaignId && params.campaignId !== 'ALL') {
-    sql += ' AND te.campaign_id = ?';
-    sqlParams.push(params.campaignId);
-  }
-  if (params.clientId && params.clientId !== 'ALL') {
-    const matchedClient = db
-      .prepare('SELECT id, name FROM agency_clients WHERE id = ?')
-      .get(params.clientId) as { id: string; name: string } | undefined;
-    if (matchedClient) {
-      sql += " AND (c.client_id = ? OR (c.client_id IS NULL AND LOWER(COALESCE(c.client_name, '')) = LOWER(?)))";
-      sqlParams.push(matchedClient.id, matchedClient.name);
-    } else {
-      sql += " AND (c.client_id = ? OR LOWER(COALESCE(c.client_name, '')) = LOWER(?))";
-      sqlParams.push(params.clientId, params.clientId);
+  if (includeSmartLinks && (!params.trafficSource || params.trafficSource === 'ALL' || params.trafficSource === 'smart_links')) {
+    let sSql = `
+      SELECT
+        e.id,
+        l.id as campaign_id,
+        l.owner_user_id as publisher_id,
+        'click' as event_type,
+        CASE WHEN COALESCE(e.is_bot, 0) = 1 THEN 'rejected' ELSE 'validated' END as status,
+        CASE WHEN COALESCE(e.is_bot, 0) = 1 THEN 'bot_or_vpn_blocked' ELSE NULL END as rejection_reason,
+        e.ip_hash, NULL as ua_hash, NULL as metadata_json,
+        COALESCE(e.is_bot, 0) as is_bot_flagged,
+        e.continent, e.country_code, e.region, e.city, e.district,
+        e.latitude, e.longitude, e.device_type, e.device_os as os_name, e.browser_name,
+        e.connection_type, 'smart_links' as traffic_source, e.referrer_host, e.created_at,
+        'Smart Link · ' || l.title as campaign_title,
+        'smart_links' as campaign_channel,
+        e.country_code as campaign_country,
+        NULL as campaign_client_id, NULL as campaign_client_name,
+        '/s/' || l.short_code as publisher_name,
+        NULL as publisher_city, NULL as publisher_region, NULL as publisher_district,
+        e.ip_address,
+        e.evidence_sha256,
+        e.language,
+        COALESCE(e.is_repeat_visit, 0) as is_repeat_visit,
+        e.visit_objective,
+        NULL as age_bracket, NULL as gender,
+        e.isp_or_asn as s_isp_or_asn,
+        e.latency_ms as s_latency_ms,
+        COALESCE(e.webrtc_leak, 0) as s_webrtc_leak,
+        e.vpn_risk_score as s_vpn_risk_score,
+        'smart_links' as event_domain
+      FROM smart_link_events e
+      INNER JOIN smart_links l ON l.id = e.smart_link_id
+      WHERE 1=1
+    `;
+    const sArgs: Array<string | number> = [];
+    if (!isAdmin) {
+      sSql += ' AND l.owner_user_id = ?';
+      sArgs.push(params.userId);
+    }
+    if (cutoffIso) {
+      sSql += ' AND e.created_at >= ?';
+      sArgs.push(cutoffIso);
+    }
+    if (params.countryCode && params.countryCode !== 'ALL') {
+      sSql += ' AND UPPER(e.country_code) = UPPER(?)';
+      sArgs.push(params.countryCode);
+    }
+    sSql += ' ORDER BY e.created_at DESC LIMIT 1000';
+    const slRows = db.prepare(sSql).all(...sArgs) as Array<Record<string, unknown>>;
+    for (const sr of slRows) {
+      if (params.eventType && params.eventType !== 'all' && String(sr.event_type) !== params.eventType) continue;
+      if (params.status && params.status !== 'all' && String(sr.status) !== params.status) continue;
+      sr.metadata_json = JSON.stringify({
+        ispOrAsn: sr.s_isp_or_asn || null,
+        latencyMs: sr.s_latency_ms != null ? Number(sr.s_latency_ms) : null,
+        webrtcLeak: Number(sr.s_webrtc_leak || 0) === 1,
+        vpnRiskScore: sr.s_vpn_risk_score != null ? Number(sr.s_vpn_risk_score) : null,
+        evidenceSha256: sr.evidence_sha256 || null,
+      });
+      rows.push(sr);
     }
   }
-  if (params.trafficSource && params.trafficSource !== 'ALL') {
-    sql += ' AND LOWER(COALESCE(te.traffic_source, c.channel_type)) = LOWER(?)';
-    sqlParams.push(params.trafficSource);
-  }
-  if (params.publisherId && params.publisherId !== 'ALL' && params.role !== 'publisher') {
-    sql += ' AND te.publisher_id = ?';
-    sqlParams.push(params.publisherId);
-  }
 
-  sql += ' ORDER BY te.created_at DESC LIMIT 3000';
-
-  const rows = db.prepare(sql).all(...sqlParams) as Array<Record<string, unknown>>;
+  rows.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  rows = rows.slice(0, 3000);
 
   const nowMs = Date.now();
   const fiveMinAgoMs = nowMs - 5 * 60_000;
@@ -958,6 +1144,14 @@ export function getWorldTrafficAnalytics(params: {
       id: String(r.id),
       subscriberRef,
       ipHash: ipHashStr || null,
+      ipAddress: includeRawIp && r.ip_address ? String(r.ip_address) : null,
+      evidenceSha256: r.evidence_sha256 ? String(r.evidence_sha256) : null,
+      language: r.language ? String(r.language) : null,
+      isRepeatVisit: Number(r.is_repeat_visit || 0) === 1,
+      visitObjective: r.visit_objective ? String(r.visit_objective) : null,
+      ageBracket: r.age_bracket ? String(r.age_bracket) : null,
+      gender: r.gender ? String(r.gender) : null,
+      eventDomain: String(r.event_domain || 'social'),
       campaignId: String(r.campaign_id),
       campaignTitle: campaignTitleVal,
       clientId: clientIdVal,
@@ -1213,7 +1407,34 @@ export function getWorldTrafficAnalytics(params: {
       ? pubId
       : null;
 
-  if (passportPubId) {
+  if (domainScope === 'web_ads') {
+    const webSiteQuery = isAdmin
+      ? db.prepare('SELECT id, country_code, domain, calibration_token, measured_districts_json, certified_district_badges_json FROM websites ORDER BY calibration_clicks DESC LIMIT 1').get()
+      : params.role === 'publisher'
+      ? db.prepare('SELECT id, country_code, domain, calibration_token, measured_districts_json, certified_district_badges_json FROM websites WHERE publisher_user_id = ? ORDER BY calibration_clicks DESC LIMIT 1').get(params.userId)
+      : undefined;
+    const siteCal = webSiteQuery as
+      | {
+          id: string;
+          country_code: string;
+          domain: string;
+          calibration_token: string | null;
+          measured_districts_json: string | null;
+          certified_district_badges_json: string | null;
+        }
+      | undefined;
+    if (siteCal) {
+      if (siteCal.calibration_token) {
+        calibrationUrl = `/cw/${siteCal.calibration_token}`;
+      }
+      const storedD = parseMeasuredDistricts(siteCal.measured_districts_json);
+      const storedB = parseCertifiedDistrictBadges(siteCal.certified_district_badges_json);
+      if (Object.keys(storedD).length > 0) {
+        passportDistrictShares = Object.values(storedD).sort((a, b) => b.pct - a.pct || b.count - a.count);
+        passportBadges = storedB;
+      }
+    }
+  } else if (passportPubId) {
     const pubRow = db
       .prepare('SELECT id, country_code, city, district, calibration_token, measured_districts_json, certified_district_badges_json FROM publisher_profiles WHERE id = ?')
       .get(passportPubId) as
@@ -1360,8 +1581,19 @@ export function getWorldTrafficAnalytics(params: {
     .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt) || b.totalEvents - a.totalEvents)
     .slice(0, 150);
 
+  // Include web_campaigns inside scopedCampaigns when web_ads or all is active
+  const scopedWebCampaigns = includeWebAds
+    ? (isAdmin
+        ? (db.prepare("SELECT id, title, NULL as client_id, NULL as client_name, status, 'web_ads' as channel_type FROM web_campaigns ORDER BY created_at DESC LIMIT 80").all() as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
+        : params.role !== 'publisher'
+        ? (db.prepare("SELECT id, title, NULL as client_id, NULL as client_name, status, 'web_ads' as channel_type FROM web_campaigns WHERE advertiser_user_id = ? ORDER BY created_at DESC LIMIT 80").all(params.userId) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type?: string }>)
+        : [])
+    : [];
+
   return {
     scope: isAdmin ? 'global_admin' : params.role,
+    domainScope,
+    ipVisibleToViewer: includeRawIp,
     generatedAt: new Date().toISOString(),
     geoMatrixPrefs,
     summary: {
@@ -1393,7 +1625,7 @@ export function getWorldTrafficAnalytics(params: {
     liveEvents: liveEvents.slice(0, 300),
     byClient,
     spectatorProfiles,
-    campaigns: scopedCampaigns,
+    campaigns: domainScope === 'web_ads' ? scopedWebCampaigns : [...scopedCampaigns, ...scopedWebCampaigns],
     clients: scopedClients,
     publishers: scopedPublishers,
     breakdowns: {

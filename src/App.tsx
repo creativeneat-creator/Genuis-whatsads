@@ -178,6 +178,8 @@ export type AdminSection =
   | 'settings'
   | 'site_settings'
   | 'seo_war_room'
+  | 'ecosystem_v2'
+  | 'web_center'
   | 'moderation'
   | 'worth_control_room'
   | 'community'
@@ -209,6 +211,8 @@ const ADMIN_SUB_OPTIONS: Array<{
   { id: 'settings', label: 'Configuration Globale', icon: Settings },
   { id: 'site_settings', label: 'Réglages Site & SEO', icon: Globe },
   { id: 'seo_war_room', label: 'Genuis SEO War Room & Audit IA', icon: Sparkles },
+  { id: 'ecosystem_v2', label: 'Écosystème V2 & Local', icon: Globe },
+  { id: 'web_center', label: 'Sites Web & Trafic (Admin)', icon: Globe },
   { id: 'moderation', label: 'Modération Campagnes', icon: ShieldCheck },
   { id: 'worth_control_room', label: 'WhatsAds Control Room', icon: Shield },
   { id: 'community', label: 'Community & Certifs', icon: Trophy },
@@ -430,6 +434,9 @@ export default function App() {
     'clients' | 'overview' | 'spectators' | 'invoices' | 'profile' | 'tips' | undefined
   >(undefined);
   const [advertiserTipsNonce, setAdvertiserTipsNonce] = useState(0);
+  const [advertiserLocalNonce, setAdvertiserLocalNonce] = useState(0);
+  const [advertiserWebAdsNonce, setAdvertiserWebAdsNonce] = useState(0);
+  const [webAdsBuilderPrefill, setWebAdsBuilderPrefill] = useState<{ url?: string; name?: string } | null>(null);
   const [publisherTabIntent, setPublisherTabIntent] = useState<
     'home' | 'traffic_map' | 'campaigns' | 'guide' | 'contacts' | 'channels' | 'wallet' | 'community' | 'tips' | 'billing_guide' | 'profile' | undefined
   >(undefined);
@@ -1718,7 +1725,30 @@ export default function App() {
         case 'youtube_config':
         case 'ai_studio':
         case 'settings':
+        case 'site_settings':
           return Boolean(caps.system_settings_oauth || user.role === 'ops_admin' || user.role === 'finance_admin');
+        case 'seo_war_room':
+        case 'ecosystem_v2':
+          return Boolean(
+            caps.view_telemetry_traffic ||
+              caps.system_settings_oauth ||
+              caps.moderate_campaigns ||
+              ['super_admin', 'ops_admin', 'superviseur'].includes(user.role)
+          );
+        case 'web_center':
+          return Boolean(
+            caps.view_telemetry_traffic ||
+              caps.moderate_campaigns ||
+              caps.verify_influencers ||
+              caps.inspect_users ||
+              ['super_admin', 'ops_admin', 'superviseur', 'moderator'].includes(user.role)
+          );
+        case 'community':
+        case 'apps':
+        case 'tips':
+          return Boolean(caps.moderate_campaigns || caps.verify_influencers || caps.inspect_users || user.role === 'ops_admin');
+        case 'database':
+          return Boolean(caps.system_settings_oauth || user.role === 'ops_admin');
         case 'roles':
           return Boolean(caps.manage_user_roles || user.role === 'ops_admin');
         case 'compliance':
@@ -1744,7 +1774,7 @@ export default function App() {
       return ['guide_admin', 'finance', 'payout_requests', 'payment_methods', 'pricing'].includes(sub.id);
     }
     if (isSuperviseur) {
-      return ['guide_admin', 'moderation', 'worth_control_room', 'advisor_supervision', 'monitoring', 'users', 'publisher_tiers', 'legal_forensics', 'bi'].includes(sub.id);
+      return ['guide_admin', 'moderation', 'web_center', 'ecosystem_v2', 'worth_control_room', 'advisor_supervision', 'monitoring', 'users', 'publisher_tiers', 'legal_forensics', 'bi'].includes(sub.id);
     }
     return true;
   });
@@ -2114,9 +2144,19 @@ export default function App() {
           <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Chargement du module…</div>}>
             {activeTab === 'overview' && (
               <AdvertiserWorkspace
-                requestedTab={advertiserTipsNonce > 0 ? 'tips' : undefined}
-                requestedTabNonce={advertiserTipsNonce}
+                requestedTab={
+                  advertiserWebAdsNonce >= advertiserLocalNonce && advertiserWebAdsNonce > advertiserTipsNonce
+                    ? 'web_ads'
+                    : advertiserLocalNonce > advertiserTipsNonce
+                      ? 'local_commerce'
+                      : advertiserTipsNonce > 0
+                        ? 'tips'
+                        : undefined
+                }
+                requestedTabNonce={Math.max(advertiserTipsNonce, advertiserLocalNonce, advertiserWebAdsNonce)}
+                initialWebPrefill={webAdsBuilderPrefill}
                 onCreateCampaign={() => setActiveTab('builder')}
+                onOpenStudio={() => setActiveTab('ai_studio')}
                 onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
               />
             )}
@@ -2142,6 +2182,11 @@ export default function App() {
                   setStudioCampaignContext(ctx);
                   setActiveTab('ai_studio');
                 }}
+                onOpenWebCampaignStudio={(prefill) => {
+                  setWebAdsBuilderPrefill(prefill);
+                  setAdvertiserWebAdsNonce((n) => Math.max(Date.now(), n + 1));
+                  setActiveTab('overview');
+                }}
                 pendingStudioReturn={pendingStudioReturn}
                 onConsumedStudioReturn={() => setPendingStudioReturn(null)}
               />
@@ -2154,6 +2199,10 @@ export default function App() {
                 onClearCampaignContext={() => {
                   setStudioCampaignContext(null);
                   setActiveTab('builder');
+                }}
+                onOpenLocalCommerce={() => {
+                  setAdvertiserLocalNonce((n) => Math.max(Date.now(), n + 1));
+                  setActiveTab('overview');
                 }}
                 onReturnToCampaign={(payload) => {
                   setPendingStudioReturn(payload);

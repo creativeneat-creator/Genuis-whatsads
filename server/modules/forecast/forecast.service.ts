@@ -520,10 +520,14 @@ function computeLaunchOptionsFactors(input: {
   const formatCtrBoost =
     format === 'video' || format === 'story_status'
       ? 1.12
-      : format === 'qr_code'
+      : format === 'qr_code' || format === 'local_offer'
       ? 1.15
-      : format === 'article_sponsorise'
-      ? 1.1
+      : format === 'interstitial'
+      ? 1.18
+      : format === 'native' || format === 'article_sponsorise' || format === 'direct_deal'
+      ? 1.11
+      : format === 'audio'
+      ? 1.07
       : 1;
   const abCtrBoost = input.abEnabled ? 1.15 : 1;
   const localBoost = input.isLocalBusiness ? 1.08 : 1;
@@ -611,6 +615,10 @@ export function simulatePublisherRevenue(input: {
   targetComments?: number;
   tiktokBioLink?: boolean;
   tiktokQrOverlay?: boolean;
+  webSharePct?: number;
+  webBrandSafety?: string;
+  webSmartLinkEnabled?: boolean;
+  webSdkEnabled?: boolean;
 }) {
   const db = getDb();
   const bm = String(input.billingModel || 'CPV').toUpperCase();
@@ -747,18 +755,32 @@ export function simulatePublisherRevenue(input: {
   const settingsMap = Object.fromEntries(payoutRow.map((r) => [r.key, r.value]));
   const configuredPayoutBps = Math.max(0, Math.min(1000, Math.round(Number(settingsMap.payout_fee_bps ?? 150))));
 
+  const webAdaptiveSharePct =
+    ch === 'web_partner'
+      ? Math.max(65, Math.min(85, Math.round(Number(input.webSharePct || 75))))
+      : null;
+
   const baseGrossMinor = Math.max(
     0,
     Math.round(input.campaignsPerMonth * calculatedUnitsPerCampaign * unitRate * (bm === 'CPD' ? 1 : launchFactors.autoRenewFactor))
   );
   const flashBonusMinor = input.isFlashBrief ? Math.round(baseGrossMinor * 0.08) : 0;
+  const webEcosystemBonusMinor =
+    ch === 'web_partner'
+      ? Math.round(baseGrossMinor * ((input.webSmartLinkEnabled ? 0.06 : 0) + (input.webSdkEnabled ? 0.09 : 0)))
+      : 0;
   const goalsGrossTotalMinor = hasExplicitGoals ? Math.round(perMissionGoalsGrossMinor * Math.max(1, input.campaignsPerMonth * 0.35)) : 0;
   const grossMinor =
     hasExplicitGoals && ['youtube', 'tiktok'].includes(ch)
       ? Math.max(baseGrossMinor, goalsGrossTotalMinor) + flashBonusMinor
-      : baseGrossMinor + Math.round(goalsGrossTotalMinor * 0.35) + flashBonusMinor;
+      : baseGrossMinor + Math.round(goalsGrossTotalMinor * 0.35) + flashBonusMinor + webEcosystemBonusMinor;
 
-  const commBps = input.commissionBps !== undefined ? input.commissionBps : split.commissionBps;
+  const commBps =
+    input.commissionBps !== undefined
+      ? input.commissionBps
+      : webAdaptiveSharePct !== null
+      ? Math.round((100 - webAdaptiveSharePct) * 100)
+      : split.commissionBps;
   const commissionMinor = Math.round((grossMinor * commBps) / 10000);
   const payoutBps = input.payoutFeeBps !== undefined ? input.payoutFeeBps : configuredPayoutBps;
   const feeMinor = Math.round(((grossMinor - commissionMinor) * payoutBps) / 10000);
@@ -766,6 +788,18 @@ export function simulatePublisherRevenue(input: {
   const totalUnits = Math.max(1, Number(input.campaignsPerMonth || 1) * calculatedUnitsPerCampaign);
   const netPerUnitMinor = Number((netMinor / totalUnits).toFixed(2));
   const goalsNetBonusMinor = hasExplicitGoals ? Math.max(0, Math.round(goalsGrossTotalMinor * (1 - commBps / 10000) * (1 - payoutBps / 10000))) : 0;
+
+  const webOptSummary =
+    ch === 'web_partner'
+      ? [
+          `Part Éditeur ${webAdaptiveSharePct}%`,
+          input.webBrandSafety ? `Brand Safety: ${input.webBrandSafety}` : '',
+          input.webSmartLinkEnabled ? 'Smart Link & QR' : '',
+          input.webSdkEnabled ? 'App SDK / Web CAPI' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : '';
 
   return {
     dataClassification: 'SIMULATION_HYPOTHETIQUE_SANS_CREDIT_WALLET',
@@ -783,11 +817,12 @@ export function simulatePublisherRevenue(input: {
     netMinor,
     netPerUnitMinor,
     goalsNetBonusMinor,
+    webPublisherSharePct: webAdaptiveSharePct ?? undefined,
     pendingValidationMinor: netMinor,
     potentiallyAvailableMinor: netMinor,
     validationDelayDays: input.validationDelayDays || 1,
     matchedPricingRule: realRule || null,
-    appliedOptionsSummary: launchFactors.appliedOptionsSummary,
+    appliedOptionsSummary: [launchFactors.appliedOptionsSummary, webOptSummary].filter(Boolean).join(' · '),
     disclaimer: 'Simulation indicative calculée selon les barèmes actifs de la zone, vos objectifs sélectionnés et les frais de transfert Mobile Money. Aucun wallet n’est modifié.',
   };
 }
@@ -834,6 +869,10 @@ export function simulateAdvertiserProfitability(input: {
   tiktokBioLink?: boolean;
   tiktokQrOverlay?: boolean;
   syncGoalsToBudget?: boolean;
+  webSharePct?: number;
+  webBrandSafety?: string;
+  webSmartLinkEnabled?: boolean;
+  webSdkEnabled?: boolean;
 }) {
   const db = getDb();
   const bm = String(input.billingModel || 'CPV').toUpperCase();
@@ -1074,16 +1113,26 @@ export function simulateAdvertiserProfitability(input: {
   let estimatedLikes = 0;
   let estimatedComments = 0;
 
+  const webLift =
+    ch === 'web_partner'
+      ? (input.webSmartLinkEnabled ? 1.12 : 1) * (input.webSdkEnabled ? 1.14 : 1)
+      : 1;
+  const webConvLift =
+    ch === 'web_partner'
+      ? (input.webSmartLinkEnabled ? 1.1 : 1) * (input.webSdkEnabled ? 1.15 : 1)
+      : 1;
   const channelBaseCtr =
     ch === 'whatsapp_status' || ch === 'whatsapp_channel' || ch === 'telegram'
       ? 0.032
       : ch === 'tiktok' || ch === 'instagram' || ch === 'facebook' || ch === 'youtube'
       ? 0.024
+      : ch === 'web_partner'
+      ? 0.026
       : 0.02;
   const baseCtr =
     criteriaCount > 0 ? Math.min(channelBaseCtr + 0.022, channelBaseCtr + criteriaCount * 0.004) : channelBaseCtr;
-  const avgCtr = Math.min(0.14, baseCtr * launchFactors.ctrLiftMultiplier);
-  const effConvRate = Math.min(0.65, (input.conversionRatePercent / 100) * launchFactors.conversionLiftMultiplier);
+  const avgCtr = Math.min(0.14, baseCtr * launchFactors.ctrLiftMultiplier * webLift);
+  const effConvRate = Math.min(0.65, (input.conversionRatePercent / 100) * launchFactors.conversionLiftMultiplier * webConvLift);
 
   if (hasExplicitGoals && goalsBreakdown && goalsBreakdown.totalGoalsBudgetMinor > 0) {
     const budgetScale = safeBudget > 0 ? safeBudget / Math.max(1, goalsBreakdown.totalGoalsBudgetMinor) : 1;
@@ -1178,6 +1227,20 @@ export function simulateAdvertiserProfitability(input: {
   const roiPercent = safeBudget > 0 ? Number(((netProfitMinor / safeBudget) * 100).toFixed(1)) : 0;
   const breakEvenConversions = grossMarginPerUnitMinor > 0 ? Math.ceil(safeBudget / grossMarginPerUnitMinor) : null;
 
+  const webAdaptiveSharePct =
+    ch === 'web_partner'
+      ? Math.max(65, Math.min(85, Math.round(Number(input.webSharePct || 75))))
+      : undefined;
+  const webSummaryParts =
+    ch === 'web_partner'
+      ? [
+          `Part Éditeur Web ${webAdaptiveSharePct}%`,
+          input.webBrandSafety ? `Brand Safety: ${input.webBrandSafety}` : '',
+          input.webSmartLinkEnabled ? 'Smart Link & QR' : '',
+          input.webSdkEnabled ? 'App SDK / Web CAPI' : '',
+        ].filter(Boolean)
+      : [];
+
   return {
     dataClassification: 'SIMULATION_HYPOTHETIQUE_SANS_ECRITURE_LEDGER',
     billingModel: bm,
@@ -1210,8 +1273,9 @@ export function simulateAdvertiserProfitability(input: {
     estimatedFollowers,
     estimatedLikes,
     estimatedComments,
+    webPublisherSharePct: webAdaptiveSharePct,
     goalsBreakdown,
-    appliedOptionsSummary: launchFactors.appliedOptionsSummary,
+    appliedOptionsSummary: [launchFactors.appliedOptionsSummary, ...webSummaryParts].filter(Boolean).join(' · '),
     flashSpeedLabel: launchFactors.flashSpeedLabel,
     costPerConversionMinor,
     revenueMinor,

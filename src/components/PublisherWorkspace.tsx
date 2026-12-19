@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -110,7 +110,11 @@ import {
   getDefaultPrefixForCountry,
 } from '../lib/targetingCatalog.ts';
 
-type PublisherAppTab = 'home' | 'traffic_map' | 'campaigns' | 'guide' | 'contacts' | 'channels' | 'wallet' | 'community' | 'tips' | 'billing_guide' | 'profile';
+type PublisherAppTab = 'home' | 'traffic_map' | 'campaigns' | 'guide' | 'contacts' | 'channels' | 'web_monetization' | 'wallet' | 'community' | 'tips' | 'billing_guide' | 'profile';
+
+const LazyWebAdsPublisherPanel = lazy(() =>
+  import('./WebAdsPublisherPanel.tsx').then((m) => ({ default: m.WebAdsPublisherPanel }))
+);
 type CampaignFilter = 'all' | 'proposed' | 'active' | 'done';
 
 interface PublisherWorkspaceProps {
@@ -1679,6 +1683,7 @@ export function PublisherWorkspace({
     { id: 'guide', label: 'Guide Éditeur', icon: BookOpen },
     { id: 'contacts', label: 'Contacts', icon: Users },
     { id: 'channels', label: 'Canaux', icon: Radio },
+    { id: 'web_monetization', label: 'Sites Web', icon: Globe },
     { id: 'wallet', label: 'Gains', icon: Wallet },
     { id: 'community', label: 'Community & XP', icon: Trophy },
     { id: 'tips', label: 'Astuces', icon: Lightbulb },
@@ -1691,7 +1696,7 @@ export function PublisherWorkspace({
     ['home', 'campaigns', 'contacts', 'wallet', 'profile'].includes(t.id)
   );
   const mobileExtraTabs = navTabs.filter((t) =>
-    ['guide', 'channels', 'community', 'tips', 'billing_guide', 'traffic_map'].includes(t.id)
+    ['web_monetization', 'guide', 'channels', 'community', 'tips', 'billing_guide', 'traffic_map'].includes(t.id)
   );
 
   const activeTabTitle =
@@ -1707,6 +1712,8 @@ export function PublisherWorkspace({
       ? 'Mes Contacts & Actions'
       : activeTab === 'channels'
       ? 'Mes Canaux'
+      : activeTab === 'web_monetization'
+      ? 'Monétisation Sites Web'
       : activeTab === 'wallet'
       ? 'Mes Gains'
       : activeTab === 'community'
@@ -3905,6 +3912,13 @@ export function PublisherWorkspace({
                   onMessage={showSuccess}
                   onError={(err) => setErr(err)}
                 />
+              )}
+
+              {/* TAB: MONÉTISATION SITES WEB (V2) */}
+              {activeTab === 'web_monetization' && (
+                <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Publisher Web Center…</div>}>
+                  <LazyWebAdsPublisherPanel />
+                </Suspense>
               )}
 
               {/* TAB: COMMUNITY & XP */}

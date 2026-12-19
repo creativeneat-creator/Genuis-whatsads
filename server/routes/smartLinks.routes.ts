@@ -1,0 +1,85 @@
+import { Router } from 'express';
+import {
+  ADMIN_ROLES,
+  authenticateSession,
+  requireRoles,
+  type AuthRequest,
+} from '../modules/identity/auth.middleware.ts';
+import {
+  createSmartLink,
+  deleteSmartLink,
+  generateSmartLinkQr,
+  getSmartLinkAnalytics,
+  listUserSmartLinks,
+} from '../modules/smart-links/smartLinks.service.ts';
+
+function resolveBaseUrl(req: { protocol: string; get: (h: string) => string | undefined }): string {
+  const proto = req.get('x-forwarded-proto')?.split(',')[0]?.trim() || req.protocol || 'https';
+  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'whatsads.onrender.com';
+  return `${proto}://${host}`;
+}
+
+export const smartLinksRouter = Router();
+
+smartLinksRouter.get('/', authenticateSession, (req: AuthRequest, res) => {
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role) && req.query.scope === 'all';
+  res.json({ links: listUserSmartLinks(req.user!.id, isAdmin) });
+});
+
+smartLinksRouter.post('/', authenticateSession, (req: AuthRequest, res) => {
+  try {
+    const b = req.body || {};
+    const link = createSmartLink({
+      ownerUserId: req.user!.id,
+      businessId: typeof b.businessId === 'string' && b.businessId ? b.businessId : null,
+      productId: typeof b.productId === 'string' && b.productId ? b.productId : null,
+      title: String(b.title || 'Smart Link'),
+      targetUrlDefault: String(b.targetUrlDefault || ''),
+      targetUrlAndroid: typeof b.targetUrlAndroid === 'string' ? b.targetUrlAndroid : null,
+      targetUrlIos: typeof b.targetUrlIos === 'string' ? b.targetUrlIos : null,
+      targetUrlWhatsapp: typeof b.targetUrlWhatsapp === 'string' ? b.targetUrlWhatsapp : null,
+      countryRoutes: b.countryRoutes && typeof b.countryRoutes === 'object' ? b.countryRoutes : {},
+      utmSource: typeof b.utmSource === 'string' ? b.utmSource : 'whatsads',
+      utmMedium: typeof b.utmMedium === 'string' ? b.utmMedium : 'smart_link',
+      utmCampaign: typeof b.utmCampaign === 'string' ? b.utmCampaign : undefined,
+      customCode: typeof b.customCode === 'string' ? b.customCode : undefined,
+    });
+    const base = resolveBaseUrl(req);
+    res.status(201).json({ link, shortUrl: `${base}/s/${encodeURIComponent(link.shortCode)}` });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création Smart Link.' });
+  }
+});
+
+smartLinksRouter.get('/analytics', authenticateSession, (req: AuthRequest, res) => {
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role) && req.query.scope === 'all';
+  const includeRawIp = req.user!.role !== 'publisher';
+  res.json(getSmartLinkAnalytics(req.user!.id, isAdmin, includeRawIp));
+});
+
+smartLinksRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
+  res.json({
+    links: listUserSmartLinks(req.user!.id, true),
+    analytics: getSmartLinkAnalytics(req.user!.id, true),
+  });
+});
+
+smartLinksRouter.delete('/:id', authenticateSession, (req: AuthRequest, res) => {
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+  const ok = deleteSmartLink(String(req.params.id), req.user!.id, isAdmin);
+  if (!ok) {
+    res.status(404).json({ error: 'Smart Link introuvable.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+smartLinksRouter.get('/:id/qr', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const data = await generateSmartLinkQr(String(req.params.id), req.user!.id, resolveBaseUrl(req), isAdmin);
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de générer le QR.' });
+  }
+});

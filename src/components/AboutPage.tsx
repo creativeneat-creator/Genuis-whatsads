@@ -4,7 +4,6 @@ import {
   ArrowRight,
   Building2,
   CheckCircle2,
-  Compass,
   Headphones,
   Layers,
   Lock,
@@ -59,25 +58,8 @@ const FALLBACK_PLATFORMS: AboutPlatformItem[] = [
     ],
   },
   {
-    id: 'reach',
-    index: '02',
-    name: 'Genuis Reach',
-    shortLabel: 'Audience & Social',
-    role: 'Acquisition, Audience & Orchestration Sociale',
-    audience: 'Marques, créateurs & relais d’opinion',
-    synergyStep: 'Amplification sociale & distribution multi-pays',
-    highlight: false,
-    description:
-      'Pôle dédié à l’amplification d’audience, à la structuration des relais de diffusion et à la mise en relation stratégique entre annonceurs, créateurs et communautés actives.',
-    capabilities: [
-      'Structuration des réseaux de diffusion et d’influence multi-pays',
-      'Matching d’audience par géographie, langue et centres d’intérêts',
-      'Pilotage de la portée organique et sociale des marques',
-    ],
-  },
-  {
     id: 'geniis',
-    index: '03',
+    index: '02',
     name: 'Geniis',
     shortLabel: 'Intelligence & Solutions',
     role: 'Solutions Digitales, Automatisation & Croissance Intelligente',
@@ -85,27 +67,27 @@ const FALLBACK_PLATFORMS: AboutPlatformItem[] = [
     synergyStep: 'Automatisation, expérience client & produits intelligents',
     highlight: false,
     description:
-      'Nouvel actif stratégique du groupe {companyLegalName}, Geniis conçoit des solutions logicielles intelligentes, des outils d’automatisation opérationnelle et des expériences numériques connectées à l’écosystème {companyLegalName}.',
+      'Actif stratégique du groupe {companyLegalName}, Geniis conçoit des solutions logicielles intelligentes, des outils d’automatisation opérationnelle et des expériences numériques connectées à l’écosystème {companyLegalName}.',
     capabilities: [
       'Outils digitaux et automatisation intelligente au service des entreprises et créateurs',
-      'Synergie native avec Genuis SEO, Genuis Reach et {siteName} pour convertir l’audience en croissance mesurable',
+      'Synergie native avec Genuis SEO et {siteName} pour convertir l’audience en croissance mesurable',
       'Architecture moderne pensée pour les marchés africains et internationaux',
     ],
   },
   {
     id: 'whatsads',
-    index: '04',
+    index: '03',
     name: '{siteName}',
     shortLabel: 'Régie & Séquestre V1',
     role: 'Régie Publicitaire Multi-Canaux & Séquestre #ESC ({siteName} V1)',
-    audience: 'Commerçants, agences & éditeurs vérifiés',
-    synergyStep: 'Monétisation vérifiée P1–P4 & paiement sous séquestre',
+    audience: 'Commerçants, agences, sites web & éditeurs vérifiés',
+    synergyStep: 'Monétisation vérifiée P1–P4, Web Ads & paiement sous séquestre',
     highlight: true,
     description:
-      'La plateforme publicitaire opérée et détenue par {companyLegalName} (aux côtés de Genuis SEO, Genuis Reach et Geniis) pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web.',
+      'La plateforme publicitaire opérée et détenue par {companyLegalName} (aux côtés de Genuis SEO et Geniis) pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web / App SDK.',
     capabilities: [
-      '{channelsCount} canaux de diffusion (dont YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
-      'Séquestre #ESC bloqué avant publication et Grand Livre comptable à double entrée',
+      '{channelsCount} canaux de diffusion (dont Sites Web Brand Safety 65–85 % & YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
+      'Tag Web Zero-CLS (< 4 Ko), App Growth SDK (Android/iOS/Flutter/Unity/Web), Smart Links, QR Codes & Vitrines Locales avec carte trafic temps réel',
       'Studio Créa intégré (Moteur Interne Zéro-Perte & IA) : retouche et détourage local ou IA FLUX, 7 couleurs, 6 décors, catalogues QR, 646+ musiques libres de droits et vidéo 2.5D / Wan 2.1',
       'Validation des preuves P1–P4 anti-fraude, verrou YouTube 30 jours et zéro export des contacts WhatsApp',
     ],
@@ -116,22 +98,22 @@ const FALLBACK_PILLARS: ArchitecturePillarItem[] = [
   {
     index: '01.',
     title: 'Séquestre Garanti #ESC',
-    text: 'Chaque budget de campagne est cantonné et identifié par un reçu #ESC vérifiable avant même la mise en ligne par l’éditeur. Les créateurs publient avec la certitude que la rémunération est réservée.',
+    text: 'Chaque budget de campagne est cantonné et identifié par un reçu #ESC vérifiable avant même la mise en ligne par l’éditeur. Les créateurs et éditeurs web publient avec la certitude que la rémunération est réservée.',
   },
   {
     index: '02.',
     title: 'Grand Livre à Double Entrée',
-    text: 'Chaque dépôt annonceur, réservation de campagne, commission, gain éditeur et retrait Mobile Money ou virement génère une écriture équilibrée (Débit = Crédit) auditable en temps réel.',
+    text: 'Chaque dépôt annonceur, réservation de campagne, commission, gain éditeur (65–85 % sur Web Ads) et retrait Mobile Money ou virement génère une écriture équilibrée (Débit = Crédit) auditable en temps réel.',
   },
   {
     index: '03.',
-    title: 'Preuves P1–P4 & Comptes Réels',
-    text: 'Facturation sur preuves contrôlées (P3/P4) dans {countriesCount}+ pays et filtrage des faux comptes pour garantir des créateurs et audiences authentiques.',
+    title: 'Preuves P1–P4, Brand Safety & Map Live',
+    text: 'Facturation sur preuves contrôlées (P3/P4) et télémétrie Web/SDK cartographiée en temps réel dans {countriesCount}+ pays, avec contrôle strict des catégories par l’éditeur et filtrage anti-fraude.',
   },
   {
     index: '04.',
     title: 'Confidentialité & Retraits Sécurisés',
-    text: 'Aucun contact WhatsApp n’est exporté. Côté trésorerie, vos retraits sont validés sous {withdrawalSla} en toute sécurité avec une protection renforcée de vos fonds.',
+    text: 'Aucun contact WhatsApp n’est exporté et le consentement SDK est respecté. Côté trésorerie, vos retraits sont validés sous {withdrawalSla} en toute sécurité.',
   },
 ];
 
@@ -168,14 +150,13 @@ const FALLBACK_CHANNELS: SupportedChannelItem[] = [
     detail: 'Stories, publications sponsorisées et redirections directes vers WhatsApp Business ou boutique en ligne.',
   },
   {
-    name: 'Sites Web Partenaires & Kit QR Boutique',
-    models: 'CPC · CPM · CPL · CPA · CPD',
-    detail: 'Bannières éditoriales web et affichage QR en point de vente physique pour relier trafic local et ventes.',
+    name: 'Sites Web, App Growth SDK & Smart Links QR',
+    models: 'CPM · CPV · CPC · CPL · CPA · CPD · Direct Deal',
+    detail: 'Tag universel Zero-CLS (< 4 Ko, WordPress/Shopify/React/APK), formats Image/Vidéo/Audio/Natif, filtres Brand Safety choisis par l’éditeur (+18, jeux, spiritualité, finance), part de revenus adaptative 65–85 %, Smart Links, QR Codes et fiches produits locales avec carte trafic en direct.',
   },
 ];
 
 function getPlatformIcon(id: string) {
-  if (id === 'reach') return Compass;
   if (id === 'seo') return Search;
   if (id === 'geniis') return Sparkles;
   return TrendingUp;

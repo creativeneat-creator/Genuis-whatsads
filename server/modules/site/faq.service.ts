@@ -531,8 +531,8 @@ function ensureDefaultFaqsSeeded(): void {
         category: 'general',
         question: 'Qui est le propriétaire et éditeur de WhatsAds ?',
         answer:
-          'WhatsAds est une régie publicitaire multi-canaux développée et détenue à 100 % par le groupe technologique **Genuis Box**. Le groupe Genuis Box réunit désormais 4 plateformes complémentaires : **Genuis SEO** (optimisation du positionnement et visibilité durable sur les moteurs de recherche), **Genuis Reach** (prospection, acquisition et orchestration sociale), **Geniis** (solutions digitales et automatisation intelligente) et **WhatsAds** (régie publicitaire multi-canaux et séquestre #ESC). Le siège et les équipes opérationnelles sont basés à Cotonou (Bénin).',
-        tags: 'genuis box proprietaire editeur genuis seo genuis reach geniis whatsads cotonou benin holding',
+          'WhatsAds est une régie publicitaire multi-canaux développée et détenue à 100 % par le groupe technologique **Genuis Box**. Le groupe Genuis Box réunit 3 plateformes complémentaires : **Genuis SEO** (optimisation du positionnement et visibilité durable sur les moteurs de recherche), **Geniis** (solutions digitales et automatisation intelligente) et **WhatsAds** (régie publicitaire multi-canaux & séquestre #ESC). Le siège et les équipes opérationnelles sont basés à Cotonou (Bénin).',
+        tags: 'genuis box proprietaire editeur genuis seo geniis whatsads cotonou benin holding',
         sortOrder: 1,
       },
       {
@@ -1774,11 +1774,11 @@ function ensureDefaultFaqsSeeded(): void {
 
   if (faqV23Flag?.value !== 'true') {
     const genuisAnswer =
-      '{{site_name}} est une régie publicitaire multi-canaux développée et détenue à 100 % par le groupe technologique **Genuis Box**. Le groupe Genuis Box réunit désormais 4 plateformes complémentaires : **Genuis SEO** (optimisation du positionnement et visibilité sur les moteurs de recherche), **Genuis Reach** (acquisition, audience et orchestration sociale), **Geniis** (solutions digitales et automatisation intelligente) et **{{site_name}}** (régie publicitaire multi-canaux & séquestre #ESC). Le siège et les équipes opérationnelles sont basés à Cotonou (Bénin).';
-    const genuisTags = 'genuis box proprietaire editeur genuis seo genuis reach geniis whatsads cotonou benin holding';
+      '{{site_name}} est une régie publicitaire multi-canaux développée et détenue à 100 % par le groupe technologique **Genuis Box**. Le groupe Genuis Box réunit 3 plateformes complémentaires : **Genuis SEO** (optimisation du positionnement et visibilité sur les moteurs de recherche), **Geniis** (solutions digitales et automatisation intelligente) et **{{site_name}}** (régie publicitaire multi-canaux & séquestre #ESC). Le siège et les équipes opérationnelles sont basés à Cotonou (Bénin).';
+    const genuisTags = 'genuis box proprietaire editeur genuis seo geniis whatsads cotonou benin holding';
 
     const existingOwnerFaq = db
-      .prepare("SELECT id FROM faq_items WHERE LOWER(TRIM(question)) = LOWER(TRIM('Qui est le propriétaire et éditeur de WhatsAds ?')) LIMIT 1")
+      .prepare("SELECT id FROM faq_items WHERE LOWER(TRIM(question)) LIKE LOWER(TRIM('Qui est le propriétaire et éditeur de %')) LIMIT 1")
       .get() as { id: string } | undefined;
 
     if (existingOwnerFaq) {
@@ -1798,6 +1798,112 @@ function ensureDefaultFaqsSeeded(): void {
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
       VALUES ('faq_v23_genuis_box_add_geniis', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  const faqV24Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v24_web_ads_brand_safety_no_reach'")
+    .get() as { value: string } | undefined;
+
+  if (faqV24Flag?.value !== 'true') {
+    const cleanGenuisAnswer =
+      '{{site_name}} est une régie publicitaire multi-canaux développée et détenue à 100 % par le groupe technologique **Genuis Box**. Le groupe Genuis Box réunit 3 plateformes complémentaires : **Genuis SEO** (optimisation du positionnement et visibilité sur les moteurs de recherche), **Geniis** (solutions digitales et automatisation intelligente) et **{{site_name}}** (régie publicitaire multi-canaux & séquestre #ESC). Le siège et les équipes opérationnelles sont basés à Cotonou (Bénin).';
+    const cleanGenuisTags = 'genuis box proprietaire editeur genuis seo geniis whatsads cotonou benin holding';
+
+    // 1. Clean any seeded FAQ row mentioning Genuis Reach or 4 platforms
+    const reachRows = db
+      .prepare("SELECT id, question, answer, tags FROM faq_items WHERE LOWER(answer) LIKE '%genuis reach%' OR LOWER(tags) LIKE '%genuis reach%'")
+      .all() as Array<{ id: string; question: string; answer: string; tags: string }>;
+    const updReach = db.prepare('UPDATE faq_items SET answer = ?, tags = ?, updated_at = ? WHERE id = ?');
+    for (const r of reachRows) {
+      if (r.question.toLowerCase().includes('propriétaire')) {
+        updReach.run(cleanGenuisAnswer, cleanGenuisTags, now, r.id);
+      } else {
+        const nextA = r.answer
+          .replace(/,\s*\*\*Genuis Reach\*\*\s*\([^)]+\)/gi, '')
+          .replace(/\*\*Genuis Reach\*\*\s*\([^)]+\)\s*,\s*/gi, '')
+          .replace(/,\s*Genuis Reach/gi, '')
+          .replace(/Genuis Reach/gi, '')
+          .replace(/4 plateformes complémentaires/gi, '3 plateformes complémentaires');
+        const nextT = (r.tags || '').replace(/genuis reach/gi, '').replace(/\s+/g, ' ').trim();
+        updReach.run(nextA, nextT, now, r.id);
+      }
+    }
+
+    // 2. Refresh supported channels FAQ with complete Web Ads, App SDK & Smart Links scope
+    db.prepare(`
+      UPDATE faq_items
+      SET answer = ?,
+          tags = ?,
+          updated_at = ?
+      WHERE question LIKE 'Quels réseaux sociaux et canaux sont pris en charge%'
+    `).run(
+      '{{site_name}} couvre 8 canaux complémentaires : Statuts WhatsApp, Chaînes WhatsApp, TikTok, YouTube Power-Boost (vues vidéo ≥ 30s & actions certifiées), Canaux Telegram, Instagram (Stories & Reels), Pages & Groupes Facebook, ainsi que **Sites Web Partenaires (Zero-CLS < 4 Ko), App Growth SDK et Smart Links / QR Boutique**. Tous bénéficient du contrôle anti-fraude et du séquestre #ESC.',
+      'whatsapp statut chaine tiktok youtube telegram instagram facebook site web sdk smart link qr boutique canaux reseaux',
+      now
+    );
+
+    // 3. Upsert new FAQs for Website Brand Safety, Adaptive 65-85% Share, App Growth SDK & Smart Links / Local Commerce
+    const v24Seeds: Array<{
+      category: FaqCategory;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        category: 'publisher',
+        question: 'Comment un éditeur web choisit-il les catégories (+18, jeux, spiritualité...) et formats d’annonces sur son site ?',
+        answer:
+          'Dans l’espace **Mes Sites Web & Scripts**, chaque éditeur configure ses **Filtres Brand Safety & Formats acceptés** : vous cochez librement les formats autorisés (**Image/Bannière, Vidéo, Audio, Natif, Interstitiel**) ainsi que vos thématiques autorisées ou bloquées (commerce, tech, finance, jeux vidéo, spiritualité, rencontres, contenu **+18 opt-in**, jeux d’argent ou crypto). Une campagne sensible ne s’affichera jamais sur un site qui ne l’a pas explicitement activée.',
+        tags: 'site web brand safety categories +18 jeux spiritualite audio video image editeur filtres',
+        sortOrder: 4,
+      },
+      {
+        category: 'publisher',
+        question: 'Quelle part de revenus perçoit un éditeur Web (65 % à 85 %) et comment intégrer le script sur mon site ?',
+        answer:
+          '{{site_name}} reverse une **part adaptative de 65 % à 85 %** aux éditeurs web selon la qualité vérifiée du domaine (trafic humain, taux de vue réelle, absence de fraude et offres **Direct Deal Express** sans intermédiaire). Dans **Scripts & SDK**, copiez en 1 clic le tag universel **Zero-CLS (< 4 Ko)** prêt pour HTML/JS, WordPress, Shopify, React/Next.js, Blogger ou WebView, et suivez impressions, clics, vues et carte trafic en temps réel.',
+        tags: 'part revenus 65 75 85 site web script zero-cls wordpress shopify react map trafic',
+        sortOrder: 5,
+      },
+      {
+        category: 'advertiser',
+        question: 'Comment fonctionnent App Growth SDK, Smart Links, QR Codes et Fiches Produits Locales ?',
+        answer:
+          '{{site_name}} inclut deux accélérateurs de conversion natifs :\n• **App Growth SDK :** trace les installations, inscriptions et achats in-app sur Android, iOS, Flutter, React Native, Unity et Web dans le respect du consentement RGPD/TTD.\n• **Smart Links, QR Codes & Vitrines Locales :** créez des liens intelligents multi-redirections, QR Codes traçables (boutiques, flyers, affiches) et fiches produits locales avec bouton de commande WhatsApp direct et statistiques complètes sur carte.',
+        tags: 'app growth sdk android ios flutter unity smart link qr code fiche produit locale analytics map',
+        sortOrder: 5,
+      },
+    ];
+
+    const existingRowsV24 = db
+      .prepare('SELECT id, question FROM faq_items')
+      .all() as Array<{ id: string; question: string }>;
+    const existingByKey = new Map<string, string>();
+    for (const er of existingRowsV24) {
+      existingByKey.set(normalizeFaqQuestionKey(er.question), er.id);
+    }
+
+    for (const item of v24Seeds) {
+      const k = normalizeFaqQuestionKey(item.question);
+      const existingId = existingByKey.get(k);
+      if (existingId) {
+        db.prepare(
+          'UPDATE faq_items SET category = ?, answer = ?, tags = ?, sort_order = ?, active = 1, updated_at = ? WHERE id = ?'
+        ).run(item.category, item.answer, item.tags, item.sortOrder, now, existingId);
+      } else {
+        db.prepare(`
+          INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, helpful_yes, helpful_no, views_count, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?)
+        `).run(randomUUID(), item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v24_web_ads_brand_safety_no_reach', 'true', ?)
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }

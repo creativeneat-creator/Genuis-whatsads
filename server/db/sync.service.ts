@@ -125,6 +125,29 @@ export const ALL_TABLES_ORDER: readonly string[] = [
   'bridge_checkout_intents',
   'bridge_webhook_deliveries',
   'bridge_autopilot_proposals',
+  'platform_feature_flags',
+  'canonical_assets',
+  'asset_mappings',
+  'asset_integration_events',
+  'daily_traffic_rollups',
+  'businesses',
+  'business_products',
+  'business_orders',
+  'business_events',
+  'campaign_creative_links',
+  'websites',
+  'web_placements',
+  'web_campaigns',
+  'web_deals',
+  'web_ad_events',
+  'web_revenue_policies',
+  'web_placement_suggestions',
+  'ad_seo_guard_alerts',
+  'web_score_contestations',
+  'sdk_apps',
+  'sdk_app_events',
+  'smart_links',
+  'smart_link_events',
   'data_sync_runs',
 ];
 
@@ -133,12 +156,18 @@ export const COLD_LOG_TABLES = new Set([
   'data_sync_runs',
   'genuis_analytics_events',
   'seo_bot_crawl_logs',
+  'asset_integration_events',
+  'business_events',
+  'web_ad_events',
+  'sdk_app_events',
+  'smart_link_events',
   'translation_cache',
   'ai_cache_logs',
 ]);
 
 export const HOT_CONFIG_TABLES = new Set([
   'system_settings',
+  'platform_feature_flags',
   'countries_compliance',
   'pricing_rules',
   'advertiser_payment_methods',
@@ -654,6 +683,50 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     ALTER TABLE ai_studio_jobs ADD COLUMN IF NOT EXISTS progress_pct INTEGER NOT NULL DEFAULT 100;
     ALTER TABLE ai_studio_jobs ADD COLUMN IF NOT EXISTS stage_label TEXT;
     ALTER TABLE ai_studio_jobs ADD COLUMN IF NOT EXISTS result_json TEXT;
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS sub_categories_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS languages_json TEXT NOT NULL DEFAULT '["fr"]';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS audience_countries_json TEXT NOT NULL DEFAULT '["BJ"]';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS monthly_visitors_tier TEXT NOT NULL DEFAULT '1k_10k';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS age_rating TEXT NOT NULL DEFAULT 'general';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS allowed_media_types_json TEXT NOT NULL DEFAULT '["image","text_native","video","local_offer","rich_media"]';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS category_filter_mode TEXT NOT NULL DEFAULT 'blocklist';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS allowed_ad_categories_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS blocked_ad_categories_json TEXT NOT NULL DEFAULT '["adult_18","gambling","dating","crypto_trading","alcohol_tobacco"]';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS blocked_domains_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS blocked_keywords_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS max_ads_per_page INTEGER NOT NULL DEFAULT 3;
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS audio_autoplay_policy TEXT NOT NULL DEFAULT 'muted_autoplay';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS fallback_behavior TEXT NOT NULL DEFAULT 'local_commerce';
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS allow_competing_ads INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE websites ADD COLUMN IF NOT EXISTS admin_category_locked INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS accepted_media_types_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS blocked_ad_categories_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS frequency_cap_per_user_day INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS refresh_interval_sec INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS theme_mode TEXT NOT NULL DEFAULT 'auto';
+    ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS autoplay_policy TEXT NOT NULL DEFAULT 'inherit';
+    ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS is_responsive INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS ad_category TEXT NOT NULL DEFAULT 'ecommerce';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS sensitivity_level TEXT NOT NULL DEFAULT 'standard';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS creative_media_type TEXT NOT NULL DEFAULT 'image';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS video_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS audio_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS media_duration_sec INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS brand_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS brand_logo_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS target_site_categories_json TEXT NOT NULL DEFAULT '["ALL"]';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS target_languages_json TEXT NOT NULL DEFAULT '["ALL"]';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS target_devices TEXT NOT NULL DEFAULT 'all';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS target_os_json TEXT NOT NULL DEFAULT '["ALL"]';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS min_site_quality_score INTEGER NOT NULL DEFAULT 50;
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS excluded_domains_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS frequency_cap_per_day INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS starts_at TEXT;
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS ends_at TEXT;
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS utm_campaign TEXT NOT NULL DEFAULT '';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS conversion_goal TEXT NOT NULL DEFAULT 'page_view';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
+    ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_note TEXT;
   `);
   await activeClient.query(`
     DO $$

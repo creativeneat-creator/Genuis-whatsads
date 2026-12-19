@@ -486,9 +486,51 @@ workspaceRouter.get('/reference/simulator-benchmarks', async (req, res) => {
     .get() as { cnt: number };
   const pioneerSlotsUsed = Number(usedRow?.cnt || 0);
 
+  const webSiteCounts = db
+    .prepare(`
+      SELECT
+        COUNT(*) AS total_sites,
+        SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_sites,
+        SUM(CASE WHEN verification_status = 'verified' AND status = 'active' THEN 1 ELSE 0 END) AS verified_sites
+      FROM websites
+    `)
+    .get() as { total_sites: number; active_sites: number; verified_sites: number } | undefined;
+
+  const webPlacementCountRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM web_placements WHERE active = 1`)
+    .get() as { cnt: number } | undefined;
+
+  const webCampaignCountRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM web_campaigns WHERE status = 'active'`)
+    .get() as { cnt: number } | undefined;
+
+  const webEventAggRow = db
+    .prepare(`
+      SELECT
+        SUM(CASE WHEN event_type IN ('web_ad_impression', 'web_ad_viewable_impression') AND quality_status != 'blocked' THEN 1 ELSE 0 END) AS impressions,
+        SUM(CASE WHEN event_type = 'web_ad_click' AND quality_status != 'blocked' THEN 1 ELSE 0 END) AS clicks
+      FROM web_ad_events
+    `)
+    .get() as { impressions: number | null; clicks: number | null } | undefined;
+
+  const totalWebImpressions = Number(webEventAggRow?.impressions || 0);
+  const totalWebClicks = Number(webEventAggRow?.clicks || 0);
+  const avgWebCtrPct = totalWebImpressions > 0 ? Number(((totalWebClicks / totalWebImpressions) * 100).toFixed(2)) : 0;
+
+  const webMediaStats = {
+    activeSitesCount: Number(webSiteCounts?.active_sites || 0),
+    verifiedSitesCount: Number(webSiteCounts?.verified_sites || 0),
+    activePlacementsCount: Number(webPlacementCountRow?.cnt || 0),
+    activeWebCampaignsCount: Number(webCampaignCountRow?.cnt || 0),
+    totalWebImpressions,
+    totalWebClicks,
+    avgWebCtrPct,
+  };
+
   sendJsonWithEtag(req, res, {
     rules,
     channelStats,
+    webMediaStats,
     billingModels,
     countries: countries.map((c) => ({
       countryCode: c.country_code,

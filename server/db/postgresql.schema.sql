@@ -2054,3 +2054,589 @@ CREATE TABLE IF NOT EXISTS seo_google_trends (
 CREATE INDEX IF NOT EXISTS idx_seo_google_trends_country ON seo_google_trends(country_code, trend_velocity_score DESC);
 CREATE INDEX IF NOT EXISTS idx_seo_google_trends_status ON seo_google_trends(status, detected_at DESC);
 
+-- =========================================================================
+-- WHATSADS V2 (Vague 0 + Vague 1):
+-- Canonical Asset Registry, Domain Feature Flags, Low-Egress Daily Rollups,
+-- Local Commerce Network & Studio Créa ↔ Campaign Link Loop
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS platform_feature_flags (
+  flag_key TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  description TEXT NOT NULL DEFAULT '',
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS canonical_assets (
+  id TEXT PRIMARY KEY,
+  canonical_site_id TEXT NOT NULL UNIQUE,
+  asset_kind TEXT NOT NULL,
+  owner_user_id TEXT,
+  organization_id TEXT,
+  label TEXT NOT NULL,
+  url TEXT NOT NULL,
+  domain TEXT NOT NULL DEFAULT '',
+  country_code TEXT NOT NULL DEFAULT 'BJ',
+  verification_status TEXT NOT NULL DEFAULT 'verified',
+  source_product TEXT NOT NULL DEFAULT 'whatsads',
+  is_self_platform INTEGER NOT NULL DEFAULT 0,
+  seo_sync_status TEXT NOT NULL DEFAULT 'pending',
+  last_synced_at TIMESTAMPTZ,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_canonical_assets_owner ON canonical_assets(owner_user_id, asset_kind);
+CREATE INDEX IF NOT EXISTS idx_canonical_assets_domain ON canonical_assets(domain);
+CREATE INDEX IF NOT EXISTS idx_canonical_assets_self ON canonical_assets(is_self_platform);
+
+CREATE TABLE IF NOT EXISTS asset_mappings (
+  id TEXT PRIMARY KEY,
+  canonical_asset_id TEXT NOT NULL REFERENCES canonical_assets(id) ON DELETE CASCADE,
+  external_product TEXT NOT NULL DEFAULT 'geniis_seo',
+  external_asset_id TEXT NOT NULL,
+  sync_state TEXT NOT NULL DEFAULT 'synced',
+  last_event_id TEXT,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(canonical_asset_id, external_product)
+);
+
+CREATE TABLE IF NOT EXISTS asset_integration_events (
+  id TEXT PRIMARY KEY,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  event_type TEXT NOT NULL,
+  canonical_asset_id TEXT,
+  direction TEXT NOT NULL DEFAULT 'outbound',
+  target_product TEXT NOT NULL DEFAULT 'geniis_seo',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  delivery_status TEXT NOT NULL DEFAULT 'queued',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  delivered_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_int_events_status ON asset_integration_events(delivery_status, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_asset_int_events_asset ON asset_integration_events(canonical_asset_id, occurred_at DESC);
+
+CREATE TABLE IF NOT EXISTS daily_traffic_rollups (
+  id TEXT PRIMARY KEY,
+  rollup_date TEXT NOT NULL,
+  scope_type TEXT NOT NULL,
+  scope_id TEXT NOT NULL,
+  country_code TEXT NOT NULL DEFAULT 'ZZ',
+  views BIGINT NOT NULL DEFAULT 0,
+  clicks BIGINT NOT NULL DEFAULT 0,
+  whatsapp_clicks BIGINT NOT NULL DEFAULT 0,
+  phone_clicks BIGINT NOT NULL DEFAULT 0,
+  leads BIGINT NOT NULL DEFAULT 0,
+  orders_created BIGINT NOT NULL DEFAULT 0,
+  orders_confirmed BIGINT NOT NULL DEFAULT 0,
+  revenue_minor BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(rollup_date, scope_type, scope_id, country_code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_rollups_scope ON daily_traffic_rollups(scope_type, scope_id, rollup_date DESC);
+
+CREATE TABLE IF NOT EXISTS businesses (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  organization_id TEXT,
+  slug TEXT NOT NULL UNIQUE,
+  canonical_asset_id TEXT,
+  business_name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'Commerce général',
+  tagline TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  country_code TEXT NOT NULL DEFAULT 'BJ',
+  city TEXT NOT NULL DEFAULT 'Cotonou',
+  address_text TEXT NOT NULL DEFAULT '',
+  whatsapp_phone TEXT NOT NULL DEFAULT '',
+  call_phone TEXT NOT NULL DEFAULT '',
+  email_public TEXT NOT NULL DEFAULT '',
+  website_url TEXT NOT NULL DEFAULT '',
+  opening_hours_json TEXT NOT NULL DEFAULT '{}',
+  social_links_json TEXT NOT NULL DEFAULT '{}',
+  logo_url TEXT NOT NULL DEFAULT '',
+  cover_image_url TEXT NOT NULL DEFAULT '',
+  theme_color TEXT NOT NULL DEFAULT '#059669',
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  status TEXT NOT NULL DEFAULT 'draft',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_businesses_owner ON businesses(owner_user_id, status);
+CREATE INDEX IF NOT EXISTS idx_businesses_country ON businesses(country_code, status);
+
+CREATE TABLE IF NOT EXISTS business_products (
+  id TEXT PRIMARY KEY,
+  business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_type TEXT NOT NULL DEFAULT 'product',
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  price_minor BIGINT NOT NULL DEFAULT 0,
+  compare_price_minor BIGINT,
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  category_label TEXT NOT NULL DEFAULT 'Catalogue',
+  image_url TEXT NOT NULL DEFAULT '',
+  studio_asset_id TEXT,
+  is_featured INTEGER NOT NULL DEFAULT 0,
+  available INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_business_products_biz ON business_products(business_id, available, sort_order ASC);
+
+CREATE TABLE IF NOT EXISTS business_orders (
+  id TEXT PRIMARY KEY,
+  business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  product_id TEXT REFERENCES business_products(id) ON DELETE SET NULL,
+  verification_code TEXT NOT NULL UNIQUE,
+  customer_name TEXT NOT NULL DEFAULT '',
+  customer_phone TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  quantity INTEGER NOT NULL DEFAULT 1,
+  declared_amount_minor BIGINT NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  source_campaign_id TEXT,
+  source_channel TEXT NOT NULL DEFAULT 'direct',
+  status TEXT NOT NULL DEFAULT 'whatsapp_initiated',
+  verified_by_owner_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_business_orders_biz ON business_orders(business_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS business_events (
+  id TEXT PRIMARY KEY,
+  idempotency_key TEXT UNIQUE,
+  business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  product_id TEXT,
+  event_type TEXT NOT NULL,
+  source_campaign_id TEXT,
+  country_code TEXT NOT NULL DEFAULT 'ZZ',
+  device_type TEXT NOT NULL DEFAULT 'mobile',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_business_events_biz ON business_events(business_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS campaign_creative_links (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT,
+  draft_id TEXT,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  studio_asset_id TEXT,
+  source_type TEXT NOT NULL DEFAULT 'ai_studio',
+  asset_url TEXT NOT NULL,
+  format TEXT NOT NULL DEFAULT 'image',
+  title TEXT NOT NULL DEFAULT '',
+  creative_version INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_creative_links_user ON campaign_creative_links(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_creative_links_campaign ON campaign_creative_links(campaign_id);
+
+-- =========================================================================
+-- WHATSADS V2 (Vague 2): WhatsAds Web V1 (ex-GENUIS REACH internal domain)
+-- Isolated from Social engine, low-egress rollups, Direct Deals & First-Price
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS websites (
+  id TEXT PRIMARY KEY,
+  publisher_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  organization_id TEXT,
+  canonical_asset_id TEXT,
+  domain TEXT NOT NULL UNIQUE,
+  site_name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'Média & Actualités',
+  country_code TEXT NOT NULL DEFAULT 'BJ',
+  language TEXT NOT NULL DEFAULT 'fr',
+  verification_token TEXT NOT NULL UNIQUE,
+  verification_method TEXT NOT NULL DEFAULT 'html_meta',
+  verification_status TEXT NOT NULL DEFAULT 'pending',
+  verified_at TIMESTAMPTZ,
+  last_check_note TEXT,
+  quality_score INTEGER NOT NULL DEFAULT 75,
+  revenue_share_bps INTEGER NOT NULL DEFAULT 7500,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_websites_publisher ON websites(publisher_user_id, verification_status);
+
+CREATE TABLE IF NOT EXISTS web_placements (
+  id TEXT PRIMARY KEY,
+  website_id TEXT NOT NULL REFERENCES websites(id) ON DELETE CASCADE,
+  publisher_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  placement_key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  format TEXT NOT NULL DEFAULT 'banner',
+  width INTEGER NOT NULL DEFAULT 728,
+  height INTEGER NOT NULL DEFAULT 90,
+  allowed_devices TEXT NOT NULL DEFAULT 'all',
+  deal_type TEXT NOT NULL DEFAULT 'open',
+  floor_cpm_minor BIGINT NOT NULL DEFAULT 250,
+  direct_deal_price_minor BIGINT NOT NULL DEFAULT 0,
+  direct_deal_duration_days INTEGER NOT NULL DEFAULT 7,
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  active INTEGER NOT NULL DEFAULT 1,
+  auto_proposed INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_placements_site ON web_placements(website_id, active);
+
+CREATE TABLE IF NOT EXISTS web_campaigns (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT,
+  advertiser_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  objective TEXT NOT NULL DEFAULT 'traffic',
+  destination_url TEXT NOT NULL,
+  pricing_mode TEXT NOT NULL DEFAULT 'manual',
+  billing_model TEXT NOT NULL DEFAULT 'CPM',
+  bid_minor BIGINT NOT NULL DEFAULT 500,
+  budget_total_minor BIGINT NOT NULL DEFAULT 10000,
+  budget_daily_minor BIGINT NOT NULL DEFAULT 2000,
+  budget_spent_minor BIGINT NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  country_codes_json TEXT NOT NULL DEFAULT '["BJ"]',
+  formats_json TEXT NOT NULL DEFAULT '["banner","native"]',
+  target_placement_id TEXT,
+  headline TEXT NOT NULL DEFAULT '',
+  body_text TEXT NOT NULL DEFAULT '',
+  cta_label TEXT NOT NULL DEFAULT 'Découvrir',
+  image_url TEXT NOT NULL DEFAULT '',
+  studio_asset_id TEXT,
+  deal_kind TEXT NOT NULL DEFAULT 'standard',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_campaigns_adv ON web_campaigns(advertiser_user_id, status);
+CREATE INDEX IF NOT EXISTS idx_web_campaigns_serving ON web_campaigns(status, deal_kind, bid_minor DESC);
+
+CREATE TABLE IF NOT EXISTS web_deals (
+  id TEXT PRIMARY KEY,
+  placement_id TEXT NOT NULL REFERENCES web_placements(id) ON DELETE CASCADE,
+  website_id TEXT NOT NULL REFERENCES websites(id) ON DELETE CASCADE,
+  publisher_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  advertiser_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  web_campaign_id TEXT REFERENCES web_campaigns(id) ON DELETE SET NULL,
+  deal_type TEXT NOT NULL DEFAULT 'direct_deal',
+  price_minor BIGINT NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'XOF',
+  duration_days INTEGER NOT NULL DEFAULT 7,
+  status TEXT NOT NULL DEFAULT 'active',
+  starts_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  ends_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_deals_placement ON web_deals(placement_id, status, ends_at);
+
+CREATE TABLE IF NOT EXISTS web_ad_events (
+  id TEXT PRIMARY KEY,
+  idempotency_key TEXT UNIQUE,
+  request_id TEXT NOT NULL,
+  web_campaign_id TEXT,
+  placement_id TEXT,
+  website_id TEXT,
+  event_type TEXT NOT NULL,
+  is_billable INTEGER NOT NULL DEFAULT 0,
+  is_preview INTEGER NOT NULL DEFAULT 0,
+  quality_status TEXT NOT NULL DEFAULT 'green',
+  quality_reason TEXT,
+  ip_hash TEXT,
+  ua_hash TEXT,
+  country_code TEXT NOT NULL DEFAULT 'ZZ',
+  device_type TEXT NOT NULL DEFAULT 'mobile',
+  cost_minor BIGINT NOT NULL DEFAULT 0,
+  publisher_earning_minor BIGINT NOT NULL DEFAULT 0,
+  platform_fee_minor BIGINT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_ad_events_site ON web_ad_events(website_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_web_ad_events_dedup ON web_ad_events(event_type, ip_hash, web_campaign_id, created_at DESC);
+
+-- =========================================================================
+-- WHATSADS V2 (Vague 3): Smart Matching, Adaptive Revenue (65-85% + Shadow),
+-- Assisted Auto-Placement & Ad-to-SEO Budget Guard
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS web_revenue_policies (
+  id TEXT PRIMARY KEY,
+  version_label TEXT NOT NULL,
+  weights_json TEXT NOT NULL,
+  min_share_bps INTEGER NOT NULL DEFAULT 6500,
+  max_share_bps INTEGER NOT NULL DEFAULT 8500,
+  min_sample_events INTEGER NOT NULL DEFAULT 100,
+  mode TEXT NOT NULL DEFAULT 'shadow',
+  approved_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS web_placement_suggestions (
+  id TEXT PRIMARY KEY,
+  website_id TEXT NOT NULL REFERENCES websites(id) ON DELETE CASCADE,
+  publisher_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  suggested_name TEXT NOT NULL,
+  suggested_format TEXT NOT NULL,
+  width INTEGER NOT NULL DEFAULT 728,
+  height INTEGER NOT NULL DEFAULT 90,
+  dom_zone TEXT NOT NULL DEFAULT 'article_body',
+  ux_risk_level TEXT NOT NULL DEFAULT 'low',
+  rationale TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'proposed',
+  created_placement_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  decided_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_place_sug_pub ON web_placement_suggestions(publisher_user_id, status);
+
+CREATE TABLE IF NOT EXISTS ad_seo_guard_alerts (
+  id TEXT PRIMARY KEY,
+  web_campaign_id TEXT NOT NULL REFERENCES web_campaigns(id) ON DELETE CASCADE,
+  canonical_asset_id TEXT,
+  destination_url TEXT NOT NULL,
+  issue_type TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'medium',
+  measured_ttfb_ms INTEGER NOT NULL DEFAULT 0,
+  http_status INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '',
+  recommended_action TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  resolved_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_ad_seo_guard_status ON ad_seo_guard_alerts(status, severity, created_at DESC);
+
+-- Publisher adaptive quality score contestations & human review (PDF §17)
+CREATE TABLE IF NOT EXISTS web_score_contestations (
+  id TEXT PRIMARY KEY,
+  website_id TEXT NOT NULL REFERENCES websites(id) ON DELETE CASCADE,
+  publisher_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  claimed_score_before INTEGER NOT NULL DEFAULT 0,
+  claimed_share_bps_before INTEGER NOT NULL DEFAULT 7500,
+  reason TEXT NOT NULL,
+  evidence_url TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  admin_note TEXT,
+  resolved_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  resolved_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_score_contest_pub ON web_score_contestations(publisher_user_id, status, created_at DESC);
+
+-- =========================================================================
+-- WHATSADS V2 (Vague 5): App Growth SDK, Consent & Smart Links
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS sdk_apps (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  app_name TEXT NOT NULL,
+  platform TEXT NOT NULL DEFAULT 'web',
+  bundle_id TEXT NOT NULL DEFAULT '',
+  app_key TEXT UNIQUE NOT NULL,
+  consent_mode TEXT NOT NULL DEFAULT 'opt_in',
+  allowed_formats_json TEXT NOT NULL DEFAULT '["banner","interstitial","app_open","rewarded","native"]',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sdk_apps_owner ON sdk_apps(owner_user_id, status);
+
+CREATE TABLE IF NOT EXISTS sdk_app_events (
+  id TEXT PRIMARY KEY,
+  app_id TEXT NOT NULL REFERENCES sdk_apps(id) ON DELETE CASCADE,
+  event_name TEXT NOT NULL,
+  format TEXT NOT NULL DEFAULT 'none',
+  consent_granted INTEGER NOT NULL DEFAULT 1,
+  country_code TEXT NOT NULL DEFAULT 'ZZ',
+  device_os TEXT NOT NULL DEFAULT 'unknown',
+  device_type TEXT NOT NULL DEFAULT 'mobile',
+  ip_hash TEXT,
+  ua_hash TEXT,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  quality_status TEXT NOT NULL DEFAULT 'green',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sdk_app_events_app ON sdk_app_events(app_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS smart_links (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  business_id TEXT,
+  product_id TEXT,
+  short_code TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL,
+  target_url_default TEXT NOT NULL,
+  target_url_android TEXT,
+  target_url_ios TEXT,
+  target_url_whatsapp TEXT,
+  country_routes_json TEXT NOT NULL DEFAULT '{}',
+  utm_source TEXT NOT NULL DEFAULT 'whatsads',
+  utm_medium TEXT NOT NULL DEFAULT 'smart_link',
+  utm_campaign TEXT NOT NULL DEFAULT '',
+  clicks_count INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_smart_links_owner ON smart_links(owner_user_id, active);
+
+CREATE TABLE IF NOT EXISTS smart_link_events (
+  id TEXT PRIMARY KEY,
+  smart_link_id TEXT NOT NULL REFERENCES smart_links(id) ON DELETE CASCADE,
+  country_code TEXT NOT NULL DEFAULT 'ZZ',
+  device_type TEXT NOT NULL DEFAULT 'mobile',
+  device_os TEXT NOT NULL DEFAULT 'unknown',
+  referrer_host TEXT,
+  routed_target TEXT NOT NULL,
+  is_bot INTEGER NOT NULL DEFAULT 0,
+  ip_hash TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_smart_link_events_link ON smart_link_events(smart_link_id, created_at DESC);
+
+-- Enterprise Publisher Site, Placement & Advertiser Web Campaign controls
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS sub_categories_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS languages_json TEXT NOT NULL DEFAULT '["fr"]';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS audience_countries_json TEXT NOT NULL DEFAULT '["BJ"]';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS monthly_visitors_tier TEXT NOT NULL DEFAULT '1k_10k';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS age_rating TEXT NOT NULL DEFAULT 'general';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS allowed_media_types_json TEXT NOT NULL DEFAULT '["image","text_native","video","local_offer","rich_media"]';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS category_filter_mode TEXT NOT NULL DEFAULT 'blocklist';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS allowed_ad_categories_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS blocked_ad_categories_json TEXT NOT NULL DEFAULT '["adult_18","gambling","dating","crypto_trading","alcohol_tobacco"]';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS blocked_domains_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS blocked_keywords_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS max_ads_per_page INTEGER NOT NULL DEFAULT 3;
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS audio_autoplay_policy TEXT NOT NULL DEFAULT 'muted_autoplay';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS fallback_behavior TEXT NOT NULL DEFAULT 'local_commerce';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS allow_competing_ads INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS admin_category_locked INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS accepted_media_types_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS blocked_ad_categories_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS frequency_cap_per_user_day INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS refresh_interval_sec INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS theme_mode TEXT NOT NULL DEFAULT 'auto';
+ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS autoplay_policy TEXT NOT NULL DEFAULT 'inherit';
+ALTER TABLE web_placements ADD COLUMN IF NOT EXISTS is_responsive INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS ad_category TEXT NOT NULL DEFAULT 'ecommerce';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS sensitivity_level TEXT NOT NULL DEFAULT 'standard';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS creative_media_type TEXT NOT NULL DEFAULT 'image';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS video_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS audio_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS media_duration_sec INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS brand_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS brand_logo_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS target_site_categories_json TEXT NOT NULL DEFAULT '["ALL"]';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS target_languages_json TEXT NOT NULL DEFAULT '["ALL"]';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS target_devices TEXT NOT NULL DEFAULT 'all';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS target_os_json TEXT NOT NULL DEFAULT '["ALL"]';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS min_site_quality_score INTEGER NOT NULL DEFAULT 50;
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS excluded_domains_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS frequency_cap_per_day INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS starts_at TEXT;
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS ends_at TEXT;
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS utm_campaign TEXT NOT NULL DEFAULT '';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS conversion_goal TEXT NOT NULL DEFAULT 'page_view';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
+ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_note TEXT;
+
+-- Enterprise Web Ads, Smart Links & SDK Full Geo-Matrix Telemetry, SHA-256 Forensics, Bot Sanctions & Website Sonde Consentie
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS calibration_token TEXT;
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS calibration_clicks INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS calibrated_at TIMESTAMPTZ;
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS measured_districts_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS certified_district_badges_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS bot_strike_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS last_bot_sanction_at TIMESTAMPTZ;
+ALTER TABLE websites ADD COLUMN IF NOT EXISTS sanction_status TEXT NOT NULL DEFAULT 'none';
+
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS continent TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS region TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS city TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS district TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS os_name TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS browser_name TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS language TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS connection_type TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS referrer_host TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS page_url TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS session_id TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS is_repeat_visit INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS visit_objective TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS age_bracket TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS gender TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS ip_address TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS isp_or_asn TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS latency_ms INTEGER;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS webrtc_leak INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS browser_timezone TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS browser_locale TEXT;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS vpn_risk_score INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS is_bot_flagged INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE web_ad_events ADD COLUMN IF NOT EXISTS evidence_sha256 TEXT;
+
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS continent TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS region TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS city TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS district TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS browser_name TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS language TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS session_id TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS is_repeat_visit INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS visit_objective TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS ip_address TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS vpn_risk_score INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS webrtc_leak INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS latency_ms INTEGER;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS evidence_sha256 TEXT;
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS quality_status TEXT NOT NULL DEFAULT 'green';
+ALTER TABLE smart_link_events ADD COLUMN IF NOT EXISTS quality_reason TEXT;
+
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS city TEXT;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS district TEXT;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS browser_name TEXT;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS language TEXT;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS session_id TEXT;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS is_repeat_visit INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS age_bracket TEXT;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS gender TEXT;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS ip_address TEXT;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS evidence_sha256 TEXT;
+ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS is_bot_flagged INTEGER NOT NULL DEFAULT 0;
+
+

@@ -689,6 +689,10 @@ campaignsRouter.post('/simulate/advertiser', async (req, res) => {
       tiktokBioLink: body.tiktokBioLink !== undefined ? Boolean(body.tiktokBioLink) : undefined,
       tiktokQrOverlay: body.tiktokQrOverlay !== undefined ? Boolean(body.tiktokQrOverlay) : undefined,
       syncGoalsToBudget: body.syncGoalsToBudget !== undefined ? Boolean(body.syncGoalsToBudget) : undefined,
+      webSharePct: body.webSharePct !== undefined ? Number(body.webSharePct) : undefined,
+      webBrandSafety: body.webBrandSafety ? String(body.webBrandSafety) : undefined,
+      webSmartLinkEnabled: body.webSmartLinkEnabled !== undefined ? Boolean(body.webSmartLinkEnabled) : undefined,
+      webSdkEnabled: body.webSdkEnabled !== undefined ? Boolean(body.webSdkEnabled) : undefined,
     });
     res.json(result);
   } catch (err: unknown) {
@@ -752,6 +756,10 @@ campaignsRouter.post('/simulate/publisher', async (req, res) => {
     targetComments: body.targetComments !== undefined ? Number(body.targetComments) : undefined,
     tiktokBioLink: body.tiktokBioLink !== undefined ? Boolean(body.tiktokBioLink) : undefined,
     tiktokQrOverlay: body.tiktokQrOverlay !== undefined ? Boolean(body.tiktokQrOverlay) : undefined,
+    webSharePct: body.webSharePct !== undefined ? Number(body.webSharePct) : undefined,
+    webBrandSafety: body.webBrandSafety ? String(body.webBrandSafety) : undefined,
+    webSmartLinkEnabled: body.webSmartLinkEnabled !== undefined ? Boolean(body.webSmartLinkEnabled) : undefined,
+    webSdkEnabled: body.webSdkEnabled !== undefined ? Boolean(body.webSdkEnabled) : undefined,
   });
   res.json({
     ...result,

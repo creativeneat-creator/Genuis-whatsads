@@ -37,6 +37,43 @@ trackingAndDocsRouter.get('/openapi.json', (req, res) => {
       '/tracking/postback': { post: { summary: 'Postback de conversion signé HMAC-SHA256' } },
       '/tracking/world-traffic': { get: { summary: 'Analytics géographiques & techniques temps réel sur Carte Monde' } },
       '/admin/overview': { get: { summary: 'Console Back-Office Web Admin exhaustive & réconciliation ledger' } },
+      '/v2/flags': { get: { summary: 'Feature flags d’isolation des domaines (Social / Web / Local Commerce)' } },
+      '/v2/overview': { get: { summary: 'Tableau de bord Admin Écosystème V2, Low-Egress & transparence RMND' } },
+      '/v2/my-assets': { get: { summary: 'Registre des actifs numériques de l’utilisateur' }, post: { summary: 'Déclarer un site, profil social ou lien canonique pour GENIUS/GENIIS SEO' } },
+      '/local-commerce/my-businesses': { get: { summary: 'Vitrines Local Commerce & créations Studio Créa liées' } },
+      '/web-ads/tag.js': { get: { summary: 'Script éditeur léger /whatsads.js (zéro-CLS, asynchrone)' } },
+      '/web-ads/my-sites': { get: { summary: 'Sites et emplacements Web de l’éditeur' } },
+      '/web-ads/sites/{id}/verify': { post: { summary: 'Vérification SSRF-safe de propriété du domaine (Meta/DNS/Fichier)' } },
+      '/web-ads/sites/{id}/analyze': { post: { summary: 'Analyse qualité technique, vitesse TTFB, mobile & SEO d’un site éditeur' } },
+      '/web-ads/marketplace': { get: { summary: 'Marketplace Direct Deal Express & Sponsorships' } },
+      '/web-ads/forecast': { post: { summary: 'Prévisions Web indicatives (Prudent / Central / Favorable)' } },
+      '/web-ads/campaigns': { post: { summary: 'Création campagne Web (CPM/vCPM/CPC/CPA/CPL/CPV/CPD/Forfait & both_auto)' } },
+      '/web-ads/track': { post: { summary: 'Tracking événements Web & conversions avec Quality Shield & déduplication' } },
+      '/web-ads/my-analytics': { get: { summary: 'Analytics éditeur Web, répartition pays/carte Leaflet & journal des validations' } },
+      '/web-ads/admin/overview': { get: { summary: 'Admin Web Center : gestion des sites, emplacements, campagnes Web & trafic global' } },
+      '/web-ads/admin/sites/{id}': { patch: { summary: 'Validation, suspension, score qualité et part 65–85 % d’un site (Admin)' } },
+      '/web-ads/admin/placements/{id}': { patch: { summary: 'Activation, floor CPM et type de deal d’un emplacement (Admin)' } },
+      '/web-ads/admin/campaigns/{id}': { patch: { summary: 'Contrôle du statut d’une campagne Web (Admin)' } },
+      '/sdk/sdk.js': { get: { summary: 'SDK universel App Growth & Consentement (/whatsads-sdk.js)' } },
+      '/sdk/apps': { get: { summary: 'Applications Web/Mobile enregistrées' }, post: { summary: 'Enregistrer une application et générer sa clé appKey' } },
+      '/sdk/apps/{id}': { patch: { summary: 'Configurer le mode de consentement, formats applicatifs et statut' } },
+      '/sdk/apps/{id}/analytics': { get: { summary: 'Événements et consentement d’une application SDK' } },
+      '/sdk/events': { post: { summary: 'Ingestion d’événements SDK (respectant opt_in / opt_out)' } },
+      '/sdk/admin/overview': { get: { summary: 'Vue Admin globale des applications SDK et événements' } },
+      '/smart-links': { get: { summary: 'Liste des Smart Links & QR' }, post: { summary: 'Créer un Smart Link avec routage pays/Android/iOS/WhatsApp & UTM' } },
+      '/smart-links/{id}': { delete: { summary: 'Supprimer un Smart Link' } },
+      '/smart-links/{id}/qr': { get: { summary: 'Générer le QR code PNG d’un Smart Link ou produit' } },
+      '/smart-links/analytics': { get: { summary: 'Analytics Smart Links avec coordonnées pays pour carte Leaflet' } },
+      '/smart-links/admin/overview': { get: { summary: 'Vue Admin globale des Smart Links' } },
+      '/s/{code}': { get: { summary: 'Redirection publique Smart Link sécurisée (http/https uniquement)' } },
+      '/web-intel/matching': { get: { summary: 'Smart Matching explicable (0-100) avec équité petits éditeurs' } },
+      '/web-intel/revenue-policy/simulate': { post: { summary: 'Simulation Shadow Mode part éditeur adaptative 65–85 %' } },
+      '/web-intel/sites/{id}/auto-place': { post: { summary: 'Propositions d’Auto-Placement assisté (sans auto-publication)' } },
+      '/web-intel/sites/{id}/quality-breakdown': { get: { summary: 'Détail 8 critères pondérés du score qualité éditeur' } },
+      '/web-intel/sites/{id}/contest': { post: { summary: 'Dépôt d’une contestation de score qualité pour révision humaine' } },
+      '/web-intel/budget-guard/scan': { post: { summary: 'Scan Ad-to-SEO Budget Guard des pages de destination' } },
+      '/bridge/assets': { get: { summary: 'Snapshot des actifs canoniques (incl. wa_platform_self) pour GENIUS/GENIIS SEO' } },
+      '/bridge/intelligence': { get: { summary: 'Snapshot agrégé cross-produit sans PII ni données financières pour GENIUS/GENIIS SEO' } },
     },
   });
 });
@@ -52,10 +89,36 @@ trackingAndDocsRouter.get('/world-traffic', authenticateSession, async (req: Aut
   try {
     await ensureOperationalTablesFreshFromSupabase(
       'world_traffic',
-      ['tracking_events', 'campaigns', 'publisher_profiles', 'agency_clients'],
+      [
+        'tracking_events',
+        'campaigns',
+        'publisher_profiles',
+        'agency_clients',
+        'web_ad_events',
+        'websites',
+        'web_campaigns',
+        'smart_links',
+        'smart_link_events',
+      ],
       15_000
     );
-    const { windowMinutes, eventType, status, countryCode, campaignId, clientId, trafficSource, publisherId } = req.query;
+    const {
+      windowMinutes,
+      eventType,
+      status,
+      countryCode,
+      campaignId,
+      clientId,
+      trafficSource,
+      publisherId,
+      domainScope,
+      websiteId,
+    } = req.query;
+    const scopeStr = domainScope ? String(domainScope) : undefined;
+    const normalizedScope =
+      scopeStr === 'social' || scopeStr === 'web_ads' || scopeStr === 'smart_links' || scopeStr === 'all'
+        ? scopeStr
+        : undefined;
     const data = getWorldTrafficAnalytics({
       userId: req.user!.id,
       role: req.user!.role,
@@ -67,6 +130,8 @@ trackingAndDocsRouter.get('/world-traffic', authenticateSession, async (req: Aut
       clientId: clientId ? String(clientId) : undefined,
       trafficSource: trafficSource ? String(trafficSource) : undefined,
       publisherId: publisherId ? String(publisherId) : undefined,
+      domainScope: normalizedScope,
+      websiteId: websiteId ? String(websiteId) : undefined,
     });
     res.json(data);
   } catch (err: unknown) {

@@ -248,7 +248,7 @@ const FR_PUBLIC: PublicCopyShape = {
     eyebrow: 'Réseau Publicitaire International · Multi-devises · Séquestre Garanti #ESC',
     title: 'Transformez chaque conversation et chaque vitrine locale en ventes vérifiées.',
     subtitle:
-      'Lancez vos campagnes dès 2,5 FCFA/vue auprès de créateurs et médias certifiés sur WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram et web. Matching méritocratique sans enchères opaques, budget bloqué sous séquestre et paiements éditeurs ≥ 1 FCFA/vue sous 24h max.',
+      'Lancez vos campagnes dès 2,5 FCFA/vue auprès de créateurs et médias certifiés sur WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram et Web. Matching méritocratique sans enchères opaques, budget bloqué sous séquestre et paiements éditeurs ≥ 1 FCFA/vue sous 24h max.',
     ctaPrimary: 'Lancer une campagne Express',
     ctaSecondary: 'Monétiser mon audience',
     imageAlt: 'Équipe internationale multiculturelle pilotant des campagnes WhatsAds',
@@ -353,6 +353,16 @@ const FR_PUBLIC: PublicCopyShape = {
         advantage: 'Audience 100 % réelle : vérification des utilisateurs pour garantir des profils authentiques et de vraies personnes',
       },
       {
+        ref: 'Sites Web & Brand Safety',
+        limit: 'Bannières lourdes qui cassent la page et aucune maîtrise éditeur sur les thèmes (+18, jeux, audio/vidéo)',
+        advantage: 'Tag ultra-léger < 4 Ko (Zero-CLS), partage éditeur adaptatif 65–85 %, filtres stricts par verticale/média et Direct Deal Express',
+      },
+      {
+        ref: 'App SDK & Smart Links',
+        limit: 'Liens dispersés sans QR dynamique, fiches locales ou attribution mobile',
+        advantage: 'SDK Mobile & Événements temps réel + Smart Links, QR Codes, Landings & Vitrines Locales géolocalisées sur carte',
+      },
+      {
         ref: 'Agences & Marques',
         limit: 'Comptes éparpillés et envoi manuel de captures pour justifier chaque client',
         advantage: 'Portail Agence marque blanche avec liens de suivi P1–P4, plafonds clients et facturation mensuelle groupée',
@@ -437,7 +447,7 @@ const EN_PUBLIC: PublicCopyShape = {
     eyebrow: 'Global Advertising Network · Multi-Currency · Escrow #ESC Guaranteed',
     title: 'Turn every social conversation and local storefront into measurable sales.',
     subtitle:
-      'Launch campaigns from 2.5 XOF/view with verified creators across WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, and web. Meritocratic matching with zero opaque auctions, escrow-locked budgets, and ≥ 1 XOF/view net creator payouts within 24h max.',
+      'Launch campaigns from 2.5 XOF/view with verified creators across WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, and Web. Meritocratic matching with zero opaque auctions, escrow-locked budgets, and ≥ 1 XOF/view net creator payouts within 24h max.',
     ctaPrimary: 'Launch an Express Campaign',
     ctaSecondary: 'Monetize My Audience',
     imageAlt: 'Multicultural international team collaborating on WhatsAds campaigns',
@@ -542,6 +552,16 @@ const EN_PUBLIC: PublicCopyShape = {
         advantage: '100% real audience: verified users ensuring authentic profiles and genuine engagement',
       },
       {
+        ref: 'Websites & Brand Safety',
+        limit: 'Heavy scripts causing layout shift and zero publisher control over sensitive categories or media types',
+        advantage: 'Ultra-light < 4 KB Zero-CLS tag, adaptive 65–85% publisher share, granular category/media filters, and Direct Deal Express',
+      },
+      {
+        ref: 'App SDK & Smart Links',
+        limit: 'Disconnected tracking links with no built-in QR, landing pages, or mobile attribution',
+        advantage: 'App Growth SDK & real-time events + Smart Links, QR Codes, Landings & Storefronts mapped geographically',
+      },
+      {
         ref: 'Agencies & Brands',
         limit: 'Fragmented ad accounts and manual client reporting spreadsheets',
         advantage: 'White-label Agency Portal with shareable P1–P4 client links, budget caps, and consolidated monthly billing',
@@ -628,7 +648,7 @@ const ES_PUBLIC: PublicCopyShape = {
     eyebrow: 'Red Publicitaria Internacional · Multidivisa · Resultados Medidos',
     title: 'Convierte cada conversación y tienda local en ventas reales verificadas.',
     subtitle:
-      'Lanza tus campañas en minutos con creadores y canales certificados en WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram y web. Previsualiza tus anuncios y paga solo por resultados validados.',
+      'Lanza tus campañas en minutos con creadores y canales certificados en WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram y Web. Previsualiza tus anuncios y paga solo por resultados validados.',
     ctaPrimary: 'Lanzar campaña Express',
     ctaSecondary: 'Monetizar mi audiencia',
     captionTitle: 'Presencia en África, Europa y Norteamérica',
@@ -747,7 +767,7 @@ const PT_PUBLIC: PublicCopyShape = {
     eyebrow: 'Rede Publicitária Internacional · Multimoeda · Resultados Medidos',
     title: 'Transforme cada conversa e loja local em vendas reais verificadas.',
     subtitle:
-      'Lance campanhas em minutos com criadores e canais certificados no WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram e web. Pré-visualize os anúncios e pague apenas por resultados validados.',
+      'Lance campanhas em minutos com criadores e canais certificados no WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram e Web. Pré-visualize os anúncios e pague apenas por resultados validados.',
     ctaPrimary: 'Lançar campanha Express',
     ctaSecondary: 'Monetizar minha audiência',
     captionTitle: 'Atuação em África, Europa e América do Norte',

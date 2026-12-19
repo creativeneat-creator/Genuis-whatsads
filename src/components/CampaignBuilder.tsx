@@ -39,6 +39,7 @@ interface CampaignBuilderProps {
   highlightRemaining?: boolean;
   onCampaignCreated: () => void;
   onOpenAiStudio?: (context: AiStudioCampaignContext) => void;
+  onOpenWebCampaignStudio?: (prefill: { url?: string; name?: string }) => void;
   pendingStudioReturn?: AiStudioCampaignReturnPayload | null;
   onConsumedStudioReturn?: () => void;
 }
@@ -68,9 +69,11 @@ export function CampaignBuilder({
   highlightRemaining,
   onCampaignCreated,
   onOpenAiStudio,
+  onOpenWebCampaignStudio,
   pendingStudioReturn,
   onConsumedStudioReturn,
 }: CampaignBuilderProps) {
+  const [channelScope, setChannelScope] = useState<'social' | 'multichannel'>('social');
   const isAdminUser = Boolean(
     userRole && (userRole.includes('admin') || ['moderator', 'compliance_officer'].includes(userRole))
   );
@@ -1138,6 +1141,67 @@ export function CampaignBuilder({
 
   return (
     <div className="space-y-6">
+      {/* Unified Channel Selector (PDF §8: Social / Web / Multicanal) */}
+      {onOpenWebCampaignStudio && (
+        <div className="bg-slate-900 text-white rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 mr-1">
+              Canal :
+            </span>
+            <button
+              type="button"
+              onClick={() => setChannelScope('social')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                channelScope === 'social' ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              Réseaux sociaux
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onOpenWebCampaignStudio({
+                  name: title || creative.headline || undefined,
+                  url:
+                    creative.destinationUrl && creative.destinationUrl !== 'https://exemple-boutique.com'
+                      ? creative.destinationUrl
+                      : undefined,
+                })
+              }
+              className="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer bg-slate-800 text-slate-200 hover:bg-violet-600 hover:text-white transition"
+            >
+              Publicité Web (ouvrir Studio)
+            </button>
+            <button
+              type="button"
+              onClick={() => setChannelScope('multichannel')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                channelScope === 'multichannel' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              Multicanal (Social + Web)
+            </button>
+          </div>
+          {channelScope === 'multichannel' && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenWebCampaignStudio({
+                  name: title || creative.headline || undefined,
+                  url:
+                    creative.destinationUrl && creative.destinationUrl !== 'https://exemple-boutique.com'
+                      ? creative.destinationUrl
+                      : undefined,
+                })
+              }
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+            >
+              Compléter le volet Web →
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Mode Switcher & Draft indicator */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2">

@@ -397,6 +397,7 @@ interface AIStudioWorkspaceProps {
   onClearCampaignContext: () => void;
   onReturnToCampaign: (payload: AiStudioCampaignReturnPayload) => void;
   onNavigateToWallet?: () => void;
+  onOpenLocalCommerce?: () => void;
 }
 
 const VERTICAL_OPTIONS: Array<{
@@ -1174,6 +1175,7 @@ export function AIStudioWorkspace({
   onClearCampaignContext,
   onReturnToCampaign,
   onNavigateToWallet,
+  onOpenLocalCommerce,
 }: AIStudioWorkspaceProps) {
   const isAdminUser = Boolean(
     userRole && (userRole.includes('admin') || ['moderator', 'superviseur', 'support'].includes(userRole))
@@ -4053,6 +4055,15 @@ export function AIStudioWorkspace({
             <Wand2 className="w-5 h-5 text-emerald-600" />
             WhatsAds Studio Créa
           </h2>
+          {onOpenLocalCommerce && (
+            <button
+              type="button"
+              onClick={onOpenLocalCommerce}
+              className="mt-1.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold text-emerald-800 dark:text-emerald-200 cursor-pointer"
+            >
+              Créer une vitrine locale / pub commerce local
+            </button>
+          )}
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Moteur Interne Zéro-Perte &amp; IA FLUX au choix · Visuels HD multi-canaux (WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram, Web), catalogues QR, audio &amp; vidéos
           </p>

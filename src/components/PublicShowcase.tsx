@@ -151,8 +151,8 @@ const STUDIO_COMPARISON_ADVANTAGES: StudioAdvantageDetail[] = [
     summary:
       'Dès que votre visuel ou votre vidéo est prêt, réutilisez-le immédiatement dans votre campagne sans avoir à tout télécharger puis réimporter manuellement.',
     points: [
-      'Injection en 1 clic dans le formulaire de campagne (Express ou Avancé).',
-      'Aperçu fidèle du rendu final sur Statut WhatsApp, TikTok, Instagram, Facebook et YouTube.',
+      'Injection en 1 clic dans le formulaire de campagne (Express, Avancé ou Web Ads).',
+      'Aperçu fidèle du rendu final sur Statut WhatsApp, TikTok, Instagram, Facebook, YouTube, Sites Web et Smart Links.',
     ],
   },
 ];
@@ -323,14 +323,14 @@ const HERO_ENTREPRENEURS = [
     id: 'web_partner',
     channelId: 'web_partner',
     channelLabel: 'Réseau Web & Médias',
-    formatBadge: 'Article & Bannière',
+    formatBadge: 'IAB · Vidéo · Audio · Native',
     name: 'Nadia Houngbo',
     business: 'Marché Urbain & Portails',
-    tagline: 'Commerce connecté & articles sponsorisés',
+    tagline: 'Commerce connecté & sites médias certifiés',
     city: 'Cotonou, Bénin',
     avatarEmoji: '🌐',
-    metric: '+320 visites qualifiées via portails partenaires',
-    badge: 'Portails & Blogs · Réseau Web',
+    metric: '+320 visites qualifiées · Revenu éditeur 65–85 %',
+    badge: 'Sites Web & Médias · Brand Safety 100 %',
     statLabel: 'Trafic web',
     statValue: '+320 clics / sem.',
     ctaLabel: 'Publier sur le Web',
@@ -340,7 +340,7 @@ const HERO_ENTREPRENEURS = [
     pillAccent: 'bg-amber-950/65 text-amber-200 border-amber-400/45',
     btnAccent: 'bg-amber-400 hover:bg-amber-300 text-slate-950',
     image: '/src/assets/images/african_shop_merchant_1795364772461.jpg',
-    statusCaption: 'Bannière native & article sponsorisé diffusés sur les médias et blogs africains partenaires Genuis Box 🌐📰',
+    statusCaption: 'Annonces Image, Vidéo, Audio & Native diffusées sur sites et portails vérifiés : tag Zero-CLS < 4 Ko, Brand Safety 100 % et Smart Links QR 🌐📰',
   },
 ];
 
@@ -471,14 +471,15 @@ const HERO_SOCIAL_NETWORKS = [
 ];
 
 function renderAccentedHeroSubtitle(text: string) {
-  const parts = text.split(/(WhatsApp|TikTok|YouTube|Telegram|Facebook|Instagram)/g);
+  const parts = text.split(/\b(WhatsApp|TikTok|YouTube|Telegram|Facebook|Instagram|Web)\b/g);
   return parts.map((part, idx) =>
     part === 'WhatsApp' ||
     part === 'TikTok' ||
     part === 'YouTube' ||
     part === 'Telegram' ||
     part === 'Facebook' ||
-    part === 'Instagram' ? (
+    part === 'Instagram' ||
+    part === 'Web' ? (
       <strong
         key={`${part}-${idx}`}
         className="font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-md border border-emerald-200/80"
@@ -646,6 +647,10 @@ export function PublicShowcase({
   const [simTiktokBioLink, setSimTiktokBioLink] = useState<boolean>(true);
   const [simTiktokQrOverlay, setSimTiktokQrOverlay] = useState<boolean>(true);
   const [simSyncGoalsToBudget, setSimSyncGoalsToBudget] = useState<boolean>(true);
+  const [simWebSharePct, setSimWebSharePct] = useState<65 | 75 | 85>(75);
+  const [simWebBrandSafety, setSimWebBrandSafety] = useState<string>('Standard (Tout Public)');
+  const [simWebSmartLinkEnabled, setSimWebSmartLinkEnabled] = useState<boolean>(true);
+  const [simWebSdkEnabled, setSimWebSdkEnabled] = useState<boolean>(false);
   const [simYtConfig, setSimYtConfig] = useState<YouTubeAdminPricingConfig | null>(null);
 
   const [benchmarks, setBenchmarks] = useState<{
@@ -768,6 +773,7 @@ export function PublicShowcase({
       totalGoalsBudgetMinor: number;
       pricingSource: string;
     } | null;
+    webPublisherSharePct?: number;
     appliedOptionsSummary?: string;
     flashSpeedLabel?: string;
     costPerConversionMinor: number;
@@ -807,6 +813,7 @@ export function PublicShowcase({
     netMinor: number;
     netPerUnitMinor?: number;
     goalsNetBonusMinor?: number;
+    webPublisherSharePct?: number;
     appliedOptionsSummary?: string;
     validationDelayDays: number;
     matchedPricingRule?: { min_rate_minor: number; recommended_rate_minor: number; max_rate_minor: number; currency: string } | null;
@@ -1025,6 +1032,10 @@ export function PublicShowcase({
         targetComments: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetComments : 0,
         tiktokBioLink: simChannel === 'tiktok' ? simTiktokBioLink : undefined,
         tiktokQrOverlay: simChannel === 'tiktok' ? simTiktokQrOverlay : undefined,
+        webSharePct: simChannel === 'web_partner' ? simWebSharePct : undefined,
+        webBrandSafety: simChannel === 'web_partner' ? simWebBrandSafety : undefined,
+        webSmartLinkEnabled: simChannel === 'web_partner' ? simWebSmartLinkEnabled : undefined,
+        webSdkEnabled: simChannel === 'web_partner' ? simWebSdkEnabled : undefined,
         syncGoalsToBudget: simHasSocialGoalsChannel ? simSyncGoalsToBudget : false,
       },
     })
@@ -1069,6 +1080,10 @@ export function PublicShowcase({
     simTargetComments,
     simTiktokBioLink,
     simTiktokQrOverlay,
+    simWebSharePct,
+    simWebBrandSafety,
+    simWebSmartLinkEnabled,
+    simWebSdkEnabled,
     simSyncGoalsToBudget,
     simHasSocialGoalsChannel,
   ]);
@@ -1109,6 +1124,10 @@ export function PublicShowcase({
         targetComments: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetComments : 0,
         tiktokBioLink: simChannel === 'tiktok' ? simTiktokBioLink : undefined,
         tiktokQrOverlay: simChannel === 'tiktok' ? simTiktokQrOverlay : undefined,
+        webSharePct: simChannel === 'web_partner' ? simWebSharePct : undefined,
+        webBrandSafety: simChannel === 'web_partner' ? simWebBrandSafety : undefined,
+        webSmartLinkEnabled: simChannel === 'web_partner' ? simWebSmartLinkEnabled : undefined,
+        webSdkEnabled: simChannel === 'web_partner' ? simWebSdkEnabled : undefined,
       },
     })
       .then(setPubSimResult)
@@ -1147,6 +1166,10 @@ export function PublicShowcase({
     simTargetComments,
     simTiktokBioLink,
     simTiktokQrOverlay,
+    simWebSharePct,
+    simWebBrandSafety,
+    simWebSmartLinkEnabled,
+    simWebSdkEnabled,
     simHasSocialGoalsChannel,
   ]);
 
@@ -1225,30 +1248,9 @@ export function PublicShowcase({
             <a href="#marketplace" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
               {t.nav.marketplace}
             </a>
-            <a href="#faq" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-              FAQ
-            </a>
             <a href="#applications" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
               {t.nav.apps}
             </a>
-            {onOpenAbout && (
-              <button
-                type="button"
-                onClick={onOpenAbout}
-                className="hover:text-emerald-700 font-semibold transition-colors whitespace-nowrap shrink-0"
-              >
-                {t.nav.about}
-              </button>
-            )}
-            {onOpenContact && (
-              <button
-                type="button"
-                onClick={() => onOpenContact()}
-                className="hover:text-emerald-700 font-semibold transition-colors whitespace-nowrap shrink-0"
-              >
-                Contact
-              </button>
-            )}
           </nav>
 
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
@@ -1331,40 +1333,6 @@ export function PublicShowcase({
               Centre de Confiance
               <ArrowRight className="w-4 h-4 text-slate-400" />
             </a>
-            <a
-              href="#faq"
-              onClick={() => setMobileMenuOpen(false)}
-              className="flex items-center justify-between min-h-[44px] px-3 rounded-xl text-sm font-semibold text-slate-800 hover:bg-slate-50"
-            >
-              Questions fréquentes (FAQ)
-              <ArrowRight className="w-4 h-4 text-slate-400" />
-            </a>
-            {onOpenAbout && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenAbout();
-                }}
-                className="w-full flex items-center justify-between min-h-[44px] px-3 rounded-xl text-sm font-semibold text-slate-800 hover:bg-slate-50"
-              >
-                {t.nav.about} ({siteConfig.developerCreditName || siteConfig.companyLegalName})
-                <ArrowRight className="w-4 h-4 text-slate-400" />
-              </button>
-            )}
-            {onOpenContact && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onOpenContact();
-                }}
-                className="w-full flex items-center justify-between min-h-[44px] px-3 rounded-xl text-sm font-semibold text-emerald-700 bg-emerald-50/60 hover:bg-emerald-50"
-              >
-                Nous contacter ({siteConfig.contactAddress})
-                <ArrowRight className="w-4 h-4 text-emerald-600" />
-              </button>
-            )}
             {onOpenAdvisor && (
               <button
                 type="button"
@@ -2220,9 +2188,13 @@ export function PublicShowcase({
                     )}
                     {simChannel === 'web_partner' && (
                       <>
-                        <option value="banner">Bannière Web IAB</option>
-                        <option value="article_sponsorise">Article sponsorisé média</option>
-                        <option value="qr_code">Widget / QR Code partenaire</option>
+                        <option value="banner">Bannière Display IAB (Image / HTML)</option>
+                        <option value="video">Vidéo Web (Pre-roll / Outstream)</option>
+                        <option value="audio">Spot Audio &amp; Podcast Web</option>
+                        <option value="native">Carte Native &amp; Article Sponsorisé</option>
+                        <option value="local_offer">Offre Locale + Smart Link &amp; QR</option>
+                        <option value="interstitial">Interstitiel Mobile / Plein Écran</option>
+                        <option value="direct_deal">Direct Deal Express Site Éditeur</option>
                       </>
                     )}
                   </select>
@@ -2718,16 +2690,96 @@ export function PublicShowcase({
               </div>
             )}
 
-            {(simChannel === 'whatsapp_status' || simChannel === 'web_partner') && (
+            {simChannel === 'whatsapp_status' && (
               <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-[11px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  {simChannel === 'whatsapp_status'
-                    ? 'Statut WhatsApp : Protocole P3 Escrow (delta incrémental des vues 24h), visuel officiel avec watermark invisible & lien tracking WhatsApp.'
-                    : 'Réseau Web & Médias : Bannières IAB, articles sponsorisés & suivi Server-to-Server (CAPI) sur éditeurs certifiés.'}
+                  Statut WhatsApp : Protocole P3 Escrow (delta incrémental des vues 24h), visuel officiel avec watermark invisible &amp; lien tracking WhatsApp.
                 </span>
                 <span className="font-mono font-semibold text-emerald-700">
                   {simDurationDays > 1 && simAutoRenew24h ? `Renouvellement 24h × ${simDurationDays}j` : `${simDurationDays}j actif`}
                 </span>
+              </div>
+            )}
+
+            {simChannel === 'web_partner' && (
+              <div className="rounded-2xl border border-amber-500/40 bg-slate-950 text-white p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-extrabold text-amber-300 block">
+                      Sites Web, App SDK &amp; Smart Links — Rétribution Adaptative 65–85 % &amp; Brand Safety
+                    </span>
+                    <span className="text-[11px] text-slate-300">
+                      Tag universel Zero-CLS (&lt; 4 Ko, WordPress/Shopify/React/APK), filtres éditeur par catégorie (+18, jeux, spiritualité, finance) et mesure Map temps réel.
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200">
+                    Part éditeur : {simWebSharePct} %
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-300 mb-1">
+                      Palier Qualité Site (Part Revenus Éditeur)
+                    </label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        { pct: 65 as const, label: '65 % Standard' },
+                        { pct: 75 as const, label: '75 % Certifié' },
+                        { pct: 85 as const, label: '85 % Premium' },
+                      ]).map((tier) => (
+                        <button
+                          key={tier.pct}
+                          type="button"
+                          onClick={() => setSimWebSharePct(tier.pct)}
+                          className={`py-2 px-1.5 rounded-lg border text-[10.5px] font-bold transition-all ${
+                            simWebSharePct === tier.pct
+                              ? 'border-amber-400 bg-amber-500/20 text-white'
+                              : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          {tier.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-slate-300 mb-1">
+                      Filtre Brand Safety &amp; Catégories Web
+                    </label>
+                    <select
+                      value={simWebBrandSafety}
+                      onChange={(e) => setSimWebBrandSafety(e.target.value)}
+                      className="w-full h-9 rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-[11px] text-white"
+                    >
+                      <option value="Standard (Tout Public)">Standard · Tous médias conformes</option>
+                      <option value="Strict (Hors +18 / Sensible)">Strict · Hors +18, jeux d’argent &amp; crypto</option>
+                      <option value="Adulte (+18 Autorisé)">Adulte · Sites +18 opt-in uniquement</option>
+                    </select>
+                  </div>
+
+                  <div className="flex flex-col justify-center gap-2 bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-[11px] text-emerald-200">
+                      <input
+                        type="checkbox"
+                        checked={simWebSmartLinkEnabled}
+                        onChange={(e) => setSimWebSmartLinkEnabled(e.target.checked)}
+                        className="rounded border-emerald-400 text-emerald-500"
+                      />
+                      <span>Smart Link, QR Code &amp; Fiche Locale</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer text-[11px] text-sky-200">
+                      <input
+                        type="checkbox"
+                        checked={simWebSdkEnabled}
+                        onChange={(e) => setSimWebSdkEnabled(e.target.checked)}
+                        className="rounded border-sky-400 text-sky-500"
+                      />
+                      <span>App Growth SDK &amp; Web CAPI S2S</span>
+                    </label>
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -3229,6 +3281,8 @@ export function PublicShowcase({
                         ? 'Vidéo YT ≥ 30s (P3)'
                         : simChannel === 'tiktok'
                         ? 'Vues 9:16 (Display API + P3)'
+                        : simChannel === 'web_partner'
+                        ? 'Zero-CLS < 4 Ko · P1-P4 Web'
                         : simBillingModel === 'CPD'
                         ? `~${advSimResult?.estimatedViews?.toLocaleString(locale) ?? 0} vues est.`
                         : 'P3 documentées'}
@@ -3525,7 +3579,9 @@ export function PublicShowcase({
                       {pubSimResult ? formatMoney(pubSimResult.netMinor, simActiveCurrency) : '—'}
                     </div>
                     <div className="text-[10px] text-emerald-700 font-semibold mt-1">
-                      {pubSimResult?.goalsNetBonusMinor && pubSimResult.goalsNetBonusMinor > 0
+                      {pubSimResult?.webPublisherSharePct
+                        ? `Part site ${pubSimResult.webPublisherSharePct} % (65–85 % selon qualité)`
+                        : pubSimResult?.goalsNetBonusMinor && pubSimResult.goalsNetBonusMinor > 0
                         ? `Dont ~${formatMoney(pubSimResult.goalsNetBonusMinor, simActiveCurrency)} sur objectifs`
                         : simBillingModel === 'CPV'
                         ? `Soit ~${formatSmartMoney(pubSimResult?.netPerUnitMinor ?? activeSimPolicy.minPublisherNetCpvMinor, simActiveCurrency)}/vue`
@@ -4165,8 +4221,8 @@ export function PublicShowcase({
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">{t.footer.summary}</p>
           </div>
-          <div className="w-full lg:w-auto flex flex-col sm:flex-row sm:items-center sm:justify-between lg:flex-col lg:items-end xl:flex-row xl:items-center gap-2.5 sm:gap-4 lg:gap-2 xl:gap-5 border-t border-slate-100 pt-3 lg:border-t-0 lg:pt-0">
-            <div className="w-full sm:w-auto flex flex-wrap items-center justify-center text-center gap-x-4 gap-y-1 sm:gap-x-5">
+          <div className="w-full lg:w-auto flex flex-col sm:flex-row sm:items-center sm:justify-between lg:flex-col lg:items-end xl:flex-row xl:items-center gap-2 sm:gap-4 lg:gap-2 xl:gap-4 border-t border-slate-100 pt-3 lg:border-t-0 lg:pt-0 shrink-0">
+            <div className="w-full sm:w-auto flex flex-wrap items-center justify-center text-center gap-x-3.5 gap-y-1 sm:gap-x-4">
               {onOpenAbout && (
                 <button
                   type="button"
@@ -4176,13 +4232,20 @@ export function PublicShowcase({
                   {t.footer.about}
                 </button>
               )}
+              <a
+                href="#faq"
+                className="py-1 font-semibold text-slate-700 hover:text-emerald-700 underline underline-offset-4 transition-colors whitespace-nowrap"
+              >
+                FAQ
+              </a>
               {onOpenContact && (
                 <button
                   type="button"
                   onClick={() => onOpenContact()}
+                  title={siteConfig.contactAddress}
                   className="py-1 font-semibold text-emerald-700 hover:text-emerald-800 underline underline-offset-4 transition-colors whitespace-nowrap"
                 >
-                  Contact ({siteConfig.contactAddress})
+                  Contact
                 </button>
               )}
               <button

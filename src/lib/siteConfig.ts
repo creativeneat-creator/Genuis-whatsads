@@ -238,23 +238,24 @@ export const DEFAULT_SITE_CONFIG: PublicSiteConfig = {
   copyrightText: 'Copyright {year} {siteName} / {companyLegalName}.',
   contactAddress: 'Cotonou (BÉNIN)',
   contactHours: 'Lun – Sam · 08h00 – 20h00 (WAT)',
-  seoTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Médias | Genuis Box',
+  seoTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Sites Web',
   seoDescription:
-    'Lancez vos campagnes sur WhatsApp, TikTok, YouTube et réseaux. Suivi anti-fraude en temps réel et paiements sécurisés multi-devises | Genuis Box.',
+    'Lancez vos campagnes sur WhatsApp, TikTok, YouTube et Sites Web avec Brand Safety, App SDK, Smart Links et séquestre #ESC | Genuis Box.',
   seoKeywords:
-    'WhatsAds, publicité WhatsApp, statut WhatsApp, YouTube Power-Boost, monétisation audience, marketing Bénin, Cotonou, Afrique, agences publicitaires, Groupe Genuis Box',
+    'WhatsAds, publicité WhatsApp, statut WhatsApp, régie pub site web, Brand Safety, App Growth SDK, Smart Link QR, YouTube Power-Boost, monétisation site web, Genuis Box, Bénin, Afrique',
   seoAuthor: 'Groupe Genuis Box',
   seoRobotsMeta: 'index, follow',
   seoCanonicalUrl: '',
-  ogTitle: 'WhatsAds — Transformez chaque conversation en ventes vérifiées',
+  ogTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Sites Web',
   ogDescription:
-    'Connectez annonceurs, créateurs et agences sur WhatsApp, TikTok, YouTube, Telegram, Facebook et Instagram avec suivi anti-fraude et Grand Livre comptable protégé.',
+    'Connectez annonceurs, éditeurs web, créateurs et agences : Statuts WhatsApp, TikTok, YouTube, Sites Web 65–85 %, App SDK et Smart Links QR sous séquestre #ESC.',
   ogImageUrl: '/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp',
   twitterCard: 'summary_large_image',
   twitterSite: '@whatsads',
   schemaJsonLdEnabled: true,
   genuisSeoEnabled: true,
-  genuisSeoFocusKeywords: 'publicité whatsapp, monétiser statut whatsapp, régie publicitaire bénin',
+  genuisSeoFocusKeywords:
+    'publicité whatsapp, monétiser site web afrique, monétiser statut whatsapp, régie publicitaire bénin, smart link qr',
   googleAnalyticsId: '',
   googleTagManagerId: '',
   genuisAnalyticsEnabled: true,
@@ -469,22 +470,39 @@ export function applySiteConfigToDocument(cfg: PublicSiteConfig, faqs: PublicFaq
     ldScript.setAttribute('type', 'application/ld+json');
     ldScript.textContent = JSON.stringify({
       '@context': 'https://schema.org',
-      '@type': 'Organization',
-      name: cfg.siteName || 'WhatsAds',
-      description: cfg.seoDescription || cfg.siteDescription,
-      url: canonical || undefined,
-      logo: resolveUrl(cfg.siteLogoUrl),
-      email: cfg.contactEmail,
-      telephone: cfg.contactPhonePrimary,
-      address: {
-        '@type': 'PostalAddress',
-        addressLocality: cfg.contactAddress || 'Cotonou',
-        addressCountry: 'BJ',
-      },
-      parentOrganization: {
-        '@type': 'Organization',
-        name: cfg.companyLegalName || cfg.siteName,
-      },
+      '@graph': [
+        {
+          '@type': 'Organization',
+          name: cfg.siteName || 'WhatsAds',
+          description: cfg.seoDescription || cfg.siteDescription,
+          url: canonical || undefined,
+          logo: resolveUrl(cfg.siteLogoUrl),
+          email: cfg.contactEmail,
+          telephone: cfg.contactPhonePrimary,
+          address: {
+            '@type': 'PostalAddress',
+            addressLocality: cfg.contactAddress || 'Cotonou',
+            addressCountry: 'BJ',
+          },
+          parentOrganization: {
+            '@type': 'Organization',
+            name: cfg.companyLegalName || cfg.siteName,
+          },
+        },
+        {
+          '@type': 'WebApplication',
+          name: cfg.siteName || 'WhatsAds',
+          applicationCategory: 'BusinessApplication',
+          operatingSystem: 'Web, Android, iOS',
+          description: cfg.seoDescription || cfg.siteDescription,
+          url: canonical || undefined,
+          inLanguage: ['fr', 'en', 'es', 'pt'],
+          publisher: {
+            '@type': 'Organization',
+            name: cfg.companyLegalName || 'GROUPE GENUIS BOX SARL',
+          },
+        },
+      ],
     });
     if (!existingLd) {
       document.head.appendChild(ldScript);

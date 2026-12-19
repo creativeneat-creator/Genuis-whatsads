@@ -72,6 +72,25 @@ import { purgeExpiredAiStudioMediaFiles } from './server/modules/ai-studio/studi
 import { advisorRouter } from './server/routes/advisor.routes.ts';
 import { aiStudioRouter } from './server/routes/aiStudio.routes.ts';
 import { bridgeRouter } from './server/routes/bridge.routes.ts';
+import { v2CoreRouter, v2BridgeAssetsRouter } from './server/routes/v2Core.routes.ts';
+import { localCommerceRouter } from './server/routes/localCommerce.routes.ts';
+import { webAdsRouter } from './server/routes/webAds.routes.ts';
+import { webIntelRouter, webBridgeIntelRouter } from './server/routes/webIntelligence.routes.ts';
+import { appGrowthRouter } from './server/routes/appGrowth.routes.ts';
+import { smartLinksRouter } from './server/routes/smartLinks.routes.ts';
+import { buildWhatsAdsSdkScript } from './server/modules/app-growth/appGrowth.service.ts';
+import { resolveSmartLinkRedirect } from './server/modules/smart-links/smartLinks.service.ts';
+import { ensureDefaultRevenuePolicySeeded } from './server/modules/web-ads/webIntelligence.service.ts';
+import {
+  buildWhatsAdsConsentScript,
+  buildWhatsAdsTagScript,
+  recordWebsiteCalibrationProbe,
+} from './server/modules/web-ads/webAds.service.ts';
+import {
+  ensureDefaultFeatureFlagsSeeded,
+  ensureSelfPlatformCanonicalAsset,
+} from './server/modules/asset-registry/assetRegistry.service.ts';
+import { renderLocalStorefrontHtml } from './server/modules/local-commerce/localCommerce.service.ts';
 import { getGeniisAllowedOrigins } from './server/modules/bridge/geniisBridge.service.ts';
 import { trackingAndDocsRouter } from './server/routes/openapi.ts';
 import { renderRobotsTxt, renderSitemapXml, resolvePublicBaseUrl } from './server/modules/site/siteConfig.service.ts';
@@ -364,7 +383,31 @@ app.use('/api/v1/community', communityRouter);
 app.use('/api/v1/compliance', complianceRouter);
 app.use('/api/v1/advisor', advisorRouter);
 app.use('/api/v1/ai-studio', rateLimit(60, 60_000), aiStudioRouter);
-app.use('/api/v1/bridge', rateLimit(80, 60_000), bridgeRouter);
+app.use('/api/v1/bridge', rateLimit(80, 60_000), v2BridgeAssetsRouter, webBridgeIntelRouter, bridgeRouter);
+app.use('/api/v1/v2', rateLimit(60, 60_000), v2CoreRouter);
+app.use('/api/v1/local-commerce', rateLimit(90, 60_000), localCommerceRouter);
+app.use('/api/v1/web-ads', rateLimit(120, 60_000), webAdsRouter);
+app.use('/api/v1/web-intel', rateLimit(60, 60_000), webIntelRouter);
+app.use('/api/v1/sdk', rateLimit(120, 60_000), appGrowthRouter);
+app.use('/api/v1/smart-links', rateLimit(90, 60_000), smartLinksRouter);
+app.get('/whatsads.js', (req, res) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.send(buildWhatsAdsTagScript(resolvePublicBaseUrl(req)));
+});
+app.get('/whatsads-sdk.js', (req, res) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.send(buildWhatsAdsSdkScript(resolvePublicBaseUrl(req)));
+});
+app.get('/whatsads-consent.js', (req, res) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.send(buildWhatsAdsConsentScript(resolvePublicBaseUrl(req)));
+});
 app.use('/api/v1', trackingAndDocsRouter);
 app.use('/api/v1', workspaceRouter);
 
@@ -739,6 +782,73 @@ app.get('/c/:token', rateLimit(40, 60_000), async (req, res) => {
   }
 });
 
+// 3c. Website Audience Calibration Probe (/cw/:token) — Sonde Consentie Quartiers & Pays
+app.get('/cw/:token', rateLimit(60, 60_000), async (req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(`web_cal_${req.params.token}`, ['websites'], 10_000);
+    const detectedCountry = detectCountryFromHeaders(req.headers);
+    const probe = recordWebsiteCalibrationProbe({
+      token: String(req.params.token || ''),
+      ip: String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim(),
+      userAgent: String(req.headers['user-agent'] || ''),
+      headers: req.headers,
+      countryCode: detectedCountry,
+    });
+    if (!probe) {
+      res.status(404).send('<html><body style="font-family:sans-serif;padding:32px;text-align:center;"><h2>Sonde de calibrage site Web introuvable.</h2></body></html>');
+      return;
+    }
+    schedulePostgresTablesSync(['websites']);
+    if (req.query.format === 'json') {
+      res.json({
+        ok: true,
+        websiteId: probe.site.id,
+        domain: probe.site.domain,
+        detectedCountry: probe.detectedCountry,
+        city: probe.city,
+        district: probe.district,
+      });
+      return;
+    }
+    const esc = (v: string) =>
+      String(v || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    res.status(200).type('html').send(`<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WhatsAds · Sonde Consentie Web (${esc(probe.site.domain)})</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 24px; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+    .card { max-width: 440px; width: 100%; background: #fff; border: 1px solid #e2e8f0; border-radius: 20px; padding: 24px; box-shadow: 0 20px 50px rgba(15,23,42,.08); }
+    .pill { display: inline-block; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 10px; margin-bottom: 12px; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    p { font-size: 13px; color: #475569; line-height: 1.5; margin: 0 0 16px; }
+    .meta { background: #f1f5f9; border-radius: 12px; padding: 12px; font-size: 12px; color: #334155; }
+    .btn { display: inline-block; margin-top: 16px; background: #0f172a; color: #fff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 10px 16px; border-radius: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="pill">✓ Audience Web calibrée (K-anonymat garanti)</div>
+    <h1>Merci d’avoir confirmé l’audience de ${esc(probe.site.siteName || probe.site.domain)}</h1>
+    <p>Votre visite anonyme depuis <strong>${esc(probe.detectedCountry)}${probe.city ? ' · ' + esc(probe.city) : ''}${probe.district ? ' (' + esc(probe.district) + ')' : ''}</strong> contribue à la certification géographique de ce média sans collecte de données personnelles.</p>
+    <div class="meta">Domaine certifié : <strong>${esc(probe.site.domain)}</strong> · Calibrations enregistrées : <strong>${probe.site.calibrationClicks}</strong></div>
+    <a class="btn" href="https://${esc(probe.site.domain)}">Retourner sur ${esc(probe.site.domain)} →</a>
+  </div>
+</body>
+</html>`);
+  } catch {
+    res.status(500).send('<html><body style="font-family:sans-serif;padding:32px;text-align:center;"><h2>Erreur temporaire sonde Web.</h2></body></html>');
+  }
+});
+
 // Dynamic SEO endpoints (/robots.txt & /sitemap.xml) configured via Admin Site Settings
 app.get('/robots.txt', async (req, res) => {
   await ensureDynamicConfigFreshFromSupabase();
@@ -843,6 +953,52 @@ app.get('/createur/:slug', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// Public Ultra-Fast SSR Local Commerce Storefront (/vitrine/:slug) — PageSpeed 98+ & Schema.org LocalBusiness
+app.get('/vitrine/:slug', rateLimit(120, 60_000), async (req, res, next) => {
+  try {
+    const start = Date.now();
+    const baseUrl = resolvePublicBaseUrl(req);
+    const html = renderLocalStorefrontHtml(baseUrl, String(req.params.slug || ''));
+    const ua = String(req.headers['user-agent'] || '');
+    const bot = detectSearchBot(ua);
+    if (!html) {
+      if (bot) logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 404, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
+      res.status(404).setHeader('Content-Type', 'text/html; charset=utf-8').send('<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Vitrine introuvable</title></head><body style="font-family:system-ui;text-align:center;padding:60px"><h1>Vitrine introuvable</h1><p>Cette vitrine locale n’est pas publiée ou n’existe plus.</p><a href="/">Retour à WhatsAds</a></body></html>');
+      return;
+    }
+    if (bot) {
+      logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 200, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=600');
+    res.status(200).send(html);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Public Smart Link Router (/s/:code) — safe country/Android/iOS/WhatsApp redirection + UTM + compact analytics
+app.get('/s/:code', rateLimit(180, 60_000), (req, res) => {
+  const result = resolveSmartLinkRedirect({
+    shortCode: String(req.params.code || ''),
+    countryCode: detectCountryFromHeaders(req.headers) || 'ZZ',
+    userAgent: String(req.headers['user-agent'] || ''),
+    referrer: String(req.headers['referer'] || ''),
+    ip: String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim(),
+    headers: req.headers,
+  });
+  if (!result) {
+    res
+      .status(404)
+      .setHeader('Content-Type', 'text/html; charset=utf-8')
+      .send('<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Lien introuvable</title></head><body style="font-family:system-ui;text-align:center;padding:60px"><h1>Smart Link introuvable</h1><p>Ce lien court est inactif ou n’existe pas.</p><a href="/">Retour à WhatsAds</a></body></html>');
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
+  res.redirect(302, result.targetUrl);
 });
 
 // Dynamic Bot SSR Middleware for Homepage & Public Views (Googlebot, Bingbot, WhatsApp, GPTBot, etc.)
@@ -1161,6 +1317,13 @@ async function startServer() {
   }
 
   const port = process.env.NODE_ENV === 'production' ? Number(process.env.PORT || 3000) : 3000;
+  try {
+    ensureDefaultFeatureFlagsSeeded();
+    ensureSelfPlatformCanonicalAsset();
+    ensureDefaultRevenuePolicySeeded();
+  } catch (err) {
+    console.warn('V2 canonical asset bootstrap warning:', err instanceof Error ? err.message : err);
+  }
   server.listen(port, '0.0.0.0', () => {
     console.log(`WhatsAds server v1.0.0 listening on http://0.0.0.0:${port}`);
   });

@@ -317,6 +317,91 @@ export function settleBillableTrackingEvent(params: {
   return tx;
 }
 
+export function settleBillableWebAdEvent(params: {
+  eventId: string;
+  advertiserUserId: string;
+  publisherUserId: string;
+  currency: string;
+  grossSpendMinor: number;
+  commissionMinor: number;
+  publisherNetMinor: number;
+}) {
+  if (!Number.isInteger(params.grossSpendMinor) || params.grossSpendMinor <= 0) {
+    return null;
+  }
+  const db = getDb();
+  const campCurrency = normalizeCurrencyCode(params.currency);
+  const pubCurrency = getUserPrimaryCurrency(params.publisherUserId, campCurrency);
+  const isCrossCurrency = pubCurrency !== campCurrency;
+  const advWalletId = ensureUserWallet('advertiser', params.advertiserUserId, campCurrency);
+  const platWalletId = ensureUserWallet('platform', 'whatsads_platform', campCurrency);
+  const pubWalletId = isCrossCurrency
+    ? platWalletId
+    : ensureUserWallet('publisher', params.publisherUserId, campCurrency);
+
+  const advWallet = db
+    .prepare('SELECT available_minor, reserved_minor FROM wallets WHERE id = ?')
+    .get(advWalletId) as { available_minor: number; reserved_minor: number } | undefined;
+
+  const postings: LedgerPosting[] = [];
+  if (Number(advWallet?.reserved_minor || 0) >= params.grossSpendMinor) {
+    postings.push(
+      { walletId: advWalletId, bucket: 'reserved_minor', direction: 'DEBIT', amountMinor: params.grossSpendMinor },
+      { walletId: advWalletId, bucket: 'spent_minor', direction: 'CREDIT', amountMinor: params.grossSpendMinor },
+      { walletId: platWalletId, bucket: 'spent_minor', direction: 'DEBIT', amountMinor: params.grossSpendMinor }
+    );
+  } else if (Number(advWallet?.available_minor || 0) >= params.grossSpendMinor) {
+    postings.push(
+      { walletId: advWalletId, bucket: 'available_minor', direction: 'DEBIT', amountMinor: params.grossSpendMinor },
+      { walletId: advWalletId, bucket: 'spent_minor', direction: 'CREDIT', amountMinor: params.grossSpendMinor },
+      { walletId: platWalletId, bucket: 'spent_minor', direction: 'DEBIT', amountMinor: params.grossSpendMinor }
+    );
+  } else {
+    postings.push({ walletId: platWalletId, bucket: 'spent_minor', direction: 'DEBIT', amountMinor: params.grossSpendMinor });
+  }
+
+  if (params.publisherNetMinor > 0) {
+    postings.push({
+      walletId: pubWalletId,
+      bucket: 'available_minor',
+      direction: 'CREDIT',
+      amountMinor: params.publisherNetMinor,
+    });
+  }
+  if (params.commissionMinor > 0) {
+    postings.push({
+      walletId: platWalletId,
+      bucket: 'commissions_minor',
+      direction: 'CREDIT',
+      amountMinor: params.commissionMinor,
+    });
+  }
+
+  const tx = postDoubleEntryTransaction({
+    idempotencyKey: `settle_web_event_${params.eventId}`,
+    txType: 'WEB_AD_EVENT_SETTLEMENT',
+    referenceType: 'web_ad_event',
+    referenceId: params.eventId,
+    currency: campCurrency,
+    description: `Règlement événement Web Ads validé ${params.eventId}`,
+    postings,
+  });
+
+  if (!tx.deduplicated && isCrossCurrency && params.publisherNetMinor > 0) {
+    postPublisherFxClearingLeg({
+      idempotencyKey: `settle_web_event_${params.eventId}`,
+      referenceType: 'web_ad_event',
+      referenceId: params.eventId,
+      publisherUserId: params.publisherUserId,
+      campaignCurrency: campCurrency,
+      publisherCurrency: pubCurrency,
+      publisherNetCampaignMinor: params.publisherNetMinor,
+    });
+  }
+
+  return tx;
+}
+
 export function settleSponsoredAdminTrackingEvent(params: {
   eventId: string;
   publisherUserId: string;

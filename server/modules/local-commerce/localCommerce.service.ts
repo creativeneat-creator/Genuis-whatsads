@@ -2538,7 +2538,35 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
       </form>
     </section>
 
-    <footer>Vitrine locale propulsée par <a href="${escapeHtml(cleanBase)}/">${escapeHtml(cfg.siteName)}</a> · Commande vérifiée WhatsApp</footer>
+    ${(() => {
+      const comp = getComplementaryLocalBusinesses(biz.id, biz.countryCode, biz.city, biz.category, 3);
+      if (comp.length === 0) return '';
+      return `<section style="margin-top:20px" aria-label="Services complémentaires à proximité">
+        <div class="sec-head" style="margin-bottom:8px">
+          <h2 style="font-size:15px">Découvrir aussi près de chez vous</h2>
+          <a href="${escapeHtml(cleanBase)}/explorer/${encodeURIComponent(biz.countryCode.toLowerCase())}${biz.city ? '/' + encodeURIComponent(slugifyGeoSegment(biz.city)) : ''}" style="font-size:12px;font-weight:700;color:var(--brand);text-decoration:none">Explorer →</a>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px">
+          ${comp
+            .map(
+              (c) => `<a href="${escapeHtml(cleanBase)}/vitrine/${encodeURIComponent(c.slug)}" style="display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px;text-decoration:none;color:inherit">
+                ${
+                  c.logoUrl || c.coverImageUrl
+                    ? `<img src="${escapeHtml(c.logoUrl || c.coverImageUrl)}" alt="${escapeHtml(c.businessName)}" loading="lazy" style="width:42px;height:42px;border-radius:10px;object-fit:cover;flex-shrink:0;border:1px solid var(--line)" />`
+                    : `<div style="width:42px;height:42px;border-radius:10px;background:#ecfdf5;color:#059669;font-weight:900;display:flex;align-items:center;justify-content:center;flex-shrink:0">${escapeHtml(c.businessName.slice(0, 1).toUpperCase())}</div>`
+                }
+                <div style="min-width:0">
+                  <div style="font-size:13px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(c.businessName)}</div>
+                  <div style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(c.category)}${c.city ? ` · ${escapeHtml(c.city)}` : ''}</div>
+                </div>
+              </a>`
+            )
+            .join('')}
+        </div>
+      </section>`;
+    })()}
+
+    <footer>Vitrine locale propulsée par <a href="${escapeHtml(cleanBase)}/">${escapeHtml(cfg.siteName)}</a> · <a href="${escapeHtml(cleanBase)}/explorer">Explorer les services locaux</a> · Commande vérifiée WhatsApp</footer>
   </main>
 
   <div class="cart-bar" id="cart-bar">
@@ -2821,6 +2849,955 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
           .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error((d&&d.error)||'Erreur envoi');return d;});})
           .then(function(d){e.target.reset();show('Demande envoyée ! Code : '+(d&&d.order?d.order.verificationCode:'OK'));})
           .catch(function(err){show((err&&err.message)||'Impossible d’envoyer la demande.');});
+      });
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+// =============================================================================
+// Public Mini-Google Discovery Engine (/explorer & /api/v1/local-commerce/public/search)
+// Zero affiliate/private data exposure, meritocratic anti-fraud ranking & Ghost SEO
+// =============================================================================
+
+export interface PublicExplorerBusiness {
+  id: string;
+  slug: string;
+  businessName: string;
+  category: string;
+  categorySlug: string;
+  tagline: string;
+  countryCode: string;
+  city: string;
+  citySlug: string;
+  logoUrl: string;
+  coverImageUrl: string;
+  themeColor: string;
+  currency: string;
+  deliveryMode: DeliveryMode;
+  deliveryFeeMinor: number;
+  deliveryFreeThresholdMinor: number | null;
+  deliveryDelayLabel: string;
+  allowsDelivery: boolean;
+  allowsPickup: boolean;
+  isNationalOrOnline: boolean;
+  hasPromo: boolean;
+  productCount: number;
+  confirmedOrdersCount: number;
+  qualityScore: number;
+  url: string;
+}
+
+export interface PublicExplorerProduct {
+  id: string;
+  businessId: string;
+  businessSlug: string;
+  businessName: string;
+  category: string;
+  city: string;
+  countryCode: string;
+  itemType: 'product' | 'service' | 'offer';
+  title: string;
+  description: string;
+  priceMinor: number;
+  comparePriceMinor: number | null;
+  currency: string;
+  imageUrl: string;
+  isFeatured: boolean;
+  hasPromo: boolean;
+  allowsDelivery: boolean;
+  allowsPickup: boolean;
+  hasFreeDelivery: boolean;
+  deliveryMode: DeliveryMode;
+  deliveryDelayLabel: string;
+  url: string;
+}
+
+export interface PublicExplorerSearchResult {
+  query: string;
+  normalizedTokens: string[];
+  parsedIntent: {
+    wantsFreeDelivery: boolean;
+    wantsDelivery: boolean;
+    wantsPickup: boolean;
+    wantsPromo: boolean;
+  };
+  filters: {
+    country: string | null;
+    city: string | null;
+    category: string | null;
+    delivery: string | null;
+    promo: boolean;
+  };
+  businesses: PublicExplorerBusiness[];
+  products: PublicExplorerProduct[];
+  fallbackBusinesses: PublicExplorerBusiness[];
+  fallbackProducts: PublicExplorerProduct[];
+  isSparseLocalResult: boolean;
+  facets: {
+    countries: Array<{ code: string; count: number }>;
+    cities: Array<{ name: string; slug: string; countryCode: string; count: number }>;
+    categories: Array<{ name: string; slug: string; count: number }>;
+  };
+  stats: {
+    totalPublishedBusinesses: number;
+    totalAvailableProducts: number;
+    matchedBusinesses: number;
+    matchedProducts: number;
+  };
+}
+
+export function slugifyGeoSegment(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function normalizeSearchText(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const EXPLORER_STOP_WORDS = new Set([
+  'je', 'cherche', 'trouver', 'trouve', 'ou', 'un', 'une', 'des', 'de', 'du', 'la', 'le', 'les',
+  'a', 'au', 'aux', 'en', 'et', 'pour', 'avec', 'sans', 'sur', 'dans', 'pres', 'proche', 'moi',
+  'mon', 'ma', 'mes', 'est', 'ce', 'que', 'qui', 'veux', 'besoin', 'acheter', 'commander', 'service',
+  'services', 'boutique', 'magasin', 'vitrine', 'meilleur', 'meilleure', 'pas', 'cher',
+]);
+
+function deliveryFlags(mode: DeliveryMode, feeMinor: number, freeThresholdMinor: number | null) {
+  const allowsDelivery = mode === 'local_delivery' || mode === 'both' || mode === 'national_shipping';
+  const allowsPickup = mode === 'pickup' || mode === 'both';
+  const isNationalOrOnline = mode === 'national_shipping' || mode === 'digital_service';
+  const hasFreeDelivery = allowsDelivery && (feeMinor === 0 || (freeThresholdMinor !== null && freeThresholdMinor >= 0));
+  return { allowsDelivery, allowsPickup, isNationalOrOnline, hasFreeDelivery };
+}
+
+export function getComplementaryLocalBusinesses(
+  excludeBusinessId: string,
+  countryCode: string,
+  city: string,
+  category: string,
+  limit = 3
+): Array<{ id: string; slug: string; businessName: string; category: string; city: string; countryCode: string; logoUrl: string; coverImageUrl: string }> {
+  const db = getDb();
+  const catNorm = normalizeSearchText(category);
+  const cityNorm = normalizeSearchText(city);
+  const cc = String(countryCode || '').trim().toUpperCase();
+  const rows = db
+    .prepare(
+      `SELECT id, slug, business_name, category, city, country_code, logo_url, cover_image_url, updated_at
+       FROM businesses
+       WHERE status = 'published' AND id != ?
+       ORDER BY CASE WHEN UPPER(country_code) = ? THEN 0 ELSE 1 END, updated_at DESC
+       LIMIT 60`
+    )
+    .all(excludeBusinessId, cc) as Array<Record<string, unknown>>;
+
+  const nonCompeting = rows.filter((r) => normalizeSearchText(String(r.category || '')) !== catNorm);
+  nonCompeting.sort((a, b) => {
+    const aSameCity = cityNorm && normalizeSearchText(String(a.city || '')) === cityNorm ? 0 : 1;
+    const bSameCity = cityNorm && normalizeSearchText(String(b.city || '')) === cityNorm ? 0 : 1;
+    if (aSameCity !== bSameCity) return aSameCity - bSameCity;
+    const aSameCountry = String(a.country_code || '').toUpperCase() === cc ? 0 : 1;
+    const bSameCountry = String(b.country_code || '').toUpperCase() === cc ? 0 : 1;
+    return aSameCountry - bSameCountry;
+  });
+
+  return nonCompeting.slice(0, limit).map((r) => ({
+    id: String(r.id),
+    slug: String(r.slug),
+    businessName: String(r.business_name),
+    category: String(r.category || 'Commerce local'),
+    city: String(r.city || ''),
+    countryCode: String(r.country_code || 'BJ'),
+    logoUrl: String(r.logo_url || ''),
+    coverImageUrl: String(r.cover_image_url || ''),
+  }));
+}
+
+export function getGhostSeoExplorerClusters(minCount = 3): Array<{
+  countryCode: string;
+  countrySlug: string;
+  city: string;
+  citySlug: string;
+  category: string | null;
+  categorySlug: string | null;
+  count: number;
+}> {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT UPPER(country_code) as country_code, city, category
+       FROM businesses
+       WHERE status = 'published' AND city IS NOT NULL AND LENGTH(TRIM(city)) > 0`
+    )
+    .all() as Array<{ country_code: string; city: string; category: string }>;
+
+  const cityMap = new Map<string, { countryCode: string; city: string; count: number }>();
+  const cityCatMap = new Map<string, { countryCode: string; city: string; category: string; count: number }>();
+
+  for (const r of rows) {
+    const cc = String(r.country_code || '').toUpperCase();
+    const city = String(r.city || '').trim();
+    const cat = String(r.category || '').trim();
+    const cSlug = slugifyGeoSegment(city);
+    if (!cc || !cSlug) continue;
+    const cKey = `${cc}::${cSlug}`;
+    const prevCity = cityMap.get(cKey);
+    if (prevCity) prevCity.count += 1;
+    else cityMap.set(cKey, { countryCode: cc, city, count: 1 });
+
+    const catSlug = slugifyGeoSegment(cat);
+    if (catSlug) {
+      const ccKey = `${cc}::${cSlug}::${catSlug}`;
+      const prevCat = cityCatMap.get(ccKey);
+      if (prevCat) prevCat.count += 1;
+      else cityCatMap.set(ccKey, { countryCode: cc, city, category: cat, count: 1 });
+    }
+  }
+
+  const out: Array<{
+    countryCode: string;
+    countrySlug: string;
+    city: string;
+    citySlug: string;
+    category: string | null;
+    categorySlug: string | null;
+    count: number;
+  }> = [];
+
+  for (const v of cityMap.values()) {
+    if (v.count >= minCount) {
+      out.push({
+        countryCode: v.countryCode,
+        countrySlug: v.countryCode.toLowerCase(),
+        city: v.city,
+        citySlug: slugifyGeoSegment(v.city),
+        category: null,
+        categorySlug: null,
+        count: v.count,
+      });
+    }
+  }
+  for (const v of cityCatMap.values()) {
+    if (v.count >= minCount) {
+      out.push({
+        countryCode: v.countryCode,
+        countrySlug: v.countryCode.toLowerCase(),
+        city: v.city,
+        citySlug: slugifyGeoSegment(v.city),
+        category: v.category,
+        categorySlug: slugifyGeoSegment(v.category),
+        count: v.count,
+      });
+    }
+  }
+
+  out.sort((a, b) => b.count - a.count);
+  return out;
+}
+
+export function searchPublicLocalCommerce(params: {
+  q?: string;
+  country?: string | null;
+  city?: string | null;
+  category?: string | null;
+  delivery?: string | null;
+  promo?: boolean;
+  limit?: number;
+}): PublicExplorerSearchResult {
+  const db = getDb();
+  const rawQuery = String(params.q || '').trim().slice(0, 120);
+  const normQuery = normalizeSearchText(rawQuery);
+  const wantsFreeDelivery = normQuery.includes('livraison gratuite') || normQuery.includes('livraison offerte') || params.delivery === 'free';
+  const wantsDelivery = wantsFreeDelivery || normQuery.includes('livraison') || normQuery.includes('livrer') || params.delivery === 'delivery';
+  const wantsPickup = normQuery.includes('retrait') || normQuery.includes('sur place') || params.delivery === 'pickup';
+  const wantsPromo = Boolean(params.promo) || normQuery.includes('promo') || normQuery.includes('reduction') || normQuery.includes('solde');
+
+  const rawTokens = normQuery
+    .split(' ')
+    .filter((t) => t.length >= 2 && !EXPLORER_STOP_WORDS.has(t));
+  const normalizedTokens = rawTokens.filter((t) => !['livraison', 'gratuite', 'offerte', 'retrait', 'promo', 'reduction', 'solde'].includes(t));
+
+  const countryFilter = params.country && params.country.trim() ? params.country.trim().toUpperCase().slice(0, 2) : null;
+  const cityFilterSlug = params.city && params.city.trim() ? slugifyGeoSegment(params.city) : null;
+  const categoryFilterSlug = params.category && params.category.trim() ? slugifyGeoSegment(params.category) : null;
+  const limit = Math.max(1, Math.min(48, Number(params.limit || 24)));
+
+  const bizRows = db
+    .prepare(
+      `SELECT id, slug, business_name, category, tagline, description, country_code, city, address_text,
+              logo_url, cover_image_url, theme_color, currency,
+              delivery_mode, delivery_fee_minor, delivery_free_threshold_minor, delivery_delay_label,
+              updated_at
+       FROM businesses
+       WHERE status = 'published'
+       ORDER BY updated_at DESC
+       LIMIT 500`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const orderCountsRows = db
+    .prepare(
+      `SELECT business_id, COUNT(*) as cnt
+       FROM business_orders
+       WHERE status = 'confirmed_sale'
+       GROUP BY business_id`
+    )
+    .all() as Array<{ business_id: string; cnt: number }>;
+  const orderCountMap = new Map<string, number>();
+  for (const r of orderCountsRows) {
+    orderCountMap.set(String(r.business_id), Number(r.cnt || 0));
+  }
+
+  const prodRows = db
+    .prepare(
+      `SELECT p.id, p.business_id, p.item_type, p.title, p.description, p.price_minor, p.compare_price_minor,
+              p.currency, p.category_label, p.image_url, p.is_featured, p.updated_at
+       FROM business_products p
+       JOIN businesses b ON b.id = p.business_id
+       WHERE p.available = 1 AND b.status = 'published'
+       ORDER BY p.is_featured DESC, p.updated_at DESC
+       LIMIT 1500`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const productsByBiz = new Map<string, Array<Record<string, unknown>>>();
+  for (const p of prodRows) {
+    const bid = String(p.business_id);
+    const list = productsByBiz.get(bid) || [];
+    list.push(p);
+    productsByBiz.set(bid, list);
+  }
+
+  // Build facets from all published businesses (before filtering)
+  const countryFacets = new Map<string, number>();
+  const cityFacets = new Map<string, { name: string; slug: string; countryCode: string; count: number }>();
+  const catFacets = new Map<string, { name: string; slug: string; count: number }>();
+
+  for (const r of bizRows) {
+    const cc = String(r.country_code || 'BJ').toUpperCase();
+    countryFacets.set(cc, (countryFacets.get(cc) || 0) + 1);
+    const cityName = String(r.city || '').trim();
+    const cSlug = slugifyGeoSegment(cityName);
+    if (cSlug) {
+      const ck = `${cc}::${cSlug}`;
+      const existing = cityFacets.get(ck);
+      if (existing) existing.count += 1;
+      else cityFacets.set(ck, { name: cityName, slug: cSlug, countryCode: cc, count: 1 });
+    }
+    const catName = String(r.category || 'Commerce local').trim();
+    const catSlug = slugifyGeoSegment(catName);
+    if (catSlug) {
+      const existing = catFacets.get(catSlug);
+      if (existing) existing.count += 1;
+      else catFacets.set(catSlug, { name: catName, slug: catSlug, count: 1 });
+    }
+  }
+
+  const nowMs = Date.now();
+  const buildBizEntry = (r: Record<string, unknown>): PublicExplorerBusiness & { _blob: string; _cityNorm: string; _updatedMs: number; _hasFreeDeliv: boolean } => {
+    const id = String(r.id);
+    const slug = String(r.slug);
+    const businessName = String(r.business_name);
+    const category = String(r.category || 'Commerce local');
+    const city = String(r.city || '');
+    const countryCode = String(r.country_code || 'BJ').toUpperCase();
+    const deliveryMode = (String(r.delivery_mode || 'both') as DeliveryMode);
+    const deliveryFeeMinor = Math.max(0, Number(r.delivery_fee_minor || 0));
+    const deliveryFreeThresholdMinor =
+      r.delivery_free_threshold_minor !== null && r.delivery_free_threshold_minor !== undefined
+        ? Math.max(0, Number(r.delivery_free_threshold_minor))
+        : null;
+    const flags = deliveryFlags(deliveryMode, deliveryFeeMinor, deliveryFreeThresholdMinor);
+    const bizProds = productsByBiz.get(id) || [];
+    const hasPromo = bizProds.some(
+      (p) => p.compare_price_minor != null && Number(p.compare_price_minor) > Number(p.price_minor || 0)
+    );
+    const withImagesCount = bizProds.filter((p) => String(p.image_url || '').trim().length > 0).length;
+    const confirmedOrdersCount = orderCountMap.get(id) || 0;
+    const updatedMs = Date.parse(String(r.updated_at || '')) || 0;
+    const daysOld = updatedMs > 0 ? Math.max(0, (nowMs - updatedMs) / 86_400_000) : 90;
+    const freshnessBoost = Math.max(0, Math.round(15 - Math.min(daysOld, 60) * 0.25));
+    const qualityScore = Math.min(
+      100,
+      20 +
+        Math.min(confirmedOrdersCount * 8, 32) +
+        Math.min(withImagesCount * 4, 20) +
+        (String(r.logo_url || '').trim() ? 6 : 0) +
+        (String(r.cover_image_url || '').trim() ? 6 : 0) +
+        freshnessBoost +
+        (hasPromo ? 4 : 0)
+    );
+    const prodText = bizProds
+      .slice(0, 12)
+      .map((p) => `${String(p.title || '')} ${String(p.category_label || '')}`)
+      .join(' ');
+    const blob = normalizeSearchText(
+      `${businessName} ${category} ${String(r.tagline || '')} ${String(r.description || '')} ${city} ${String(r.address_text || '')} ${countryCode} ${prodText}`
+    );
+
+    return {
+      id,
+      slug,
+      businessName,
+      category,
+      categorySlug: slugifyGeoSegment(category),
+      tagline: String(r.tagline || ''),
+      countryCode,
+      city,
+      citySlug: slugifyGeoSegment(city),
+      logoUrl: String(r.logo_url || ''),
+      coverImageUrl: String(r.cover_image_url || ''),
+      themeColor: String(r.theme_color || '#059669'),
+      currency: String(r.currency || 'XOF'),
+      deliveryMode,
+      deliveryFeeMinor,
+      deliveryFreeThresholdMinor,
+      deliveryDelayLabel: String(r.delivery_delay_label || ''),
+      allowsDelivery: flags.allowsDelivery,
+      allowsPickup: flags.allowsPickup,
+      isNationalOrOnline: flags.isNationalOrOnline,
+      hasPromo,
+      productCount: bizProds.length,
+      confirmedOrdersCount,
+      qualityScore,
+      url: `/vitrine/${encodeURIComponent(slug)}`,
+      _blob: blob,
+      _cityNorm: normalizeSearchText(city),
+      _updatedMs: updatedMs,
+      _hasFreeDeliv: flags.hasFreeDelivery,
+    };
+  };
+
+  const allBizEntries = bizRows.map(buildBizEntry);
+  const bizById = new Map(allBizEntries.map((b) => [b.id, b]));
+
+  const scoreBusiness = (b: ReturnType<typeof buildBizEntry>): number => {
+    let score = b.qualityScore;
+    if (normalizedTokens.length === 0) return score;
+    let matched = 0;
+    const nameNorm = normalizeSearchText(b.businessName);
+    const catNorm = normalizeSearchText(b.category);
+    for (const tok of normalizedTokens) {
+      if (b._blob.includes(tok)) {
+        matched += 1;
+        score += nameNorm.includes(tok) ? 28 : catNorm.includes(tok) ? 20 : b._cityNorm.includes(tok) ? 18 : 10;
+      }
+    }
+    if (matched === 0) return -1;
+    if (matched === normalizedTokens.length) score += 20;
+    return score;
+  };
+
+  const matchesIntentFlags = (b: ReturnType<typeof buildBizEntry>): boolean => {
+    if (wantsFreeDelivery && !b._hasFreeDeliv) return false;
+    if (wantsDelivery && !b.allowsDelivery) return false;
+    if (wantsPickup && !b.allowsPickup) return false;
+    if (wantsPromo && !b.hasPromo) return false;
+    return true;
+  };
+
+  const scoredBiz: Array<{ entry: ReturnType<typeof buildBizEntry>; score: number }> = [];
+  for (const b of allBizEntries) {
+    if (countryFilter && b.countryCode !== countryFilter) continue;
+    if (cityFilterSlug && b.citySlug !== cityFilterSlug) continue;
+    if (categoryFilterSlug && b.categorySlug !== categoryFilterSlug) continue;
+    if (!matchesIntentFlags(b)) continue;
+    const s = scoreBusiness(b);
+    if (s >= 0) scoredBiz.push({ entry: b, score: s });
+  }
+  scoredBiz.sort((a, b) => b.score - a.score || b.entry._updatedMs - a.entry._updatedMs);
+
+  const stripInternal = (e: ReturnType<typeof buildBizEntry>): PublicExplorerBusiness => {
+    const { _blob, _cityNorm, _updatedMs, _hasFreeDeliv, ...pub } = e;
+    void _blob;
+    void _cityNorm;
+    void _updatedMs;
+    void _hasFreeDeliv;
+    return pub;
+  };
+
+  const businesses = scoredBiz.slice(0, limit).map((x) => stripInternal(x.entry));
+  const matchedBizIds = new Set(businesses.map((b) => b.id));
+
+  // Score matching products/services directly (Google that closes on WhatsApp)
+  const scoredProds: Array<{ entry: PublicExplorerProduct; score: number }> = [];
+  for (const p of prodRows) {
+    const b = bizById.get(String(p.business_id));
+    if (!b) continue;
+    if (countryFilter && b.countryCode !== countryFilter) continue;
+    if (cityFilterSlug && b.citySlug !== cityFilterSlug) continue;
+    if (categoryFilterSlug && b.categorySlug !== categoryFilterSlug) continue;
+    const priceMinor = Math.max(0, Number(p.price_minor || 0));
+    const comparePriceMinor =
+      p.compare_price_minor !== null && p.compare_price_minor !== undefined ? Math.max(0, Number(p.compare_price_minor)) : null;
+    const hasPromo = comparePriceMinor !== null && comparePriceMinor > priceMinor;
+    if (wantsPromo && !hasPromo) continue;
+    if (wantsFreeDelivery && !b._hasFreeDeliv) continue;
+    if (wantsDelivery && !b.allowsDelivery) continue;
+    if (wantsPickup && !b.allowsPickup) continue;
+
+    const pTitleNorm = normalizeSearchText(String(p.title || ''));
+    const pBlob = normalizeSearchText(
+      `${String(p.title || '')} ${String(p.description || '')} ${String(p.category_label || '')} ${b.businessName} ${b.category} ${b.city}`
+    );
+    let score = b.qualityScore + (Boolean(p.is_featured) ? 14 : 0) + (String(p.image_url || '').trim() ? 10 : 0) + (hasPromo ? 8 : 0);
+    if (normalizedTokens.length > 0) {
+      let matched = 0;
+      for (const tok of normalizedTokens) {
+        if (pBlob.includes(tok)) {
+          matched += 1;
+          score += pTitleNorm.includes(tok) ? 30 : 12;
+        }
+      }
+      if (matched === 0) continue;
+      if (matched === normalizedTokens.length) score += 20;
+    }
+
+    scoredProds.push({
+      score,
+      entry: {
+        id: String(p.id),
+        businessId: b.id,
+        businessSlug: b.slug,
+        businessName: b.businessName,
+        category: b.category,
+        city: b.city,
+        countryCode: b.countryCode,
+        itemType: (String(p.item_type || 'product') as 'product' | 'service' | 'offer'),
+        title: String(p.title || ''),
+        description: String(p.description || '').slice(0, 140),
+        priceMinor,
+        comparePriceMinor,
+        currency: String(p.currency || b.currency || 'XOF'),
+        imageUrl: String(p.image_url || b.coverImageUrl || ''),
+        isFeatured: Boolean(p.is_featured),
+        hasPromo,
+        allowsDelivery: b.allowsDelivery,
+        allowsPickup: b.allowsPickup,
+        hasFreeDelivery: b._hasFreeDeliv,
+        deliveryMode: b.deliveryMode,
+        deliveryDelayLabel: b.deliveryDelayLabel,
+        url: `/vitrine/${encodeURIComponent(b.slug)}?product=${encodeURIComponent(String(p.id))}`,
+      },
+    });
+  }
+  scoredProds.sort((a, b) => b.score - a.score);
+  const products = scoredProds.slice(0, limit).map((x) => x.entry);
+
+  // Anti-empty-city fallback: when < 3 businesses match, suggest national shipping / digital services
+  const isSparseLocalResult = businesses.length < 3;
+  let fallbackBusinesses: PublicExplorerBusiness[] = [];
+  let fallbackProducts: PublicExplorerProduct[] = [];
+  if (isSparseLocalResult) {
+    const fbCandidates = allBizEntries
+      .filter((b) => !matchedBizIds.has(b.id) && (b.isNationalOrOnline || (countryFilter ? b.countryCode === countryFilter : true)))
+      .sort((a, b) => {
+        const aNat = a.isNationalOrOnline ? 0 : 1;
+        const bNat = b.isNationalOrOnline ? 0 : 1;
+        if (aNat !== bNat) return aNat - bNat;
+        return b.qualityScore - a.qualityScore;
+      })
+      .slice(0, 6);
+    fallbackBusinesses = fbCandidates.map(stripInternal);
+    const fbIds = new Set(fallbackBusinesses.map((b) => b.id));
+    fallbackProducts = prodRows
+      .filter((p) => fbIds.has(String(p.business_id)))
+      .slice(0, 6)
+      .map((p) => {
+        const b = bizById.get(String(p.business_id))!;
+        const priceMinor = Math.max(0, Number(p.price_minor || 0));
+        const comparePriceMinor =
+          p.compare_price_minor !== null && p.compare_price_minor !== undefined ? Math.max(0, Number(p.compare_price_minor)) : null;
+        return {
+          id: String(p.id),
+          businessId: b.id,
+          businessSlug: b.slug,
+          businessName: b.businessName,
+          category: b.category,
+          city: b.city,
+          countryCode: b.countryCode,
+          itemType: (String(p.item_type || 'product') as 'product' | 'service' | 'offer'),
+          title: String(p.title || ''),
+          description: String(p.description || '').slice(0, 140),
+          priceMinor,
+          comparePriceMinor,
+          currency: String(p.currency || b.currency || 'XOF'),
+          imageUrl: String(p.image_url || b.coverImageUrl || ''),
+          isFeatured: Boolean(p.is_featured),
+          hasPromo: comparePriceMinor !== null && comparePriceMinor > priceMinor,
+          allowsDelivery: b.allowsDelivery,
+          allowsPickup: b.allowsPickup,
+          hasFreeDelivery: b._hasFreeDeliv,
+          deliveryMode: b.deliveryMode,
+          deliveryDelayLabel: b.deliveryDelayLabel,
+          url: `/vitrine/${encodeURIComponent(b.slug)}?product=${encodeURIComponent(String(p.id))}`,
+        };
+      });
+  }
+
+  return {
+    query: rawQuery,
+    normalizedTokens,
+    parsedIntent: { wantsFreeDelivery, wantsDelivery, wantsPickup, wantsPromo },
+    filters: {
+      country: countryFilter,
+      city: cityFilterSlug,
+      category: categoryFilterSlug,
+      delivery: params.delivery || null,
+      promo: Boolean(params.promo),
+    },
+    businesses,
+    products,
+    fallbackBusinesses,
+    fallbackProducts,
+    isSparseLocalResult,
+    facets: {
+      countries: Array.from(countryFacets.entries())
+        .map(([code, count]) => ({ code, count }))
+        .sort((a, b) => b.count - a.count),
+      cities: Array.from(cityFacets.values()).sort((a, b) => b.count - a.count).slice(0, 30),
+      categories: Array.from(catFacets.values()).sort((a, b) => b.count - a.count).slice(0, 30),
+    },
+    stats: {
+      totalPublishedBusinesses: allBizEntries.length,
+      totalAvailableProducts: prodRows.length,
+      matchedBusinesses: scoredBiz.length,
+      matchedProducts: scoredProds.length,
+    },
+  };
+}
+
+export function renderLocalExplorerHtml(params: {
+  baseUrl: string;
+  q?: string;
+  country?: string | null;
+  city?: string | null;
+  category?: string | null;
+  delivery?: string | null;
+  promo?: boolean;
+}): string {
+  const cleanBase = params.baseUrl.replace(/\/+$/, '');
+  const cfg = getAdminSiteSettings();
+  const data = searchPublicLocalCommerce({
+    q: params.q,
+    country: params.country,
+    city: params.city,
+    category: params.category,
+    delivery: params.delivery,
+    promo: params.promo,
+    limit: 24,
+  });
+
+  const cityObj = data.filters.city ? data.facets.cities.find((c) => c.slug === data.filters.city) : null;
+  const catObj = data.filters.category ? data.facets.categories.find((c) => c.slug === data.filters.category) : null;
+  const titleParts = [
+    catObj ? catObj.name : 'Services & Vitrines Locales',
+    cityObj ? `à ${cityObj.name}` : data.filters.country ? `(${data.filters.country})` : '',
+  ].filter(Boolean);
+  const pageHeading = titleParts.join(' ');
+  const pageTitle = `${pageHeading} | Explorer ${cfg.siteName}`;
+  const pageDesc = `Trouvez des commerces, services et produits vérifiés${cityObj ? ` à ${cityObj.name}` : ''} et commandez directement sur WhatsApp.`;
+
+  const pathSegs = ['/explorer'];
+  if (data.filters.country) pathSegs.push(encodeURIComponent(data.filters.country.toLowerCase()));
+  if (data.filters.city) pathSegs.push(encodeURIComponent(data.filters.city));
+  if (data.filters.category) pathSegs.push(encodeURIComponent(data.filters.category));
+  const canonical = `${cleanBase}${pathSegs.join('/')}`;
+
+  const jsonLd = safeJsonLd({
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: pageTitle,
+    description: pageDesc,
+    url: canonical,
+    mainEntity: {
+      '@type': 'ItemList',
+      numberOfItems: data.businesses.length,
+      itemListElement: data.businesses.slice(0, 20).map((b, i) => ({
+        '@type': 'ListItem',
+        position: i + 1,
+        name: b.businessName,
+        url: `${cleanBase}/vitrine/${encodeURIComponent(b.slug)}`,
+      })),
+    },
+  });
+
+  const initPayload = JSON.stringify(data).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+
+  const prodCardsHtml = data.products
+    .slice(0, 12)
+    .map(
+      (p) => `<a class="pcard" href="${escapeHtml(p.url)}">
+        <div class="pimg">${
+          p.imageUrl
+            ? `<img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.title)}" loading="lazy" />`
+            : `<div class="pph">${escapeHtml(p.title.slice(0, 1).toUpperCase())}</div>`
+        }${p.hasPromo ? `<span class="badge-promo">PROMO</span>` : ''}</div>
+        <div class="pbody">
+          <div class="ptitle">${escapeHtml(p.title)}</div>
+          <div class="pmeta">${escapeHtml(p.businessName)}${p.city ? ` · ${escapeHtml(p.city)}` : ''}</div>
+          <div class="pprice">${p.priceMinor > 0 ? `${p.priceMinor.toLocaleString('fr-FR')} ${escapeHtml(p.currency)}` : 'Sur devis'}${
+            p.hasPromo && p.comparePriceMinor
+              ? ` <span class="pold">${p.comparePriceMinor.toLocaleString('fr-FR')}</span>`
+              : ''
+          }</div>
+          <div class="pcta">Commander sur WhatsApp →</div>
+        </div>
+      </a>`
+    )
+    .join('');
+
+  const bizCardsHtml = data.businesses
+    .map(
+      (b) => `<a class="bcard" href="${escapeHtml(b.url)}">
+        <div class="btop">
+          ${
+            b.logoUrl || b.coverImageUrl
+              ? `<img class="blogo" src="${escapeHtml(b.logoUrl || b.coverImageUrl)}" alt="${escapeHtml(b.businessName)}" loading="lazy" />`
+              : `<div class="blogo bph">${escapeHtml(b.businessName.slice(0, 1).toUpperCase())}</div>`
+          }
+          <div style="min-width:0;flex:1">
+            <div class="bname">${escapeHtml(b.businessName)}</div>
+            <div class="bsub">${escapeHtml(b.category)}${b.city ? ` · ${escapeHtml(b.city)}` : ''} (${escapeHtml(b.countryCode)})</div>
+          </div>
+          ${b.confirmedOrdersCount > 0 ? `<span class="bbadge">✓ ${b.confirmedOrdersCount}</span>` : ''}
+        </div>
+        ${b.tagline ? `<p class="btag">${escapeHtml(b.tagline)}</p>` : ''}
+        <div class="bpills">
+          ${b.allowsDelivery ? `<span class="bpill">Livraison</span>` : ''}
+          ${b.allowsPickup ? `<span class="bpill">Retrait</span>` : ''}
+          ${b.hasPromo ? `<span class="bpill promo">En promo</span>` : ''}
+          ${b.productCount > 0 ? `<span class="bpill">${b.productCount} offre(s)</span>` : ''}
+        </div>
+      </a>`
+    )
+    .join('');
+
+  return `<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(pageTitle)}</title>
+  <meta name="description" content="${escapeHtml(pageDesc)}" />
+  <link rel="canonical" href="${escapeHtml(canonical)}" />
+  <meta property="og:title" content="${escapeHtml(pageTitle)}" />
+  <meta property="og:description" content="${escapeHtml(pageDesc)}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="${escapeHtml(canonical)}" />
+  <script type="application/ld+json">${jsonLd}</script>
+  <style>
+    :root{--bg:#f8fafc;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:#059669;--brand-soft:#ecfdf5}
+    *{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);line-height:1.45}
+    .wrap{max-width:1080px;margin:0 auto;padding:18px 16px 64px}
+    .top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
+    .brand{display:inline-flex;align-items:center;gap:8px;font-weight:900;font-size:15px;color:var(--ink);text-decoration:none}
+    .dot{width:10px;height:10px;border-radius:999px;background:var(--brand)}
+    .cta-top{font-size:12px;font-weight:700;color:var(--brand);background:var(--brand-soft);border:1px solid #a7f3d0;padding:7px 12px;border-radius:999px;text-decoration:none;white-space:nowrap}
+    .hero{background:#fff;border:1px solid var(--line);border-radius:24px;padding:24px 20px;box-shadow:0 8px 28px rgba(15,23,42,.04);margin-bottom:18px}
+    h1{margin:0 0 6px;font-size:clamp(22px,4vw,30px);letter-spacing:-.02em}
+    .lead{margin:0 0 16px;color:var(--muted);font-size:14px}
+    .searchbox{display:flex;gap:8px;align-items:center;background:#f8fafc;border:2px solid var(--line);border-radius:16px;padding:6px 6px 6px 14px;transition:border-color .15s}
+    .searchbox:focus-within{border-color:var(--brand);background:#fff}
+    .searchbox input{flex:1;min-width:0;border:0;background:transparent;font-size:15px;outline:none;color:var(--ink);padding:8px 0}
+    .sbtn{border:0;border-radius:12px;background:var(--brand);color:#fff;font-weight:800;font-size:13.5px;padding:10px 18px;cursor:pointer;white-space:nowrap}
+    .filters{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+    .chip{border:1px solid var(--line);background:#fff;color:#334155;border-radius:999px;padding:6px 12px;font-size:12.5px;font-weight:700;cursor:pointer;transition:all .15s}
+    .chip.active{background:var(--brand);border-color:var(--brand);color:#fff}
+    .sel{border:1px solid var(--line);background:#fff;color:#334155;border-radius:999px;padding:6px 10px;font-size:12.5px;font-weight:600;max-width:190px}
+    .sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:20px 0 10px}
+    .sec-head h2{margin:0;font-size:16px;font-weight:800}
+    .sec-head span{font-size:12px;color:var(--muted);font-weight:600}
+    .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+    .pcard{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;text-decoration:none;color:inherit;transition:transform .12s,box-shadow .12s}
+    .pcard:hover,.bcard:hover{transform:translateY(-2px);box-shadow:0 10px 24px rgba(15,23,42,.07)}
+    .pimg{position:relative;aspect-ratio:4/3;background:#f1f5f9;overflow:hidden}
+    .pimg img{width:100%;height:100%;object-fit:cover;display:block}
+    .pph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:900;color:#94a3b8}
+    .badge-promo{position:absolute;top:8px;left:8px;background:#e11d48;color:#fff;font-size:10px;font-weight:900;padding:3px 7px;border-radius:999px}
+    .pbody{padding:11px 12px;display:flex;flex-direction:column;gap:4px;flex:1}
+    .ptitle{font-size:14px;font-weight:800;line-height:1.25}
+    .pmeta{font-size:11.5px;color:var(--muted)}
+    .pprice{font-size:14px;font-weight:900;color:var(--brand);margin-top:2px}
+    .pold{font-size:11.5px;color:#94a3b8;text-decoration:line-through;font-weight:600}
+    .pcta{margin-top:auto;padding-top:6px;font-size:12px;font-weight:800;color:#065f46}
+    .bgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
+    .bcard{display:flex;flex-direction:column;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;text-decoration:none;color:inherit;transition:transform .12s,box-shadow .12s}
+    .btop{display:flex;align-items:center;gap:11px}
+    .blogo{width:46px;height:46px;border-radius:12px;object-fit:cover;border:1px solid var(--line);flex-shrink:0}
+    .bph{background:var(--brand-soft);color:var(--brand);font-weight:900;font-size:18px;display:flex;align-items:center;justify-content:center}
+    .bname{font-size:14.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .bsub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .bbadge{font-size:11px;font-weight:800;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;padding:3px 7px;border-radius:999px;white-space:nowrap}
+    .btag{margin:0;font-size:12.5px;color:#475569;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    .bpills{display:flex;flex-wrap:wrap;gap:6px}
+    .bpill{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:#f1f5f9;color:#334155}
+    .bpill.promo{background:#fff1f2;color:#be123c}
+    .empty-box{background:linear-gradient(135deg,#ecfdf5,#f0fdfa);border:1px solid #a7f3d0;border-radius:18px;padding:18px;margin-top:20px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+    .empty-box h3{margin:0 0 4px;font-size:15px;color:#065f46}
+    .empty-box p{margin:0;font-size:13px;color:#047857}
+    .empty-btn{background:var(--brand);color:#fff;text-decoration:none;font-size:13px;font-weight:800;padding:10px 16px;border-radius:12px;white-space:nowrap}
+    footer{margin-top:36px;text-align:center;font-size:12px;color:var(--muted)}
+    footer a{color:var(--brand);font-weight:700;text-decoration:none}
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="top">
+      <a class="brand" href="${escapeHtml(cleanBase)}/"><span class="dot"></span>${escapeHtml(cfg.siteName)} · Explorer</a>
+      <a class="cta-top" href="${escapeHtml(cleanBase)}/?mode=register&role=advertiser">Créer ma vitrine gratuite</a>
+    </div>
+
+    <section class="hero">
+      <h1>${escapeHtml(pageHeading)}</h1>
+      <p class="lead">Recherchez des produits, services et boutiques vérifiées près de chez vous — et commandez directement sur WhatsApp.</p>
+      <form id="exp-form" class="searchbox" role="search">
+        <input id="exp-q" type="search" value="${escapeHtml(data.query)}" placeholder="Ex : resto grillades Cotonou, coiffure livraison gratuite, promo chaussures..." autocomplete="off" />
+        <button class="sbtn" type="submit">Rechercher</button>
+      </form>
+      <div class="filters">
+        <button type="button" class="chip ${!data.filters.delivery && !data.filters.promo ? 'active' : ''}" data-filter="all">Tout</button>
+        <button type="button" class="chip ${data.filters.delivery === 'delivery' ? 'active' : ''}" data-filter="delivery">Livraison</button>
+        <button type="button" class="chip ${data.filters.delivery === 'pickup' ? 'active' : ''}" data-filter="pickup">Retrait</button>
+        <button type="button" class="chip ${data.filters.delivery === 'free' ? 'active' : ''}" data-filter="free">Livraison gratuite</button>
+        <button type="button" class="chip ${data.filters.promo ? 'active' : ''}" data-filter="promo">En promo</button>
+        <select id="exp-city" class="sel" aria-label="Filtrer par ville">
+          <option value="">Toutes les villes</option>
+          ${data.facets.cities
+            .map((c) => `<option value="${escapeHtml(c.slug)}"${data.filters.city === c.slug ? ' selected' : ''}>${escapeHtml(c.name)} (${c.count})</option>`)
+            .join('')}
+        </select>
+        <select id="exp-cat" class="sel" aria-label="Filtrer par catégorie">
+          <option value="">Toutes catégories</option>
+          ${data.facets.categories
+            .map((c) => `<option value="${escapeHtml(c.slug)}"${data.filters.category === c.slug ? ' selected' : ''}>${escapeHtml(c.name)} (${c.count})</option>`)
+            .join('')}
+        </select>
+      </div>
+    </section>
+
+    <section id="sec-products" style="display:${data.products.length > 0 ? 'block' : 'none'}">
+      <div class="sec-head">
+        <h2>Produits & services prêts à commander</h2>
+        <span id="cnt-products">${data.stats.matchedProducts} résultat(s)</span>
+      </div>
+      <div class="pgrid" id="grid-products">${prodCardsHtml}</div>
+    </section>
+
+    <section id="sec-businesses">
+      <div class="sec-head">
+        <h2>Vitrines locales vérifiées</h2>
+        <span id="cnt-businesses">${data.stats.matchedBusinesses} vitrine(s)</span>
+      </div>
+      <div class="bgrid" id="grid-businesses">${bizCardsHtml || '<p style="color:#64748b;font-size:13.5px">Aucune vitrine exacte sur ce filtre pour le moment.</p>'}</div>
+    </section>
+
+    <section id="sec-fallback" style="display:${data.fallbackBusinesses.length > 0 ? 'block' : 'none'}">
+      <div class="sec-head">
+        <h2>Aussi disponibles (livraison nationale / en ligne)</h2>
+        <span>Élargi automatiquement</span>
+      </div>
+      <div class="bgrid" id="grid-fallback"></div>
+    </section>
+
+    <div class="empty-box" id="anti-empty-cta" style="display:${data.isSparseLocalResult ? 'flex' : 'none'}">
+      <div>
+        <h3>Vous proposez ce service ici ?</h3>
+        <p>Créez votre vitrine locale gratuitement sur ${escapeHtml(cfg.siteName)} et prenez la 1ʳᵉ place sur cette recherche.</p>
+      </div>
+      <a class="empty-btn" href="${escapeHtml(cleanBase)}/?mode=register&role=advertiser">Créer ma vitrine (1ʳᵉ place)</a>
+    </div>
+
+    <footer>Propulsé par <a href="${escapeHtml(cleanBase)}/">${escapeHtml(cfg.siteName)}</a> · Découverte locale & Commandes WhatsApp vérifiées</footer>
+  </main>
+
+  <script>
+    (function(){
+      var initData=${initPayload};
+      var state={
+        q:initData.query||'',
+        country:initData.filters.country||'',
+        city:initData.filters.city||'',
+        category:initData.filters.category||'',
+        delivery:initData.filters.delivery||'',
+        promo:Boolean(initData.filters.promo)
+      };
+      var qInput=document.getElementById('exp-q');
+      var citySel=document.getElementById('exp-city');
+      var catSel=document.getElementById('exp-cat');
+      var timer=null;
+      function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+      function fmtPrice(n,cur){return Number(n||0)>0?Number(n).toLocaleString('fr-FR')+' '+esc(cur||'XOF'):'Sur devis';}
+      function renderProdCard(p){
+        var img=p.imageUrl?'<img src="'+esc(p.imageUrl)+'" alt="'+esc(p.title)+'" loading="lazy" />':'<div class="pph">'+esc(String(p.title||'P').slice(0,1).toUpperCase())+'</div>';
+        var promo=p.hasPromo?'<span class="badge-promo">PROMO</span>':'';
+        var old=p.hasPromo&&p.comparePriceMinor?' <span class="pold">'+Number(p.comparePriceMinor).toLocaleString('fr-FR')+'</span>':'';
+        return '<a class="pcard" href="'+esc(p.url)+'"><div class="pimg">'+img+promo+'</div><div class="pbody"><div class="ptitle">'+esc(p.title)+'</div><div class="pmeta">'+esc(p.businessName)+(p.city?' · '+esc(p.city):'')+'</div><div class="pprice">'+fmtPrice(p.priceMinor,p.currency)+old+'</div><div class="pcta">Commander sur WhatsApp →</div></div></a>';
+      }
+      function renderBizCard(b){
+        var logo=b.logoUrl||b.coverImageUrl?'<img class="blogo" src="'+esc(b.logoUrl||b.coverImageUrl)+'" alt="'+esc(b.businessName)+'" loading="lazy" />':'<div class="blogo bph">'+esc(String(b.businessName||'V').slice(0,1).toUpperCase())+'</div>';
+        var badge=b.confirmedOrdersCount>0?'<span class="bbadge">✓ '+b.confirmedOrdersCount+'</span>':'';
+        var pills=(b.allowsDelivery?'<span class="bpill">Livraison</span>':'')+(b.allowsPickup?'<span class="bpill">Retrait</span>':'')+(b.hasPromo?'<span class="bpill promo">En promo</span>':'')+(b.productCount>0?'<span class="bpill">'+b.productCount+' offre(s)</span>':'');
+        return '<a class="bcard" href="'+esc(b.url)+'"><div class="btop">'+logo+'<div style="min-width:0;flex:1"><div class="bname">'+esc(b.businessName)+'</div><div class="bsub">'+esc(b.category)+(b.city?' · '+esc(b.city):'')+' ('+esc(b.countryCode)+')</div></div>'+badge+'</div>'+(b.tagline?'<p class="btag">'+esc(b.tagline)+'</p>':'')+'<div class="bpills">'+pills+'</div></a>';
+      }
+      function renderAll(d){
+        document.getElementById('sec-products').style.display=d.products.length>0?'block':'none';
+        document.getElementById('cnt-products').textContent=d.stats.matchedProducts+' résultat(s)';
+        document.getElementById('grid-products').innerHTML=d.products.slice(0,12).map(renderProdCard).join('');
+        document.getElementById('cnt-businesses').textContent=d.stats.matchedBusinesses+' vitrine(s)';
+        document.getElementById('grid-businesses').innerHTML=d.businesses.length>0?d.businesses.map(renderBizCard).join(''):'<p style="color:#64748b;font-size:13.5px">Aucune vitrine exacte sur ce filtre pour le moment.</p>';
+        document.getElementById('sec-fallback').style.display=d.fallbackBusinesses.length>0?'block':'none';
+        document.getElementById('grid-fallback').innerHTML=d.fallbackBusinesses.map(renderBizCard).join('');
+        document.getElementById('anti-empty-cta').style.display=d.isSparseLocalResult?'flex':'none';
+      }
+      function syncChips(){
+        document.querySelectorAll('.chip').forEach(function(ch){
+          var f=ch.getAttribute('data-filter');
+          var active=(f==='all'&&!state.delivery&&!state.promo)||(f==='promo'&&state.promo)||(f===state.delivery&&!state.promo);
+          ch.classList.toggle('active',Boolean(active));
+        });
+      }
+      function runSearch(){
+        var sp=new URLSearchParams();
+        if(state.q) sp.set('q',state.q);
+        if(state.country) sp.set('country',state.country);
+        if(state.city) sp.set('city',state.city);
+        if(state.category) sp.set('category',state.category);
+        if(state.delivery) sp.set('delivery',state.delivery);
+        if(state.promo) sp.set('promo','1');
+        fetch('/api/v1/local-commerce/public/search?'+sp.toString())
+          .then(function(r){return r.json();})
+          .then(function(d){renderAll(d);})
+          .catch(function(){});
+      }
+      renderAll(initData);
+      document.getElementById('exp-form').addEventListener('submit',function(e){e.preventDefault();state.q=qInput.value.trim();runSearch();});
+      qInput.addEventListener('input',function(){state.q=qInput.value.trim();clearTimeout(timer);timer=setTimeout(runSearch,220);});
+      citySel.addEventListener('change',function(){state.city=citySel.value;runSearch();});
+      catSel.addEventListener('change',function(){state.category=catSel.value;runSearch();});
+      document.querySelectorAll('.chip').forEach(function(ch){
+        ch.addEventListener('click',function(){
+          var f=ch.getAttribute('data-filter');
+          if(f==='all'){state.delivery='';state.promo=false;}
+          else if(f==='promo'){state.promo=!state.promo;}
+          else{state.delivery=state.delivery===f?'':f;}
+          syncChips();
+          runSearch();
+        });
       });
     })();
   </script>

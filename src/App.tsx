@@ -8,6 +8,7 @@ import {
   LogOut,
   MoreHorizontal,
   PlusCircle,
+  Search,
   Shield,
   Store,
   User,
@@ -71,6 +72,7 @@ import { CONTENT_CATEGORY_CATALOG, INTEREST_CATALOG, LANGUAGE_CATALOG } from './
 import type { AppNotificationItem } from './components/NotificationCenter.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { ExplorerSpotlight } from './components/ExplorerSpotlight.tsx';
 import { playHumanHandoffChime } from './lib/advisorAudioChime.ts';
 import type {
   AiStudioCampaignContext,
@@ -289,6 +291,7 @@ export default function App() {
   const [showOnboardingGuide, setShowOnboardingGuide] = useState<boolean>(false);
   const [advisorOpen, setAdvisorOpen] = useState<boolean>(false);
   const [advisorUnread, setAdvisorUnread] = useState<boolean>(false);
+  const [explorerSpotlightOpen, setExplorerSpotlightOpen] = useState<boolean>(false);
 
   const openLegalPage = (
     doc: LegalDocTab,
@@ -473,6 +476,18 @@ export default function App() {
   const [showNotifs, setShowNotifs] = useState(false);
   const [showMobileMenuDrawer, setShowMobileMenuDrawer] = useState(false);
   const [showLandingPageWhileLoggedIn, setShowLandingPageWhileLoggedIn] = useState(false);
+
+  useEffect(() => {
+    if (!user || showLandingPageWhileLoggedIn || view !== 'workspace') return;
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setExplorerSpotlightOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, [user, showLandingPageWhileLoggedIn, view]);
   const [showExitChoiceModal, setShowExitChoiceModal] = useState(false);
   const [highlightCampaignBuilder, setHighlightCampaignBuilder] = useState(false);
   const [showPhoneCertModal, setShowPhoneCertModal] = useState(false);
@@ -1572,6 +1587,13 @@ export default function App() {
           }
         />
       </Suspense>
+      {Boolean(user) && !showLandingPageWhileLoggedIn && view === 'workspace' && (
+        <ExplorerSpotlight
+          open={explorerSpotlightOpen}
+          onClose={() => setExplorerSpotlightOpen(false)}
+          defaultCountry={user?.countryCode}
+        />
+      )}
     </>
   );
 
@@ -2099,6 +2121,15 @@ export default function App() {
 
           <div className="flex items-center gap-1 sm:gap-2 relative shrink-0">
             <OfflineIndicator />
+            <button
+              type="button"
+              onClick={() => setExplorerSpotlightOpen(true)}
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-slate-200 hover:bg-emerald-50 hover:border-emerald-200 text-slate-600 hover:text-emerald-700 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              aria-label="Rechercher des vitrines et services locaux (Ctrl+K)"
+              title="Rechercher des services locaux (Ctrl+K)"
+            >
+              <Search className="w-4 h-4" />
+            </button>
             <div className="hidden sm:block">
               <PWAInstallButton compact />
             </div>

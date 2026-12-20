@@ -115,12 +115,34 @@ export function AuthPortal({
   const [socialLoading, setSocialLoading] = useState<'google' | 'facebook' | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     apiRequest<{ adminClaimed: boolean; envPasscodeConfigured: boolean }>('/api/v1/auth/bootstrap-status')
-      .then(setBootstrapStatus)
+      .then((res) => {
+        if (!cancelled) setBootstrapStatus(res);
+      })
       .catch(() => {});
-    apiRequest<{ accounts: typeof testAccounts }>('/api/v1/auth/test-accounts')
-      .then((res) => setTestAccounts(res.accounts || []))
-      .catch(() => {});
+
+    const loadTestAccounts = (attempt: number) => {
+      apiRequest<{ accounts: typeof testAccounts }>('/api/v1/auth/test-accounts')
+        .then((res) => {
+          if (cancelled) return;
+          const list = Array.isArray(res.accounts) ? res.accounts : [];
+          setTestAccounts(list);
+          if (list.length === 0 && attempt < 2) {
+            setTimeout(() => loadTestAccounts(attempt + 1), 1500);
+          }
+        })
+        .catch(() => {
+          if (!cancelled && attempt < 3) {
+            setTimeout(() => loadTestAccounts(attempt + 1), 1500 * attempt);
+          }
+        });
+    };
+    loadTestAccounts(1);
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const handleQuickTestLogin = async (acc: { email: string; password: string }) => {

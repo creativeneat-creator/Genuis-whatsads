@@ -34,13 +34,17 @@ import {
   createBusinessOrderOrLead,
   getBusinessAffiliateSummary,
   getBusinessRoasSummary,
+  getComplementaryLocalBusinesses,
+  getGhostSeoExplorerClusters,
   getPublicAffiliateStorefronts,
   getPublisherAffiliateDashboard,
   listAllBusinessesForAdmin,
   listUserBusinesses,
   recordBusinessEvent,
   recordBusinessFallbackImpression,
+  renderLocalExplorerHtml,
   renderLocalStorefrontHtml,
+  searchPublicLocalCommerce,
   settleBusinessOrderAffiliatePayout,
   updateBusinessOrderStatus,
   updateBusinessProduct,
@@ -988,6 +992,41 @@ assert.ok(auditHtml.includes('wa_aff_'), 'Public storefront HTML must persist ?r
 assert.ok(auditHtml.includes('local_product_view'), 'Public storefront HTML must emit local_product_view on product interactions');
 assert.ok(!/commission/i.test(auditHtml), 'Public storefront HTML must NEVER leak commission text');
 console.log('✅ 18. Full product update, uppercase affiliateRef, delivery-fee-excluded commission, and localStorage attribution verified');
+
+// 19. Mini-Google Explorer (/explorer), natural-language search, privacy, Ghost SEO clusters, cross-discovery & conversational chat
+const expSearch = searchPublicLocalCommerce({ q: 'casquette promo', limit: 10 });
+assert.ok(expSearch.products.some((p) => p.title.includes('Casquette Collector Edition')), 'Explorer search must find matching product by keyword + promo intent');
+assert.ok(expSearch.parsedIntent.wantsPromo === true, 'Natural-language query must parse wantsPromo');
+const serializedExp = JSON.stringify(expSearch);
+assert.ok(!/affiliateDefaultBps|affiliate_default_bps|commissionPercent|affiliateCommissionBps/i.test(serializedExp), 'Public search MUST NEVER leak affiliate commission rates');
+
+const sparseSearch = searchPublicLocalCommerce({ q: 'introuvable_xyz_9999', country: 'BJ', limit: 6 });
+assert.equal(sparseSearch.businesses.length, 0);
+assert.equal(sparseSearch.isSparseLocalResult, true, 'Sparse query must set isSparseLocalResult');
+assert.ok(Array.isArray(sparseSearch.fallbackBusinesses), 'Sparse query must include fallbackBusinesses array');
+
+const compBiz = getComplementaryLocalBusinesses(quickBiz.id, quickBiz.countryCode, quickBiz.city, quickBiz.category, 3);
+assert.ok(
+  compBiz.every((c) => c.id !== quickBiz.id && c.category.toLowerCase() !== quickBiz.category.toLowerCase()),
+  'Complementary cross-discovery must NEVER show direct competitors or self'
+);
+
+const ghostClusters = getGhostSeoExplorerClusters(3);
+assert.ok(ghostClusters.every((cl) => cl.count >= 3), 'Ghost SEO clusters must strictly enforce >= 3 published businesses');
+
+const explorerHtml = renderLocalExplorerHtml({ baseUrl: 'https://whatsads.test', q: 'casquette' });
+assert.ok(explorerHtml.includes('CollectionPage') && explorerHtml.includes('ItemList'), 'Explorer SSR HTML must expose Schema.org CollectionPage + ItemList');
+assert.ok(explorerHtml.includes('Casquette Collector Edition'), 'Explorer SSR HTML must pre-render matching product');
+assert.ok(!/affiliate_default_bps|commissionPercent/i.test(explorerHtml), 'Explorer SSR HTML must NEVER leak affiliate rates');
+
+const chatExplorerEval = evaluateAdvisorMessage({
+  userMessage: 'Je cherche une casquette promo à Cotonou',
+  conversationHistory: [],
+  userRole: 'visitor',
+});
+assert.equal(chatExplorerEval.matchedTopic, 'local_explorer_search', 'Chat advisor must route discovery queries to local_explorer_search');
+assert.ok(chatExplorerEval.reply.includes('/explorer?q='), 'Chat advisor reply must link to /explorer');
+console.log('✅ 19. Mini-Google /explorer search, zero affiliate leakage, anti-empty-city fallback, cross-discovery, Ghost SEO & chat integration verified');
 
 const ledgerCheck = verifyLedgerIntegrity();
 assert.equal(ledgerCheck.balanced, true, 'Ledger must remain balanced after Web Ads tests');

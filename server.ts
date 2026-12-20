@@ -90,7 +90,7 @@ import {
   ensureDefaultFeatureFlagsSeeded,
   ensureSelfPlatformCanonicalAsset,
 } from './server/modules/asset-registry/assetRegistry.service.ts';
-import { renderLocalStorefrontHtml } from './server/modules/local-commerce/localCommerce.service.ts';
+import { renderLocalExplorerHtml, renderLocalStorefrontHtml } from './server/modules/local-commerce/localCommerce.service.ts';
 import { getGeniisAllowedOrigins } from './server/modules/bridge/geniisBridge.service.ts';
 import { trackingAndDocsRouter } from './server/routes/openapi.ts';
 import { renderRobotsTxt, renderSitemapXml, resolvePublicBaseUrl } from './server/modules/site/siteConfig.service.ts';
@@ -955,6 +955,33 @@ app.get('/createur/:slug', async (req, res, next) => {
   }
 });
 
+// Standalone Public Mini-Google Local Discovery Engine (/explorer, /explorer/:country/:city/:category)
+app.get(['/explorer', '/explorer/:country', '/explorer/:country/:city', '/explorer/:country/:city/:category'], rateLimit(120, 60_000), async (req, res, next) => {
+  try {
+    const start = Date.now();
+    const baseUrl = resolvePublicBaseUrl(req);
+    const html = renderLocalExplorerHtml({
+      baseUrl,
+      q: typeof req.query.q === 'string' ? req.query.q : '',
+      country: typeof req.params.country === 'string' ? req.params.country : typeof req.query.country === 'string' ? req.query.country : null,
+      city: typeof req.params.city === 'string' ? req.params.city : typeof req.query.city === 'string' ? req.query.city : null,
+      category: typeof req.params.category === 'string' ? req.params.category : typeof req.query.category === 'string' ? req.query.category : null,
+      delivery: typeof req.query.delivery === 'string' ? req.query.delivery : null,
+      promo: req.query.promo === '1' || req.query.promo === 'true',
+    });
+    const ua = String(req.headers['user-agent'] || '');
+    const bot = detectSearchBot(ua);
+    if (bot) {
+      logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 200, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=15, must-revalidate');
+    res.status(200).send(html);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Public Ultra-Fast SSR Local Commerce Storefront (/vitrine/:slug) — PageSpeed 98+ & Schema.org LocalBusiness
 app.get('/vitrine/:slug', rateLimit(120, 60_000), async (req, res, next) => {
   try {
@@ -1257,6 +1284,8 @@ async function startServer() {
       p.startsWith('/cw/') ||
       p.startsWith('/s/') ||
       p.startsWith('/vitrine/') ||
+      p === '/explorer' ||
+      p.startsWith('/explorer/') ||
       p.startsWith('/pub/') ||
       p.startsWith('/badge/')
     ) {

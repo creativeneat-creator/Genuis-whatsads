@@ -21,6 +21,7 @@ import {
   saveAdvisorUserMemory,
   type AdvisorUserMemory,
 } from './advisorMemory.service.ts';
+import { searchPublicLocalCommerce } from '../local-commerce/localCommerce.service.ts';
 
 export interface AdvisorQuickAction {
   label: string;
@@ -3285,6 +3286,64 @@ export function evaluateAdvisorMessage(input: {
                 { label: 'Ouvrir Vitrines & Local', action: 'open_local_commerce', variant: 'primary' },
                 { label: 'Guide par rôle (Chap. 7)', action: 'open_role_guide', variant: 'secondary' },
               ],
+        };
+      },
+    });
+  }
+
+  // Intent R2b-search: Conversational Mini-Google ("je cherche un photographe à Lomé", "où acheter des chaussures")
+  const asksLocalDiscovery =
+    /\b(je cherche|trouver un|trouver une|trouver des|ou acheter|ou trouver|cherche un|cherche une|cherche des)\b/i.test(normalizedMsg) &&
+    !hasAny(normalizedMsg, ['campagne', 'retrait', 'api', 'facture', 'ticket', 'admin', 'bug', 'erreur', 'preuve', 'capture', 'code', 'mot de passe', 'badge', 'sdk', 'template']);
+  if (asksLocalDiscovery) {
+    candidates.push({
+      topic: 'local_explorer_search',
+      score: 34,
+      build: () => {
+        const res = searchPublicLocalCommerce({ q: rawMsg, limit: 5 });
+        const qs = encodeURIComponent(rawMsg.trim());
+        if (res.businesses.length === 0 && res.products.length === 0) {
+          const fallbackLines = res.fallbackBusinesses
+            .slice(0, 3)
+            .map((b) => `• **${b.businessName}** (${b.category}${b.city ? ` · ${b.city}` : ''}) → \`${b.url}\``)
+            .join('\n');
+          return {
+            reply:
+              `Je n’ai pas encore trouvé de vitrine locale exacte pour **« ${rawMsg.trim()} »**.\n\n` +
+              (fallbackLines
+                ? `**Suggestions livrant à distance ou à proximité :**\n${fallbackLines}\n\n`
+                : '') +
+              `💡 Vous pouvez aussi élargir la recherche sur \`/explorer?q=${qs}\` — ou si vous proposez ce service, créer votre vitrine gratuite pour prendre la **1ʳᵉ place** !`,
+            escalatedToHuman: false,
+            confidenceScore: 0.94,
+            matchedTopic: 'local_explorer_search',
+            suggestedQuickActions: [{ label: 'Créer ma vitrine locale', action: 'open_local_commerce', variant: 'primary' }],
+          };
+        }
+        const prodLines = res.products
+          .slice(0, 4)
+          .map(
+            (p) =>
+              `• **${p.title}** (${p.priceMinor > 0 ? `${p.priceMinor.toLocaleString('fr-FR')} ${p.currency}` : 'Sur devis'}) — *${p.businessName}*${p.city ? ` · ${p.city}` : ''} → \`${p.url}\``
+          )
+          .join('\n');
+        const bizLines = res.businesses
+          .slice(0, 4)
+          .map(
+            (b) =>
+              `• **${b.businessName}** — ${b.category}${b.city ? ` · ${b.city}` : ''}${b.allowsDelivery ? ' · Livraison' : ''} → \`${b.url}\``
+          )
+          .join('\n');
+        return {
+          reply:
+            `**Résultats trouvés sur WhatsAds Explorer pour « ${rawMsg.trim()} » :**\n\n` +
+            (prodLines ? `**Produits & services prêts à commander sur WhatsApp :**\n${prodLines}\n\n` : '') +
+            (bizLines ? `**Vitrines vérifiées :**\n${bizLines}\n\n` : '') +
+            `🔎 Voir tous les résultats et filtres sur \`/explorer?q=${qs}\`.`,
+          escalatedToHuman: false,
+          confidenceScore: 0.96,
+          matchedTopic: 'local_explorer_search',
+          suggestedQuickActions: [{ label: 'Ouvrir Vitrines & Local', action: 'open_local_commerce', variant: 'secondary' }],
         };
       },
     });

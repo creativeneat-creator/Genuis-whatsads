@@ -109,6 +109,7 @@ export default defineConfig(() => {
             /^\/cw\//,
             /^\/s\//,
             /^\/vitrine\//,
+            /^\/explorer(\/|$)/,
             /^\/createur\//,
             /^\/pub\//,
             /^\/badge\//,

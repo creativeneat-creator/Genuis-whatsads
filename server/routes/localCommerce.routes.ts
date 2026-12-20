@@ -22,6 +22,7 @@ import {
   listUserBusinesses,
   listUserStudioAssetsForCommerce,
   recordBusinessEvent,
+  searchPublicLocalCommerce,
   settleBusinessOrderAffiliatePayout,
   updateBusinessOrderStatus,
   updateBusinessProduct,
@@ -43,6 +44,26 @@ localCommerceRouter.use((_req, res, next) => {
     return;
   }
   next();
+});
+
+// =============================================================================
+// Public Mini-Google Discovery Search (no auth, zero affiliate/private exposure)
+// =============================================================================
+localCommerceRouter.get('/public/search', (req, res) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const country = typeof req.query.country === 'string' ? req.query.country : null;
+    const city = typeof req.query.city === 'string' ? req.query.city : null;
+    const category = typeof req.query.category === 'string' ? req.query.category : null;
+    const delivery = typeof req.query.delivery === 'string' ? req.query.delivery : null;
+    const promo = req.query.promo === '1' || req.query.promo === 'true';
+    const limit = req.query.limit != null ? Number(req.query.limit) : 24;
+    const result = searchPublicLocalCommerce({ q, country, city, category, delivery, promo, limit });
+    res.setHeader('Cache-Control', 'public, max-age=15');
+    res.json(result);
+  } catch {
+    res.status(500).json({ error: 'Erreur lors de la recherche.' });
+  }
 });
 
 // =============================================================================

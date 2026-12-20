@@ -836,6 +836,46 @@ export function renderSitemapXml(baseUrl: string): string {
         priority: '0.8',
       });
     }
+    // Ghost SEO: index /explorer/:country/:city[/category] only when >= 3 published businesses exist (anti-empty-city)
+    const slugifyGeo = (raw: string) =>
+      String(raw || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60);
+    const clusterRows = db
+      .prepare(
+        `SELECT UPPER(country_code) as country_code, city, category
+         FROM businesses
+         WHERE status = 'published' AND city IS NOT NULL AND LENGTH(TRIM(city)) > 0`
+      )
+      .all() as Array<{ country_code: string; city: string; category: string }>;
+    const cityCounts = new Map<string, number>();
+    const cityCatCounts = new Map<string, number>();
+    for (const row of clusterRows) {
+      const cc = String(row.country_code || '').toLowerCase();
+      const cSlug = slugifyGeo(row.city);
+      if (!cc || !cSlug) continue;
+      const ck = `${cc}/${cSlug}`;
+      cityCounts.set(ck, (cityCounts.get(ck) || 0) + 1);
+      const catSlug = slugifyGeo(row.category);
+      if (catSlug) {
+        const cck = `${ck}/${catSlug}`;
+        cityCatCounts.set(cck, (cityCatCounts.get(cck) || 0) + 1);
+      }
+    }
+    for (const [key, count] of cityCounts.entries()) {
+      if (count >= 3) {
+        urls.push({ loc: `${cleanBase}/explorer/${key}`, changefreq: 'daily', priority: '0.82' });
+      }
+    }
+    for (const [key, count] of cityCatCounts.entries()) {
+      if (count >= 3) {
+        urls.push({ loc: `${cleanBase}/explorer/${key}`, changefreq: 'daily', priority: '0.78' });
+      }
+    }
   } catch {
     // non-blocking if DB not migrated yet
   }

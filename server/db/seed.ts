@@ -1316,6 +1316,220 @@ Ne partagez jamais vos bannières dans des groupes d'échange de clics. Un trafi
     ).run(now);
   }
 
+  // 5f. Seed v9 — 16 rich tips covering the complete Website Campaigns refonte (4 Publisher / 4 Advertiser / 4 Agency / 4 Admin)
+  const webTipsV9Migration = db
+    .prepare("SELECT version FROM schema_migrations WHERE version = 'v9_seed_web_refonte_16_tips'")
+    .get() as { version: string } | undefined;
+
+  if (!webTipsV9Migration) {
+    const webRefonte16Tips = [
+      // PUBLISHER (4)
+      {
+        id: 'tip-v9-pub-channels-redirect',
+        role: 'publisher',
+        category: 'onboarding',
+        badge: 'Canaux ↔ Sites Web',
+        title: 'Ajoutez votre site depuis « Mes Canaux » pour tout synchroniser automatiquement',
+        body: 'En choisissant « Site Web / Blog » dans Mes Canaux, vous êtes redirigé vers un assistant en 3 étapes (Domaine & Brand Safety → Vérification & Emplacement → Script /whatsads.js). Une fois terminé, cliquez sur « Terminer et revenir à Mes Canaux » : votre site apparaît aussitôt avec son statut réel et son badge Direct Deal.',
+        copyTemplate: `Astuce rapide Éditeur :
+1. Mes Canaux → Ajouter un canal → Site Web / Blog
+2. Saisissez votre domaine & configurez vos filtres Brand Safety
+3. Copiez le script /whatsads.js (< 4 Ko) puis revenez en 1 clic à Mes Canaux !`,
+      },
+      {
+        id: 'tip-v9-pub-tier-upgrade',
+        role: 'publisher',
+        category: 'earnings_boost',
+        badge: 'Paliers Qualité',
+        title: 'Passez de Standard à Certifié puis Premium pour maximiser vos revenus Web',
+        body: 'Votre palier éditeur Web évolue selon la vérification du domaine, le taux de vue réelle (vCPM), l’absence de fraude et vos Direct Deals actifs. Consultez votre grille exacte dans « Sites Web & Scripts » : plus votre score qualité est élevé, plus vos emplacements attirent des annonceurs exigeants et des forfaits rentables.',
+        copyTemplate: `Checklist pour débloquer le palier Premium Web :
+• Vérifier le domaine (DNS / meta / fichier)
+• Placer l'emplacement au-dessus de la ligne de flottaison (Zero-CLS)
+• Maintenir 0 strike anti-bot et activer le consentement /whatsads-consent.js
+• Ouvrir l'option Direct Deal Express sur vos pages phares`,
+      },
+      {
+        id: 'tip-v9-pub-community-xp-web',
+        role: 'publisher',
+        category: 'community',
+        badge: 'XP & Bonus Web',
+        title: 'Vos sites vérifiés et événements Web valides font grimper votre XP Communauté',
+        body: 'Chaque site vérifié, vos 50 premiers événements Web valides (verts) et votre 1er Direct Deal débloquent des défis XP et la certification « Expert Sites Web & Brand Safety ». Les réductions de commission débloquées dans la Boutique Communauté s’appliquent désormais aussi sur vos gains Web Ads !',
+        copyTemplate: `Défi Communauté Sites Web :
+Vérifiez votre site + validez 50 événements humains + signez 1 Direct Deal = XP bonus, badge certifié sur le Catalogue et réduction de commission active sur vos campagnes Web !`,
+      },
+      {
+        id: 'tip-v9-pub-domain-spoof-safe',
+        role: 'publisher',
+        category: 'compliance',
+        badge: 'Sécurité Domaine',
+        title: 'Un seul script par domaine vérifié : évitez le blocage anti-usurpation',
+        body: 'Le script /whatsads.js contrôle désormais la correspondance entre l’URL source et votre domaine vérifié. Ne réutilisez jamais la clé d’emplacement d’un site A sur un site B : tout événement hors domaine est bloqué à 0 et consigné automatiquement au Service Juridique. Créez plutôt une fiche dédiée par site.',
+        copyTemplate: `Bonne pratique multi-sites :
+1 domaine = 1 fiche Site Web vérifiée = 1 clé d'emplacement dédiée. Zéro risque de blocage anti-usurpation !`,
+      },
+      // ADVERTISER (4)
+      {
+        id: 'tip-v9-adv-catalog-direct-deal',
+        role: 'advertiser',
+        category: 'targeting',
+        badge: 'Catalogue Vérifié',
+        title: 'Filtrez le Catalogue Éditeurs par « Site Web vérifié » pour réserver en Direct Deal',
+        body: 'Dans le Catalogue Éditeurs, cochez le nouveau filtre « Possède un Site Web vérifié » pour repérer d’un coup d’œil les médias vérifiés, leurs catégories acceptées et leur badge Direct Deal Express. Réservez un emplacement exclusif 7 ou 30 jours avec budget garanti sous séquestre #ESC.',
+        copyTemplate: `Trouver le meilleur média local en 30 secondes :
+Catalogue Éditeurs → Filtre « Site Web vérifié » → Vérifiez la catégorie + le score qualité → Cliquez sur « Réserver un Direct Deal » !`,
+      },
+      {
+        id: 'tip-v9-adv-worldmap-web-filter',
+        role: 'advertiser',
+        category: 'analytics',
+        badge: 'Carte par Site',
+        title: 'Isolez chaque réseau ou site Web sur la Carte des Visites en un clic',
+        body: 'La Carte des Visites dispose désormais des filtres cliquables « Toutes », « Réseaux Sociaux », « Campagnes Sites Web » et « Smart Links & QR », suivis de la liste de vos réseaux et sites Web précis. Comparez instantanément les villes, quartiers, appareils et bots bloqués (0 facturé) entre vos canaux.',
+        copyTemplate: `Routine d'analyse Annonceur :
+Carte des Visites → « Campagnes Sites Web » → Sélectionnez le site X → Vérifiez le ratio visites uniques / revisites et la ville top 1 !`,
+      },
+      {
+        id: 'tip-v9-adv-wallet-filter',
+        role: 'advertiser',
+        category: 'budget_protection',
+        badge: 'Grand Livre Web',
+        title: 'Suivez vos dépenses Social vs Sites Web dans le Journal Financier (Wallet)',
+        body: 'Le Wallet Ledger affiche désormais des badges dédiés « Sites Web » et « Social » ainsi qu’un filtre par domaine. Vous vérifiez immédiatement chaque débit de campagne Web, chaque remboursement de séquestre à la clôture et vos bonus XP sans jamais mélanger vos budgets.',
+        copyTemplate: `Contrôle budget mensuel :
+Portefeuille → Filtre « Sites Web » → Exportez ou vérifiez chaque ligne de dépense et chaque restitution de séquestre #ESC.`,
+      },
+      {
+        id: 'tip-v9-adv-sponsoring-vcpm',
+        role: 'advertiser',
+        category: 'conversion',
+        badge: 'vCPM vs Sponsoring',
+        title: 'Testez en vCPM puis verrouillez vos meilleurs médias en Sponsoring Exclusif',
+        body: 'Consultez le Guide des Modèles de Facturation mis à jour : démarrez en vCPM pour ne payer que les bannières réellement vues à l’écran, identifiez les 2–3 sites les plus rentables sur la Carte, puis passez en Sponsoring / Direct Deal forfaitaire pour dominer l’audience à coût maîtrisé.',
+        copyTemplate: `Stratégie Web 2 temps :
+Semaine 1 : Test vCPM sur 5 sites vérifiés (vue réelle garantie)
+Semaine 2–4 : Direct Deal / Sponsoring sur les 2 sites les plus performants !`,
+      },
+      // AGENCY (4)
+      {
+        id: 'tip-v9-agency-client-report-split',
+        role: 'agency',
+        category: 'client_trust',
+        badge: 'Rapport Client Split',
+        title: 'Présentez un bilan client unifié Social / Sites Web / Smart Links',
+        body: 'Les rapports publics partageables (sans exposition de vos marges) distinguent clairement les performances Réseaux Sociaux, Campagnes Sites Web et Smart Links QR. Vos clients voient en un coup d’œil l’apport de chaque canal et les bots neutralisés à 0 F CFA.',
+        copyTemplate: `À partager à votre client après lancement :
+« Voici votre lien de rapport temps réel WhatsAds : vous y suivez séparément vos résultats WhatsApp/TikTok, vos impressions/clics Sites Web vérifiés et vos scans Smart Links QR — zéro marge interne exposée. »`,
+      },
+      {
+        id: 'tip-v9-agency-portfolio-direct-deal',
+        role: 'agency',
+        category: 'agency_margin',
+        badge: 'Direct Deal Agence',
+        title: 'Sécurisez des emplacements premium exclusifs pour vos comptes clés',
+        body: 'Grâce au filtre « Site Web vérifié » du Catalogue Éditeurs, négociez des Direct Deals Express pour plusieurs clients sur des sites à forte crédibilité éditoriale. Vous verrouillez les emplacements phares tout en bénéficiant de la preuve Geo-Matrix Pro et du filtrage anti-fraude.',
+        copyTemplate: `Argument commercial Agence :
+« Nous réservons pour votre marque un habillage exclusif sur des médias locaux vérifiés WhatsAds, avec filtre Brand Safety et garantie anti-bot certifiée SHA-256. »`,
+      },
+      {
+        id: 'tip-v9-agency-map-network-drill',
+        role: 'agency',
+        category: 'analytics',
+        badge: 'Drill-down Géo',
+        title: 'Diagnostiquez chaque canal client grâce aux filtres cliquables de la Carte',
+        body: 'En comité client, passez en direct de « Tous » à « Campagnes Sites Web » puis au nom du site média ciblé pour montrer la couverture quartier par quartier. Les adresses IP et scores anti-VPN restent accessibles exclusivement aux Annonceurs, Agences et Admins.',
+        copyTemplate: `Démo comité client (2 min) :
+1. Vue globale : Réseaux Sociaux + Sites Web
+2. Clic « Campagnes Sites Web » → preuve anti-VPN/WebRTC
+3. Zoom quartier HD sur la zone cible du client !`,
+      },
+      {
+        id: 'tip-v9-agency-brand-safety-doc',
+        role: 'agency',
+        category: 'quality_control',
+        badge: 'Brand Safety Guide',
+        title: 'Intégrez la charte Brand Safety Web dans vos briefs créatifs clients',
+        body: 'Rappelez à vos clients banque, assurance, éducation ou santé que chaque campagne Web est classée par verticale (standard, sensible, +18 opt-in). Un brief propre accélère la modération et évite tout refus consigné dans l’historique de conformité.',
+        copyTemplate: `Vérification avant soumission Web Agence :
+• Catégorie déclarée fidèle au visuel et à la landing page
+• Format adapté (Image, Vidéo, Natif, Audio)
+• Sites sensibles ou hors-thème exclus avant activation`,
+      },
+      // ADMIN (4)
+      {
+        id: 'tip-v9-admin-legal-web-events',
+        role: 'admin',
+        category: 'compliance',
+        badge: 'Service Juridique Web',
+        title: 'Contrôlez les événements /whatsads.js et usurpations dans le Registre Juridique',
+        body: 'L’onglet « Suivi Spectateurs & Télémétrie Géo » du Service Juridique agrège désormais les événements web_ad_events avec ville, quartier, GPS, FAI/ASN, WebRTC et empreinte SHA-256. Les usurpations de domaine, rafales de clics et refus de modération créent automatiquement un incident consigné.',
+        copyTemplate: `Protocole Juridique Web :
+Service Juridique → Suivi Spectateurs → Filtrer « web_ads » pour examiner les preuves SHA-256, IP masquées et rejets avant toute escalade.`,
+      },
+      {
+        id: 'tip-v9-admin-verdict-website-sync',
+        role: 'admin',
+        category: 'compliance',
+        badge: 'Sanction Synchronisée',
+        title: 'Suspendre ou bannir un compte suspend automatiquement tous ses sites Web',
+        body: 'Depuis un Dossier Utilisateur Juridique, les actions « Suspendre », « Bannir » et « Réactiver » mettent désormais à jour atomiquement la table websites (statut + sanction_status). Plus aucun site ne peut continuer à monétiser après suspension du compte propriétaire.',
+        copyTemplate: `Rappel Opérationnel Admin :
+Un verdict Juridique « suspend » ou « ban » coupe instantanément le compte, ses sessions ET tous ses sites Web associés.`,
+      },
+      {
+        id: 'tip-v9-admin-sanctions-tab-web',
+        role: 'admin',
+        category: 'operations',
+        badge: 'Onglet Web Shield',
+        title: 'Pilotez les strikes anti-bot depuis l’onglet « 6. Sites Web Sanctionnés »',
+        body: 'Le Centre de Conformité & Sanctions intègre désormais un onglet dédié listant tous les domaines avertis, gelés à 0 FCFA ou suspendus par le Bouclier Anti-Bot. Vous pouvez avertir, geler les gains, suspendre ou réhabiliter un site en un seul clic avec traçabilité d’audit.',
+        copyTemplate: `Revue quotidienne Modération :
+Admin → Conformité & Sanctions → 6. Sites Web Sanctionnés → Traiter les domaines à ≥ 2 strikes ou réhabiliter après correction vérifiée.`,
+      },
+      {
+        id: 'tip-v9-admin-revshare-confidential',
+        role: 'admin',
+        category: 'governance',
+        badge: 'Confidentialité Option A',
+        title: 'Protégez la grille interne de partage de revenus (Option A active)',
+        body: 'Conformément à la politique Option A, les pourcentages exacts de partage éditeur Web ne figurent plus sur la page d’accueil, les métadonnées SEO, la FAQ publique ni les guides Annonceur/Agence. Seuls les espaces authentifiés Éditeur et Admin affichent la grille chiffrée par palier.',
+        copyTemplate: `Consigne équipe Support & Com :
+En public ou face aux annonceurs, parlez toujours de « paliers qualité évolutifs (Standard → Certifié → Premium) » sans communiquer les pourcentages internes.`,
+      },
+    ];
+
+    const upsertV9Tip = db.prepare(`
+      INSERT INTO tips_and_tricks (
+        id, target_role, category, title, badge_label, content_type, media_url, body_text, copy_template, active, pinned_priority_until, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, 'text', NULL, ?, ?, 1, NULL, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        badge_label = excluded.badge_label,
+        body_text = excluded.body_text,
+        copy_template = excluded.copy_template,
+        updated_at = excluded.updated_at
+    `);
+    for (const tip of webRefonte16Tips) {
+      upsertV9Tip.run(
+        tip.id,
+        tip.role,
+        tip.category,
+        tip.title,
+        tip.badge,
+        tip.body,
+        tip.copyTemplate,
+        now,
+        now
+      );
+    }
+
+    db.prepare(
+      "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES ('v9_seed_web_refonte_16_tips', ?)"
+    ).run(now);
+  }
+
   // 6. Seed & Consolidate Advertiser Payment Methods configurable by Admin
   // Unified Mobile Money (FeexPay) replaces separate operator cards while preserving Card & Bank Transfer untouched
   const legacyMobileRows = db
@@ -2033,6 +2247,45 @@ Ne partagez jamais vos bannières dans des groupes d'échange de clics. Un trafi
       rewardDiscountBps: 100,
       period: 'lifetime',
     },
+    {
+      id: 'chal_web_verified_site',
+      code: 'WEB_SITE_VERIFIED_1',
+      title: 'Éditeur Web Vérifié',
+      description: 'Connectez et faites vérifier votre premier site Web (/whatsads.js Zero-CLS) avec filtres Brand Safety.',
+      category: 'web_ads',
+      metricKey: 'verified_websites',
+      targetValue: 1,
+      rewardXp: 160,
+      rewardBonusMinor: 300,
+      rewardDiscountBps: 0,
+      period: 'lifetime',
+    },
+    {
+      id: 'chal_web_50_valid_events',
+      code: 'WEB_TRAFFIC_QUALITY_50',
+      title: 'Trafic Humain Web Certifié (50)',
+      description: 'Cumulez 50 impressions, clics ou conversions Web validés (statut vert, zéro bot) via /whatsads.js.',
+      category: 'web_ads',
+      metricKey: 'web_events_valid',
+      targetValue: 50,
+      rewardXp: 240,
+      rewardBonusMinor: 600,
+      rewardDiscountBps: 100,
+      period: 'monthly',
+    },
+    {
+      id: 'chal_web_direct_deal_1',
+      code: 'WEB_DIRECT_DEAL_1',
+      title: 'Pionnier Direct Deal Express',
+      description: 'Signez ou réservez votre 1er Direct Deal Express sur un site Web vérifié du Catalogue.',
+      category: 'web_ads',
+      metricKey: 'web_deals_count',
+      targetValue: 1,
+      rewardXp: 280,
+      rewardBonusMinor: 750,
+      rewardDiscountBps: 150,
+      period: 'lifetime',
+    },
   ];
 
   const insertChallenge = db.prepare(`
@@ -2220,6 +2473,58 @@ Ne partagez jamais vos bannières dans des groupes d'échange de clics. Un trafi
             'À relier les clients d’un point de vente physique au suivi publicitaire et WhatsApp',
             'À remplacer le mot de passe du compte',
             'À supprimer l’historique du portefeuille',
+          ],
+          correctIndex: 0,
+        },
+      ],
+    },
+    {
+      id: 'cert_web_ads_brand_safety',
+      code: 'CERT_WEB_BRAND_SAFETY',
+      title: 'Expert Sites Web & Brand Safety',
+      subtitle: 'Maîtrise du tag Zero-CLS (< 4 Ko), vCPM, Direct Deal Express & Bouclier Anti-Bot',
+      description: 'Validez les règles d’intégration /whatsads.js, de classification Brand Safety et de protection anti-fraude Web.',
+      track: 'web_ads',
+      passingScore: 75,
+      rewardXp: 220,
+      questions: [
+        {
+          id: 'q1',
+          prompt: 'Pourquoi utiliser le script asynchrone /whatsads.js (< 4 Ko) en mode Zero-CLS ?',
+          options: [
+            'Pour éviter les sauts de mise en page et préserver les performances SEO / Core Web Vitals du site',
+            'Pour contourner le blocage des campagnes en modération',
+            'Pour désactiver la vérification du domaine',
+          ],
+          correctIndex: 0,
+        },
+        {
+          id: 'q2',
+          prompt: 'Que facture le modèle vCPM sur les campagnes Sites Web ?',
+          options: [
+            'Uniquement les impressions réellement visibles à l’écran chez un visiteur humain vérifié',
+            'Chaque bot ou crawler qui charge la page en arrière-plan',
+            'Le nombre total d’abonnés WhatsApp de l’éditeur',
+          ],
+          correctIndex: 0,
+        },
+        {
+          id: 'q3',
+          prompt: 'Que se passe-t-il si la clé d’emplacement d’un site vérifié A est réutilisée sur un site B non autorisé ?',
+          options: [
+            'Les gains sont doublés automatiquement',
+            'L’événement est bloqué à 0 (anti-usurpation domaine) et consigné au Service Juridique',
+            'Il est transféré sur WhatsApp Statut',
+          ],
+          correctIndex: 1,
+        },
+        {
+          id: 'q4',
+          prompt: 'Comment une campagne sensible ou +18 opt-in peut-elle être diffusée sur le réseau Web ?',
+          options: [
+            'Uniquement sur les sites éditeurs ayant explicitement activé cette catégorie dans leurs filtres Brand Safety',
+            'Automatiquement sur tous les sites du réseau',
+            'Sans déclaration lors de la création de campagne',
           ],
           correctIndex: 0,
         },

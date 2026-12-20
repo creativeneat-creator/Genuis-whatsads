@@ -355,7 +355,7 @@ const FR_PUBLIC: PublicCopyShape = {
       {
         ref: 'Sites Web & Brand Safety',
         limit: 'Bannières lourdes qui cassent la page et aucune maîtrise éditeur sur les thèmes (+18, jeux, audio/vidéo)',
-        advantage: 'Tag ultra-léger < 4 Ko (Zero-CLS), partage éditeur adaptatif 65–85 %, filtres stricts par verticale/média et Direct Deal Express',
+        advantage: 'Tag ultra-léger < 4 Ko (Zero-CLS), rémunération évolutive selon votre palier qualité (Standard → Certifié → Premium), filtres stricts par verticale/média et Direct Deal Express',
       },
       {
         ref: 'App SDK & Smart Links',
@@ -554,7 +554,7 @@ const EN_PUBLIC: PublicCopyShape = {
       {
         ref: 'Websites & Brand Safety',
         limit: 'Heavy scripts causing layout shift and zero publisher control over sensitive categories or media types',
-        advantage: 'Ultra-light < 4 KB Zero-CLS tag, adaptive 65–85% publisher share, granular category/media filters, and Direct Deal Express',
+        advantage: 'Ultra-light < 4 KB Zero-CLS tag, adaptive publisher tiers (Standard → Certified → Premium), granular category/media filters, and Direct Deal Express',
       },
       {
         ref: 'App SDK & Smart Links',

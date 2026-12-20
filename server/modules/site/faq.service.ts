@@ -1862,10 +1862,10 @@ function ensureDefaultFaqsSeeded(): void {
       },
       {
         category: 'publisher',
-        question: 'Quelle part de revenus perçoit un éditeur Web (65 % à 85 %) et comment intégrer le script sur mon site ?',
+        question: 'Comment évolue la rémunération d’un éditeur Web et comment intégrer le script sur mon site ?',
         answer:
-          '{{site_name}} reverse une **part adaptative de 65 % à 85 %** aux éditeurs web selon la qualité vérifiée du domaine (trafic humain, taux de vue réelle, absence de fraude et offres **Direct Deal Express** sans intermédiaire). Dans **Scripts & SDK**, copiez en 1 clic le tag universel **Zero-CLS (< 4 Ko)** prêt pour HTML/JS, WordPress, Shopify, React/Next.js, Blogger ou WebView, et suivez impressions, clics, vues et carte trafic en temps réel.',
-        tags: 'part revenus 65 75 85 site web script zero-cls wordpress shopify react map trafic',
+          '{{site_name}} applique une **rémunération évolutive selon votre palier qualité** (**Standard → Certifié → Premium**) basée sur la vérification du domaine, le trafic humain, le taux de vue réelle (vCPM), l’absence de fraude et les offres **Direct Deal Express**. Votre grille exacte est consultable à tout moment dans votre espace **Éditeur → Mes Sites Web & Scripts**. Copiez en 1 clic le tag universel **Zero-CLS (< 4 Ko)** prêt pour HTML/JS, WordPress, Shopify, React/Next.js, Blogger ou WebView, et suivez impressions, clics, vues et carte trafic en temps réel.',
+        tags: 'remuneration palier standard certifie premium site web script zero-cls wordpress shopify react map trafic',
         sortOrder: 5,
       },
       {
@@ -1960,6 +1960,28 @@ function ensureDefaultFaqsSeeded(): void {
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
       VALUES ('faq_v25_web_geomatrix_ip_bots_sanctions', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
+
+  // V26 Migration (Option A): confidentiality of exact publisher revenue-share percentages on public FAQ
+  const v26Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v26_confidential_revshare_option_a'")
+    .get() as { value?: string } | undefined;
+  if (!v26Flag || v26Flag.value !== 'true') {
+    const now = new Date().toISOString();
+    const newQuestion = 'Comment évolue la rémunération d’un éditeur Web et comment intégrer le script sur mon site ?';
+    const newAnswer =
+      '{{site_name}} applique une **rémunération évolutive selon votre palier qualité** (**Standard → Certifié → Premium**) basée sur la vérification du domaine, le trafic humain, le taux de vue réelle (vCPM), l’absence de fraude et les offres **Direct Deal Express**. Votre grille exacte est consultable à tout moment dans votre espace **Éditeur → Mes Sites Web & Scripts**. Copiez en 1 clic le tag universel **Zero-CLS (< 4 Ko)** prêt pour HTML/JS, WordPress, Shopify, React/Next.js, Blogger ou WebView, et suivez impressions, clics, vues et carte trafic en temps réel.';
+    const newTags = 'remuneration palier standard certifie premium site web script zero-cls wordpress shopify react map trafic';
+    db.prepare(
+      `UPDATE faq_items
+       SET question = ?, answer = ?, tags = ?, updated_at = ?
+       WHERE question LIKE '%65 % à 85 %' OR question LIKE '%65–85%' OR answer LIKE '%65 % à 85 %' OR answer LIKE '%65–85%'`
+    ).run(newQuestion, newAnswer, newTags, now);
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v26_confidential_revshare_option_a', 'true', ?)
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }

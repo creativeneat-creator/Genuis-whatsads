@@ -2625,9 +2625,78 @@ export function recordWebAdEvent(params: {
       return { accepted: true, qualityStatus: 'yellow', isBillable: false, reason: 'duplicate_event' };
     }
 
+    let isReferrerSpoofed = false;
+    if (pageUrl && domain) {
+      try {
+        const parsedHost = new URL(pageUrl.startsWith('http') ? pageUrl : `https://${pageUrl}`).hostname.toLowerCase().replace(/^www\./, '');
+        const cleanDomain = domain.toLowerCase().replace(/^www\./, '');
+        const isLocalTestHost = parsedHost === 'localhost' || parsedHost === '127.0.0.1' || parsedHost.endsWith('.local');
+        if (parsedHost && cleanDomain && !isLocalTestHost && parsedHost !== cleanDomain && !parsedHost.endsWith(`.${cleanDomain}`)) {
+          isReferrerSpoofed = true;
+        }
+      } catch {}
+    }
+
     if (isSanctionedSite) {
       qualityStatus = 'blocked';
       qualityReason = `site_${siteSanction}_zero_payout`;
+      recordForensicIncident({
+        userId: String(pRow.publisher_user_id),
+        userRole: 'publisher',
+        actorType: 'publisher',
+        campaignId: params.webCampaignId || null,
+        channelType: 'web_ads',
+        sourceModule: 'web_ads_shield',
+        incidentCategory: 'sanctioned_site_traffic',
+        methodCode: 'WEB_SANCTIONED_SITE_ZERO_PAYOUT',
+        severity: siteSanction === 'banned' ? 'critical' : 'high',
+        actionTaken: 'blocked_zero_payout',
+        cause: `${domain} (${siteSanction})`,
+        reason: `Tentative de monétisation sur un site Web sanctionné (${siteSanction}). Trafic neutre à 0 FCFA.`,
+        ipAddress: cleanIp === '0.0.0.0' ? null : cleanIp,
+        ipHash,
+        countryDetected: tel.countryCode,
+        ispOrAsn: vpnSignals.ispOrOrg,
+        latencyMs: vpnSignals.latencyMs,
+        webrtcLeak: vpnSignals.webrtcLeak,
+        browserTimezone: typeof meta.browserTimezone === 'string' ? meta.browserTimezone : null,
+        browserLocale: typeof meta.browserLocale === 'string' ? meta.browserLocale : null,
+        userAgent: params.userAgent,
+        referrerHost,
+        requestPath: '/api/v1/web-ads/track',
+        httpStatus: 200,
+        headers: params.headers,
+        rawEvidence: { websiteId, domain, eventType: params.eventType, pageUrl, siteSanction },
+      });
+    } else if (isReferrerSpoofed) {
+      qualityStatus = 'blocked';
+      qualityReason = 'domain_referrer_mismatch';
+      recordForensicIncident({
+        userId: String(pRow.publisher_user_id),
+        userRole: 'publisher',
+        actorType: 'publisher',
+        campaignId: params.webCampaignId || null,
+        channelType: 'web_ads',
+        sourceModule: 'web_ads_shield',
+        incidentCategory: 'domain_spoofing',
+        methodCode: 'WEB_DOMAIN_SPOOFING',
+        severity: 'high',
+        actionTaken: 'blocked_zero_payout',
+        cause: `Domaine attendu ${domain} ≠ URL ${pageUrl}`,
+        reason: `Événement /whatsads.js détecté sur un domaine non autorisé ou usurpé (${pageUrl}) ne correspondant pas au site vérifié ${domain}.`,
+        ipAddress: cleanIp === '0.0.0.0' ? null : cleanIp,
+        ipHash,
+        countryDetected: tel.countryCode,
+        ispOrAsn: vpnSignals.ispOrOrg,
+        latencyMs: vpnSignals.latencyMs,
+        webrtcLeak: vpnSignals.webrtcLeak,
+        userAgent: params.userAgent,
+        referrerHost,
+        requestPath: '/api/v1/web-ads/track',
+        httpStatus: 200,
+        headers: params.headers,
+        rawEvidence: { websiteId, domain, pageUrl, referrerHost, eventType: params.eventType },
+      });
     } else {
       const isConversionEvt =
         params.eventType === 'web_lead' ||
@@ -2646,6 +2715,33 @@ export function recordWebAdEvent(params: {
         if (Number(recent?.cnt || 0) >= 5) {
           qualityStatus = 'orange';
           qualityReason = 'rapid_click_throttle';
+          recordForensicIncident({
+            userId: String(pRow.publisher_user_id),
+            userRole: 'publisher',
+            actorType: 'visitor',
+            subscriberRef: `WEB-${sessionId.slice(0, 12)}`,
+            campaignId: params.webCampaignId || null,
+            channelType: 'web_ads',
+            sourceModule: 'web_ads_shield',
+            incidentCategory: 'click_throttle',
+            methodCode: 'WEB_RAPID_CLICK_THROTTLE',
+            severity: 'medium',
+            actionTaken: 'throttled_zero_payout',
+            cause: `Rafale de clics sur ${domain}`,
+            reason: `Plus de 5 clics sur la même campagne en 1 heure depuis le même hash IP (${ipHash.slice(0, 10)}). Facturation et gain bloqués à 0.`,
+            ipAddress: cleanIp === '0.0.0.0' ? null : cleanIp,
+            ipHash,
+            countryDetected: tel.countryCode,
+            ispOrAsn: vpnSignals.ispOrOrg,
+            latencyMs: vpnSignals.latencyMs,
+            webrtcLeak: vpnSignals.webrtcLeak,
+            userAgent: params.userAgent,
+            referrerHost,
+            requestPath: '/api/v1/web-ads/track',
+            httpStatus: 200,
+            headers: params.headers,
+            rawEvidence: { websiteId, domain, clicksLastHour: Number(recent?.cnt || 0) + 1, eventType: params.eventType },
+          });
         } else {
           isBillable = true;
         }
@@ -2742,7 +2838,21 @@ export function recordWebAdEvent(params: {
             storedShareBps > 0 && Math.abs(storedShareBps - policy.defaultCertifiedShareBps) > 50
               ? storedShareBps
               : tierShareBps;
-          const shareBps = Math.min(9500, Math.max(4000, effectiveRawBps));
+          let communityDiscountBps = 0;
+          try {
+            const cp = db
+              .prepare('SELECT commission_discount_bps, discount_expires_at FROM community_profiles WHERE user_id = ?')
+              .get(String(pRow.publisher_user_id)) as
+              | { commission_discount_bps?: number; discount_expires_at?: string | null }
+              | undefined;
+            if (cp && Number(cp.commission_discount_bps || 0) > 0) {
+              const exp = cp.discount_expires_at ? Date.parse(cp.discount_expires_at) : 0;
+              if (!cp.discount_expires_at || (!Number.isNaN(exp) && exp > Date.now())) {
+                communityDiscountBps = Math.min(1000, Math.max(0, Number(cp.commission_discount_bps || 0)));
+              }
+            }
+          } catch {}
+          const shareBps = Math.min(9500, Math.max(4000, effectiveRawBps + communityDiscountBps));
           pubEarningMinor = Math.round((costMinor * shareBps) / 10_000);
           feeMinor = Math.max(0, costMinor - pubEarningMinor);
           db.prepare(`
@@ -4222,6 +4332,28 @@ export function adminUpdateWebCampaign(
     SET ad_category = ?, sensitivity_level = ?, moderation_status = ?, moderation_note = ?, updated_at = ?
     WHERE id = ?
   `).run(adCategory, sensitivityLevel, moderationStatus, moderationNote, nowIso(), campaignId);
+
+  if (moderationStatus === 'rejected' && existing.moderationStatus !== 'rejected') {
+    recordForensicIncident({
+      userId: existing.advertiserUserId,
+      userRole: 'advertiser',
+      actorType: 'advertiser',
+      campaignId,
+      campaignTitle: existing.title,
+      channelType: 'web_ads',
+      sourceModule: 'web_ads_moderation',
+      incidentCategory: 'creative_policy_rejection',
+      methodCode: 'WEB_CAMPAIGN_MODERATION_REJECTED',
+      severity: sensitivityLevel === 'adult_18_plus' ? 'high' : 'medium',
+      actionTaken: 'campaign_rejected_cancelled',
+      cause: `Refus modération Brand Safety (${adCategory})`,
+      reason: moderationNote || 'Campagne Web refusée par la modération Brand Safety WhatsAds.',
+      currency: existing.currency,
+      requestPath: `/api/v1/web-ads/admin/campaigns/${campaignId}`,
+      httpStatus: 200,
+      rawEvidence: { adCategory, sensitivityLevel, previousStatus: existing.status, nextStatus: targetStatus },
+    });
+  }
 
   if (targetStatus !== existing.status) {
     if (targetStatus === 'draft') {

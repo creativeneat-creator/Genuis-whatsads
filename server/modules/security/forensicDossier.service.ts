@@ -164,7 +164,9 @@ export function recordForensicIncident(input: RecordForensicIncidentInput): stri
     let resolvedCampaignTitle = input.campaignTitle || null;
     let resolvedChannelType = input.channelType || null;
     let resolvedCurrency = input.currency || null;
-    if (input.campaignId && (!resolvedCampaignTitle || !resolvedChannelType || !resolvedCurrency)) {
+    let fkSafeCampaignId: string | null = input.campaignId || null;
+    let resolvedWebCampaignId: string | null = null;
+    if (input.campaignId) {
       const c = db
         .prepare('SELECT title, channel_type, currency, advertiser_user_id FROM campaigns WHERE id = ?')
         .get(input.campaignId) as
@@ -174,6 +176,21 @@ export function recordForensicIncident(input: RecordForensicIncidentInput): stri
         resolvedCampaignTitle = resolvedCampaignTitle || c.title;
         resolvedChannelType = resolvedChannelType || c.channel_type;
         resolvedCurrency = resolvedCurrency || c.currency;
+      } else {
+        fkSafeCampaignId = null;
+        try {
+          const wc = db
+            .prepare('SELECT title, currency, advertiser_user_id FROM web_campaigns WHERE id = ?')
+            .get(input.campaignId) as
+            | { title: string; currency: string; advertiser_user_id: string }
+            | undefined;
+          if (wc) {
+            resolvedWebCampaignId = input.campaignId;
+            resolvedCampaignTitle = resolvedCampaignTitle || wc.title;
+            resolvedChannelType = resolvedChannelType || 'web_ads';
+            resolvedCurrency = resolvedCurrency || wc.currency;
+          }
+        } catch {}
       }
     }
 
@@ -199,7 +216,10 @@ export function recordForensicIncident(input: RecordForensicIncidentInput): stri
     const ipMasked = maskIpForLegalAudit(ipRaw);
 
     const headersSnapshot = sanitizeHeadersForForensics(input.headers);
-    const rawEvidence = input.rawEvidence || {};
+    const rawEvidence: Record<string, unknown> = {
+      ...(input.rawEvidence || {}),
+      ...(resolvedWebCampaignId ? { webCampaignId: resolvedWebCampaignId } : {}),
+    };
     const severity: ForensicSeverity = input.severity || 'medium';
     const financialImpactMinor = Math.max(0, Math.round(Number(input.financialImpactMinor || 0)));
     const hourBucket = occurredAt.slice(0, 13);
@@ -343,7 +363,7 @@ export function recordForensicIncident(input: RecordForensicIncidentInput): stri
       resolvedUserRole,
       actorType,
       input.subscriberRef ? String(input.subscriberRef).slice(0, 120) : null,
-      input.campaignId || null,
+      fkSafeCampaignId,
       resolvedCampaignTitle ? resolvedCampaignTitle.slice(0, 180) : null,
       input.reservationId || null,
       cleanChannel,
@@ -485,7 +505,7 @@ export interface LegalForensicIncidentView {
 
 export interface SpectatorGeoTraceItem {
   id: string;
-  sourceKind: 'tracking_event' | 'calibration_probe';
+  sourceKind: 'tracking_event' | 'calibration_probe' | 'web_ad_event';
   occurredAt: string;
   exactTimeHms: string;
   subscriberRef: string;
@@ -546,11 +566,12 @@ function loadUnifiedIncidents(): LegalForensicIncidentView[] {
              COALESCE(lfi.user_email, u.email) as resolved_email,
              COALESCE(lfi.user_name, u.full_name) as resolved_name,
              COALESCE(lfi.user_role, u.role) as resolved_role,
-             COALESCE(lfi.campaign_title, c.title) as resolved_campaign_title,
-             COALESCE(NULLIF(lfi.channel_type, 'platform'), c.channel_type, lfi.channel_type) as resolved_channel
+             COALESCE(lfi.campaign_title, c.title, wc.title) as resolved_campaign_title,
+             COALESCE(NULLIF(lfi.channel_type, 'platform'), c.channel_type, CASE WHEN wc.id IS NOT NULL THEN 'web_ads' ELSE NULL END, lfi.channel_type) as resolved_channel
       FROM legal_forensic_incidents lfi
       LEFT JOIN users u ON u.id = lfi.user_id
       LEFT JOIN campaigns c ON c.id = lfi.campaign_id
+      LEFT JOIN web_campaigns wc ON wc.id = lfi.campaign_id
       ORDER BY lfi.occurred_at DESC
       LIMIT 400
     `)
@@ -575,7 +596,11 @@ function loadUnifiedIncidents(): LegalForensicIncidentView[] {
       userRole: r.resolved_role ? String(r.resolved_role) : null,
       actorType: (String(r.actor_type || 'visitor') as ForensicActorType),
       subscriberRef: r.subscriber_ref ? String(r.subscriber_ref) : null,
-      campaignId: r.campaign_id ? String(r.campaign_id) : null,
+      campaignId: r.campaign_id
+        ? String(r.campaign_id)
+        : typeof rawEv.webCampaignId === 'string' && rawEv.webCampaignId.trim()
+        ? rawEv.webCampaignId.trim()
+        : null,
       campaignTitle: r.resolved_campaign_title ? String(r.resolved_campaign_title) : null,
       reservationId: r.reservation_id ? String(r.reservation_id) : null,
       channelType: String(r.resolved_channel || 'platform'),
@@ -638,10 +663,13 @@ function loadUnifiedIncidents(): LegalForensicIncidentView[] {
   const fraudAlerts = db
     .prepare(`
       SELECT fa.*, u.email as user_email, u.full_name as user_name, u.role as user_role,
-             c.title as campaign_title, c.channel_type, c.currency
+             COALESCE(c.title, wc.title) as campaign_title,
+             COALESCE(c.channel_type, CASE WHEN wc.id IS NOT NULL OR fa.alert_type LIKE 'WEB_%' THEN 'web_ads' ELSE NULL END) as channel_type,
+             COALESCE(c.currency, wc.currency) as currency
       FROM fraud_alerts fa
       LEFT JOIN users u ON u.id = fa.user_id
       LEFT JOIN campaigns c ON c.id = fa.campaign_id
+      LEFT JOIN web_campaigns wc ON wc.id = fa.campaign_id
       ORDER BY fa.created_at DESC
       LIMIT 120
     `)
@@ -669,7 +697,7 @@ function loadUnifiedIncidents(): LegalForensicIncidentView[] {
       campaignId: fa.campaign_id ? String(fa.campaign_id) : null,
       campaignTitle: fa.campaign_title ? String(fa.campaign_title) : null,
       reservationId: details.reservationId ? String(details.reservationId) : null,
-      channelType: String(fa.channel_type || 'platform'),
+      channelType: String(fa.channel_type || (alertType.startsWith('WEB_') ? 'web_ads' : 'platform')),
       sourceModule: 'fraud_alerts',
       incidentCategory: 'fraud_shield',
       methodCode: alertType,
@@ -806,6 +834,7 @@ function loadSpectatorGeoEvents(filters?: {
   channelType?: string;
   campaignId?: string;
   publisherId?: string;
+  publisherUserId?: string;
   spectatorStatus?: string;
 }): SpectatorGeoTraceItem[] {
   const db = getDb();
@@ -945,18 +974,104 @@ function loadSpectatorGeoEvents(filters?: {
     });
   }
 
+  try {
+    const webRows = db
+      .prepare(`
+        SELECT e.id, e.web_campaign_id, e.website_id, e.event_type, e.quality_status, e.quality_reason,
+               e.ip_hash, e.ip_address, e.continent, e.country_code, e.region, e.city, e.district,
+               e.latitude, e.longitude, e.device_type, e.os_name, e.browser_name, e.connection_type,
+               e.isp_or_asn, e.browser_timezone, e.browser_locale, e.latency_ms, e.webrtc_leak,
+               e.evidence_sha256, e.session_id, e.is_bot_flagged, e.created_at,
+               w.domain, w.site_name, w.publisher_user_id,
+               pp.id as publisher_id, pp.public_name as publisher_name,
+               wc.title as web_campaign_title
+        FROM web_ad_events e
+        LEFT JOIN websites w ON w.id = e.website_id
+        LEFT JOIN publisher_profiles pp ON pp.user_id = w.publisher_user_id
+        LEFT JOIN web_campaigns wc ON wc.id = e.web_campaign_id
+        WHERE COALESCE(e.is_preview, 0) = 0
+        ORDER BY e.created_at DESC
+        LIMIT 300
+      `)
+      .all() as Array<Record<string, unknown>>;
+
+    for (const wr of webRows) {
+      const occurredAt = String(wr.created_at || new Date().toISOString());
+      const ipHash = wr.ip_hash ? String(wr.ip_hash) : null;
+      const subscriberRef = wr.session_id
+        ? `WEB-${String(wr.session_id).slice(0, 12)}`
+        : ipHash
+        ? `WEB-${ipHash.slice(0, 10)}`
+        : `WEB-${String(wr.id).slice(0, 8)}`;
+      const qStatus = String(wr.quality_status || 'green');
+      const isValid = qStatus === 'green' && Number(wr.is_bot_flagged || 0) === 0;
+      const mappedStatus = isValid ? 'validated' : qStatus === 'blocked' ? 'blocked' : 'rejected';
+      const pubId = wr.publisher_id ? String(wr.publisher_id) : wr.publisher_user_id ? String(wr.publisher_user_id) : null;
+      const siteLabel = wr.site_name ? String(wr.site_name) : wr.domain ? String(wr.domain) : null;
+      const campaignLabel = wr.web_campaign_title
+        ? `${String(wr.web_campaign_title)}${wr.domain ? ` (${String(wr.domain)})` : ''}`
+        : siteLabel;
+      items.push({
+        id: `wae_${String(wr.id)}`,
+        sourceKind: 'web_ad_event',
+        occurredAt,
+        exactTimeHms: toExactHms(occurredAt),
+        subscriberRef,
+        eventType: String(wr.event_type || 'web_ad_impression'),
+        status: mappedStatus,
+        rejectionReason: wr.quality_reason ? String(wr.quality_reason) : null,
+        campaignId: wr.web_campaign_id ? String(wr.web_campaign_id) : null,
+        campaignTitle: campaignLabel,
+        publisherId: pubId,
+        publisherName: wr.publisher_name ? String(wr.publisher_name) : siteLabel,
+        channelType: 'web_ads',
+        continent: wr.continent ? String(wr.continent) : null,
+        countryCode: wr.country_code ? String(wr.country_code) : null,
+        region: wr.region ? String(wr.region) : null,
+        city: wr.city ? String(wr.city) : null,
+        district: wr.district ? String(wr.district) : null,
+        latitude: wr.latitude !== null && wr.latitude !== undefined ? Number(wr.latitude) : null,
+        longitude: wr.longitude !== null && wr.longitude !== undefined ? Number(wr.longitude) : null,
+        deviceType: wr.device_type ? String(wr.device_type) : null,
+        osName: wr.os_name ? String(wr.os_name) : null,
+        browserName: wr.browser_name ? String(wr.browser_name) : null,
+        connectionType: wr.connection_type ? String(wr.connection_type) : null,
+        ipHash,
+        ipMasked: maskIpForLegalAudit(wr.ip_address ? String(wr.ip_address) : null),
+        ispOrAsn: wr.isp_or_asn ? String(wr.isp_or_asn) : null,
+        browserTimezone: wr.browser_timezone ? String(wr.browser_timezone) : null,
+        browserLocale: wr.browser_locale ? String(wr.browser_locale) : null,
+        latencyMs: wr.latency_ms !== null && wr.latency_ms !== undefined ? Number(wr.latency_ms) : null,
+        webrtcLeak: Number(wr.webrtc_leak || 0) === 1,
+        evidenceSha256: wr.evidence_sha256
+          ? String(wr.evidence_sha256)
+          : computeEvidenceSha256({
+              id: wr.id,
+              occurredAt,
+              subscriberRef,
+              ipHash,
+              city: wr.city,
+              district: wr.district,
+              status: mappedStatus,
+            }),
+      });
+    }
+  } catch {}
+
   items.sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
 
   const q = String(filters?.q || '').trim().toLowerCase();
   const channelFilter = String(filters?.channelType || 'ALL').trim().toLowerCase();
   const campaignFilter = String(filters?.campaignId || 'ALL').trim();
   const publisherFilter = String(filters?.publisherId || 'ALL').trim();
+  const publisherUserFilter = String(filters?.publisherUserId || '').trim();
   const spectatorStatus = String(filters?.spectatorStatus || 'ALL').trim().toLowerCase();
 
   return items.filter((ev) => {
     if (channelFilter !== 'all' && ev.channelType.toLowerCase() !== channelFilter) return false;
     if (campaignFilter !== 'ALL' && ev.campaignId !== campaignFilter) return false;
-    if (publisherFilter !== 'ALL' && ev.publisherId !== publisherFilter) return false;
+    if (publisherFilter !== 'ALL' && ev.publisherId !== publisherFilter && ev.publisherId !== publisherUserFilter) return false;
+    if (publisherFilter === 'ALL' && publisherUserFilter && ev.publisherId !== publisherUserFilter) return false;
     if (spectatorStatus !== 'all' && ev.status.toLowerCase() !== spectatorStatus) return false;
     if (q) {
       const hay = [
@@ -1209,9 +1324,19 @@ export function listLegalForensicOverview(filters?: {
     spectatorStatus: filters?.spectatorStatus,
   });
 
-  const allCampaignFacets = db
+  const socialCampaignFacets = db
     .prepare('SELECT id, title FROM campaigns ORDER BY created_at DESC')
     .all() as Array<{ id: string; title: string }>;
+  let webCampaignFacets: Array<{ id: string; title: string }> = [];
+  try {
+    webCampaignFacets = db
+      .prepare('SELECT id, title FROM web_campaigns ORDER BY created_at DESC')
+      .all() as Array<{ id: string; title: string }>;
+  } catch {}
+  const allCampaignFacets = [
+    ...socialCampaignFacets,
+    ...webCampaignFacets.map((wc) => ({ id: wc.id, title: `[Web] ${wc.title}` })),
+  ];
   const allPublisherFacets = db
     .prepare('SELECT id, public_name, city, country_code FROM publisher_profiles ORDER BY public_name ASC')
     .all() as Array<{ id: string; public_name: string; city: string | null; country_code: string }>;
@@ -1315,9 +1440,11 @@ export function getUserLegalDossierDetail(userId: string) {
   });
 
   const userPubId = user.publisher_id ? String(user.publisher_id) : null;
-  const userSpectatorTimeline = userPubId
-    ? loadSpectatorGeoEvents({ publisherId: userPubId }).slice(0, 120)
-    : [];
+  const userSpectatorTimeline = loadSpectatorGeoEvents(
+    userPubId
+      ? { publisherId: userPubId, publisherUserId: userId }
+      : { publisherUserId: userId }
+  ).slice(0, 120);
 
   return {
     user: {
@@ -1428,6 +1555,27 @@ export function judgeLegalIncidentOrDossier(params: {
         database
           .prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?')
           .run(nextUserStatus, now, params.userId);
+        try {
+          if (params.accountAction === 'ban') {
+            database
+              .prepare(
+                "UPDATE websites SET sanction_status = 'banned', status = 'suspended', last_bot_sanction_at = ?, last_check_note = ?, updated_at = ? WHERE publisher_user_id = ?"
+              )
+              .run(now, note || 'Bannissement juridique du compte éditeur.', now, params.userId);
+          } else if (params.accountAction === 'suspend') {
+            database
+              .prepare(
+                "UPDATE websites SET sanction_status = 'suspended', status = 'suspended', last_bot_sanction_at = ?, last_check_note = ?, updated_at = ? WHERE publisher_user_id = ?"
+              )
+              .run(now, note || 'Suspension juridique du compte éditeur.', now, params.userId);
+          } else {
+            database
+              .prepare(
+                "UPDATE websites SET sanction_status = 'none', status = 'active', last_check_note = ?, updated_at = ? WHERE publisher_user_id = ? AND sanction_status IN ('suspended', 'banned')"
+              )
+              .run(note || 'Réactivation juridique du compte éditeur.', now, params.userId);
+          }
+        } catch {}
       }
     }
 
@@ -1453,7 +1601,7 @@ export function judgeLegalIncidentOrDossier(params: {
     ip_address: null,
     created_at: now,
   });
-  schedulePostgresTablesSync(['legal_forensic_incidents', 'legal_user_dossiers', 'users', 'sessions'], 200);
+  schedulePostgresTablesSync(['legal_forensic_incidents', 'legal_user_dossiers', 'users', 'sessions', 'websites'], 200);
   return {
     updated: true,
     legalStatus: params.legalStatus,

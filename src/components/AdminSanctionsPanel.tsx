@@ -81,7 +81,24 @@ interface WitnessAgreement {
   recordedAt: string;
 }
 
-type PanelTab = 'guide' | 'auto_mode' | 'semi_auto' | 'manual' | 'agreements';
+interface SanctionedWebsiteItem {
+  id: string;
+  domain: string;
+  siteName: string;
+  publisherUserId: string;
+  publisherName: string;
+  publisherEmail: string;
+  status: string;
+  sanctionStatus: string;
+  botStrikeCount: number;
+  qualityScore: number;
+  verificationStatus: string;
+  lastBotSanctionAt: string | null;
+  lastCheckNote: string | null;
+  updatedAt: string;
+}
+
+type PanelTab = 'guide' | 'auto_mode' | 'semi_auto' | 'manual' | 'agreements' | 'websites';
 
 export function AdminSanctionsPanel({
   onMessage,
@@ -109,6 +126,8 @@ export function AdminSanctionsPanel({
   const [violationsQueue, setViolationsQueue] = useState<DetectedViolation[]>([]);
   const [historyList, setHistoryList] = useState<SanctionAuditItem[]>([]);
   const [agreementsList, setAgreementsList] = useState<WitnessAgreement[]>([]);
+  const [sanctionedWebsites, setSanctionedWebsites] = useState<SanctionedWebsiteItem[]>([]);
+  const [webActionBusyId, setWebActionBusyId] = useState<string | null>(null);
 
   // Selected witness document modal
   const [selectedWitnessDoc, setSelectedWitnessDoc] = useState<{ id: string; html: string } | null>(null);
@@ -128,23 +147,51 @@ export function AdminSanctionsPanel({
 
   const fetchAllData = useCallback(async () => {
     try {
-      const [rulesRes, queueRes, histRes, agreeRes] = await Promise.all([
+      const [rulesRes, queueRes, histRes, agreeRes, webRes] = await Promise.all([
         apiRequest<{ rules: SanctionRules }>('/api/v1/compliance/sanction-rules').catch(() => ({ rules })),
         apiRequest<{ queue: DetectedViolation[] }>('/api/v1/compliance/violations-queue').catch(() => ({ queue: [] })),
         apiRequest<{ history: SanctionAuditItem[] }>('/api/v1/compliance/sanctions/history').catch(() => ({ history: [] })),
         apiRequest<{ agreements: WitnessAgreement[] }>('/api/v1/compliance/witness-agreements').catch(() => ({ agreements: [] })),
+        apiRequest<{ websites: SanctionedWebsiteItem[] }>('/api/v1/compliance/sanctioned-websites').catch(() => ({ websites: [] })),
       ]);
 
       if (rulesRes?.rules) setRules(rulesRes.rules);
       if (queueRes?.queue) setViolationsQueue(queueRes.queue);
       if (histRes?.history) setHistoryList(histRes.history);
       if (agreeRes?.agreements) setAgreementsList(agreeRes.agreements);
+      if (webRes?.websites) setSanctionedWebsites(webRes.websites);
     } catch {
       // silently proceed with cached state
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleWebsiteSanctionAction = async (
+    site: SanctionedWebsiteItem,
+    action: 'warning' | 'freeze_payout' | 'suspend' | 'ban' | 'rehabilitate'
+  ) => {
+    setWebActionBusyId(site.id);
+    onError('');
+    try {
+      await apiRequest(`/api/v1/web-ads/admin/sites/${encodeURIComponent(site.id)}/sanction`, {
+        method: 'POST',
+        body: {
+          action,
+          reason:
+            action === 'rehabilitate'
+              ? `Réhabilitation administrative depuis le Centre de Conformité (${site.domain}).`
+              : `Action Web Shield (${action}) appliquée sur ${site.domain} depuis le Centre de Conformité.`,
+        },
+      });
+      onMessage(`Action « ${action} » appliquée sur le site ${site.domain}.`);
+      await fetchAllData();
+    } catch (e: unknown) {
+      onError(e instanceof Error ? e.message : 'Erreur lors de la sanction du site Web.');
+    } finally {
+      setWebActionBusyId(null);
+    }
+  };
 
   useEffect(() => {
     fetchAllData();
@@ -426,6 +473,19 @@ export function AdminSanctionsPanel({
           >
             <Lock className="w-3.5 h-3.5 text-emerald-400" />
             5. Certificats Témoins ({agreementsList.length}) &amp; Journal
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('websites')}
+            className={`px-3.5 py-2 rounded-xl font-bold transition-all flex items-center gap-1.5 ${
+              activeTab === 'websites'
+                ? 'bg-white text-slate-900 shadow-md'
+                : 'text-slate-300 hover:text-white hover:bg-white/10'
+            }`}
+          >
+            <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+            6. Sites Web Sanctionnés ({sanctionedWebsites.length})
           </button>
         </div>
       </div>
@@ -1130,6 +1190,122 @@ export function AdminSanctionsPanel({
               </table>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB 6: SITES WEB SANCTIONNÉS (WEB SHIELD) */}
+      {activeTab === 'websites' && (
+        <div className="bg-white border border-slate-200 rounded-3xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-rose-600" />
+                Sites Web sanctionnés ou signalés par le Bouclier Anti-Bot (`/whatsads.js`)
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Synchronisé avec le Service Juridique : avertissements, gel des gains à 0 FCFA, suspensions, bannissements et réhabilitations.
+              </p>
+            </div>
+            <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-xl bg-rose-50 border border-rose-200 text-rose-800">
+              {sanctionedWebsites.length} site(s) suivi(s)
+            </span>
+          </div>
+
+          {sanctionedWebsites.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-2xl">
+              Aucun site Web actuellement sous sanction ou avec strikes anti-bot.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500">
+                    <th className="py-2.5 px-3">Domaine &amp; Éditeur</th>
+                    <th className="py-2.5 px-3">Statut Sanction</th>
+                    <th className="py-2.5 px-3">Strikes &amp; Qualité</th>
+                    <th className="py-2.5 px-3">Dernier Motif</th>
+                    <th className="py-2.5 px-3 text-right">Actions Admin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sanctionedWebsites.map((site) => {
+                    const busy = webActionBusyId === site.id;
+                    return (
+                      <tr key={site.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-3">
+                          <div className="font-bold text-slate-900">{site.domain}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {site.siteName} · {site.publisherName} ({site.publisherEmail || site.publisherUserId.slice(0, 8)})
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-bold ${
+                              site.sanctionStatus === 'banned' || site.sanctionStatus === 'suspended' || site.status === 'suspended'
+                                ? 'bg-rose-100 text-rose-800'
+                                : site.sanctionStatus === 'payout_frozen'
+                                ? 'bg-orange-100 text-orange-800'
+                                : site.sanctionStatus === 'warned'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {site.sanctionStatus} ({site.status})
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 font-mono text-[11px]">
+                          <div className="font-bold text-rose-700">{site.botStrikeCount} strike(s)</div>
+                          <div className="text-slate-500">Score {site.qualityScore}/100</div>
+                        </td>
+                        <td className="py-3 px-3 text-[11px] text-slate-600 max-w-xs">
+                          <div className="line-clamp-2">{site.lastCheckNote || 'Détection anti-bot / trafic artificiel'}</div>
+                          {site.lastBotSanctionAt && (
+                            <div className="text-[10px] text-slate-400 mt-0.5">{formatDateTime(site.lastBotSanctionAt)}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleWebsiteSanctionAction(site, 'warning')}
+                              className="px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-[10px]"
+                            >
+                              Avertir
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleWebsiteSanctionAction(site, 'freeze_payout')}
+                              className="px-2 py-1 rounded-lg border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 font-bold text-[10px]"
+                            >
+                              Geler gains
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleWebsiteSanctionAction(site, 'suspend')}
+                              className="px-2 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 font-bold text-[10px]"
+                            >
+                              Suspendre
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleWebsiteSanctionAction(site, 'rehabilitate')}
+                              className="px-2 py-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-[10px]"
+                            >
+                              Réhabiliter
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

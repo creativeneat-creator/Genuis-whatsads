@@ -307,33 +307,34 @@ const CHANNEL_DETAILS: ChannelDetail[] = [
   },
   {
     id: 'web_partner',
-    label: 'Sites & Applications Partenaires',
-    shortLabel: 'Sites & Apps',
-    formatSummary: 'Bannières natives, articles sponsorisés et emplacements in-app chez nos éditeurs médias partenaires.',
+    label: 'Sites Web (/whatsads.js) & App SDK',
+    shortLabel: 'Sites Web & SDK',
+    formatSummary:
+      'Tag universel Zero-CLS (< 4 Ko), bannières Image/Vidéo/Audio/Natif/Interstitiel, filtres Brand Safety choisis par l’éditeur et Direct Deals exclusifs.',
     viewsMechanism:
-      'Les impressions web sont comptabilisées avec précision, ce qui permet d’utiliser le CPM (1 000 vues) aussi bien que les modèles à la performance (CPC, CPL, CPA, Hybride, Forfait).',
+      'Mesure serveur en temps réel avec distinction entre impressions brutes, impressions réellement visibles (vCPM), visites uniques et revisites, scellées par empreinte SHA-256 dans Geo-Matrix Pro.',
     clicksMechanism:
-      'Chaque bannière ou bouton utilise l’URL trackée WhatsAds avec attribution multi-critères et protection anti-clic frauduleux.',
+      'Protection anti-bot, anti-VPN/datacenter, anti-fuite WebRTC et anti-usurpation de domaine : tout trafic artificiel est neutralisé et strictement facturé 0.',
     cpmAllowed: true,
-    cpmPolicyNote: 'Tous les modèles sont compatibles (CPV/CPM, CPC, CPL, CPA, FORFAIT, CPD et HYBRIDE).',
+    cpmPolicyNote: 'Compatible CPM, vCPM (vue réelle), CPC, CPV, CPL, CPA, Direct Deal Express, Sponsoring / Forfait et CPD.',
     recommendedModels: ['CPM', 'CPC', 'CPD', 'CPL', 'CPA'],
     concreteExample: {
-      scenario: 'Campagne de notoriété bancaire en CPM + CPC sur des sites d’actualités régionales',
-      budget: '250 000 XOF réservés',
-      outcome: 'Visibilité continue sur desktop et mobile avec suivi géographique par ville et appareil.',
+      scenario: 'Test vCPM sur 5 sites médias vérifiés suivi d’un Direct Deal Express 30 jours sur le meilleur domaine',
+      budget: '250 000 XOF réservés sous séquestre #ESC',
+      outcome: 'Visibilité garantie sur des pages à forte lecture réelle, rapport Geo-Matrix Pro quartier par quartier et restitution du solde non dépensé à la clôture.',
     },
     advantagesByRole: {
       advertiser: [
-        'Couverture média classique à grande échelle combinée au même portefeuille que vos campagnes WhatsApp.',
+        'Filtrez les sites vérifiés par catégorie Brand Safety, réservez en Direct Deal Express et ne payez jamais les bots (0 facturé).',
       ],
       publisher: [
-        'Monétisez vos blogs, médias en ligne et applications mobiles avec paiement sécurisé multi-devises.',
+        'Tag < 4 Ko sans ralentir votre SEO (Zero-CLS), contrôle total des thématiques acceptées et rémunération évolutive par palier qualité (Standard → Certifié → Premium).',
       ],
       agency: [
-        'Pilotage centralisé de la notoriété web et de la conversion conversationnelle WhatsApp.',
+        'Pilotage unifié Réseaux Sociaux + Sites Web + Smart Links QR, avec rapports clients séparant chaque canal sans exposer vos marges.',
       ],
       admin: [
-        'Télémétrie complète : navigateur, appareil, ville, source de trafic et taux de rejet automatisé.',
+        'Bouclier Anti-Bot synchronisé avec le Service Juridique : strikes automatiques, gel des paiements, usurpations de domaine consignées et réhabilitation 1 clic.',
       ],
     },
   },
@@ -1092,6 +1093,60 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
               </article>
             );
           })}
+        </div>
+
+        {/* Dedicated Web Ads Offers: vCPM, Direct Deal Express & Sponsoring */}
+        <div
+          className={`mt-5 rounded-2xl border p-5 space-y-4 ${
+            isDark ? 'bg-slate-950/70 border-sky-800/60' : 'bg-sky-50/40 border-sky-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
+                Offres &amp; Formats Spécifiques Sites Web (/whatsads.js)
+              </div>
+              <h4 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                vCPM (Vue réelle), Direct Deal Express &amp; Sponsoring Exclusif
+              </h4>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[10px] font-bold font-mono">
+              Zero-CLS &lt; 4 Ko · SHA-256
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div
+              className={`rounded-xl border p-4 space-y-1.5 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-200/80'
+              }`}
+            >
+              <div className="font-extrabold text-slate-900 dark:text-white">vCPM · Coût pour 1 000 vues visibles</div>
+              <p className={`leading-relaxed ${mutedText}`}>
+                Déclenché uniquement lorsque l’annonce est réellement affichée à l’écran chez un visiteur humain vérifié (anti-bot, anti-VPN, anti-fuite WebRTC). Idéal pour tester plusieurs sites médias en toute sécurité.
+              </p>
+            </div>
+            <div
+              className={`rounded-xl border p-4 space-y-1.5 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-200/80'
+              }`}
+            >
+              <div className="font-extrabold text-slate-900 dark:text-white">Direct Deal Express · Emplacement réservé</div>
+              <p className={`leading-relaxed ${mutedText}`}>
+                Réservez en direct un emplacement précis (header, milieu d’article, mobile) sur un site vérifié du Catalogue Éditeurs pour 7 ou 30 jours, sous séquestre #ESC et suivi Geo-Matrix Pro dédié.
+              </p>
+            </div>
+            <div
+              className={`rounded-xl border p-4 space-y-1.5 ${
+                isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-200/80'
+              }`}
+            >
+              <div className="font-extrabold text-slate-900 dark:text-white">Sponsoring &amp; Habillage exclusif</div>
+              <p className={`leading-relaxed ${mutedText}`}>
+                Associez votre marque à un média local ou thématique via un forfait exclusif. La rémunération éditeur évolue selon son palier qualité (Standard → Certifié → Premium) visible dans son espace authentifié.
+              </p>
+            </div>
+          </div>
         </div>
       </div>
 

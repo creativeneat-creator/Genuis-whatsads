@@ -86,7 +86,7 @@ const FALLBACK_PLATFORMS: AboutPlatformItem[] = [
     description:
       'La plateforme publicitaire opérée et détenue par {companyLegalName} (aux côtés de Genuis SEO et Geniis) pour connecter directement commerçants, marques et agences aux éditeurs vérifiés sur WhatsApp, TikTok, YouTube, Telegram, Instagram, Facebook et Sites Web / App SDK.',
     capabilities: [
-      '{channelsCount} canaux de diffusion (dont Sites Web Brand Safety 65–85 % & YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, CPL, CPA, Forfait, Hybride, CPD)',
+      '{channelsCount} canaux de diffusion (dont Sites Web Brand Safety à rémunération éditeur évolutive & YouTube Power-Boost) et {billingModelsCount} modèles de facturation (CPV, CPC, CPM, vCPM, CPL, CPA, Forfait, Hybride, CPD)',
       'Tag Web Zero-CLS (< 4 Ko), App Growth SDK (Android/iOS/Flutter/Unity/Web), Smart Links, QR Codes & Vitrines Locales avec carte trafic temps réel',
       'Studio Créa intégré (Moteur Interne Zéro-Perte & IA) : retouche et détourage local ou IA FLUX, 7 couleurs, 6 décors, catalogues QR, 646+ musiques libres de droits et vidéo 2.5D / Wan 2.1',
       'Validation des preuves P1–P4 anti-fraude, verrou YouTube 30 jours et zéro export des contacts WhatsApp',
@@ -103,7 +103,7 @@ const FALLBACK_PILLARS: ArchitecturePillarItem[] = [
   {
     index: '02.',
     title: 'Grand Livre à Double Entrée',
-    text: 'Chaque dépôt annonceur, réservation de campagne, commission, gain éditeur (65–85 % sur Web Ads) et retrait Mobile Money ou virement génère une écriture équilibrée (Débit = Crédit) auditable en temps réel.',
+    text: 'Chaque dépôt annonceur, réservation de campagne, commission, gain éditeur (selon palier qualité Standard → Certifié → Premium sur Web Ads) et retrait Mobile Money ou virement génère une écriture équilibrée (Débit = Crédit) auditable en temps réel.',
   },
   {
     index: '03.',
@@ -152,7 +152,7 @@ const FALLBACK_CHANNELS: SupportedChannelItem[] = [
   {
     name: 'Sites Web, App Growth SDK & Smart Links QR',
     models: 'CPM · CPV · CPC · CPL · CPA · CPD · Direct Deal',
-    detail: 'Tag universel Zero-CLS (< 4 Ko, WordPress/Shopify/React/APK), formats Image/Vidéo/Audio/Natif, filtres Brand Safety choisis par l’éditeur (+18, jeux, spiritualité, finance), part de revenus adaptative 65–85 %, Smart Links, QR Codes et fiches produits locales avec carte trafic en direct.',
+    detail: 'Tag universel Zero-CLS (< 4 Ko, WordPress/Shopify/React/APK), formats Image/Vidéo/Audio/Natif, filtres Brand Safety choisis par l’éditeur (+18, jeux, spiritualité, finance), rémunération éditeur évolutive selon le palier qualité (Standard, Certifié, Premium), Smart Links, QR Codes et fiches produits locales avec carte trafic en direct.',
   },
 ];
 

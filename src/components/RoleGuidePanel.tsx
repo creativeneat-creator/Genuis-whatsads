@@ -28,6 +28,7 @@ import {
   MapPin,
   Scale,
   Radio,
+  Globe,
 } from 'lucide-react';
 
 export type GuideRole = 'advertiser' | 'agency' | 'publisher' | 'admin';
@@ -40,7 +41,7 @@ interface RoleGuidePanelProps {
   onNavigateTab?: (tab: string) => void;
 }
 
-type ChapterFilter = 'all' | 'overview' | 'tiktok' | 'youtube_others' | 'tracking_finance' | 'ai_studio';
+type ChapterFilter = 'all' | 'overview' | 'tiktok' | 'youtube_others' | 'tracking_finance' | 'ai_studio' | 'web_ads';
 
 export function RoleGuidePanel({
   role,
@@ -159,6 +160,7 @@ export function RoleGuidePanel({
               { id: 'youtube_others', label: '3. YouTube, WhatsApp & Autres Canaux' },
               { id: 'tracking_finance', label: '4. Tracking, Paiements & Conseiller Intégré' },
               { id: 'ai_studio', label: '5. Studio Créa (Moteur Interne & IA)' },
+              { id: 'web_ads', label: '6. Sites Web, Brand Safety & /whatsads.js' },
             ] as Array<{ id: ChapterFilter; label: string }>
           ).map((item) => (
             <button
@@ -830,6 +832,120 @@ export function RoleGuidePanel({
                 ? 'Grâce à Studio Créa, les annonceurs vous fournissent des visuels nets aux dimensions exactes (9:16 WhatsApp/TikTok, 16:9 YouTube), déjà accompagnés de bandes sonores libres de droits — zéro risque de blocage audio ou de rejet de capture P3 pour format coupé.'
                 : 'Chaque session Studio Créa est rattachée à une campagne ou un brouillon pour garantir l’injection directe en 1 clic. Les outils internes démarrent à 0 crédit ; pour les moteurs IA, vous profitez du 1er essai gratuit (compte vérifié OTP), des Packs 1/10/50 sans expiration, des abonnements Starter/Pro (avec Vidéo 2.5D + Audio illimités et report de 50 % des crédits non utilisés) et du cashback automatique dès lancement de campagne.'}
             </p>
+          </div>
+        </section>
+      )}
+
+      {/* SECTION 6: CAMPAGNES SITES WEB, BRAND SAFETY, DIRECT DEALS & /whatsads.js */}
+      {showSection('web_ads') && (
+        <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-sky-400">
+                Chapitre 6 · Écosystème Web Ads &amp; Sécurité Anti-Fraude
+              </div>
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Globe className="w-4 h-4 text-sky-600" />
+                <span>Campagnes Sites Web, Brand Safety, Direct Deals &amp; Tag /whatsads.js</span>
+              </h3>
+            </div>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-300 font-mono text-[10px] font-bold">
+              Zero-CLS &lt; 4 Ko · Preuves SHA-256 · Geo-Matrix Pro
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-2xl border border-sky-200/80 dark:border-sky-800/60 bg-sky-50/40 dark:bg-sky-950/20 p-4 space-y-1.5">
+              <div className="font-extrabold text-slate-900 dark:text-white">
+                1. Tag Zero-CLS &amp; Consentement
+              </div>
+              <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>Script asynchrone &lt; 4 Ko :</strong> compatible HTML, WordPress, Shopify, React/Next.js, Blogger et WebView.</li>
+                <li>• <strong>Zéro saut de page (Zero-CLS) :</strong> dimensions réservées pour protéger votre score SEO / Core Web Vitals.</li>
+                <li>• <strong>Bandeau /whatsads-consent.js :</strong> respect des préférences cookies et confidentialité visiteurs.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-1.5">
+              <div className="font-extrabold text-slate-900 dark:text-white">
+                2. Brand Safety &amp; Catégories
+              </div>
+              <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>Formats au choix :</strong> Image/Bannière, Vidéo, Audio, Natif, Interstitiel.</li>
+                <li>• <strong>Verticales strictes :</strong> blocage ou autorisation explicite de la finance, crypto, jeux d’argent, spiritualité ou contenu +18 opt-in.</li>
+                <li>• <strong>Anti-usurpation domaine :</strong> tout événement hors du domaine vérifié est bloqué à 0 et consigné au Service Juridique.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-1.5">
+              <div className="font-extrabold text-slate-900 dark:text-white">
+                3. Modèles vCPM, Direct Deal &amp; Sponsoring
+              </div>
+              <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>vCPM (Vue réelle) :</strong> facturation uniquement lorsque la bannière est réellement visible à l’écran.</li>
+                <li>• <strong>Direct Deal Express :</strong> réservez un emplacement précis (7 ou 30 jours) directement chez un site vérifié du Catalogue.</li>
+                <li>• <strong>Sponsoring &amp; Forfait :</strong> visibilité exclusive sur un média local avec séquestre #ESC et libération du solde non dépensé.</li>
+              </ul>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-1.5">
+              <div className="font-extrabold text-slate-900 dark:text-white">
+                4. Bouclier Anti-Bot &amp; Service Juridique
+              </div>
+              <ul className="space-y-1 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                <li>• <strong>Trafic artificiel = 0 payé :</strong> bots headless, rafales (≥ 5 clics/10 min), VPN/datacenter et fuites WebRTC sont neutralisés.</li>
+                <li>• <strong>Preuves SHA-256 :</strong> chaque impression/clic Web est traçable dans la Carte des Visites et le Registre Juridique.</li>
+                <li>• <strong>Sanctions synchronisées :</strong> avertissement → gel gains → suspension (synchronisée compte + sites Web).</li>
+              </ul>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/30 p-4 text-xs space-y-2">
+            <div className="font-extrabold text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                {role === 'publisher'
+                  ? 'Parcours Éditeur — Ajouter depuis « Mes Canaux », configurer & augmenter votre palier'
+                  : role === 'advertiser'
+                  ? 'Parcours Annonceur — Lancer, filtrer par site Web sur la Carte & signer un Direct Deal'
+                  : role === 'agency'
+                  ? 'Parcours Agence — Acheter en Direct Deal, isoler la Carte par site & prouver le 0 bot'
+                  : 'Manuel Admin — Modération Web, Sanctions synchronisées & Suivi Juridique'}
+              </span>
+            </div>
+            <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+              {role === 'publisher'
+                ? 'Depuis « Mes Canaux → Ajouter un canal → Site Web / Blog », vous êtes guidé automatiquement vers l’espace Sites Web en 3 étapes (Domaine & Brand Safety → Vérification & Emplacement → Script /whatsads.js), puis vous revenez en 1 clic dans Mes Canaux où votre site vérifié apparaît synchronisé. Votre rémunération évolue selon votre palier qualité (Standard → Certifié → Premium) affiché exclusivement dans votre tableau de bord Sites Web. Les bonus XP Communauté et réductions de commission s’appliquent aussi sur vos revenus Web vérifiés !'
+                : role === 'advertiser'
+                ? 'Ouvrez le Catalogue Éditeurs et cochez le filtre « Site Web vérifié » pour repérer instantanément les médias compatibles avec votre thématique et ouverts aux Direct Deals Express. Sur votre Carte des Visites, utilisez les nouveaux filtres cliquables « Campagnes Sites Web » puis sélectionnez un site précis pour contrôler les visites uniques, les revisites, la ville/quartier et la colonne Bots bloqués (0 facturé). Un budget non consommé est intégralement restitué dès la clôture de campagne.'
+                : role === 'agency'
+                ? 'Combinez Statuts WhatsApp, TikTok et Sites Web vérifiés dans vos propositions clients 360°. Depuis la Carte des Visites Agence, filtrez par client, par type de campagne (« Réseaux Sociaux », « Campagnes Sites Web », « Smart Links & QR ») puis par site Web précis. Vous disposez d’une visibilité exclusive (avec Annonceurs et Admins) sur les preuves anti-VPN/WebRTC et les empreintes SHA-256 pour justifier chaque franc dépensé auprès de vos clients.'
+                : 'Dans « Admin → Conformité & Sanctions → 6. Sites Web Sanctionnés », surveillez tous les domaines ayant déclenché des strikes anti-bot ou un gel de paiement et agissez en 1 clic (Avertir, Geler gains, Suspendre, Réhabiliter). Dans « Admin → Service Juridique & Forensique », les événements Web (/whatsads.js), les usurpations de domaine, les rafales de clics et les refus de modération sont désormais intégralement consignés : suspendre, bannir ou réactiver un compte synchronise automatiquement tous ses sites Web.'}
+            </p>
+            {onNavigateTab && (
+              <div className="pt-1 flex flex-wrap gap-2">
+                {role === 'publisher' && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('web_monetization')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold transition-colors"
+                  >
+                    <span>Ouvrir Mes Sites Web &amp; Scripts</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {(role === 'advertiser' || role === 'agency') && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('marketplace')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold transition-colors"
+                  >
+                    <span>Voir les Sites Web vérifiés au Catalogue</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
       )}

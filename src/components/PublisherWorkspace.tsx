@@ -564,6 +564,23 @@ export function PublisherWorkspace({
     pageUrl?: string;
     websiteUrl?: string;
   }>({});
+  const [webOnboardingFlow, setWebOnboardingFlow] = useState<{
+    active: boolean;
+    prefillDomain?: string;
+    prefillName?: string;
+  }>({ active: false });
+  const [publisherWebsites, setPublisherWebsites] = useState<
+    Array<{
+      id: string;
+      domain: string;
+      siteName: string;
+      category: string;
+      verificationStatus: 'pending' | 'verified' | 'rejected';
+      status: 'active' | 'paused' | 'suspended';
+      qualityScore: number;
+      hasDirectDeal?: boolean;
+    }>
+  >([]);
   const [showWithdrawSheet, setShowWithdrawSheet] = useState(false);
   const [showTrustSheet, setShowTrustSheet] = useState(false);
   const [showNotifSheet, setShowNotifSheet] = useState(false);
@@ -877,6 +894,39 @@ export function PublisherWorkspace({
 
     apiRequest<ChannelStatusSummary>('/api/v1/reference/channel-status')
       .then((res) => setChannelStatus(res))
+      .catch(() => {});
+
+    apiRequest<{
+      sites: Array<{
+        id: string;
+        domain: string;
+        siteName: string;
+        category: string;
+        verificationStatus: 'pending' | 'verified' | 'rejected';
+        status: 'active' | 'paused' | 'suspended';
+        qualityScore: number;
+      }>;
+      placements?: Array<{ websiteId: string; dealType: string; active: boolean }>;
+    }>('/api/v1/web-ads/my-sites')
+      .then((res) => {
+        const directSiteIds = new Set(
+          (res.placements || [])
+            .filter((p) => p.active && (p.dealType === 'direct_deal' || p.dealType === 'sponsorship'))
+            .map((p) => p.websiteId)
+        );
+        setPublisherWebsites(
+          (res.sites || []).map((s) => ({
+            id: s.id,
+            domain: s.domain,
+            siteName: s.siteName,
+            category: s.category,
+            verificationStatus: s.verificationStatus,
+            status: s.status,
+            qualityScore: s.qualityScore,
+            hasDirectDeal: directSiteIds.has(s.id),
+          }))
+        );
+      })
       .catch(() => {});
   }, [user.countryCode]);
 
@@ -3959,6 +4009,99 @@ export function PublisherWorkspace({
                       })}
                     </div>
                   )}
+                  {/* Synchronized Websites from Publisher Web Center */}
+                  <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+                      <div className="flex items-center gap-2">
+                        <Globe className="w-4 h-4 text-emerald-600" />
+                        <span className="text-xs font-extrabold text-slate-900">
+                          Sites Web synchronisés ({publisherWebsites.length})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWebOnboardingFlow({ active: true });
+                          setActiveTab('web_monetization');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        + Ajouter un site Web
+                      </button>
+                    </div>
+                    {publisherWebsites.length === 0 ? (
+                      <div className="px-4 py-5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+                        <span>Aucun site Web configuré pour la monétisation /whatsads.js.</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWebOnboardingFlow({ active: true });
+                            setActiveTab('web_monetization');
+                          }}
+                          className="text-emerald-700 font-bold hover:underline cursor-pointer"
+                        >
+                          Configurer mon premier Site Web →
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100">
+                        {publisherWebsites.map((site) => {
+                          const isSuspended = site.status === 'suspended';
+                          const isVerified = site.verificationStatus === 'verified' && site.status === 'active';
+                          return (
+                            <div key={site.id} className="min-h-[68px] px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="relative shrink-0">
+                                  <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-xs shadow-xs">
+                                    WEB
+                                  </div>
+                                  <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase bg-slate-900 text-white shadow-xs">
+                                    Site
+                                  </span>
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-sm font-bold text-slate-900 truncate flex items-center gap-2">
+                                    <span className="truncate">{site.siteName || site.domain}</span>
+                                    {site.hasDirectDeal && (
+                                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[10px] font-bold shrink-0">
+                                        Direct Deal
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-xs text-slate-500 truncate flex items-center gap-1.5">
+                                    <span className="font-mono">{site.domain}</span>
+                                    <span aria-hidden="true">·</span>
+                                    {isSuspended ? (
+                                      <span className="text-rose-700 font-semibold">Suspendu</span>
+                                    ) : isVerified ? (
+                                      <span className="text-emerald-700 font-semibold">Vérifié actif</span>
+                                    ) : (
+                                      <span className="text-amber-700 font-semibold">En attente</span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0">
+                                <div className="text-right">
+                                  <div className="text-sm font-extrabold font-mono tabular-nums text-slate-900">
+                                    {site.qualityScore}/100
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">score qualité</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab('web_monetization')}
+                                  className="px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-800 cursor-pointer"
+                                >
+                                  Gérer dans Sites Web
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -3974,7 +4117,23 @@ export function PublisherWorkspace({
               {/* TAB: MONÉTISATION SITES WEB (V2) */}
               {activeTab === 'web_monetization' && (
                 <Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Publisher Web Center…</div>}>
-                  <LazyWebAdsPublisherPanel currency={currency} />
+                  <LazyWebAdsPublisherPanel
+                    currency={currency}
+                    onboardingFlow={
+                      webOnboardingFlow.active
+                        ? {
+                            active: true,
+                            prefillDomain: webOnboardingFlow.prefillDomain,
+                            prefillName: webOnboardingFlow.prefillName,
+                            onFinishAndReturn: () => {
+                              setWebOnboardingFlow({ active: false });
+                              loadAll();
+                              setActiveTab('channels');
+                            },
+                          }
+                        : undefined
+                    }
+                  />
                 </Suspense>
               )}
 
@@ -5479,19 +5638,21 @@ export function PublisherWorkspace({
                 </div>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Nom public du canal *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newChannelName}
-                  onChange={(e) => setNewChannelName(e.target.value)}
-                  placeholder="Ex: Statut Cotonou VIP / Chaîne Mode"
-                  className="w-full h-11 border border-slate-300 rounded-xl px-3 font-medium"
-                />
-              </div>
+              {!(newChannelType === 'web_partner' && !editingChannelId) && (
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Nom public du canal *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newChannelName}
+                    onChange={(e) => setNewChannelName(e.target.value)}
+                    placeholder="Ex: Statut Cotonou VIP / Chaîne Mode"
+                    className="w-full h-11 border border-slate-300 rounded-xl px-3 font-medium"
+                  />
+                </div>
+              )}
 
               {/* Channel-Specific Mandatory Specification Fields */}
               {newChannelType === 'whatsapp_status' && (
@@ -5698,38 +5859,90 @@ export function PublisherWorkspace({
                 </div>
               )}
 
-              {newChannelType === 'web_partner' && (
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">URL complète du Site Web (https://...) *</label>
-                  <input
-                    type="url"
-                    required
-                    value={channelMetaInput.websiteUrl || ''}
-                    onChange={(e) => setChannelMetaInput((prev) => ({ ...prev, websiteUrl: e.target.value }))}
-                    placeholder="https://mon site.com"
-                    className="w-full h-11 border border-slate-300 rounded-xl px-3 font-mono"
-                  />
+              {newChannelType === 'web_partner' && !editingChannelId ? (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 space-y-3">
+                  <div className="flex items-start gap-2.5">
+                    <Globe className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="text-xs font-extrabold text-emerald-950">
+                        Configuration complète dans « Sites Web »
+                      </div>
+                      <p className="text-[11px] text-emerald-900/80 leading-relaxed">
+                        Un site Web nécessite la vérification de propriété, vos filtres Brand Safety, vos emplacements pub et le script <span className="font-mono font-bold">/whatsads.js</span>. Une fois configuré, vous pourrez revenir directement ici.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      value={channelMetaInput.websiteUrl || ''}
+                      onChange={(e) => setChannelMetaInput((prev) => ({ ...prev, websiteUrl: e.target.value }))}
+                      placeholder="Domaine rapide (optionnel, ex: monblog.com)"
+                      className="w-full h-10 bg-white border border-emerald-300 rounded-xl px-3 font-mono text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={newChannelName}
+                      onChange={(e) => setNewChannelName(e.target.value)}
+                      placeholder="Nom du média (optionnel)"
+                      className="w-full h-10 bg-white border border-emerald-300 rounded-xl px-3 text-xs font-medium"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prefillDomain = (channelMetaInput.websiteUrl || '').trim();
+                      const prefillName = newChannelName.trim();
+                      setShowAddChannelSheet(false);
+                      setEditingChannelId(null);
+                      setWebOnboardingFlow({
+                        active: true,
+                        prefillDomain: prefillDomain || undefined,
+                        prefillName: prefillName || undefined,
+                      });
+                      setActiveTab('web_monetization');
+                    }}
+                    className="h-11 w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    Configurer mon Site Web →
+                  </button>
                 </div>
+              ) : (
+                <>
+                  {newChannelType === 'web_partner' && (
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">URL complète du Site Web (https://...) *</label>
+                      <input
+                        type="url"
+                        required
+                        value={channelMetaInput.websiteUrl || ''}
+                        onChange={(e) => setChannelMetaInput((prev) => ({ ...prev, websiteUrl: e.target.value }))}
+                        placeholder="https://monsite.com"
+                        className="w-full h-11 border border-slate-300 rounded-xl px-3 font-mono"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Portée / Vues ou abonnés estimés *</label>
+                    <input
+                      type="number"
+                      min={50}
+                      required
+                      value={newChannelReach}
+                      onChange={(e) => setNewChannelReach(Number(e.target.value))}
+                      className="w-full h-11 font-mono border border-slate-300 rounded-xl px-3"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="h-11 w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                  >
+                    {editingChannelId ? 'Enregistrer les modifications' : 'Enregistrer ce canal'}
+                  </button>
+                </>
               )}
-
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Portée / Vues ou abonnés estimés *</label>
-                <input
-                  type="number"
-                  min={50}
-                  required
-                  value={newChannelReach}
-                  onChange={(e) => setNewChannelReach(Number(e.target.value))}
-                  className="w-full h-11 font-mono border border-slate-300 rounded-xl px-3"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="h-11 w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-              >
-                {editingChannelId ? 'Enregistrer les modifications' : 'Enregistrer ce canal'}
-              </button>
             </form>
           </div>
         </div>

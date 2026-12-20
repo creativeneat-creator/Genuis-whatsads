@@ -258,7 +258,20 @@ function makeDefaultSiteForm() {
   };
 }
 
-export function WebAdsPublisherPanel({ currency = 'XOF' }: { currency?: string } = {}) {
+export interface WebOnboardingFlowProps {
+  active: boolean;
+  prefillDomain?: string;
+  prefillName?: string;
+  onFinishAndReturn?: () => void;
+}
+
+export function WebAdsPublisherPanel({
+  currency = 'XOF',
+  onboardingFlow,
+}: {
+  currency?: string;
+  onboardingFlow?: WebOnboardingFlowProps;
+} = {}) {
   const [sites, setSites] = useState<Website[]>([]);
   const [placements, setPlacements] = useState<Placement[]>([]);
   const [stats, setStats] = useState<{ views: number; clicks: number; revenueMinor: number }>({
@@ -372,6 +385,23 @@ export function WebAdsPublisherPanel({ currency = 'XOF' }: { currency?: string }
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!onboardingFlow?.active) return;
+    setSubTab('manage');
+    const cleanDomain = (onboardingFlow.prefillDomain || '')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/.*$/, '');
+    const cleanName = (onboardingFlow.prefillName || '').trim();
+    if (cleanDomain || cleanName) {
+      setSiteForm((prev) => ({
+        ...prev,
+        domain: cleanDomain || prev.domain,
+        siteName: cleanName || prev.siteName,
+      }));
+    }
+  }, [onboardingFlow?.active, onboardingFlow?.prefillDomain, onboardingFlow?.prefillName]);
 
   const handleAddSite = async (e: FormEvent) => {
     e.preventDefault();
@@ -873,15 +903,88 @@ export function WebAdsPublisherPanel({ currency = 'XOF' }: { currency?: string }
             et filtrage Brand Safety temps réel (médias, thématiques, +18, domaines).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={load}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold cursor-pointer self-start"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Actualiser
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          {onboardingFlow?.active && onboardingFlow.onFinishAndReturn && (
+            <button
+              type="button"
+              onClick={onboardingFlow.onFinishAndReturn}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer transition-colors"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Terminer et revenir à Mes Canaux
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={load}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Actualiser
+          </button>
+        </div>
       </div>
+
+      {onboardingFlow?.active && (
+        <div className="rounded-2xl border border-emerald-300 dark:border-emerald-700/60 bg-emerald-50 dark:bg-emerald-950/30 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                Parcours guidé depuis Mes Canaux
+              </div>
+              <p className="text-xs text-emerald-950 dark:text-emerald-100 font-semibold mt-0.5">
+                Finalisez l’ajout et la vérification de votre site Web ici : il apparaîtra automatiquement dans « Mes Canaux ».
+              </p>
+            </div>
+            {onboardingFlow.onFinishAndReturn && (
+              <button
+                type="button"
+                onClick={onboardingFlow.onFinishAndReturn}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+              >
+                ✓ Terminer et revenir à Mes Canaux
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {[
+              {
+                step: '1',
+                label: 'Domaine & Catégorie Brand Safety',
+                done: sites.length > 0,
+              },
+              {
+                step: '2',
+                label: 'Vérification & Emplacement',
+                done: sites.some((s) => s.verificationStatus === 'verified') && placements.length > 0,
+              },
+              {
+                step: '3',
+                label: 'Script /whatsads.js',
+                done: placements.length > 0,
+              },
+            ].map((item) => (
+              <div
+                key={item.step}
+                className={`rounded-xl border px-3 py-2 flex items-center gap-2.5 text-xs ${
+                  item.done
+                    ? 'border-emerald-400 bg-white dark:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100 font-bold'
+                    : 'border-emerald-200 dark:border-emerald-800 bg-white/70 dark:bg-slate-900/60 text-slate-700 dark:text-slate-300 font-medium'
+                }`}
+              >
+                <span
+                  className={`w-5 h-5 rounded-full text-[11px] font-extrabold flex items-center justify-center shrink-0 ${
+                    item.done ? 'bg-emerald-600 text-white' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200'
+                  }`}
+                >
+                  {item.done ? '✓' : item.step}
+                </span>
+                <span className="truncate">{item.label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {err && <div className="rounded-2xl border border-rose-200 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-xs text-rose-700 dark:text-rose-200">{err}</div>}
       {msg && <div className="rounded-2xl border border-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200">{msg}</div>}

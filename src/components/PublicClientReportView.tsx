@@ -370,6 +370,53 @@ export function PublicClientReportView({
               100% Trafic Humain Facturé
             </span>
           </div>
+
+          {/* Channel Split: Social / Sites Web / Smart Links */}
+          {(() => {
+            const webList = data.campaigns.filter((c) => c.channel_type === 'web_ads');
+            const socialList = data.campaigns.filter((c) => c.channel_type !== 'web_ads');
+            const webClicks = webList.reduce((s, c) => s + Number(c.valid_clicks || 0), 0);
+            const webViews = webList.reduce((s, c) => s + Number(c.verified_views || 0), 0);
+            const socialClicks = socialList.reduce((s, c) => s + Number(c.valid_clicks || 0), 0);
+            const socialViews = socialList.reduce(
+              (s, c) => s + Number(c.verified_views || c.reported_views || c.estimated_views || 0),
+              0
+            );
+            const smartLinkEvents = (data.geoAndTech.bySource || [])
+              .filter((s) => /smart|qr/i.test(s.label))
+              .reduce((sum, s) => sum + Number(s.count || 0), 0);
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <div className="rounded-2xl bg-white/10 border border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">Réseaux Sociaux</div>
+                    <div className="font-mono text-sm font-extrabold text-white">{socialList.length} camp.</div>
+                  </div>
+                  <div className="text-right font-mono text-[11px] text-slate-200">
+                    <div>{socialViews.toLocaleString('fr-FR')} vues</div>
+                    <div>{socialClicks.toLocaleString('fr-FR')} clics</div>
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-sky-500/15 border border-sky-400/25 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-sky-300">Campagnes Sites Web</div>
+                    <div className="font-mono text-sm font-extrabold text-white">{webList.length} camp.</div>
+                  </div>
+                  <div className="text-right font-mono text-[11px] text-sky-100">
+                    <div>{webViews.toLocaleString('fr-FR')} imps</div>
+                    <div>{webClicks.toLocaleString('fr-FR')} clics</div>
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-amber-500/15 border border-amber-400/25 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">Smart Links &amp; QR</div>
+                    <div className="font-mono text-sm font-extrabold text-white">{smartLinkEvents.toLocaleString('fr-FR')} scans</div>
+                  </div>
+                  <div className="text-right text-[10px] text-amber-100">Suivi unifié<br />anti-bot SHA-256</div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Campaigns List */}

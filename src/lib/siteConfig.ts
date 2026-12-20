@@ -248,7 +248,7 @@ export const DEFAULT_SITE_CONFIG: PublicSiteConfig = {
   seoCanonicalUrl: '',
   ogTitle: 'WhatsAds — Publicité WhatsApp, Réseaux & Sites Web',
   ogDescription:
-    'Connectez annonceurs, éditeurs web, créateurs et agences : Statuts WhatsApp, TikTok, YouTube, Sites Web 65–85 %, App SDK et Smart Links QR sous séquestre #ESC.',
+    'Connectez annonceurs, éditeurs web, créateurs et agences : Statuts WhatsApp, TikTok, YouTube, Sites Web Brand Safety, App SDK et Smart Links QR sous séquestre #ESC.',
   ogImageUrl: '/assets/aistudio/Ic_ne_verte_de_publicit__et_stories_032c8545.webp',
   twitterCard: 'summary_large_image',
   twitterSite: '@whatsads',

@@ -88,6 +88,7 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
   const [saveWithdrawAsDefault, setSaveWithdrawAsDefault] = useState(true);
   const [ledgerQuery, setLedgerQuery] = useState('');
   const [ledgerDirection, setLedgerDirection] = useState<'ALL' | 'CREDIT' | 'DEBIT'>('ALL');
+  const [ledgerDomain, setLedgerDomain] = useState<'ALL' | 'social' | 'web_ads'>('ALL');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmModalState>({
@@ -250,8 +251,16 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
   };
 
   const cur = wallet?.currency || 'XOF';
+  const classifyLedgerDomain = (entry: { tx_type: string; description: string }): 'web_ads' | 'social' => {
+    const hay = `${entry.tx_type || ''} ${entry.description || ''}`.toLowerCase();
+    if (/(web_ad|web_ads|web_campaign|web_deal|site web|whatsads\.js|direct deal|vcpm|smart ?link)/.test(hay)) {
+      return 'web_ads';
+    }
+    return 'social';
+  };
   const filteredEntries = entries.filter((entry) => {
     if (ledgerDirection !== 'ALL' && entry.direction !== ledgerDirection) return false;
+    if (ledgerDomain !== 'ALL' && classifyLedgerDomain(entry) !== ledgerDomain) return false;
     return matchesSmartQuery(ledgerQuery, entry.tx_type, entry.description, entry.bucket, entry.direction, entry.amount_minor);
   });
   const filteredPayments = payments.filter((p) =>
@@ -612,6 +621,17 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
                     { value: 'DEBIT', label: 'Sorties (-)' },
                   ],
                 },
+                {
+                  id: 'domain',
+                  label: 'Canal',
+                  value: ledgerDomain,
+                  onChange: (val) => setLedgerDomain(val as 'ALL' | 'social' | 'web_ads'),
+                  options: [
+                    { value: 'ALL', label: 'Tous canaux' },
+                    { value: 'social', label: 'Réseaux Sociaux' },
+                    { value: 'web_ads', label: 'Sites Web' },
+                  ],
+                },
               ]}
               totalCount={entries.length}
               filteredCount={filteredEntries.length}
@@ -619,6 +639,7 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
               onReset={() => {
                 setLedgerQuery('');
                 setLedgerDirection('ALL');
+                setLedgerDomain('ALL');
               }}
             />
           </div>
@@ -659,10 +680,22 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
                       disputed: 'Litige',
                       locked_dispute: 'Litige',
                     };
+                    const domain = classifyLedgerDomain(entry);
                     return (
                     <tr key={entry.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-4">
-                        <div className="font-medium text-slate-900">{txLabels[entry.tx_type] || entry.tx_type.replace(/_/g, ' ')}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-slate-900">{txLabels[entry.tx_type] || entry.tx_type.replace(/_/g, ' ')}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              domain === 'web_ads'
+                                ? 'bg-sky-100 text-sky-800 border border-sky-200'
+                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            }`}
+                          >
+                            {domain === 'web_ads' ? 'Sites Web' : 'Social'}
+                          </span>
+                        </div>
                         <div className="text-[11px] text-slate-500 truncate max-w-[220px]">{entry.description}</div>
                       </td>
                       <td className="py-2.5 px-3 text-[11px] text-slate-600">{bucketLabels[entry.bucket] || entry.bucket}</td>

@@ -262,8 +262,8 @@ const PUBLISHER_RULES: LegalRuleItem[] = [
     body: 'Vous conservez la liberté de refuser toute campagne incompatible avec votre ligne éditoriale. Sur le canal Web Éditeur, vous configurez avec précision vos filtres Brand Safety : formats médias autorisés (Image, Vidéo, Audio, Natif, Interstitiel), catégories thématiques acceptées ou bloquées (commerce, tech, jeux, spiritualité, finance, santé, rencontres, contenu +18 opt-in, jeux d’argent ou crypto) et fréquence maximale d’affichage. Vous devez respecter la vie privée de vos audiences et ne jamais exporter ni divulguer de données personnelles privées.',
   },
   {
-    title: '8. Gestion des canaux, Sites Web (script < 4 Ko) & part de revenus adaptative (65–85 %)',
-    body: 'L’éditeur peut ajouter et gérer ses canaux (WhatsApp Statut, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web ou Application SDK) en vérifiant la propriété du domaine/compte et en intégrant les scripts officiels disponibles pour tout CMS ou framework. Sur Web Ads, la part de revenus reversée à l’éditeur s’ajuste de façon transparente entre 65 % et 85 % selon la qualité vérifiée du site, la vue réelle, les Direct Deals et l’intégrité du trafic. Tout canal utilisé sur une annonce active ne peut être ni modifié ni supprimé avant clôture.',
+    title: '8. Gestion des canaux, Sites Web (script < 4 Ko) & rémunération éditeur par palier',
+    body: 'L’éditeur peut ajouter et gérer ses canaux (WhatsApp Statut, Chaîne WhatsApp, TikTok, YouTube, Telegram, Facebook, Instagram, Site Web ou Application SDK) en vérifiant la propriété du domaine/compte et en intégrant les scripts officiels disponibles pour tout CMS ou framework. Sur Web Ads, la part nette reversée à l’éditeur évolue selon son palier qualité (Standard → Certifié → Premium), la vue réelle, les Direct Deals et l’intégrité du trafic ; le barème chiffré en vigueur est affiché exclusivement dans l’espace Éditeur authentifié. Tout canal utilisé sur une annonce active ne peut être ni modifié ni supprimé avant clôture.',
   },
   {
     title: '9. YouTube Power-Boost : CPV Vidéo YouTube (≠ Statut WA) & Pénalité de désabonnement 30j',

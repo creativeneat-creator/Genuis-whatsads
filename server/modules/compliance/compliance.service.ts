@@ -694,4 +694,60 @@ export function applyPublisherSanction(opts: {
   return { sanctionLogged: true, actionTaken: `Sanction ${opts.sanctionType} enregistrée avec succès.` };
 }
 
+export interface SanctionedWebsiteQueueItem {
+  id: string;
+  domain: string;
+  siteName: string;
+  publisherUserId: string;
+  publisherName: string;
+  publisherEmail: string;
+  status: string;
+  sanctionStatus: string;
+  botStrikeCount: number;
+  qualityScore: number;
+  verificationStatus: string;
+  lastBotSanctionAt: string | null;
+  lastCheckNote: string | null;
+  updatedAt: string;
+}
 
+export function getSanctionedWebsitesQueue(limit = 100): SanctionedWebsiteQueueItem[] {
+  const db = getDb();
+  try {
+    const rows = db
+      .prepare(`
+        SELECT w.id, w.domain, w.site_name, w.publisher_user_id, w.status,
+               w.sanction_status, w.bot_strike_count, w.quality_score,
+               w.verification_status, w.last_bot_sanction_at, w.last_check_note, w.updated_at,
+               COALESCE(u.full_name, 'Éditeur Web') AS publisher_name,
+               COALESCE(u.email, '') AS publisher_email
+        FROM websites w
+        LEFT JOIN users u ON u.id = w.publisher_user_id
+        WHERE COALESCE(w.sanction_status, 'none') != 'none'
+           OR COALESCE(w.bot_strike_count, 0) > 0
+           OR w.status = 'suspended'
+        ORDER BY COALESCE(w.last_bot_sanction_at, w.updated_at) DESC
+        LIMIT ?
+      `)
+      .all(limit) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      domain: String(r.domain || ''),
+      siteName: String(r.site_name || r.domain || ''),
+      publisherUserId: String(r.publisher_user_id || ''),
+      publisherName: String(r.publisher_name || 'Éditeur Web'),
+      publisherEmail: String(r.publisher_email || ''),
+      status: String(r.status || 'active'),
+      sanctionStatus: String(r.sanction_status || 'none'),
+      botStrikeCount: Number(r.bot_strike_count || 0),
+      qualityScore: Number(r.quality_score ?? 65),
+      verificationStatus: String(r.verification_status || 'pending'),
+      lastBotSanctionAt: r.last_bot_sanction_at ? String(r.last_bot_sanction_at) : null,
+      lastCheckNote: r.last_check_note ? String(r.last_check_note) : null,
+      updatedAt: String(r.updated_at || ''),
+    }));
+  } catch {
+    return [];
+  }
+}

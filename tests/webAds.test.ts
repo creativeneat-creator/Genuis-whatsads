@@ -20,6 +20,13 @@ import {
 } from '../server/modules/seo/seoEngine.service.ts';
 import { getWorldTrafficAnalytics } from '../server/modules/tracking/telemetry.service.ts';
 import { createTrackingLink } from '../server/modules/tracking/tracking.service.ts';
+import {
+  getUserLegalDossierDetail,
+  judgeLegalIncidentOrDossier,
+  listLegalForensicOverview,
+} from '../server/modules/security/forensicDossier.service.ts';
+import { getSanctionedWebsitesQueue } from '../server/modules/compliance/compliance.service.ts';
+import { getUserCommunityMetrics } from '../server/modules/community/community.service.ts';
 
 console.log('🌐 Starting Web Ads, Lifecycle, RBAC & SEO Tests...');
 
@@ -509,6 +516,86 @@ assert.ok((advMap.domainSummary?.web_ads ?? 0) >= 1, 'Advertiser map domainSumma
 const admMap = getWorldTrafficAnalytics({ userId: adminId, role: 'super_admin', domainScope: 'all' });
 assert.ok((admMap.websites || []).some((w) => w.id === websiteId) && (admMap.domainSummary?.social ?? 0) >= 2 && (admMap.domainSummary?.web_ads ?? 0) >= 1, 'Admin map must expose global social + web + websites');
 console.log('✅ 13. WorldTrafficMap domainScope (Social vs Web), network, website, and client isolation verified for all 4 roles');
+
+// 14. Legal Forensics Web integration, Sanctioned Websites Queue & Community Web Metrics
+recordWebAdEvent({
+  requestId: `req_spoof_${suffix}`,
+  placementKey,
+  webCampaignId: agWebCamp2.id,
+  eventType: 'web_ad_click',
+  ip: '197.234.219.77',
+  userAgent: cleanUa,
+  countryCode: 'BJ',
+  metadata: { pageUrl: 'https://evil-spoof-domain.example/fake' },
+});
+
+const legalOverview = listLegalForensicOverview();
+assert.ok(
+  legalOverview.incidents.some((i) => i.methodCode === 'WEB_DOMAIN_SPOOFING' && i.campaignId === agWebCamp2.id),
+  'Legal Forensics must record WEB_DOMAIN_SPOOFING with resolved web_campaigns title/id'
+);
+assert.ok(
+  legalOverview.facets.campaigns.some((c) => c.id === agWebCamp2.id && c.title.startsWith('[Web]')),
+  'Legal Forensics campaign facets must include [Web] campaigns'
+);
+assert.ok(
+  legalOverview.spectatorEvents.some((t) => t.sourceKind === 'web_ad_event' && t.channelType === 'web_ads'),
+  'Legal Forensics spectatorEvents must include web_ad_event rows'
+);
+
+const pubDossier = getUserLegalDossierDetail(pubId);
+assert.ok(
+  pubDossier.spectatorTimeline.some((t) => t.sourceKind === 'web_ad_event'),
+  'Publisher legal dossier detail must include their web_ad_events'
+);
+
+judgeLegalIncidentOrDossier({
+  actorUserId: adminId,
+  actorEmail: 'admin@whatsads.test',
+  userId: pubId,
+  legalStatus: 'confirmed_offense',
+  legalRiskLevel: 'critical',
+  legalNote: 'Test suspension synced to websites',
+  accountAction: 'suspend',
+});
+const suspendedSite = db
+  .prepare('SELECT status, sanction_status FROM websites WHERE id = ?')
+  .get(websiteId) as { status: string; sanction_status: string };
+assert.equal(suspendedSite.status, 'suspended', 'Suspend verdict must suspend owned websites');
+assert.equal(suspendedSite.sanction_status, 'suspended', 'Suspend verdict must set websites.sanction_status = suspended');
+
+const sanctionedQueue = getSanctionedWebsitesQueue(50);
+assert.ok(
+  sanctionedQueue.some((item) => item.id === websiteId && item.sanctionStatus === 'suspended'),
+  'getSanctionedWebsitesQueue must include suspended website'
+);
+
+judgeLegalIncidentOrDossier({
+  actorUserId: adminId,
+  actorEmail: 'admin@whatsads.test',
+  userId: pubId,
+  legalStatus: 'dismissed',
+  legalRiskLevel: 'low',
+  legalNote: 'Test reactivation synced to websites',
+  accountAction: 'reactivate',
+});
+const reactivatedSite = db
+  .prepare('SELECT status, sanction_status FROM websites WHERE id = ?')
+  .get(websiteId) as { status: string; sanction_status: string };
+assert.equal(reactivatedSite.status, 'active', 'Reactivate verdict must restore owned websites to active');
+assert.equal(reactivatedSite.sanction_status, 'none', 'Reactivate verdict must clear websites.sanction_status');
+
+const pubCommunityMetrics = getUserCommunityMetrics(pubId);
+assert.ok(pubCommunityMetrics.verified_websites >= 1, 'Community metrics must count verified_websites');
+assert.ok(pubCommunityMetrics.web_events_valid >= 1, 'Community metrics must count web_events_valid');
+assert.ok(pubCommunityMetrics.web_deals_count >= 1, 'Community metrics must count web_deals_count');
+const advCommunityMetrics = getUserCommunityMetrics(advId);
+assert.ok(advCommunityMetrics.web_campaigns_launched >= 1, 'Community metrics must count web_campaigns_launched');
+assert.ok(
+  advCommunityMetrics.campaigns_launched >= advCommunityMetrics.web_campaigns_launched,
+  'Community campaigns_launched must include web_campaigns_launched'
+);
+console.log('✅ 14. Legal Forensics Web sync, Sanctioned Websites Queue, and Community Web metrics verified');
 
 const ledgerCheck = verifyLedgerIntegrity();
 assert.equal(ledgerCheck.balanced, true, 'Ledger must remain balanced after Web Ads tests');

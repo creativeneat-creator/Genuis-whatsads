@@ -2902,6 +2902,7 @@ function MarketplaceView({
   const [languageFilter, setLanguageFilter] = useState('ALL');
   const [tierFilter, setTierFilter] = useState('ALL');
   const [minTrustFilter, setMinTrustFilter] = useState('ALL');
+  const [webOnlyFilter, setWebOnlyFilter] = useState('ALL');
 
   useEffect(() => {
     apiRequest<{ publishers: MarketplacePublisher[] }>('/api/v1/publishers/marketplace')
@@ -2933,6 +2934,8 @@ function MarketplaceView({
     if (languageFilter !== 'ALL' && !p.languages.includes(languageFilter)) return false;
     if (tierFilter !== 'ALL' && p.publisherTier !== tierFilter) return false;
     if (minTrustFilter !== 'ALL' && p.trustScore < Number(minTrustFilter)) return false;
+    if (webOnlyFilter === 'verified' && !p.hasVerifiedWebsite) return false;
+    if (webOnlyFilter === 'direct_deal' && (!p.hasVerifiedWebsite || !p.webDirectDealAvailable)) return false;
     return matchesSmartQuery(
       query,
       p.publicName,
@@ -2946,6 +2949,7 @@ function MarketplaceView({
       ...p.categories.map(resolveTopicLabel),
       ...p.interests.map(resolveTopicLabel),
       ...p.channels.map((c) => `${c.channel_type} ${c.handle_or_name}`),
+      ...(p.verifiedWebsiteDomains || []),
       ...(p.certifiedDistrictBadges || []).map((b) => `${b.badgeLabel} ${b.district} ${b.city}`)
     );
   });
@@ -2958,7 +2962,8 @@ function MarketplaceView({
     topicFilter !== 'ALL' ||
     languageFilter !== 'ALL' ||
     tierFilter !== 'ALL' ||
-    minTrustFilter !== 'ALL';
+    minTrustFilter !== 'ALL' ||
+    webOnlyFilter !== 'ALL';
 
   return (
     <div className="space-y-4">
@@ -2978,6 +2983,9 @@ function MarketplaceView({
           </span>
           <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
             Influenceurs : {list.filter((p) => p.publisherTier === 'influencer').length}
+          </span>
+          <span className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-800 border border-sky-200">
+            Sites Web vérifiés : {list.filter((p) => p.hasVerifiedWebsite).length}
           </span>
         </div>
       </div>
@@ -3067,6 +3075,17 @@ function MarketplaceView({
               { value: '85', label: '85+ / 100' },
             ],
           },
+          {
+            id: 'webVerified',
+            label: 'Site Web',
+            value: webOnlyFilter,
+            onChange: setWebOnlyFilter,
+            options: [
+              { value: 'ALL', label: 'Tous profils' },
+              { value: 'verified', label: 'Possède un Site Web vérifié' },
+              { value: 'direct_deal', label: 'Direct Deal Express ouvert' },
+            ],
+          },
         ]}
         totalCount={list.length}
         filteredCount={filtered.length}
@@ -3082,6 +3101,7 @@ function MarketplaceView({
                 setLanguageFilter('ALL');
                 setTierFilter('ALL');
                 setMinTrustFilter('ALL');
+                setWebOnlyFilter('ALL');
               }
             : undefined
         }
@@ -3102,6 +3122,15 @@ function MarketplaceView({
       <PublisherDetailModal
         publisher={selectedPublisher}
         onClose={() => setSelectedPublisher(null)}
+        directDealLabel={canCreateCampaign ? 'Réserver un Direct Deal' : undefined}
+        onDirectDealAction={
+          canCreateCampaign
+            ? () => {
+                setSelectedPublisher(null);
+                onCreateCampaign();
+              }
+            : undefined
+        }
         ctaLabel={canCreateCampaign ? 'Lancer une campagne ciblant ce profil' : undefined}
         onAction={
           canCreateCampaign

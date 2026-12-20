@@ -18,6 +18,7 @@ import {
   revokePublisherSanction,
   getWitnessAgreementsList,
   getWitnessCertificate,
+  getSanctionedWebsitesQueue,
 } from '../modules/compliance/compliance.service.ts';
 
 export const complianceRouter = Router();
@@ -156,6 +157,17 @@ complianceRouter.get('/sanctions/history', authenticateSession, requireRoles(...
     res.json({ history: getSanctionsHistory(limit) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur historique sanctions.' });
+  }
+});
+
+// Admin gets sanctioned or bot-flagged websites (WhatsAds Web Shield)
+complianceRouter.get('/sanctioned-websites', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('compliance_websites', ['websites', 'users'], 15_000);
+    const limit = Math.min(Number(req.query?.limit || 100), 200);
+    res.json({ websites: getSanctionedWebsitesQueue(limit) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture sites Web sanctionnés.' });
   }
 });
 

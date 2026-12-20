@@ -209,7 +209,7 @@ publishersRouter.get('/marketplace', async (req, res) => {
     const tierMap = getPublisherTierMap();
 
   let sql = `
-    SELECT id, public_name, avatar_url, bio, country_code, region, city, district,
+    SELECT id, user_id, public_name, avatar_url, bio, country_code, region, city, district,
            languages_json, categories_json, interests_json, age_brackets_json,
            education_levels_json, professions_json, accepted_formats_json,
            availability_slots_per_day, availability_hours,
@@ -266,6 +266,51 @@ publishersRouter.get('/marketplace', async (req, res) => {
       const baseCpa = Number(r.base_rate_cpa_minor || 0);
       const baseForfait = Number(r.base_rate_forfait_minor || 0);
 
+      let verifiedSites: Array<{
+        domain: string;
+        site_name: string;
+        category: string;
+        monthly_views_est: number;
+        allow_direct_deals: number;
+      }> = [];
+      try {
+        verifiedSites = db
+          .prepare(`
+            SELECT domain, site_name, category,
+                   COALESCE(monthly_views_est, 0) as monthly_views_est,
+                   COALESCE(allow_direct_deals, 1) as allow_direct_deals
+            FROM websites
+            WHERE publisher_user_id = ?
+              AND verification_status = 'verified'
+              AND status = 'active'
+              AND COALESCE(sanction_status, 'none') NOT IN ('suspended', 'banned')
+          `)
+          .all(String(r.user_id)) as Array<{
+            domain: string;
+            site_name: string;
+            category: string;
+            monthly_views_est: number;
+            allow_direct_deals: number;
+          }>;
+      } catch {}
+
+      const hasVerifiedWebsite = verifiedSites.length > 0;
+      const webCategories = Array.from(new Set(verifiedSites.map((s) => String(s.category || '')).filter(Boolean)));
+      const webDirectDealAvailable = verifiedSites.some((s) => Number(s.allow_direct_deals ?? 1) === 1);
+      const webMonthlyViewsEst = verifiedSites.reduce((sum, s) => sum + Number(s.monthly_views_est || 0), 0);
+      const verifiedWebsiteDomains = verifiedSites.map((s) => String(s.domain));
+
+      const mergedChannels = [...channels];
+      if (hasVerifiedWebsite && !mergedChannels.some((c) => c.channel_type === 'web_partner')) {
+        mergedChannels.push({
+          channel_type: 'web_partner',
+          handle_or_name: verifiedSites[0].domain,
+          declared_reach: webMonthlyViewsEst,
+          verified_reach: webMonthlyViewsEst || null,
+          reach_source: 'WHATSADS_VERIFIED_WEBSITE',
+        });
+      }
+
       return {
         id: String(r.id),
         publicName: String(r.public_name || 'Éditeur WhatsAds'),
@@ -306,12 +351,18 @@ publishersRouter.get('/marketplace', async (req, res) => {
         certifiedDistrictBadges: parseCertifiedDistrictBadges(
           r.certified_district_badges_json ? String(r.certified_district_badges_json) : '[]'
         ),
-        channels,
+        channels: mergedChannels,
+        hasVerifiedWebsite,
+        websitesCount: verifiedSites.length,
+        webCategories,
+        webDirectDealAvailable,
+        webMonthlyViewsEst,
+        verifiedWebsiteDomains,
       };
     })
     .filter((p) => {
       if (language && !p.languages.includes(String(language))) return false;
-      if (category && !p.categories.includes(String(category))) return false;
+      if (category && !p.categories.includes(String(category)) && !p.webCategories.includes(String(category))) return false;
       if (interest && !p.interests.includes(String(interest))) return false;
       if (channelType && !p.channels.some((c) => c.channel_type === String(channelType))) return false;
       return true;
@@ -487,12 +538,42 @@ publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'supe
       { count: Number(row.available_count || 0), remainingMinor: Number(row.remaining_minor || 0) },
     ])
   );
+  let hasRegisteredWebsite = false;
+  try {
+    const wsCnt = db
+      .prepare("SELECT COUNT(*) as cnt FROM websites WHERE publisher_user_id = ? AND status != 'deleted'")
+      .get(String(profile.user_id || req.user!.id)) as { cnt?: number } | undefined;
+    hasRegisteredWebsite = Number(wsCnt?.cnt || 0) > 0;
+  } catch {}
+  try {
+    const webCampRow = db
+      .prepare(`
+        SELECT COUNT(*) as available_count,
+               COALESCE(SUM(CASE WHEN budget_total_minor > budget_spent_minor THEN budget_total_minor - budget_spent_minor ELSE 0 END), 0) as remaining_minor
+        FROM web_campaigns
+        WHERE status = 'active'
+          AND (moderation_status IS NULL OR moderation_status = 'approved')
+          AND budget_total_minor > budget_spent_minor
+      `)
+      .get() as { available_count?: number; remaining_minor?: number } | undefined;
+    const wcCount = Number(webCampRow?.available_count || 0);
+    const wcRem = Number(webCampRow?.remaining_minor || 0);
+    if (wcCount > 0) {
+      const prev = activeChanCountMap.get('web_partner') || { count: 0, remainingMinor: 0 };
+      activeChanCountMap.set('web_partner', {
+        count: prev.count + wcCount,
+        remainingMinor: prev.remainingMinor + wcRem,
+      });
+    }
+  } catch {}
+
   const configuredChannelTypes = Array.from(
-    new Set(
-      (channels as Array<{ channel_type: string; active?: number | boolean }>)
+    new Set([
+      ...(channels as Array<{ channel_type: string; active?: number | boolean }>)
         .filter((c) => Number(c.active ?? 1) === 1)
-        .map((c) => String(c.channel_type))
-    )
+        .map((c) => String(c.channel_type)),
+      ...(hasRegisteredWebsite ? ['web_partner'] : []),
+    ])
   );
   const channelOpportunitiesList = PLATFORM_CHANNELS.map((pc) => {
     const stats = activeChanCountMap.get(pc.channelType) || { count: 0, remainingMinor: 0 };

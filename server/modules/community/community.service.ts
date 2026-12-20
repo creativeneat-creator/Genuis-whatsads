@@ -153,17 +153,57 @@ export function getUserCommunityMetrics(userId: string): Record<string, number> 
     db.prepare('SELECT COUNT(*) as cnt FROM referrals WHERE referrer_user_id = ?').get(userId) as { cnt: number }
   ).cnt;
 
-  const campaignsLaunched = (
+  const campaignsLaunchedSocial = (
     db.prepare('SELECT COUNT(*) as cnt FROM campaigns WHERE advertiser_user_id = ?').get(userId) as { cnt: number }
   ).cnt;
 
+  let verifiedWebsites = 0;
+  let webEventsValid = 0;
+  let webDealsCount = 0;
+  let webCampaignsLaunched = 0;
+  try {
+    verifiedWebsites = (
+      db
+        .prepare("SELECT COUNT(*) as cnt FROM websites WHERE publisher_user_id = ? AND verification_status = 'verified'")
+        .get(userId) as { cnt: number }
+    ).cnt;
+  } catch {}
+  try {
+    webEventsValid = (
+      db
+        .prepare(
+          `SELECT COUNT(*) as cnt
+           FROM web_ad_events e
+           JOIN websites w ON w.id = e.website_id
+           WHERE w.publisher_user_id = ? AND COALESCE(e.is_preview, 0) = 0 AND e.quality_status = 'green' AND COALESCE(e.is_bot_flagged, 0) = 0`
+        )
+        .get(userId) as { cnt: number }
+    ).cnt;
+  } catch {}
+  try {
+    webDealsCount = (
+      db
+        .prepare('SELECT COUNT(*) as cnt FROM web_deals WHERE publisher_user_id = ? OR advertiser_user_id = ?')
+        .get(userId, userId) as { cnt: number }
+    ).cnt;
+  } catch {}
+  try {
+    webCampaignsLaunched = (
+      db.prepare('SELECT COUNT(*) as cnt FROM web_campaigns WHERE advertiser_user_id = ?').get(userId) as { cnt: number }
+    ).cnt;
+  } catch {}
+
   return {
     calibration_clicks: Number(pub?.calibration_clicks || 0),
-    active_channels: Number(activeChannels || 0),
+    active_channels: Number(activeChannels || 0) + Number(verifiedWebsites || 0),
     completed_reservations: Number(completedReservations || 0),
     approved_proofs: Number(approvedProofs || 0),
     active_referrals: Number(activeReferrals || 0),
-    campaigns_launched: Number(campaignsLaunched || 0),
+    campaigns_launched: Number(campaignsLaunchedSocial || 0) + Number(webCampaignsLaunched || 0),
+    verified_websites: Number(verifiedWebsites || 0),
+    web_events_valid: Number(webEventsValid || 0),
+    web_deals_count: Number(webDealsCount || 0),
+    web_campaigns_launched: Number(webCampaignsLaunched || 0),
   };
 }
 

@@ -413,6 +413,12 @@ export interface MarketplacePublisher {
     certifiedAt: string;
   }>;
   channels: MarketplacePublisherChannel[];
+  hasVerifiedWebsite?: boolean;
+  websitesCount?: number;
+  webCategories?: string[];
+  webDirectDealAvailable?: boolean;
+  webMonthlyViewsEst?: number;
+  verifiedWebsiteDomains?: string[];
 }
 
 export type WorthProofLevel = 'P1' | 'P2' | 'P3' | 'P4';

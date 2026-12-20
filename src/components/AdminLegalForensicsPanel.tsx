@@ -97,7 +97,7 @@ interface LegalForensicIncidentView {
 
 interface SpectatorGeoTraceItem {
   id: string;
-  sourceKind: 'tracking_event' | 'calibration_probe';
+  sourceKind: 'tracking_event' | 'calibration_probe' | 'web_ad_event';
   occurredAt: string;
   exactTimeHms: string;
   subscriberRef: string;
@@ -440,7 +440,7 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
             Registre Judiciaire Seconde par Seconde, Carte des Visites &amp; Traçabilité Spectateurs
           </h3>
           <p className="text-xs text-slate-300 leading-relaxed">
-            Consignation automatique et scellée en SHA-256 de chaque spectateur et chaque tentative (liens <code>/t/...</code>, sondes quartier <code>/c/...</code>, VPN/Proxy, latence anormale, fuite WebRTC, fuseau contradictoire, bots, rafales, captures retouchées IA, numéros VoIP, désabonnements YouTube 30j) avec ville, quartier, coordonnées GPS et appareil sur WhatsApp, TikTok, YouTube, CAPI &amp; Auth.
+            Consignation automatique et scellée en SHA-256 de chaque spectateur et chaque tentative (liens <code>/t/...</code>, sondes quartier <code>/c/...</code>, tag <code>/whatsads.js</code>, usurpations de domaine, VPN/Proxy, latence anormale, fuite WebRTC, fuseau contradictoire, bots, rafales, captures retouchées IA, numéros VoIP, désabonnements YouTube 30j) avec ville, quartier, coordonnées GPS et appareil sur WhatsApp, TikTok, YouTube, Sites Web, CAPI &amp; Auth.
           </p>
         </div>
         <button
@@ -925,7 +925,11 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
                         <td className="px-3 py-2.5 font-mono text-[11px] text-slate-700 whitespace-nowrap">
                           <div>{ev.exactTimeHms}</div>
                           <div className="text-[10px] text-slate-500">
-                            {ev.sourceKind === 'calibration_probe' ? 'Sonde /c/...' : `Event ${ev.eventType}`}
+                            {ev.sourceKind === 'calibration_probe'
+                              ? 'Sonde /c/...'
+                              : ev.sourceKind === 'web_ad_event'
+                              ? `Web ${ev.eventType.replace(/^web_/, '')}`
+                              : `Event ${ev.eventType}`}
                           </div>
                         </td>
                         <td className="px-3 py-2.5">
@@ -1260,9 +1264,9 @@ export function AdminLegalForensicsPanel({ onMessage, onError }: AdminLegalForen
                       className="border border-amber-300 rounded-xl px-2.5 py-2 bg-white font-semibold"
                     >
                       <option value="none">Conserver statut compte actuel</option>
-                      <option value="suspend">Suspendre le compte</option>
-                      <option value="ban">Bannir définitivement le compte</option>
-                      <option value="reactivate">Réactiver le compte</option>
+                      <option value="suspend">Suspendre compte + sites Web</option>
+                      <option value="ban">Bannir compte + sites Web</option>
+                      <option value="reactivate">Réactiver compte + sites Web</option>
                     </select>
                     <button
                       type="button"

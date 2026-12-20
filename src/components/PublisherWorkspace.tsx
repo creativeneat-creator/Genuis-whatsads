@@ -493,6 +493,7 @@ export function PublisherWorkspace({
         'guide',
         'contacts',
         'channels',
+        'web_monetization',
         'wallet',
         'community',
         'tips',
@@ -1885,7 +1886,13 @@ export function PublisherWorkspace({
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => setActiveTab(t.id)}
+                  onClick={() => {
+                    if (t.id === 'traffic_map') {
+                      setMapDomainScope('all');
+                      setMapBusinessId(undefined);
+                    }
+                    setActiveTab(t.id);
+                  }}
                   className={`w-full flex items-center justify-between px-3 py-2 rounded-2xl text-xs font-semibold transition-colors ${
                     active ? 'bg-emerald-50 text-emerald-900' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                   }`}
@@ -5320,6 +5327,10 @@ export function PublisherWorkspace({
               key={t.id}
               type="button"
               onClick={() => {
+                if (t.id === 'traffic_map') {
+                  setMapDomainScope('all');
+                  setMapBusinessId(undefined);
+                }
                 setActiveTab(t.id);
                 setShowMoreNavMenu(false);
               }}
@@ -5400,6 +5411,10 @@ export function PublisherWorkspace({
                     type="button"
                     role="menuitem"
                     onClick={() => {
+                      if (t.id === 'traffic_map') {
+                        setMapDomainScope('all');
+                        setMapBusinessId(undefined);
+                      }
                       setActiveTab(t.id);
                       setShowMoreNavMenu(false);
                     }}

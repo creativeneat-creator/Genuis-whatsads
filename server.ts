@@ -1254,6 +1254,9 @@ async function startServer() {
       p.startsWith('/t/') ||
       p.startsWith('/i/') ||
       p.startsWith('/c/') ||
+      p.startsWith('/cw/') ||
+      p.startsWith('/s/') ||
+      p.startsWith('/vitrine/') ||
       p.startsWith('/pub/') ||
       p.startsWith('/badge/')
     ) {

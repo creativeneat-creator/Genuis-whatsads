@@ -8,6 +8,28 @@ import {
   type ResolvedPublicPricingSnapshot,
 } from '../finance/currencyPricing.service.ts';
 
+function propagateFaqDeletions(ids: string[]): void {
+  if (ids.length === 0) return;
+  for (const id of ids) {
+    if (id) void deleteRemotePostgresRow('faq_items', id).catch(() => {});
+  }
+  schedulePostgresTablesSync(['faq_items'], 600);
+}
+
+function deleteFaqItemsWhere(db: ReturnType<typeof getDb>, whereSql: string): number {
+  const rows = db.prepare(`SELECT id FROM faq_items WHERE ${whereSql}`).all() as Array<{ id: string }>;
+  if (rows.length === 0) return 0;
+  const ids = rows.map((r) => String(r.id));
+  const res = db.prepare(`DELETE FROM faq_items WHERE ${whereSql}`).run();
+  propagateFaqDeletions(ids);
+  return Number(res.changes || 0);
+}
+
+function deduplicateFaqByQuestion(db: ReturnType<typeof getDb>, keep: 'MIN' | 'MAX'): number {
+  const whereSql = `rowid NOT IN (SELECT ${keep}(rowid) FROM faq_items GROUP BY LOWER(TRIM(question)))`;
+  return deleteFaqItemsWhere(db, whereSql);
+}
+
 export type FaqCategory = 'general' | 'advertiser' | 'publisher' | 'agency';
 
 export interface FaqItemRecord {
@@ -299,9 +321,10 @@ function ensureDefaultFaqsSeeded(): void {
 
   if (worthFaqV4Flag?.value !== 'true') {
     // Nettoyer d'éventuelles anciennes entrées FAQ contenant WORTH ou des noms d'outils techniques exposés
-    db.prepare(
-      `DELETE FROM faq_items WHERE UPPER(question) LIKE '%WORTH%' OR UPPER(answer) LIKE '%WORTH%' OR LOWER(answer) LIKE '%canva%' OR LOWER(answer) LIKE '%photoshop%'`
-    ).run();
+    deleteFaqItemsWhere(
+      db,
+      `UPPER(question) LIKE '%WORTH%' OR UPPER(answer) LIKE '%WORTH%' OR LOWER(answer) LIKE '%canva%' OR LOWER(answer) LIKE '%photoshop%'`
+    );
 
     const checkExists = db.prepare('SELECT id FROM faq_items WHERE question = ? LIMIT 1');
     const insertStmt = db.prepare(`
@@ -326,17 +349,11 @@ function ensureDefaultFaqsSeeded(): void {
 
   if (faqV7Flag?.value !== 'true') {
     // 1. Supprimer les anciennes entrées mentionnant WORTH ou outils tiers internes et dédupliquer par question normalisée
-    db.prepare(
-      `DELETE FROM faq_items WHERE UPPER(question) LIKE '%WORTH%' OR UPPER(answer) LIKE '%WORTH%' OR LOWER(answer) LIKE '%canva%' OR LOWER(answer) LIKE '%photoshop%'`
-    ).run();
-    db.prepare(`
-      DELETE FROM faq_items
-      WHERE rowid NOT IN (
-        SELECT MIN(rowid)
-        FROM faq_items
-        GROUP BY LOWER(TRIM(question))
-      )
-    `).run();
+    deleteFaqItemsWhere(
+      db,
+      `UPPER(question) LIKE '%WORTH%' OR UPPER(answer) LIKE '%WORTH%' OR LOWER(answer) LIKE '%canva%' OR LOWER(answer) LIKE '%photoshop%'`
+    );
+    deduplicateFaqByQuestion(db, 'MIN');
 
     // Désactiver les anciennes formulations obsolètes / ambiguës
     db.prepare(`
@@ -646,19 +663,13 @@ function ensureDefaultFaqsSeeded(): void {
 
   if (faqV10Flag?.value !== 'true') {
     // 1. Purger définitivement tout vestige de WORTH ou anciens outils internes
-    db.prepare(
-      `DELETE FROM faq_items WHERE UPPER(question) LIKE '%WORTH%' OR UPPER(answer) LIKE '%WORTH%' OR LOWER(answer) LIKE '%canva%' OR LOWER(answer) LIKE '%photoshop%'`
-    ).run();
+    deleteFaqItemsWhere(
+      db,
+      `UPPER(question) LIKE '%WORTH%' OR UPPER(answer) LIKE '%WORTH%' OR LOWER(answer) LIKE '%canva%' OR LOWER(answer) LIKE '%photoshop%'`
+    );
 
     // 2. Dédupliquer les questions existantes en ne conservant que l'entrée la plus récente
-    db.prepare(`
-      DELETE FROM faq_items
-      WHERE rowid NOT IN (
-        SELECT MAX(rowid)
-        FROM faq_items
-        GROUP BY LOWER(TRIM(question))
-      )
-    `).run();
+    deduplicateFaqByQuestion(db, 'MAX');
 
     // 3. Mettre à jour formellement les questions et réponses des 8 canaux incluant YouTube
     db.prepare(`
@@ -791,14 +802,7 @@ function ensureDefaultFaqsSeeded(): void {
     }
 
     // Déduplication finale pour garantir zéro doublon
-    db.prepare(`
-      DELETE FROM faq_items
-      WHERE rowid NOT IN (
-        SELECT MAX(rowid)
-        FROM faq_items
-        GROUP BY LOWER(TRIM(question))
-      )
-    `).run();
+    deduplicateFaqByQuestion(db, 'MAX');
 
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
@@ -991,6 +995,7 @@ function ensureDefaultFaqsSeeded(): void {
       normalizeFaqQuestionKey('Quand mon budget publicitaire est-il débité et que devient la partie non consommée ?'),
     ]);
 
+    const deletedV13Ids: string[] = [];
     for (const r of allFaqRows) {
       const q = String(r.question || '');
       const a = String(r.answer || '');
@@ -998,8 +1003,10 @@ function ensureDefaultFaqsSeeded(): void {
       const hasEditorTools = /\b(canva|photoshop|snapseed)\b/i.test(a);
       if (hasWorthWord || hasEditorTools || legacySupersededKeys.has(normalizeFaqQuestionKey(q))) {
         deleteByIdStmt.run(r.id);
+        deletedV13Ids.push(r.id);
       }
     }
+    propagateFaqDeletions(deletedV13Ids);
 
     // 2. Harmoniser les intitulés multi-canaux (8 canaux incluant YouTube & Web) et consolider la réponse budget séquestre
     db.prepare(`
@@ -1156,14 +1163,17 @@ function ensureDefaultFaqsSeeded(): void {
       .all() as Array<{ rowid: number; id: string; question: string; active: number; updated_at: string }>;
     const delStmt = db.prepare('DELETE FROM faq_items WHERE id = ?');
     const seenV14 = new Set<string>();
+    const deletedV14Ids: string[] = [];
     for (const r of postV14Rows) {
       const k = normalizeFaqQuestionKey(r.question);
       if (!k || seenV14.has(k)) {
         delStmt.run(r.id);
+        deletedV14Ids.push(r.id);
       } else {
         seenV14.add(k);
       }
     }
+    propagateFaqDeletions(deletedV14Ids);
 
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
@@ -1246,14 +1256,17 @@ function ensureDefaultFaqsSeeded(): void {
       .all() as Array<{ rowid: number; id: string; question: string; active: number; updated_at: string }>;
     const delStmtV15 = db.prepare('DELETE FROM faq_items WHERE id = ?');
     const seenV15 = new Set<string>();
+    const deletedV15Ids: string[] = [];
     for (const r of postV15Rows) {
       const k = normalizeFaqQuestionKey(r.question);
       if (!k || seenV15.has(k)) {
         delStmtV15.run(r.id);
+        deletedV15Ids.push(r.id);
       } else {
         seenV15.add(k);
       }
     }
+    propagateFaqDeletions(deletedV15Ids);
 
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)
@@ -1372,14 +1385,17 @@ function ensureDefaultFaqsSeeded(): void {
       .all() as Array<{ rowid: number; id: string; question: string; active: number; updated_at: string }>;
     const delStmtV17 = db.prepare('DELETE FROM faq_items WHERE id = ?');
     const seenV17 = new Set<string>();
+    const deletedV17Ids: string[] = [];
     for (const r of postV17Rows) {
       const k = normalizeFaqQuestionKey(r.question);
       if (!k || seenV17.has(k)) {
         delStmtV17.run(r.id);
+        deletedV17Ids.push(r.id);
       } else {
         seenV17.add(k);
       }
     }
+    propagateFaqDeletions(deletedV17Ids);
 
     db.prepare(`
       INSERT INTO system_settings (key, value, updated_at)

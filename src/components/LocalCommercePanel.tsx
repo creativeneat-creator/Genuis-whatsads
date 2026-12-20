@@ -243,6 +243,7 @@ export function LocalCommercePanel({
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [studioAssets, setStudioAssets] = useState<StudioAsset[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const prevSelectedIdRef = useRef<string | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
@@ -1031,6 +1032,7 @@ export function LocalCommercePanel({
           <button
             type="button"
             onClick={() => {
+              prevSelectedIdRef.current = selectedId;
               setSelectedId(null);
               setShowNewBizForm(true);
               resetBlankBizForm(selectedClientId || '');
@@ -1434,7 +1436,9 @@ export function LocalCommercePanel({
                 onClick={() => {
                   setShowNewBizForm(false);
                   if (businesses.length > 0) {
-                    const fallbackId = businesses[0].id;
+                    const prevId = prevSelectedIdRef.current;
+                    const fallbackId =
+                      prevId && businesses.some((b) => b.id === prevId) ? prevId : businesses[0].id;
                     setSelectedId(fallbackId);
                     loadDetails(fallbackId);
                   }

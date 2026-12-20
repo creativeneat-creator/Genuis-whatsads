@@ -5,7 +5,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { getDb } from '../../db/client.ts';
-import { queueIncrementalPostgresRow } from '../../db/sync.service.ts';
+import {
+  deleteRemotePostgresRow,
+  queueIncrementalPostgresRow,
+  schedulePostgresTablesSync,
+} from '../../db/sync.service.ts';
 import {
   DEFAULT_ROBOTS_TXT,
   getPublicSiteConfig,
@@ -769,12 +773,20 @@ export function cleanupLegacyNoisyKeywords(): number {
     .all() as Array<{ id: string; keyword: string; country_code: string; channel_type: string }>;
 
   let removed = 0;
+  const removedIds: string[] = [];
   const delStmt = db.prepare('DELETE FROM seo_keywords_radar WHERE id = ?');
   for (const r of rows) {
     if (!isKeywordGeoValidForCountry(r.keyword, r.country_code) || !isKeywordRelevantForChannel(r.keyword, r.channel_type)) {
       delStmt.run(r.id);
+      removedIds.push(r.id);
       removed += 1;
     }
+  }
+  if (removedIds.length > 0) {
+    for (const id of removedIds) {
+      void deleteRemotePostgresRow('seo_keywords_radar', id).catch(() => {});
+    }
+    schedulePostgresTablesSync(['seo_keywords_radar'], 600);
   }
   return removed;
 }
@@ -4595,9 +4607,20 @@ export async function fetchAndSyncGoogleTrends(params?: { countryCode?: string }
   }
 
   // Nettoyer d'éventuelles anciennes entrées sportives non traitées sur ce pays
-  db.prepare(
-    "DELETE FROM seo_google_trends WHERE UPPER(country_code) = ? AND status != 'actioned' AND (LOWER(trend_topic) LIKE '% vs %' OR LOWER(trend_topic) LIKE '%madrid%')"
-  ).run(cc);
+  const staleTrendRows = db
+    .prepare(
+      "SELECT id FROM seo_google_trends WHERE UPPER(country_code) = ? AND status != 'actioned' AND (LOWER(trend_topic) LIKE '% vs %' OR LOWER(trend_topic) LIKE '%madrid%')"
+    )
+    .all(cc) as Array<{ id: string }>;
+  if (staleTrendRows.length > 0) {
+    db.prepare(
+      "DELETE FROM seo_google_trends WHERE UPPER(country_code) = ? AND status != 'actioned' AND (LOWER(trend_topic) LIKE '% vs %' OR LOWER(trend_topic) LIKE '%madrid%')"
+    ).run(cc);
+    for (const row of staleTrendRows) {
+      void deleteRemotePostgresRow('seo_google_trends', row.id).catch(() => {});
+    }
+    schedulePostgresTablesSync(['seo_google_trends'], 600);
+  }
 
   const upsert = db.prepare(`
     INSERT INTO seo_google_trends (

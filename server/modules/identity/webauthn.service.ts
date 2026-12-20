@@ -10,6 +10,7 @@ import {
   type AuthenticationResponseJSON,
 } from '@simplewebauthn/server';
 import { getDb } from '../../db/client.ts';
+import { deleteRemotePostgresRow } from '../../db/sync.service.ts';
 
 interface PendingChallenge {
   challenge: string;
@@ -46,7 +47,18 @@ function translateWebAuthnServerError(err: unknown, fallback: string): Error {
 function cleanupExpiredChallenges() {
   try {
     const db = getDb();
-    db.prepare('DELETE FROM webauthn_challenges WHERE expires_at < ?').run(Date.now());
+    const now = Date.now();
+    const expired = db
+      .prepare('SELECT token FROM webauthn_challenges WHERE expires_at < ?')
+      .all(now) as Array<{ token: string }>;
+    if (expired.length > 0) {
+      db.prepare('DELETE FROM webauthn_challenges WHERE expires_at < ?').run(now);
+      for (const row of expired) {
+        if (row.token) {
+          void deleteRemotePostgresRow('webauthn_challenges', row.token).catch(() => {});
+        }
+      }
+    }
   } catch {
     // non-blocking cleanup
   }
@@ -77,7 +89,10 @@ function consumePendingChallenge(token: string, expectedUserId?: string): Pendin
   if (!row) return null;
   if (expectedUserId && row.user_id !== expectedUserId) return null;
   db.prepare('DELETE FROM webauthn_challenges WHERE token = ?').run(token);
-  if (Number(row.expires_at) < Date.now()) return null;
+  if (Number(row.expires_at) < Date.now()) {
+    void deleteRemotePostgresRow('webauthn_challenges', token).catch(() => {});
+    return null;
+  }
   return {
     challenge: row.challenge,
     userId: row.user_id ?? undefined,

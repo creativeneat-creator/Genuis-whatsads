@@ -1273,9 +1273,18 @@ workspaceRouter.delete('/agency/clients/:id', authenticateSession, requireRoles(
     return;
   }
   db.prepare('UPDATE campaigns SET client_id = NULL WHERE client_id = ?').run(existing.id);
+  db.prepare('UPDATE businesses SET client_id = NULL WHERE client_id = ?').run(existing.id);
+  db.prepare('UPDATE web_campaigns SET client_id = NULL WHERE client_id = ?').run(existing.id);
+  db.prepare('UPDATE agency_invoices SET client_id = NULL WHERE client_id = ?').run(existing.id);
+  db.prepare('UPDATE tiktok_connected_accounts SET authorized_client_id = NULL WHERE authorized_client_id = ?').run(
+    existing.id
+  );
   db.prepare('DELETE FROM agency_clients WHERE id = ?').run(existing.id);
   await deleteRemotePostgresRow('agency_clients', existing.id);
-  schedulePostgresTablesSync(['campaigns'], 300);
+  schedulePostgresTablesSync(
+    ['campaigns', 'businesses', 'web_campaigns', 'agency_invoices', 'tiktok_connected_accounts'],
+    300
+  );
   res.json({ deleted: true });
 });
 
@@ -2767,7 +2776,8 @@ workspaceRouter.delete('/admin/test-accounts', authenticateSession, requireRoles
   try {
     const result = purgeTemporaryTestAccounts();
     syncReferenceAggregates(false);
-    void deleteRemoteTestAccounts();
+    await deleteRemoteTestAccounts();
+    await syncTablesToPostgresNow(['system_settings']);
     invalidateSessionCache();
     invalidateDynamicConfigCache();
     logAudit({
@@ -2788,7 +2798,7 @@ workspaceRouter.delete('/admin/test-artifacts', authenticateSession, requireRole
   try {
     const result = purgeAutomatedTestArtifacts();
     syncReferenceAggregates(false);
-    void deleteRemoteAutomatedTestArtifacts();
+    await deleteRemoteAutomatedTestArtifacts();
     invalidateSessionCache();
     invalidateDynamicConfigCache();
     logAudit({

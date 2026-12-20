@@ -106,6 +106,12 @@ export default defineConfig(() => {
             /^\/t\//,
             /^\/i\//,
             /^\/c\//,
+            /^\/cw\//,
+            /^\/s\//,
+            /^\/vitrine\//,
+            /^\/createur\//,
+            /^\/pub\//,
+            /^\/badge\//,
             /^\/sitemap\.xml$/,
             /^\/robots\.txt$/,
           ],
@@ -150,24 +156,6 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 160,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: ({ url, request }) =>
-                request.method === 'GET' &&
-                (url.pathname === '/api/v1/countries' ||
-                  url.pathname === '/api/v1/targeting/catalog'),
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'whatsads-static-catalog-cache',
-                networkTimeoutSeconds: 4,
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

@@ -4,6 +4,7 @@ import { reconcileWalletsWithLedger } from '../modules/finance/ledger.service.ts
 import { DEFAULT_PUBLIC_SITE_CONFIG, isSettingAdminCustomized } from '../modules/site/siteConfig.service.ts';
 import { hashPassword, verifyPassword } from '../modules/identity/auth.service.ts';
 import { ensureGeniisBridgeClientSeeded } from '../modules/bridge/geniisBridge.service.ts';
+import { deleteRemotePostgresRow, schedulePostgresTablesSync } from './sync.service.ts';
 
 export function seedReferenceData(): void {
   const db = getDb();
@@ -1575,6 +1576,10 @@ En public ou face aux annonceurs, parlez toujours de « paliers qualité évolut
       ).run(unifiedId, ...legacyIds);
     } catch {}
     db.prepare(`DELETE FROM advertiser_payment_methods WHERE id IN (${placeholders})`).run(...legacyIds);
+    for (const legacyId of legacyIds) {
+      void deleteRemotePostgresRow('advertiser_payment_methods', legacyId).catch(() => {});
+    }
+    schedulePostgresTablesSync(['advertiser_payment_methods', 'campaigns', 'payments'], 800);
   }
 
   const existingPayMethods = db.prepare('SELECT COUNT(*) as cnt FROM advertiser_payment_methods').get() as { cnt: number };

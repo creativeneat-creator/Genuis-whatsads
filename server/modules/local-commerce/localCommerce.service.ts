@@ -1972,9 +1972,19 @@ export function getPublisherAffiliateDashboard(publisherUserId: string, countryC
   const waClicksRow = db
     .prepare("SELECT COUNT(*) AS cnt FROM business_events WHERE UPPER(COALESCE(affiliate_ref, '')) = UPPER(?) AND event_type = 'whatsapp_click'")
     .get(refCode) as { cnt: number } | undefined;
+  const allRollupViews = Array.from(rollupMap.values()).reduce((s, r) => s + r.views_count, 0);
+  const allRollupWaClicks = Array.from(rollupMap.values()).reduce((s, r) => s + r.wa_clicks, 0);
 
-  const totalViews = Math.max(enrichedOffers.reduce((s, o) => s + o.myViews, 0), Number(viewsRow?.cnt || 0));
-  const totalWaClicks = Math.max(enrichedOffers.reduce((s, o) => s + o.myWhatsappClicks, 0), Number(waClicksRow?.cnt || 0));
+  const totalViews = Math.max(
+    enrichedOffers.reduce((s, o) => s + o.myViews, 0),
+    Number(viewsRow?.cnt || 0),
+    allRollupViews
+  );
+  const totalWaClicks = Math.max(
+    enrichedOffers.reduce((s, o) => s + o.myWhatsappClicks, 0),
+    Number(waClicksRow?.cnt || 0),
+    allRollupWaClicks
+  );
 
   const byCurrency: Record<string, { pendingMinor: number; paidMinor: number }> = {};
   for (const ord of orders) {

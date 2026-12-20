@@ -225,6 +225,7 @@ export function AgencyWorkspace({
   }, [requestedTab, requestedTabNonce]);
   const [selectedWorkspaceClientId, setSelectedWorkspaceClientId] = useState<string>('ALL');
   const [selectedWorkspaceCampaignId, setSelectedWorkspaceCampaignId] = useState<string>('ALL');
+  const [mapBusinessId, setMapBusinessId] = useState<string | undefined>(undefined);
   const [mapDomainPreset, setMapDomainPreset] = useState<'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce'>('all');
   const [webAdsPrefill, setWebAdsPrefill] = useState<{
     url?: string;
@@ -941,6 +942,7 @@ export function AgencyWorkspace({
             type="button"
             onClick={() => {
               setMapDomainPreset('all');
+              setMapBusinessId(undefined);
               setActiveTab('map');
             }}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
@@ -1183,6 +1185,7 @@ export function AgencyWorkspace({
                           onClick={() => {
                             setSelectedWorkspaceClientId(client.id);
                             setSelectedWorkspaceCampaignId('ALL');
+                            setMapBusinessId(undefined);
                             setMapDomainPreset('all');
                             setActiveTab('map');
                           }}
@@ -1477,7 +1480,7 @@ export function AgencyWorkspace({
             onOpenStudio={onOpenStudio}
             onOpenTrafficMap={(bizId) => {
               setMapDomainPreset('local_commerce');
-              if (bizId) setSelectedWorkspaceCampaignId(bizId);
+              setMapBusinessId(bizId || 'ALL');
               setActiveTab('map');
             }}
             onPromoteStorefront={(url, name, extra) =>
@@ -1508,6 +1511,8 @@ export function AgencyWorkspace({
           onInspectMap={(opts) => {
             if (opts.clientId) setSelectedWorkspaceClientId(opts.clientId);
             if (opts.campaignId) setSelectedWorkspaceCampaignId(opts.campaignId);
+            setMapBusinessId(undefined);
+            setMapDomainPreset('all');
             setActiveTab('map');
           }}
           liveIncomingEvent={liveIncomingEvent}
@@ -1520,11 +1525,17 @@ export function AgencyWorkspace({
           <WorldTrafficMap
             compactMobile
             initialClientId={selectedWorkspaceClientId !== 'ALL' ? selectedWorkspaceClientId : undefined}
-            initialCampaignId={selectedWorkspaceCampaignId !== 'ALL' ? selectedWorkspaceCampaignId : undefined}
+            initialCampaignId={
+              mapDomainPreset === 'local_commerce'
+                ? mapBusinessId
+                : selectedWorkspaceCampaignId !== 'ALL'
+                  ? selectedWorkspaceCampaignId
+                  : undefined
+            }
             initialDomainScope={mapDomainPreset}
             liveIncomingEvent={liveIncomingEvent}
           />
-          {webAnalytics && (
+          {webAnalytics && mapDomainPreset !== 'local_commerce' && (
             <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-5">
               <WebTrafficMapAndStats
                 mode="web_ads"
@@ -2192,6 +2203,7 @@ export function AgencyWorkspace({
                                     setSelectedWorkspaceClientId(c.client_id);
                                   }
                                   setSelectedWorkspaceCampaignId(c.id);
+                                  setMapBusinessId(undefined);
                                   setMapDomainPreset('social');
                                   setActiveTab('map');
                                 }}
@@ -2296,6 +2308,7 @@ export function AgencyWorkspace({
                                   onClick={() => {
                                     if (wc.client_id) setSelectedWorkspaceClientId(wc.client_id);
                                     setSelectedWorkspaceCampaignId(wc.id);
+                                    setMapBusinessId(undefined);
                                     setMapDomainPreset('web_ads');
                                     setActiveTab('map');
                                   }}

@@ -724,13 +724,27 @@ export function mutateAndPublishCommunityTemplate(params: {
       db.prepare('UPDATE ai_studio_templates SET remix_count = remix_count + 1 WHERE id = ?').run(params.sourceTemplateId);
     }
 
-    db.exec(`
-      DELETE FROM ai_studio_templates
-      WHERE is_community_remix = 1
-        AND id NOT IN (
-          SELECT id FROM ai_studio_templates WHERE is_community_remix = 1 ORDER BY created_at DESC LIMIT 200
-        )
-    `);
+    const prunedRemixRows = db
+      .prepare(`
+        SELECT id FROM ai_studio_templates
+        WHERE is_community_remix = 1
+          AND id NOT IN (
+            SELECT id FROM ai_studio_templates WHERE is_community_remix = 1 ORDER BY created_at DESC LIMIT 200
+          )
+      `)
+      .all() as Array<{ id: string }>;
+    if (prunedRemixRows.length > 0) {
+      db.exec(`
+        DELETE FROM ai_studio_templates
+        WHERE is_community_remix = 1
+          AND id NOT IN (
+            SELECT id FROM ai_studio_templates WHERE is_community_remix = 1 ORDER BY created_at DESC LIMIT 200
+          )
+      `);
+      for (const r of prunedRemixRows) {
+        void deleteRemotePostgresRow('ai_studio_templates', r.id).catch(() => {});
+      }
+    }
 
     schedulePostgresTablesSync(['ai_studio_templates'], 400);
 

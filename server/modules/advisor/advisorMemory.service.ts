@@ -1,4 +1,5 @@
 import { getDb } from '../../db/client.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import type { AdvisorMessage } from './advisorEngine.service.ts';
 
 export interface AdvisorUserMemory {
@@ -305,6 +306,7 @@ export function saveAdvisorUserMemory(userId: string, memory: AdvisorUserMemory)
       new Date().toISOString(),
       userId
     );
+    schedulePostgresTablesSync(['users'], 400);
   } catch {}
 }
 
@@ -317,6 +319,7 @@ export function clearAdvisorUserMemory(userId: string): AdvisorUserMemory {
       new Date().toISOString(),
       userId
     );
+    schedulePostgresTablesSync(['users'], 400);
   } catch {}
   return empty;
 }

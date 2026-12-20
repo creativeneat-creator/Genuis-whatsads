@@ -1424,15 +1424,37 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
 
 const SAFE_SYNC_TABLES = new Set(ALL_TABLES_ORDER);
 
+const inFlightRemoteDeletes = new Map<string, Set<Promise<void>>>();
+
+async function waitForPendingRemoteDeletes(tableName: string): Promise<void> {
+  const pending = inFlightRemoteDeletes.get(tableName);
+  if (!pending || pending.size === 0) return;
+  await Promise.allSettled(Array.from(pending));
+}
+
 export async function deleteRemotePostgresRow(tableName: string, rowId: string): Promise<void> {
   if (!getPgPool() || !SAFE_SYNC_TABLES.has(tableName) || !rowId) return;
+  const task = (async () => {
+    try {
+      const pkCol = TABLE_PRIMARY_KEY[tableName] ?? 'id';
+      await pgQuery(`DELETE FROM "${tableName}" WHERE "${pkCol}" = $1`, [rowId]);
+      invalidateDynamicConfigCache([tableName]);
+      await recordPushedTablesVersionFromPg([tableName]).catch(() => {});
+    } catch (err) {
+      console.warn(`Remote DELETE sync skipped (${tableName}/${rowId}):`, err instanceof Error ? err.message : err);
+    }
+  })();
+  let bucket = inFlightRemoteDeletes.get(tableName);
+  if (!bucket) {
+    bucket = new Set();
+    inFlightRemoteDeletes.set(tableName, bucket);
+  }
+  bucket.add(task);
   try {
-    const pkCol = TABLE_PRIMARY_KEY[tableName] ?? 'id';
-    await pgQuery(`DELETE FROM "${tableName}" WHERE "${pkCol}" = $1`, [rowId]);
-    invalidateDynamicConfigCache([tableName]);
-    await recordPushedTablesVersionFromPg([tableName]).catch(() => {});
-  } catch (err) {
-    console.warn(`Remote DELETE sync skipped (${tableName}/${rowId}):`, err instanceof Error ? err.message : err);
+    await task;
+  } finally {
+    bucket.delete(task);
+    if (bucket.size === 0) inFlightRemoteDeletes.delete(tableName);
   }
 }
 
@@ -1601,7 +1623,17 @@ export async function deleteRemoteAutomatedTestArtifacts(): Promise<void> {
 export async function deleteRemoteTestAccounts(): Promise<void> {
   if (!getPgPool()) return;
   try {
-    await pgQuery(`DELETE FROM users WHERE LOWER(email) LIKE '%@whatsads.test'`);
+    await withPgClientRetry(async (activeClient) => {
+      await activeClient.query('BEGIN');
+      try {
+        await activeClient.query(`DELETE FROM wallets WHERE owner_id LIKE 'tmp_test_%'`);
+        await activeClient.query(`DELETE FROM users WHERE id LIKE 'tmp_test_%' OR LOWER(email) LIKE '%@whatsads.test'`);
+        await activeClient.query('COMMIT');
+      } catch (err) {
+        await activeClient.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    }, 2);
   } catch (err) {
     console.warn('Remote test accounts cleanup skipped:', err instanceof Error ? err.message : err);
   }
@@ -1625,6 +1657,15 @@ async function reconcileAndUpsertTablesToPostgres(
   const businessIdRemap = new Map<string, string>();
   const canonicalAssetIdRemap = new Map<string, string>();
   const websiteIdRemap = new Map<string, string>();
+  const webPlacementIdRemap = new Map<string, string>();
+  const sdkAppIdRemap = new Map<string, string>();
+  const smartLinkIdRemap = new Map<string, string>();
+  const tiktokConnectedAccountIdRemap = new Map<string, string>();
+  const tiktokVideoAssociationIdRemap = new Map<string, string>();
+  const worthChallengeIdRemap = new Map<string, string>();
+  const communityChallengeIdRemap = new Map<string, string>();
+  const communityRewardIdRemap = new Map<string, string>();
+  const communityCertificationIdRemap = new Map<string, string>();
 
   const remapVal = (map: Map<string, string>, val: unknown): unknown => {
     if (val === null || val === undefined) return val;
@@ -1636,18 +1677,25 @@ async function reconcileAndUpsertTablesToPostgres(
     'user_id',
     'owner_user_id',
     'advertiser_user_id',
+    'publisher_user_id',
     'referrer_user_id',
     'referred_user_id',
     'opened_by_user_id',
     'resolved_by',
     'actor_user_id',
     'created_by',
+    'decided_by',
+    'judged_by',
+    'updated_by',
+    'affiliate_paid_by',
+    'approved_by',
     'first_approved_by',
     'second_approved_by',
     'agency_user_id',
   ]);
 
   for (const tableName of targetTables) {
+    await waitForPendingRemoteDeletes(tableName);
     const safeName = tableName.replace(/"/g, '""');
     const cols = db.prepare(`PRAGMA table_info("${safeName}")`).all() as Array<{ name: string }>;
     if (cols.length === 0) continue;
@@ -1693,8 +1741,13 @@ async function reconcileAndUpsertTablesToPostgres(
           row[col] = remapVal(ledgerTxIdRemap, row[col]);
         } else if (
           col === 'client_id' &&
-          (tableName === 'campaigns' || tableName === 'businesses' || tableName === 'web_campaigns')
+          (tableName === 'campaigns' ||
+            tableName === 'businesses' ||
+            tableName === 'web_campaigns' ||
+            tableName === 'agency_invoices')
         ) {
+          row[col] = remapVal(agencyClientIdRemap, row[col]);
+        } else if (col === 'authorized_client_id' && tableName === 'tiktok_connected_accounts') {
           row[col] = remapVal(agencyClientIdRemap, row[col]);
         } else if (col === 'business_id') {
           row[col] = remapVal(businessIdRemap, row[col]);
@@ -1702,6 +1755,32 @@ async function reconcileAndUpsertTablesToPostgres(
           row[col] = remapVal(canonicalAssetIdRemap, row[col]);
         } else if (col === 'website_id') {
           row[col] = remapVal(websiteIdRemap, row[col]);
+        } else if (col === 'placement_id' && tableName === 'web_deals') {
+          row[col] = remapVal(webPlacementIdRemap, row[col]);
+        } else if (col === 'app_id' && tableName === 'sdk_app_events') {
+          row[col] = remapVal(sdkAppIdRemap, row[col]);
+        } else if (col === 'smart_link_id' && tableName === 'smart_link_events') {
+          row[col] = remapVal(smartLinkIdRemap, row[col]);
+        } else if (
+          col === 'connected_account_id' &&
+          (tableName === 'tiktok_video_associations' || tableName === 'tiktok_metric_snapshots')
+        ) {
+          row[col] = remapVal(tiktokConnectedAccountIdRemap, row[col]);
+        } else if (
+          col === 'association_id' &&
+          (tableName === 'tiktok_metric_snapshots' ||
+            tableName === 'tiktok_fraud_signals' ||
+            tableName === 'tiktok_attribution_events')
+        ) {
+          row[col] = remapVal(tiktokVideoAssociationIdRemap, row[col]);
+        } else if (col === 'challenge_id' && tableName === 'worth_proofs') {
+          row[col] = remapVal(worthChallengeIdRemap, row[col]);
+        } else if (col === 'challenge_id' && tableName === 'community_challenge_claims') {
+          row[col] = remapVal(communityChallengeIdRemap, row[col]);
+        } else if (col === 'reward_id' && tableName === 'community_reward_redemptions') {
+          row[col] = remapVal(communityRewardIdRemap, row[col]);
+        } else if (col === 'certification_id' && tableName === 'community_user_certifications') {
+          row[col] = remapVal(communityCertificationIdRemap, row[col]);
         }
       }
       if (tableName === 'wallets' && row.owner_type !== 'platform') {
@@ -1855,14 +1934,20 @@ async function reconcileAndUpsertTablesToPostgres(
       const map = new Map(existing.rows.map((r) => [`${r.user_id}|${r.tiktok_open_id}|${r.owner_role}`, String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(`${row.user_id}|${row.tiktok_open_id}|${row.owner_role}`);
-        if (matchedId) row.id = matchedId;
+        if (matchedId && matchedId !== String(row.id)) {
+          tiktokConnectedAccountIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
       }
     } else if (tableName === 'tiktok_video_associations') {
       const existing = await activeClient.query('SELECT id, campaign_id, publisher_id, tiktok_video_id FROM tiktok_video_associations');
       const map = new Map(existing.rows.map((r) => [`${r.campaign_id}|${r.publisher_id}|${r.tiktok_video_id}`, String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(`${row.campaign_id}|${row.publisher_id}|${row.tiktok_video_id}`);
-        if (matchedId) row.id = matchedId;
+        if (matchedId && matchedId !== String(row.id)) {
+          tiktokVideoAssociationIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
       }
     } else if (tableName === 'worth_policy_versions') {
       const existing = await activeClient.query('SELECT id, version_code FROM worth_policy_versions');
@@ -1890,7 +1975,10 @@ async function reconcileAndUpsertTablesToPostgres(
       const map = new Map(existing.rows.map((r) => [String(r.challenge_code), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.challenge_code || ''));
-        if (matchedId) row.id = matchedId;
+        if (matchedId && matchedId !== String(row.id)) {
+          worthChallengeIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
       }
     } else if (tableName === 'worth_proof_analysis') {
       const existing = await activeClient.query('SELECT id, proof_id FROM worth_proof_analysis');
@@ -1933,21 +2021,30 @@ async function reconcileAndUpsertTablesToPostgres(
       const map = new Map(existing.rows.map((r) => [String(r.code), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.code || ''));
-        if (matchedId) row.id = matchedId;
+        if (matchedId && matchedId !== String(row.id)) {
+          communityChallengeIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
       }
     } else if (tableName === 'community_rewards') {
       const existing = await activeClient.query('SELECT id, code FROM community_rewards');
       const map = new Map(existing.rows.map((r) => [String(r.code), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.code || ''));
-        if (matchedId) row.id = matchedId;
+        if (matchedId && matchedId !== String(row.id)) {
+          communityRewardIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
       }
     } else if (tableName === 'community_certifications') {
       const existing = await activeClient.query('SELECT id, code FROM community_certifications');
       const map = new Map(existing.rows.map((r) => [String(r.code), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.code || ''));
-        if (matchedId) row.id = matchedId;
+        if (matchedId && matchedId !== String(row.id)) {
+          communityCertificationIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
       }
     } else if (tableName === 'community_challenge_claims') {
       const existing = await activeClient.query('SELECT id, user_id, challenge_id FROM community_challenge_claims');
@@ -2056,10 +2153,17 @@ async function reconcileAndUpsertTablesToPostgres(
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'websites') {
-      const existing = await activeClient.query('SELECT id, domain FROM websites');
-      const map = new Map(existing.rows.map((r) => [String(r.domain || '').toLowerCase(), String(r.id)]));
+      const existing = await activeClient.query('SELECT id, domain, verification_token FROM websites');
+      const byDomain = new Map(existing.rows.map((r) => [String(r.domain || '').toLowerCase(), String(r.id)]));
+      const byToken = new Map(
+        existing.rows
+          .filter((r) => r.verification_token)
+          .map((r) => [String(r.verification_token), String(r.id)])
+      );
       for (const row of rows) {
-        const matchedId = map.get(String(row.domain || '').toLowerCase());
+        const matchedId =
+          byDomain.get(String(row.domain || '').toLowerCase()) ||
+          byToken.get(String(row.verification_token || ''));
         if (matchedId && matchedId !== String(row.id)) {
           websiteIdRemap.set(String(row.id), matchedId);
           row.id = matchedId;
@@ -2070,27 +2174,80 @@ async function reconcileAndUpsertTablesToPostgres(
       const map = new Map(existing.rows.map((r) => [String(r.placement_key || ''), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.placement_key || ''));
-        if (matchedId) row.id = matchedId;
+        if (matchedId && matchedId !== String(row.id)) {
+          webPlacementIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
       }
     } else if (tableName === 'sdk_apps') {
       const existing = await activeClient.query('SELECT id, app_key FROM sdk_apps');
       const map = new Map(existing.rows.map((r) => [String(r.app_key || ''), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.app_key || ''));
-        if (matchedId) row.id = matchedId;
+        if (matchedId && matchedId !== String(row.id)) {
+          sdkAppIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
       }
     } else if (tableName === 'smart_links') {
       const existing = await activeClient.query('SELECT id, short_code FROM smart_links');
       const map = new Map(existing.rows.map((r) => [String(r.short_code || ''), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.short_code || ''));
-        if (matchedId) row.id = matchedId;
+        if (matchedId && matchedId !== String(row.id)) {
+          smartLinkIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
       }
     } else if (tableName === 'seo_google_trends') {
       const existing = await activeClient.query('SELECT id, trend_topic, country_code FROM seo_google_trends');
       const map = new Map(existing.rows.map((r) => [`${r.trend_topic}|${r.country_code}`, String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(`${row.trend_topic}|${row.country_code}`);
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'oauth_bridge_clients') {
+      const existing = await activeClient.query('SELECT id, client_id FROM oauth_bridge_clients');
+      const map = new Map(existing.rows.map((r) => [String(r.client_id || ''), String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(String(row.client_id || ''));
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'oauth_bridge_codes') {
+      const existing = await activeClient.query('SELECT id, code_hash FROM oauth_bridge_codes');
+      const map = new Map(existing.rows.map((r) => [String(r.code_hash || ''), String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(String(row.code_hash || ''));
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'oauth_bridge_tokens') {
+      const existing = await activeClient.query(
+        'SELECT id, access_token_hash, refresh_token_hash FROM oauth_bridge_tokens'
+      );
+      const byAccess = new Map(
+        existing.rows.filter((r) => r.access_token_hash).map((r) => [String(r.access_token_hash), String(r.id)])
+      );
+      const byRefresh = new Map(
+        existing.rows.filter((r) => r.refresh_token_hash).map((r) => [String(r.refresh_token_hash), String(r.id)])
+      );
+      for (const row of rows) {
+        const matchedId =
+          byAccess.get(String(row.access_token_hash || '')) ||
+          byRefresh.get(String(row.refresh_token_hash || ''));
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (
+      tableName === 'asset_integration_events' ||
+      tableName === 'business_events' ||
+      tableName === 'web_ad_events'
+    ) {
+      const existing = await activeClient.query(`SELECT id, idempotency_key FROM "${tableName}"`);
+      const map = new Map(
+        existing.rows.filter((r) => r.idempotency_key).map((r) => [String(r.idempotency_key), String(r.id)])
+      );
+      for (const row of rows) {
+        if (!row.idempotency_key) continue;
+        const matchedId = map.get(String(row.idempotency_key));
         if (matchedId) row.id = matchedId;
       }
     }

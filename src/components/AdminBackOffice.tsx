@@ -5838,7 +5838,8 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
                       <input
                         type="checkbox"
                         checked={isChecked}
-                        onChange={() => {}}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleCapability(selectedRoleForEdit, cap.key)}
                         className="mt-0.5 w-4 h-4 rounded text-emerald-600 accent-emerald-600 focus:ring-emerald-500 cursor-pointer"
                       />
                       <div className="space-y-0.5 min-w-0">
@@ -6644,19 +6645,21 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
                                 return (
                                   <label
                                     key={reason}
-                                    onClick={() => {
-                                      setModReasons(
-                                        checked
-                                          ? modReasons.filter((r) => r !== reason)
-                                          : [...modReasons, reason]
-                                      );
-                                    }}
                                     className="flex items-center gap-2 p-2 rounded-xl bg-white border border-slate-200 cursor-pointer hover:bg-emerald-50/40"
                                   >
                                     <input
                                       type="checkbox"
                                       checked={checked}
-                                      onChange={() => {}}
+                                      onChange={(e) => {
+                                        const isNextChecked = e.target.checked;
+                                        setModReasons((prev) =>
+                                          isNextChecked
+                                            ? prev.includes(reason)
+                                              ? prev
+                                              : [...prev, reason]
+                                            : prev.filter((r) => r !== reason)
+                                        );
+                                      }}
                                       className="rounded text-emerald-600 focus:ring-emerald-500"
                                     />
                                     <span className="text-slate-800 text-[11px]">{reason}</span>

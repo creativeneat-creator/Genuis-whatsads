@@ -1,5 +1,6 @@
 import { getDb, withTransaction } from '../../db/client.ts';
 import { ensureUserWallet, hashPassword } from './auth.service.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 
 export interface TemporaryTestAccountInfo {
   role: 'advertiser' | 'publisher' | 'agency' | 'super_admin';
@@ -517,7 +518,7 @@ export function purgeTemporaryTestAccounts(): { deletedUsers: number } {
   const db = getDb();
   const now = new Date().toISOString();
 
-  return withTransaction((database) => {
+  const result = withTransaction((database) => {
     database.prepare("DELETE FROM organization_members WHERE id LIKE 'tmp_test_%' OR user_id LIKE 'tmp_test_%'").run();
     database.prepare("DELETE FROM organizations WHERE id LIKE 'tmp_test_%' OR owner_user_id LIKE 'tmp_test_%'").run();
     database.prepare("DELETE FROM publisher_channels WHERE id LIKE 'tmp_test_%'").run();
@@ -534,4 +535,6 @@ export function purgeTemporaryTestAccounts(): { deletedUsers: number } {
       .run(now);
     return { deletedUsers: Number(res.changes || 0) };
   });
+  schedulePostgresTablesSync(['system_settings'], 200);
+  return result;
 }

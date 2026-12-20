@@ -158,19 +158,25 @@ export function AdvertiserWorkspace({
   onOpenTrafficMap,
   onUserFullNameChange,
 }: {
-  onCreateCampaign?: (prefill?: { url?: string; name?: string }) => void;
+  onCreateCampaign?: (prefill?: { url?: string; name?: string; imageUrl?: string; clientId?: string }) => void;
   onOpenStudio?: () => void;
   onOpenTrafficMap?: (opts: { domainScope?: 'local_commerce'; campaignId?: string }) => void;
   initialTab?: 'campaigns' | 'web_ads' | 'local_commerce' | 'smart_links' | 'guide' | 'community' | 'profile' | 'tips';
   requestedTab?: 'campaigns' | 'web_ads' | 'local_commerce' | 'smart_links' | 'guide' | 'community' | 'profile' | 'tips';
   requestedTabNonce?: number;
-  initialWebPrefill?: { url?: string; name?: string } | null;
+  initialWebPrefill?: { url?: string; name?: string; imageUrl?: string; clientId?: string; nonce?: number } | null;
   onUserFullNameChange?: (fullName: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<'campaigns' | 'web_ads' | 'local_commerce' | 'smart_links' | 'guide' | 'community' | 'profile' | 'tips'>(
     requestedTab && requestedTabNonce && requestedTabNonce > 0 ? requestedTab : initialTab
   );
-  const [webAdsPrefill, setWebAdsPrefill] = useState<{ url?: string; name?: string } | null>(initialWebPrefill || null);
+  const [webAdsPrefill, setWebAdsPrefill] = useState<{
+    url?: string;
+    name?: string;
+    imageUrl?: string;
+    clientId?: string;
+    nonce?: number;
+  } | null>(initialWebPrefill || null);
   const prevInitialTabRef = useRef(initialTab);
   useEffect(() => {
     if (prevInitialTabRef.current !== initialTab) {
@@ -185,7 +191,7 @@ export function AdvertiserWorkspace({
   }, [requestedTab, requestedTabNonce]);
   useEffect(() => {
     if (initialWebPrefill?.url || initialWebPrefill?.name) {
-      setWebAdsPrefill(initialWebPrefill);
+      setWebAdsPrefill({ ...initialWebPrefill, nonce: initialWebPrefill.nonce ?? Date.now() });
     }
   }, [initialWebPrefill]);
 
@@ -2332,9 +2338,17 @@ export function AdvertiserWorkspace({
           <LazyLocalCommercePanel
             onOpenStudio={onOpenStudio}
             onOpenTrafficMap={(bizId) => onOpenTrafficMap?.({ domainScope: 'local_commerce', campaignId: bizId })}
-            onPromoteStorefront={(url, name) => onCreateCampaign?.({ url, name })}
-            onPromoteStorefrontWeb={(url, name) => {
-              setWebAdsPrefill({ url, name });
+            onPromoteStorefront={(url, name, extra) =>
+              onCreateCampaign?.({ url, name, imageUrl: extra?.imageUrl, clientId: extra?.clientId })
+            }
+            onPromoteStorefrontWeb={(url, name, extra) => {
+              setWebAdsPrefill({
+                url,
+                name,
+                imageUrl: extra?.imageUrl,
+                clientId: extra?.clientId,
+                nonce: Date.now(),
+              });
               setActiveTab('web_ads');
             }}
           />

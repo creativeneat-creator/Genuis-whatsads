@@ -936,7 +936,61 @@ assert.ok(hybridHtml.includes('Offerte dès'), 'Public HTML must show free deliv
 assert.ok(!/commission/i.test(hybridHtml), 'Hybrid storefront HTML must NEVER leak commission text');
 console.log('✅ 17. Quick initialProducts, options, delivery/pickup rules, hybrid HTML & WhatsApp mini-cart verified');
 
+// 18. Audit Regression Checks: Full Product Edit, Uppercase AffiliateRef, Commission Excludes Delivery Fee on Amount Adjustment, LocalStorage Attribution & Product View Tracking
+const fullEdited = updateBusinessProduct({
+  productId: pCap.id,
+  ownerUserId: lcOwnerId,
+  itemType: 'offer',
+  title: 'Casquette Collector Edition',
+  description: 'Broderie premium Cotonou',
+  priceMinor: 7500,
+  comparePriceMinor: 9500,
+  options: [{ name: 'Couleur', choices: ['Noir', 'Vert'] }],
+  deliveryNote: 'Retrait express',
+  affiliateCommissionBps: 2000,
+  isFeatured: true,
+});
+assert.ok(fullEdited, 'Full updateBusinessProduct must return updated product');
+assert.equal(fullEdited.title, 'Casquette Collector Edition');
+assert.equal(fullEdited.priceMinor, 7500);
+assert.equal(fullEdited.comparePriceMinor, 9500);
+assert.equal(fullEdited.affiliateCommissionBps, 2000);
+assert.equal(fullEdited.deliveryNote, 'Retrait express');
+assert.equal(fullEdited.options?.[0]?.name, 'Couleur');
+
+const lowerRefOrder = createBusinessOrderOrLead({
+  slug: quickBiz.slug,
+  productId: pSneakers.id,
+  fulfillmentMode: 'delivery',
+  deliveryAddress: 'Fidjrossè',
+  quantity: 1,
+  affiliateRef: '  pub-lower99 ',
+});
+assert.equal(lowerRefOrder.order.affiliateRef, 'PUB-LOWER99', 'affiliateRef must normalize to uppercase');
+assert.equal(lowerRefOrder.order.declaredAmountMinor, 16000, '15000 item + 1000 delivery fee = 16000');
+
+// Merchant adjusts confirmed total to 21000 (20000 goods + 1000 delivery fee) -> 10% commission = 2000 (NOT 2100!)
+const adjustedConfirmed = updateBusinessOrderStatus({
+  orderId: lowerRefOrder.order.id,
+  ownerUserId: lcOwnerId,
+  status: 'confirmed_sale',
+  confirmedAmountMinor: 21000,
+});
+assert.equal(adjustedConfirmed.declaredAmountMinor, 21000);
+assert.equal(
+  adjustedConfirmed.affiliateCommissionMinor,
+  2000,
+  'Commission must be calculated on goods subtotal excluding deliveryFeeAppliedMinor (21000 - 1000 = 20000 * 10% = 2000)'
+);
+
+const auditHtml = renderLocalStorefrontHtml('https://whatsads.test', quickBiz.slug) || '';
+assert.ok(auditHtml.includes('wa_aff_'), 'Public storefront HTML must persist ?ref= in localStorage');
+assert.ok(auditHtml.includes('local_product_view'), 'Public storefront HTML must emit local_product_view on product interactions');
+assert.ok(!/commission/i.test(auditHtml), 'Public storefront HTML must NEVER leak commission text');
+console.log('✅ 18. Full product update, uppercase affiliateRef, delivery-fee-excluded commission, and localStorage attribution verified');
+
 const ledgerCheck = verifyLedgerIntegrity();
 assert.equal(ledgerCheck.balanced, true, 'Ledger must remain balanced after Web Ads tests');
 console.log('🎉 All Web Ads & SEO tests passed!');
+
 

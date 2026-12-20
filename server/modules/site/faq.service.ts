@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
+import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
 import { getPublicSiteConfig } from './siteConfig.service.ts';
 import {
   formatSmartCurrencyAmount,
@@ -2266,13 +2267,19 @@ export function updateFaqItem(
   `).run(category, question, answer, tags, sortOrder, active, now, id);
 
   const row = db.prepare('SELECT * FROM faq_items WHERE id = ?').get(id) as Record<string, unknown>;
+  schedulePostgresTablesSync(['faq_items'], 400);
   return mapFaqRow(row);
 }
 
 export function deleteFaqItem(id: string): boolean {
   const db = getDb();
   const result = db.prepare('DELETE FROM faq_items WHERE id = ?').run(id);
-  return Number(result.changes || 0) > 0;
+  if (Number(result.changes || 0) > 0) {
+    void deleteRemotePostgresRow('faq_items', id).catch(() => {});
+    schedulePostgresTablesSync(['faq_items'], 400);
+    return true;
+  }
+  return false;
 }
 
 export function recordFaqInteraction(id: string, action: 'view' | 'yes' | 'no'): boolean {

@@ -445,7 +445,20 @@ export default function App() {
   const [advertiserTipsNonce, setAdvertiserTipsNonce] = useState(0);
   const [advertiserLocalNonce, setAdvertiserLocalNonce] = useState(0);
   const [advertiserWebAdsNonce, setAdvertiserWebAdsNonce] = useState(0);
-  const [webAdsBuilderPrefill, setWebAdsBuilderPrefill] = useState<{ url?: string; name?: string } | null>(null);
+  const [webAdsBuilderPrefill, setWebAdsBuilderPrefill] = useState<{
+    url?: string;
+    name?: string;
+    imageUrl?: string;
+    clientId?: string;
+    nonce?: number;
+  } | null>(null);
+  const [storefrontCampaignPrefill, setStorefrontCampaignPrefill] = useState<{
+    url?: string;
+    name?: string;
+    imageUrl?: string;
+    clientId?: string;
+    nonce: number;
+  } | null>(null);
   const [publisherTabIntent, setPublisherTabIntent] = useState<
     'home' | 'traffic_map' | 'campaigns' | 'guide' | 'contacts' | 'channels' | 'wallet' | 'community' | 'tips' | 'billing_guide' | 'profile' | undefined
   >(undefined);
@@ -2185,7 +2198,12 @@ export default function App() {
                 }
                 requestedTabNonce={Math.max(advertiserTipsNonce, advertiserLocalNonce, advertiserWebAdsNonce)}
                 initialWebPrefill={webAdsBuilderPrefill}
-                onCreateCampaign={() => setActiveTab('builder')}
+                onCreateCampaign={(prefill) => {
+                  if (prefill && (prefill.url || prefill.name)) {
+                    setStorefrontCampaignPrefill({ ...prefill, nonce: Date.now() });
+                  }
+                  setActiveTab('builder');
+                }}
                 onOpenStudio={() => setActiveTab('ai_studio')}
                 onOpenTrafficMap={(opts) => {
                   setMapPreset(opts);
@@ -2197,7 +2215,12 @@ export default function App() {
             {activeTab === 'profile' && (
               <AdvertiserWorkspace
                 initialTab="profile"
-                onCreateCampaign={() => setActiveTab('builder')}
+                onCreateCampaign={(prefill) => {
+                  if (prefill && (prefill.url || prefill.name)) {
+                    setStorefrontCampaignPrefill({ ...prefill, nonce: Date.now() });
+                  }
+                  setActiveTab('builder');
+                }}
                 onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
               />
             )}
@@ -2206,10 +2229,13 @@ export default function App() {
                 defaultCountry={user.countryCode}
                 userRole={user.role}
                 highlightRemaining={highlightCampaignBuilder}
+                initialStorefrontPrefill={storefrontCampaignPrefill}
+                onConsumedStorefrontPrefill={() => setStorefrontCampaignPrefill(null)}
                 onCampaignCreated={() => {
                   setHighlightCampaignBuilder(false);
                   setStudioCampaignContext(null);
                   setPendingStudioReturn(null);
+                  setStorefrontCampaignPrefill(null);
                   setActiveTab('overview');
                 }}
                 onOpenAiStudio={(ctx) => {
@@ -2217,7 +2243,7 @@ export default function App() {
                   setActiveTab('ai_studio');
                 }}
                 onOpenWebCampaignStudio={(prefill) => {
-                  setWebAdsBuilderPrefill(prefill);
+                  setWebAdsBuilderPrefill({ ...prefill, nonce: Date.now() });
                   setAdvertiserWebAdsNonce((n) => Math.max(Date.now(), n + 1));
                   setActiveTab('overview');
                 }}
@@ -2235,8 +2261,14 @@ export default function App() {
                   setActiveTab('builder');
                 }}
                 onOpenLocalCommerce={() => {
-                  setAdvertiserLocalNonce((n) => Math.max(Date.now(), n + 1));
-                  setActiveTab('overview');
+                  if (user.role === 'agency') {
+                    setAgencyTabIntent('local_commerce');
+                    setAgencyClientsNonce((n) => Math.max(Date.now(), n + 1));
+                    setActiveTab('agency');
+                  } else {
+                    setAdvertiserLocalNonce((n) => Math.max(Date.now(), n + 1));
+                    setActiveTab('overview');
+                  }
                 }}
                 onReturnToCampaign={(payload) => {
                   setPendingStudioReturn(payload);
@@ -2251,6 +2283,13 @@ export default function App() {
                 requestedTab={activeTab === 'agency_clients' ? 'clients' : activeTab === 'local_commerce' ? 'local_commerce' : agencyTabIntent}
                 requestedTabNonce={agencyClientsNonce}
                 liveIncomingEvent={liveTrackingEvent}
+                onCreateCampaign={(prefill) => {
+                  if (prefill && (prefill.url || prefill.name)) {
+                    setStorefrontCampaignPrefill({ ...prefill, nonce: Date.now() });
+                  }
+                  setActiveTab('builder');
+                }}
+                onOpenStudio={() => setActiveTab('ai_studio')}
                 onInspectMap={(opts) => {
                   setMapPreset(opts);
                   setActiveTab('traffic_map');
@@ -2260,7 +2299,12 @@ export default function App() {
             {activeTab === 'local_commerce' && user.role === 'advertiser' && (
               <AdvertiserWorkspace
                 initialTab="local_commerce"
-                onCreateCampaign={() => setActiveTab('builder')}
+                onCreateCampaign={(prefill) => {
+                  if (prefill && (prefill.url || prefill.name)) {
+                    setStorefrontCampaignPrefill({ ...prefill, nonce: Date.now() });
+                  }
+                  setActiveTab('builder');
+                }}
                 onOpenStudio={() => setActiveTab('ai_studio')}
                 onOpenTrafficMap={(opts) => {
                   setMapPreset(opts);

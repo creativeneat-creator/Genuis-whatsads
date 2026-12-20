@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
 import {
   deleteFromCloudflareR2,
   fetchFromCloudflareR2,
@@ -539,5 +539,7 @@ export async function deleteCustomBackdropAsset(id: string): Promise<boolean> {
   } catch {}
   const db = getDb();
   db.prepare('DELETE FROM ai_studio_custom_backdrops WHERE id = ?').run(id);
+  void deleteRemotePostgresRow('ai_studio_custom_backdrops', id).catch(() => {});
+  schedulePostgresTablesSync(['ai_studio_custom_backdrops'], 250);
   return true;
 }

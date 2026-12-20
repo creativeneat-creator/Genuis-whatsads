@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
 import type { ExtendedStudioAudioMood } from './studioAudioCatalog.service.ts';
 import type { StudioProMotionConfig } from '../../../src/lib/studioMotionCatalog.ts';
 
@@ -907,6 +907,7 @@ export function deleteAdminStudioTemplate(templateId: string): boolean {
       .prepare('DELETE FROM ai_studio_templates WHERE id = ? AND is_admin_curated = 1')
       .run(templateId);
     if (res.changes > 0) {
+      void deleteRemotePostgresRow('ai_studio_templates', templateId).catch(() => {});
       schedulePostgresTablesSync(['ai_studio_templates'], 250);
       return true;
     }

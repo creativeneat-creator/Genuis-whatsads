@@ -1,5 +1,6 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import { getDb } from '../../db/client.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import {
   detectCountryFromHeaders,
   parseCertifiedDistrictBadges,
@@ -444,6 +445,7 @@ export function saveUserGeoMatrixPrefs(userId: string, role: string, incoming: P
     merged.updatedAt!,
     userId
   );
+  schedulePostgresTablesSync(['users'], 400);
 
   return merged;
 }

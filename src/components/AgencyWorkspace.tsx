@@ -201,11 +201,15 @@ interface AgencyData {
 
 export function AgencyWorkspace({
   onInspectMap,
+  onCreateCampaign,
+  onOpenStudio,
   liveIncomingEvent,
   requestedTab,
   requestedTabNonce,
 }: {
   onInspectMap?: (opts: { clientId?: string; campaignId?: string; domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce' }) => void;
+  onCreateCampaign?: (prefill?: { url?: string; name?: string; imageUrl?: string; clientId?: string }) => void;
+  onOpenStudio?: () => void;
   liveIncomingEvent?: WorldTrafficEvent | null;
   requestedTab?: 'clients' | 'overview' | 'web_ads' | 'local_commerce' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile';
   requestedTabNonce?: number;
@@ -222,7 +226,13 @@ export function AgencyWorkspace({
   const [selectedWorkspaceClientId, setSelectedWorkspaceClientId] = useState<string>('ALL');
   const [selectedWorkspaceCampaignId, setSelectedWorkspaceCampaignId] = useState<string>('ALL');
   const [mapDomainPreset, setMapDomainPreset] = useState<'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce'>('all');
-  const [webAdsPrefill, setWebAdsPrefill] = useState<{ url?: string; name?: string } | null>(null);
+  const [webAdsPrefill, setWebAdsPrefill] = useState<{
+    url?: string;
+    name?: string;
+    imageUrl?: string;
+    clientId?: string;
+    nonce?: number;
+  } | null>(null);
   const [selectedTikTokClientId, setSelectedTikTokClientId] = useState<string>('');
   const [data, setData] = useState<AgencyData | null>(null);
   const [invoicesList, setInvoicesList] = useState<AgencyInvoiceItem[]>([]);
@@ -1464,17 +1474,23 @@ export function AgencyWorkspace({
             defaultCurrency={data?.financialSummary?.currency || defaultCurrency || 'XOF'}
             agencyClients={clientsList}
             selectedClientId={selectedWorkspaceClientId !== 'ALL' ? selectedWorkspaceClientId : undefined}
+            onOpenStudio={onOpenStudio}
             onOpenTrafficMap={(bizId) => {
               setMapDomainPreset('local_commerce');
               if (bizId) setSelectedWorkspaceCampaignId(bizId);
               setActiveTab('map');
             }}
-            onPromoteStorefront={(url, name) => {
-              setWebAdsPrefill({ url, name });
-              setActiveTab('overview');
-            }}
-            onPromoteStorefrontWeb={(url, name) => {
-              setWebAdsPrefill({ url, name });
+            onPromoteStorefront={(url, name, extra) =>
+              onCreateCampaign?.({ url, name, imageUrl: extra?.imageUrl, clientId: extra?.clientId })
+            }
+            onPromoteStorefrontWeb={(url, name, extra) => {
+              setWebAdsPrefill({
+                url,
+                name,
+                imageUrl: extra?.imageUrl,
+                clientId: extra?.clientId,
+                nonce: Date.now(),
+              });
               setActiveTab('web_ads');
             }}
           />

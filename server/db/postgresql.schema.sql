@@ -2249,7 +2249,10 @@ CREATE TABLE IF NOT EXISTS business_orders (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE INDEX IF NOT EXISTS idx_businesses_client ON businesses(client_id);
 CREATE INDEX IF NOT EXISTS idx_business_orders_biz ON business_orders(business_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_business_orders_source_camp ON business_orders(source_campaign_id, status);
+CREATE INDEX IF NOT EXISTS idx_business_orders_aff_ref ON business_orders(affiliate_ref, status);
 
 CREATE TABLE IF NOT EXISTS business_events (
   id TEXT PRIMARY KEY,
@@ -2258,12 +2261,18 @@ CREATE TABLE IF NOT EXISTS business_events (
   product_id TEXT,
   event_type TEXT NOT NULL,
   source_campaign_id TEXT,
+  affiliate_ref TEXT,
   country_code TEXT NOT NULL DEFAULT 'ZZ',
+  city TEXT,
+  region TEXT,
+  latitude DOUBLE PRECISION,
+  longitude DOUBLE PRECISION,
   device_type TEXT NOT NULL DEFAULT 'mobile',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_business_events_biz ON business_events(business_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_business_events_aff_ref ON business_events(affiliate_ref, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS campaign_creative_links (
   id TEXT PRIMARY KEY,

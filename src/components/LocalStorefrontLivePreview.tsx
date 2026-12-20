@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Eye, Globe, MessageCircle, Monitor, Phone, Share2, ShoppingBag, Smartphone, Truck } from 'lucide-react';
+import { Eye, Globe, MessageCircle, Monitor, Phone, Search, Share2, ShoppingBag, Smartphone, Truck, X } from 'lucide-react';
 
 export interface ProductOptionGroup {
   name: string;
@@ -144,7 +144,7 @@ export function LocalStorefrontProductCardPreview({
 }: {
   item: PreviewProductItem;
   brandColor: string;
-  onTestCartAdd?: (item: PreviewProductItem) => void;
+  onTestCartAdd?: (item: PreviewProductItem, selectedChoices: Record<string, string>) => void;
 }) {
   const [selectedChoices, setSelectedChoices] = useState<Record<string, string>>({});
   const imgSrc = safeImageSrc(item.imageUrl);
@@ -257,7 +257,14 @@ export function LocalStorefrontProductCardPreview({
         <div className="flex gap-1.5">
           <button
             type="button"
-            onClick={() => onTestCartAdd?.(item)}
+            onClick={() => {
+              const resolved: Record<string, string> = {};
+              for (const grp of item.options || []) {
+                const chosen = selectedChoices[grp.name] || grp.choices[0];
+                if (chosen) resolved[grp.name] = chosen;
+              }
+              onTestCartAdd?.(item, resolved);
+            }}
             className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-[10px] font-bold shrink-0 cursor-pointer"
           >
             + Panier
@@ -284,8 +291,19 @@ export function LocalStorefrontLivePreview({
   const [viewMode, setViewMode] = useState<'storefront' | 'share'>('storefront');
   const [device, setDevice] = useState<'mobile' | 'desktop'>(defaultDevice);
   const [catFilter, setCatFilter] = useState<'all' | 'product' | 'service' | 'offer' | 'promo'>('all');
-  const [demoCartCount, setDemoCartCount] = useState(0);
-  const [demoCartTotal, setDemoCartTotal] = useState(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [demoCartItems, setDemoCartItems] = useState<
+    Array<{
+      key: string;
+      id: string;
+      title: string;
+      priceMinor: number;
+      selectedChoices: Record<string, string>;
+      qty: number;
+    }>
+  >([]);
+  const [demoCartOpen, setDemoCartOpen] = useState(false);
+  const [demoFulfillment, setDemoFulfillment] = useState<'delivery' | 'pickup'>('delivery');
 
   const brandColor = safeHexColor(business.themeColor);
   const coverSrc = safeImageSrc(business.coverImageUrl);
@@ -344,12 +362,21 @@ export function LocalStorefrontLivePreview({
   }, [business.currency, draftProduct, products]);
 
   const filteredItems = useMemo(() => {
-    if (catFilter === 'all') return previewItems;
-    if (catFilter === 'promo') {
-      return previewItems.filter((p) => p.comparePriceMinor && p.comparePriceMinor > p.priceMinor);
-    }
-    return previewItems.filter((p) => p.itemType === catFilter);
-  }, [catFilter, previewItems]);
+    const q = searchQuery.trim().toLowerCase();
+    return previewItems.filter((p) => {
+      if (catFilter === 'promo') {
+        if (!(p.comparePriceMinor && p.comparePriceMinor > p.priceMinor)) return false;
+      } else if (catFilter !== 'all' && p.itemType !== catFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        (p.description || '').toLowerCase().includes(q) ||
+        (p.deliveryNote || '').toLowerCase().includes(q)
+      );
+    });
+  }, [catFilter, previewItems, searchQuery]);
 
   const directFeatured = useMemo(() => {
     if (previewItems.length <= 4) return [];
@@ -366,10 +393,51 @@ export function LocalStorefrontLivePreview({
 
   const isMobileFrame = device === 'mobile';
 
-  const handleTestCartAdd = (item: PreviewProductItem) => {
-    setDemoCartCount((c) => c + 1);
-    setDemoCartTotal((t) => t + (item.priceMinor || 0));
+  const handleTestCartAdd = (item: PreviewProductItem, selectedChoices: Record<string, string>) => {
+    const optSig = Object.keys(selectedChoices)
+      .sort()
+      .map((k) => `${k}:${selectedChoices[k]}`)
+      .join('|');
+    const key = `${item.id}__${optSig}`;
+    setDemoCartItems((prev) => {
+      const idx = prev.findIndex((c) => c.key === key);
+      if (idx >= 0) {
+        return prev.map((c, i) => (i === idx ? { ...c, qty: Math.min(99, c.qty + 1) } : c));
+      }
+      return [
+        ...prev,
+        {
+          key,
+          id: item.id,
+          title: item.title.trim() || 'Article',
+          priceMinor: item.priceMinor || 0,
+          selectedChoices,
+          qty: 1,
+        },
+      ];
+    });
   };
+
+  const demoCartCount = demoCartItems.reduce((acc, it) => acc + it.qty, 0);
+  const demoCartSubtotal = demoCartItems.reduce((acc, it) => acc + it.priceMinor * it.qty, 0);
+  const dMode = business.deliveryMode || 'both';
+  const effectiveFulfillment =
+    dMode === 'pickup'
+      ? 'pickup'
+      : dMode === 'local_delivery' || dMode === 'national_shipping'
+        ? 'delivery'
+        : dMode === 'digital_service'
+          ? 'pickup'
+          : demoFulfillment;
+  const baseDeliveryFee = Math.max(0, Math.round(Number(business.deliveryFeeMinor || 0) || 0));
+  const freeThreshold = Math.max(0, Math.round(Number(business.deliveryFreeThresholdMinor || 0) || 0));
+  const appliedDemoDeliveryFee =
+    effectiveFulfillment === 'delivery' && demoCartSubtotal > 0 && baseDeliveryFee > 0
+      ? freeThreshold > 0 && demoCartSubtotal >= freeThreshold
+        ? 0
+        : baseDeliveryFee
+      : 0;
+  const demoCartGrandTotal = demoCartSubtotal + appliedDemoDeliveryFee;
 
   return (
     <div
@@ -588,31 +656,43 @@ export function LocalStorefrontLivePreview({
                 </section>
               )}
 
-              {/* Catalog filters */}
+              {/* Catalog search & filters */}
               {previewItems.length >= 3 && (
-                <div className="flex flex-wrap gap-1">
-                  {[
-                    { id: 'all', label: `Tout (${previewItems.length})` },
-                    { id: 'product', label: 'Produits' },
-                    { id: 'service', label: 'Services' },
-                    { id: 'offer', label: 'Offres' },
-                    { id: 'promo', label: 'Promos' },
-                  ].map((tab) => {
-                    const active = catFilter === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setCatFilter(tab.id as typeof catFilter)}
-                        style={active ? { backgroundColor: brandColor, borderColor: brandColor } : undefined}
-                        className={`px-2.5 py-1 rounded-full text-[10px] font-bold border cursor-pointer ${
-                          active ? 'text-white' : 'bg-white border-slate-200 text-slate-600'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    );
-                  })}
+                <div className="space-y-1.5">
+                  <div className="relative">
+                    <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Rechercher un article, service…"
+                      className="w-full rounded-xl border border-slate-200 bg-white pl-7 pr-2.5 py-1.5 text-[11px] text-slate-800 placeholder:text-slate-400"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { id: 'all', label: `Tout (${previewItems.length})` },
+                      { id: 'product', label: 'Produits' },
+                      { id: 'service', label: 'Services' },
+                      { id: 'offer', label: 'Offres' },
+                      { id: 'promo', label: 'Promos' },
+                    ].map((tab) => {
+                      const active = catFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setCatFilter(tab.id as typeof catFilter)}
+                          style={active ? { backgroundColor: brandColor, borderColor: brandColor } : undefined}
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold border cursor-pointer ${
+                            active ? 'text-white' : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -646,26 +726,166 @@ export function LocalStorefrontLivePreview({
                 </div>
               )}
 
-              {/* Simulated sticky mini-cart bar when merchant tests + Panier */}
+              {/* Simulated sticky mini-cart bar & interactive drawer preview */}
               {demoCartCount > 0 && (
-                <div className="sticky bottom-1 rounded-2xl bg-slate-900 text-white px-3 py-2 flex items-center justify-between gap-2 shadow-lg">
-                  <div className="flex items-center gap-2 text-[11px] font-bold min-w-0">
-                    <ShoppingBag className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span className="truncate">
-                      {demoCartCount} article(s) ·{' '}
-                      {demoCartTotal > 0 ? `${demoCartTotal.toLocaleString('fr-FR')} ${business.currency || 'XOF'}` : 'Sur devis'}
-                    </span>
+                <div className="sticky bottom-1 space-y-2 z-10">
+                  {demoCartOpen && (
+                    <div className="rounded-2xl bg-white border border-slate-200 shadow-xl p-3 space-y-2.5 text-slate-900">
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                        <span className="text-[11px] font-extrabold flex items-center gap-1.5">
+                          <ShoppingBag className="w-3.5 h-3.5 text-emerald-600" />
+                          Aperçu Mini-Panier WhatsApp
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDemoCartOpen(false)}
+                          className="p-1 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+                          aria-label="Fermer l’aperçu panier"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                        {demoCartItems.map((ci) => {
+                          const optsText = Object.entries(ci.selectedChoices)
+                            .map(([k, v]) => `${k}: ${v}`)
+                            .join(' · ');
+                          return (
+                            <div
+                              key={ci.key}
+                              className="flex items-center justify-between gap-2 text-[11px] border-b border-slate-100 pb-1.5"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold truncate">{ci.title}</div>
+                                {optsText && <div className="text-[10px] text-slate-500 truncate">{optsText}</div>}
+                                <div className="text-[10px] font-semibold" style={{ color: brandColor }}>
+                                  {ci.priceMinor > 0
+                                    ? `${(ci.priceMinor * ci.qty).toLocaleString('fr-FR')} ${business.currency || 'XOF'}`
+                                    : 'Sur devis'}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDemoCartItems((prev) =>
+                                      prev
+                                        .map((row) => (row.key === ci.key ? { ...row, qty: row.qty - 1 } : row))
+                                        .filter((row) => row.qty > 0)
+                                    )
+                                  }
+                                  className="w-5 h-5 rounded-md border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+                                >
+                                  -
+                                </button>
+                                <span className="w-4 text-center font-bold tabular-nums">{ci.qty}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDemoCartItems((prev) =>
+                                      prev.map((row) =>
+                                        row.key === ci.key ? { ...row, qty: Math.min(99, row.qty + 1) } : row
+                                      )
+                                    )
+                                  }
+                                  className="w-5 h-5 rounded-md border border-slate-200 bg-slate-50 font-bold text-slate-700 cursor-pointer"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {(dMode === 'both' || dMode === 'national_shipping') && (
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setDemoFulfillment('delivery')}
+                            className={`flex-1 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                              effectiveFulfillment === 'delivery'
+                                ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
+                                : 'bg-slate-50 border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            Livraison
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDemoFulfillment('pickup')}
+                            className={`flex-1 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                              effectiveFulfillment === 'pickup'
+                                ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
+                                : 'bg-slate-50 border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            Retrait sur place
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between text-[11px] bg-slate-50 rounded-xl px-2.5 py-2">
+                        <div>
+                          <div className="text-[10px] text-slate-500">
+                            {effectiveFulfillment === 'delivery'
+                              ? appliedDemoDeliveryFee > 0
+                                ? `Livraison : +${appliedDemoDeliveryFee.toLocaleString('fr-FR')} ${business.currency || 'XOF'}`
+                                : 'Livraison offerte'
+                              : 'Retrait gratuit sur place'}
+                          </div>
+                          <div className="font-extrabold text-slate-900">
+                            Total :{' '}
+                            {demoCartGrandTotal > 0
+                              ? `${demoCartGrandTotal.toLocaleString('fr-FR')} ${business.currency || 'XOF'}`
+                              : 'Sur devis'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDemoCartItems([]);
+                            setDemoCartOpen(false);
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[10px] font-bold text-slate-600 cursor-pointer"
+                        >
+                          Vider
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-2xl bg-slate-900 text-white px-3 py-2 flex items-center justify-between gap-2 shadow-lg">
+                    <div className="flex items-center gap-2 text-[11px] font-bold min-w-0">
+                      <ShoppingBag className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="truncate">
+                        {demoCartCount} article(s) ·{' '}
+                        {demoCartGrandTotal > 0
+                          ? `${demoCartGrandTotal.toLocaleString('fr-FR')} ${business.currency || 'XOF'}`
+                          : 'Sur devis'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setDemoCartOpen((v) => !v)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold cursor-pointer"
+                      >
+                        {demoCartOpen ? 'Masquer' : 'Voir panier'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDemoCartItems([]);
+                          setDemoCartOpen(false);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-800 text-slate-200 text-[10px] font-bold cursor-pointer"
+                      >
+                        Vider
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDemoCartCount(0);
-                      setDemoCartTotal(0);
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-600 text-[10px] font-bold shrink-0 cursor-pointer"
-                  >
-                    Vider test
-                  </button>
                 </div>
               )}
 

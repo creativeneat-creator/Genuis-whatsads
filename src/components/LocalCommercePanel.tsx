@@ -11,6 +11,7 @@ import {
   MapPin,
   Megaphone,
   Package,
+  Pencil,
   Phone,
   Plus,
   QrCode,
@@ -118,6 +119,7 @@ interface Order {
   customerPhone: string;
   note: string;
   quantity: number;
+  selectedOptions?: Record<string, unknown>;
   declaredAmountMinor: number;
   currency: string;
   sourceCampaignId: string | null;
@@ -181,8 +183,16 @@ interface LocalCommercePanelProps {
   selectedClientId?: string;
   onOpenStudio?: () => void;
   onOpenTrafficMap?: (businessId?: string) => void;
-  onPromoteStorefront?: (storefrontUrl: string, businessName: string) => void;
-  onPromoteStorefrontWeb?: (storefrontUrl: string, businessName: string) => void;
+  onPromoteStorefront?: (
+    storefrontUrl: string,
+    businessName: string,
+    extra?: { imageUrl?: string; clientId?: string }
+  ) => void;
+  onPromoteStorefrontWeb?: (
+    storefrontUrl: string,
+    businessName: string,
+    extra?: { imageUrl?: string; clientId?: string }
+  ) => void;
 }
 
 const GUIDE_STORAGE_KEY = 'whatsads_local_commerce_guide_seen_v2';
@@ -292,6 +302,7 @@ export function LocalCommercePanel({
   });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const catalogFormRef = useRef<HTMLDivElement | null>(null);
   const [mediaTarget, setMediaTarget] = useState<'logo' | 'cover' | 'product' | 'draftProduct' | null>(null);
   const [mediaUploading, setMediaUploading] = useState(false);
 
@@ -310,6 +321,8 @@ export function LocalCommercePanel({
   });
   const [optDraftName, setOptDraftName] = useState('');
   const [optDraftChoices, setOptDraftChoices] = useState('');
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [confirmAmounts, setConfirmAmounts] = useState<Record<string, string>>({});
 
   const [draftQuickProducts, setDraftQuickProducts] = useState<DraftQuickProduct[]>([]);
   const [quickProdForm, setQuickProdForm] = useState<Omit<DraftQuickProduct, 'tempId'>>({
@@ -330,6 +343,8 @@ export function LocalCommercePanel({
 
   const [showNewBizForm, setShowNewBizForm] = useState(false);
   const [mobileEditorPane, setMobileEditorPane] = useState<'form' | 'preview'>('form');
+  const [confirmDeleteBizId, setConfirmDeleteBizId] = useState<string | null>(null);
+  const [deletingBiz, setDeletingBiz] = useState(false);
 
   const dismissGuide = () => {
     setShowGuide(false);
@@ -337,6 +352,45 @@ export function LocalCommercePanel({
       localStorage.setItem(GUIDE_STORAGE_KEY, '1');
     } catch {}
   };
+
+  const resetBlankBizForm = useCallback(
+    (clientOverride?: string) => {
+      setBizForm({
+        id: '',
+        clientId: clientOverride ?? selectedClientId ?? '',
+        businessName: '',
+        category: 'Commerce général',
+        tagline: '',
+        description: '',
+        countryCode: defaultCountryCode,
+        city: 'Cotonou',
+        addressText: '',
+        whatsappPhone: '',
+        callPhone: '',
+        logoUrl: '',
+        coverImageUrl: '',
+        themeColor: '#059669',
+        currency: defaultCurrency,
+        status: 'published',
+        affiliateEnabled: false,
+        affiliatePercent: '10',
+        affiliatePayoutMode: 'manual',
+        affiliateAttributionDays: '30',
+        affiliateNote: '',
+        deliveryMode: 'both',
+        deliveryFeeMinor: '0',
+        deliveryFreeThresholdMinor: '',
+        deliveryDelayLabel: '',
+        deliveryZonesText: '',
+        pickupAddressNote: '',
+      });
+      setDraftQuickProducts([]);
+      setQuickOptName('');
+      setQuickOptChoices('');
+      setEditingProductId(null);
+    },
+    [defaultCountryCode, defaultCurrency, selectedClientId]
+  );
 
   const loadList = useCallback(async (keepId?: string | null) => {
     setLoading(true);
@@ -354,13 +408,18 @@ export function LocalCommercePanel({
         list[0]?.id ||
         null;
       setSelectedId(target);
-      if (list.length === 0) setShowNewBizForm(true);
+      if (list.length === 0) {
+        resetBlankBizForm(selectedClientId || '');
+        setShowNewBizForm(true);
+      } else {
+        setShowNewBizForm(false);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur chargement Vitrines & Commerce Local.');
     } finally {
       setLoading(false);
     }
-  }, [selectedClientId]);
+  }, [resetBlankBizForm, selectedClientId]);
 
   const loadDetails = useCallback(async (bizId: string) => {
     try {
@@ -420,6 +479,12 @@ export function LocalCommercePanel({
   }, [loadList]);
 
   useEffect(() => {
+    setEditingProductId(null);
+    setConfirmAmounts({});
+    setDraftQuickProducts([]);
+    setQuickOptName('');
+    setQuickOptChoices('');
+    setConfirmDeleteBizId(null);
     if (selectedId) {
       loadDetails(selectedId);
     } else {
@@ -436,6 +501,27 @@ export function LocalCommercePanel({
   const storefrontFullUrl = selectedBiz
     ? `${window.location.origin}/vitrine/${selectedBiz.slug}`
     : '';
+
+  const mergePendingOption = (
+    existing: ProductOptionGroup[],
+    nameRaw: string,
+    choicesRaw: string
+  ): ProductOptionGroup[] => {
+    const cleanName = nameRaw.trim().slice(0, 40);
+    const cleanChoices = Array.from(
+      new Set(
+        choicesRaw
+          .split(',')
+          .map((c) => c.trim().slice(0, 40))
+          .filter(Boolean)
+      )
+    ).slice(0, 12);
+    if (!cleanName || cleanChoices.length === 0) return existing;
+    return [
+      ...existing.filter((g) => g.name.toLowerCase() !== cleanName.toLowerCase()),
+      { name: cleanName, choices: cleanChoices },
+    ].slice(0, 4);
+  };
 
   const addOptionGroup = (
     target: 'quick' | 'catalog',
@@ -456,14 +542,14 @@ export function LocalCommercePanel({
     if (target === 'quick') {
       setQuickProdForm((p) => ({
         ...p,
-        options: [...p.options.filter((g) => g.name.toLowerCase() !== cleanName.toLowerCase()), { name: cleanName, choices: cleanChoices }].slice(0, 4),
+        options: mergePendingOption(p.options, cleanName, choicesRaw),
       }));
       setQuickOptName('');
       setQuickOptChoices('');
     } else {
       setProdForm((p) => ({
         ...p,
-        options: [...p.options.filter((g) => g.name.toLowerCase() !== cleanName.toLowerCase()), { name: cleanName, choices: cleanChoices }].slice(0, 4),
+        options: mergePendingOption(p.options, cleanName, choicesRaw),
       }));
       setOptDraftName('');
       setOptDraftChoices('');
@@ -476,12 +562,16 @@ export function LocalCommercePanel({
       return;
     }
     setError(null);
+    const mergedOptions = mergePendingOption(quickProdForm.options, quickOptName, quickOptChoices);
     const newItem: DraftQuickProduct = {
       ...quickProdForm,
+      options: mergedOptions,
       tempId: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       title: quickProdForm.title.trim(),
     };
     setDraftQuickProducts((prev) => [...prev, newItem].slice(0, 8));
+    setQuickOptName('');
+    setQuickOptChoices('');
     setQuickProdForm({
       itemType: 'product',
       title: '',
@@ -508,6 +598,7 @@ export function LocalCommercePanel({
       if (quickProdForm.title.trim()) {
         initialList.push({
           ...quickProdForm,
+          options: mergePendingOption(quickProdForm.options, quickOptName, quickOptChoices),
           tempId: 'pending',
           title: quickProdForm.title.trim(),
         });
@@ -549,6 +640,8 @@ export function LocalCommercePanel({
         body: payload,
       });
       setDraftQuickProducts([]);
+      setQuickOptName('');
+      setQuickOptChoices('');
       setQuickProdForm({
         itemType: 'product',
         title: '',
@@ -572,6 +665,52 @@ export function LocalCommercePanel({
     }
   };
 
+  const resetCatalogProdForm = () => {
+    setEditingProductId(null);
+    setOptDraftName('');
+    setOptDraftChoices('');
+    setProdForm({
+      itemType: 'product',
+      title: '',
+      description: '',
+      priceMinor: '',
+      comparePriceMinor: '',
+      imageUrl: '',
+      studioAssetId: '',
+      affiliatePercent: '',
+      options: [],
+      deliveryNote: '',
+      isFeatured: true,
+    });
+  };
+
+  const handleEditProduct = (prod: Product) => {
+    setEditingProductId(prod.id);
+    setOptDraftName('');
+    setOptDraftChoices('');
+    setProdForm({
+      itemType: prod.itemType,
+      title: prod.title,
+      description: prod.description || '',
+      priceMinor: prod.priceMinor > 0 ? String(prod.priceMinor) : '',
+      comparePriceMinor: prod.comparePriceMinor != null && prod.comparePriceMinor > 0 ? String(prod.comparePriceMinor) : '',
+      imageUrl: prod.imageUrl || '',
+      studioAssetId: prod.studioAssetId || '',
+      affiliatePercent:
+        prod.affiliateCommissionBps != null ? String(Math.round(prod.affiliateCommissionBps / 100)) : '',
+      options: Array.isArray(prod.options) ? prod.options : [],
+      deliveryNote: prod.deliveryNote || '',
+      isFeatured: Boolean(prod.isFeatured),
+    });
+    setFeedback(`Modification de « ${prod.title} » en cours dans le formulaire catalogue.`);
+    setMobileEditorPane('form');
+    setTimeout(() => {
+      try {
+        catalogFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch {}
+    }, 60);
+  };
+
   const handleAddProduct = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedBiz) return;
@@ -582,39 +721,37 @@ export function LocalCommercePanel({
         prodForm.affiliatePercent.trim() !== ''
           ? Math.max(0, Math.min(50, Number(prodForm.affiliatePercent) || 0)) * 100
           : null;
-      await apiRequest(`/api/v1/local-commerce/businesses/${selectedBiz.id}/products`, {
-        method: 'POST',
-        body: {
-          itemType: prodForm.itemType,
-          title: prodForm.title,
-          description: prodForm.description,
-          priceMinor: Number(prodForm.priceMinor || 0),
-          comparePriceMinor: prodForm.comparePriceMinor.trim() ? Number(prodForm.comparePriceMinor) : null,
-          imageUrl: prodForm.imageUrl,
-          studioAssetId: prodForm.studioAssetId || null,
-          affiliateCommissionBps: overridePct,
-          options: prodForm.options,
-          deliveryNote: prodForm.deliveryNote,
-          isFeatured: prodForm.isFeatured,
-        },
-      });
-      setProdForm({
-        itemType: 'product',
-        title: '',
-        description: '',
-        priceMinor: '',
-        comparePriceMinor: '',
-        imageUrl: '',
-        studioAssetId: '',
-        affiliatePercent: '',
-        options: [],
-        deliveryNote: '',
-        isFeatured: true,
-      });
-      setFeedback('Produit / service ajouté au catalogue public.');
+      const mergedOptions = mergePendingOption(prodForm.options, optDraftName, optDraftChoices);
+      const bodyPayload = {
+        itemType: prodForm.itemType,
+        title: prodForm.title,
+        description: prodForm.description,
+        priceMinor: Number(prodForm.priceMinor || 0),
+        comparePriceMinor: prodForm.comparePriceMinor.trim() ? Number(prodForm.comparePriceMinor) : null,
+        imageUrl: prodForm.imageUrl,
+        studioAssetId: prodForm.studioAssetId || null,
+        affiliateCommissionBps: overridePct,
+        options: mergedOptions,
+        deliveryNote: prodForm.deliveryNote,
+        isFeatured: prodForm.isFeatured,
+      };
+      if (editingProductId) {
+        await apiRequest(`/api/v1/local-commerce/products/${editingProductId}`, {
+          method: 'PATCH',
+          body: bodyPayload,
+        });
+        setFeedback('Produit / service mis à jour dans le catalogue public.');
+      } else {
+        await apiRequest(`/api/v1/local-commerce/businesses/${selectedBiz.id}/products`, {
+          method: 'POST',
+          body: bodyPayload,
+        });
+        setFeedback('Produit / service ajouté au catalogue public.');
+      }
+      resetCatalogProdForm();
       await loadDetails(selectedBiz.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Impossible d’ajouter l’élément.');
+      setError(err instanceof Error ? err.message : 'Impossible d’enregistrer l’élément.');
     } finally {
       setSaving(false);
     }
@@ -640,6 +777,21 @@ export function LocalCommercePanel({
       await loadDetails(selectedBiz.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur suppression.');
+    }
+  };
+
+  const handleDeleteBusiness = async (businessId: string) => {
+    setDeletingBiz(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/v1/local-commerce/businesses/${businessId}`, { method: 'DELETE' });
+      setConfirmDeleteBizId(null);
+      setFeedback('Vitrine supprimée définitivement.');
+      await loadList();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de supprimer cette vitrine.');
+    } finally {
+      setDeletingBiz(false);
     }
   };
 
@@ -725,6 +877,18 @@ export function LocalCommercePanel({
     } else if (mediaTarget === 'product') {
       setProdForm((p) => ({ ...p, imageUrl: url, studioAssetId: asset.id, title: p.title || asset.title }));
     }
+    if (asset.id) {
+      apiRequest('/api/v1/local-commerce/creative-links', {
+        method: 'POST',
+        body: {
+          studioAssetId: asset.id,
+          assetUrl: url,
+          format: 'image',
+          title: asset.title || 'Studio Asset',
+          sourceType: 'ai_studio',
+        },
+      }).catch(() => {});
+    }
     setMediaTarget(null);
   };
 
@@ -785,10 +949,14 @@ export function LocalCommercePanel({
     if (!selectedBiz) return;
     const productUrl = `${window.location.origin}/vitrine/${selectedBiz.slug}?product=${encodeURIComponent(prod.id)}`;
     const label = `${prod.title}${prod.priceMinor > 0 ? ` (${prod.priceMinor.toLocaleString('fr-FR')} ${prod.currency})` : ''} — ${selectedBiz.businessName}`;
+    const extra = {
+      imageUrl: prod.imageUrl || selectedBiz.coverImageUrl || selectedBiz.logoUrl || undefined,
+      clientId: selectedBiz.clientId || undefined,
+    };
     if (channel === 'social') {
-      onPromoteStorefront?.(productUrl, label);
+      onPromoteStorefront?.(productUrl, label, extra);
     } else {
-      onPromoteStorefrontWeb?.(productUrl, label);
+      onPromoteStorefrontWeb?.(productUrl, label, extra);
     }
   };
 
@@ -863,37 +1031,9 @@ export function LocalCommercePanel({
           <button
             type="button"
             onClick={() => {
+              setSelectedId(null);
               setShowNewBizForm(true);
-              setBizForm({
-                id: '',
-                clientId: selectedClientId || '',
-                businessName: '',
-                category: 'Commerce général',
-                tagline: '',
-                description: '',
-                countryCode: defaultCountryCode,
-                city: 'Cotonou',
-                addressText: '',
-                whatsappPhone: '',
-                callPhone: '',
-                logoUrl: '',
-                coverImageUrl: '',
-                themeColor: '#059669',
-                currency: defaultCurrency,
-                status: 'published',
-                affiliateEnabled: false,
-                affiliatePercent: '10',
-                affiliatePayoutMode: 'manual',
-                affiliateAttributionDays: '30',
-                affiliateNote: '',
-                deliveryMode: 'both',
-                deliveryFeeMinor: '0',
-                deliveryFreeThresholdMinor: '',
-                deliveryDelayLabel: '',
-                deliveryZonesText: '',
-                pickupAddressNote: '',
-              });
-              setDraftQuickProducts([]);
+              resetBlankBizForm(selectedClientId || '');
               setMobileEditorPane('form');
             }}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer"
@@ -1054,7 +1194,12 @@ export function LocalCommercePanel({
             {onPromoteStorefrontWeb && (
               <button
                 type="button"
-                onClick={() => onPromoteStorefrontWeb(storefrontFullUrl, selectedBiz.businessName)}
+                onClick={() =>
+                  onPromoteStorefrontWeb(storefrontFullUrl, selectedBiz.businessName, {
+                    imageUrl: selectedBiz.coverImageUrl || selectedBiz.logoUrl || undefined,
+                    clientId: selectedBiz.clientId || undefined,
+                  })
+                }
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shrink-0 cursor-pointer"
               >
                 Passer en campagne Web prioritaire <ArrowRight className="w-3.5 h-3.5" />
@@ -1166,7 +1311,12 @@ export function LocalCommercePanel({
             {onPromoteStorefront && (
               <button
                 type="button"
-                onClick={() => onPromoteStorefront(storefrontFullUrl, selectedBiz.businessName)}
+                onClick={() =>
+                  onPromoteStorefront(storefrontFullUrl, selectedBiz.businessName, {
+                    imageUrl: selectedBiz.coverImageUrl || selectedBiz.logoUrl || undefined,
+                    clientId: selectedBiz.clientId || undefined,
+                  })
+                }
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
               >
                 <Megaphone className="w-3.5 h-3.5" />
@@ -1176,7 +1326,12 @@ export function LocalCommercePanel({
             {onPromoteStorefrontWeb && (
               <button
                 type="button"
-                onClick={() => onPromoteStorefrontWeb(storefrontFullUrl, selectedBiz.businessName)}
+                onClick={() =>
+                  onPromoteStorefrontWeb(storefrontFullUrl, selectedBiz.businessName, {
+                    imageUrl: selectedBiz.coverImageUrl || selectedBiz.logoUrl || undefined,
+                    clientId: selectedBiz.clientId || undefined,
+                  })
+                }
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -1191,6 +1346,35 @@ export function LocalCommercePanel({
               <RefreshCw className="w-3.5 h-3.5" />
               Actualiser
             </button>
+            {confirmDeleteBizId === selectedBiz.id ? (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200">
+                <span className="text-[11px] font-bold text-rose-700">Supprimer ?</span>
+                <button
+                  type="button"
+                  disabled={deletingBiz}
+                  onClick={() => handleDeleteBusiness(selectedBiz.id)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {deletingBiz ? '…' : 'Oui'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteBizId(null)}
+                  className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
+                >
+                  Non
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteBizId(selectedBiz.id)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Supprimer
+              </button>
+            )}
           </div>
         </>
       )}
@@ -1247,8 +1431,15 @@ export function LocalCommercePanel({
             {showNewBizForm && businesses.length > 0 && (
               <button
                 type="button"
-                onClick={() => setShowNewBizForm(false)}
-                className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                onClick={() => {
+                  setShowNewBizForm(false);
+                  if (businesses.length > 0) {
+                    const fallbackId = businesses[0].id;
+                    setSelectedId(fallbackId);
+                    loadDetails(fallbackId);
+                  }
+                }}
+                className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
               >
                 Annuler
               </button>
@@ -1481,7 +1672,8 @@ export function LocalCommercePanel({
             </div>
           </div>
 
-          {/* Quick Initial Products Builder inside Storefront Form */}
+          {/* Quick Initial Products Builder inside Storefront Form (Creation only to avoid catalog duplicate) */}
+          {!bizForm.id && (
           <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
@@ -1490,7 +1682,7 @@ export function LocalCommercePanel({
                 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 cursor-pointer"
               >
                 <ShoppingBag className="w-4 h-4 text-emerald-600" />
-                {bizForm.id ? 'Ajouter des articles en direct' : 'Produits phares dès la création (optionnel)'}
+                Produits phares dès la création (optionnel)
                 {draftQuickProducts.length > 0 && (
                   <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
                     {draftQuickProducts.length}
@@ -1713,6 +1905,7 @@ export function LocalCommercePanel({
               </div>
             )}
           </div>
+          )}
 
           {/* Local Affiliation Configuration */}
           <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/60 dark:bg-indigo-950/30 p-3.5 space-y-3">
@@ -1835,6 +2028,7 @@ export function LocalCommercePanel({
           }`}
         >
           <LocalStorefrontLivePreview
+            key={selectedBiz?.id || (showNewBizForm ? 'new' : 'empty')}
             business={{
               ...bizForm,
               slug: selectedBiz && bizForm.id === selectedBiz.id ? selectedBiz.slug : undefined,
@@ -1856,7 +2050,9 @@ export function LocalCommercePanel({
                 isFeatured: dp.isFeatured,
                 isDraft: true,
               })),
-              ...(bizForm.id && selectedBiz && bizForm.id === selectedBiz.id ? products : []),
+              ...(bizForm.id && selectedBiz && bizForm.id === selectedBiz.id
+                ? products.filter((p) => p.id !== editingProductId)
+                : []),
             ]}
             draftProduct={
               quickProdForm.title.trim() ||
@@ -1880,12 +2076,28 @@ export function LocalCommercePanel({
       </div>
 
       {/* Catalog & 1-Click Boost Product */}
-      {selectedBiz && (
-        <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4 min-w-0">
-          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-            <Package className="w-4 h-4 text-emerald-600 shrink-0" />
-            Catalogue ({products.length}) — Booster en 1 clic Social / Web
-          </h3>
+      {!showNewBizForm && selectedBiz && (
+        <div
+          ref={catalogFormRef}
+          className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Package className="w-4 h-4 text-emerald-600 shrink-0" />
+              {editingProductId
+                ? 'Modifier l’article du catalogue'
+                : `Catalogue (${products.length}) — Booster en 1 clic Social / Web`}
+            </h3>
+            {editingProductId && (
+              <button
+                type="button"
+                onClick={resetCatalogProdForm}
+                className="text-xs font-bold text-rose-600 hover:underline cursor-pointer"
+              >
+                Annuler la modification
+              </button>
+            )}
+          </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             <form onSubmit={handleAddProduct} className="lg:col-span-8 space-y-2.5 min-w-0">
@@ -2074,14 +2286,23 @@ export function LocalCommercePanel({
                 </div>
               )}
 
-              <div className="flex justify-end">
+              <div className="flex flex-wrap justify-end gap-2">
+                {editingProductId && (
+                  <button
+                    type="button"
+                    onClick={resetCatalogProdForm}
+                    className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                )}
                 <button
                   type="submit"
                   disabled={saving}
                   className="inline-flex items-center justify-center gap-1.5 w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  Ajouter au catalogue
+                  {editingProductId ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                  {editingProductId ? 'Enregistrer les modifications' : 'Ajouter au catalogue'}
                 </button>
               </div>
             </form>
@@ -2188,6 +2409,18 @@ export function LocalCommercePanel({
                     </button>
                     <button
                       type="button"
+                      onClick={() => handleEditProduct(p)}
+                      className={`p-1.5 rounded-lg cursor-pointer ${
+                        editingProductId === p.id
+                          ? 'text-indigo-600 bg-indigo-50 dark:bg-indigo-950/40'
+                          : 'text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
+                      }`}
+                      title="Modifier cet article"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleDeleteProduct(p.id)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                       title="Supprimer"
@@ -2207,7 +2440,7 @@ export function LocalCommercePanel({
       )}
 
       {/* Affiliate Partner Summary */}
-      {selectedBiz && selectedBiz.affiliateEnabled && affiliateSummary && (
+      {!showNewBizForm && selectedBiz && selectedBiz.affiliateEnabled && affiliateSummary && (
         <div className="rounded-3xl border border-indigo-200 dark:border-indigo-800/60 bg-white dark:bg-slate-900 p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2245,7 +2478,7 @@ export function LocalCommercePanel({
       )}
 
       {/* Order Verified WhatsApp Table */}
-      {selectedBiz && (
+      {!showNewBizForm && selectedBiz && (
         <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2270,18 +2503,77 @@ export function LocalCommercePanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {orders.map((o) => (
+                {orders.map((o) => {
+                  const meta = (o.selectedOptions || {}) as Record<string, unknown>;
+                  const fMode =
+                    meta.fulfillmentMode === 'pickup'
+                      ? 'Retrait boutique'
+                      : meta.fulfillmentMode === 'delivery'
+                        ? 'Livraison'
+                        : null;
+                  const delivAddr = typeof meta.deliveryAddress === 'string' ? meta.deliveryAddress.trim() : '';
+                  const delivFee =
+                    typeof meta.deliveryFeeAppliedMinor === 'number' && meta.deliveryFeeAppliedMinor > 0
+                      ? meta.deliveryFeeAppliedMinor
+                      : 0;
+                  const cartLines = Array.isArray(meta.items)
+                    ? (meta.items as Array<{
+                        title?: string;
+                        quantity?: number;
+                        selectedOptions?: Record<string, string>;
+                      }>)
+                    : [];
+                  const singleOpts = Object.entries(meta).filter(
+                    ([k, v]) =>
+                      !['fulfillmentMode', 'deliveryAddress', 'deliveryFeeAppliedMinor', 'items'].includes(k) &&
+                      typeof v === 'string' &&
+                      v.trim() !== ''
+                  );
+                  const pendingAmountStr = confirmAmounts[o.id] ?? String(o.declaredAmountMinor || 0);
+                  const parsedConfirmedAmount = Math.max(0, Math.round(Number(pendingAmountStr || 0) || 0));
+                  return (
                   <tr key={o.id}>
-                    <td className="py-2.5 pr-3 font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                    <td className="py-2.5 pr-3 font-mono font-bold text-emerald-700 dark:text-emerald-400 align-top">
                       {o.verificationCode}
                     </td>
-                    <td className="py-2.5 pr-3">
+                    <td className="py-2.5 pr-3 align-top">
                       <div className="font-semibold text-slate-900 dark:text-white">
                         {o.productTitle || (o.status === 'quote_requested' ? 'Demande de devis' : 'Contact vitrine')}
                       </div>
-                      {o.note && <div className="text-[11px] text-slate-500 truncate max-w-[220px]">{o.note}</div>}
+                      {cartLines.length > 0 && (
+                        <div className="mt-1 space-y-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                          {cartLines.slice(0, 4).map((line, idx) => {
+                            const lineOpts =
+                              line.selectedOptions && typeof line.selectedOptions === 'object'
+                                ? Object.entries(line.selectedOptions)
+                                    .map(([ok, ov]) => `${ok}: ${ov}`)
+                                    .join(', ')
+                                : '';
+                            return (
+                              <div key={idx}>
+                                • {line.quantity || 1}× {line.title || 'Article'}
+                                {lineOpts ? ` (${lineOpts})` : ''}
+                              </div>
+                            );
+                          })}
+                          {cartLines.length > 4 && <div>+ {cartLines.length - 4} autre(s) article(s)</div>}
+                        </div>
+                      )}
+                      {cartLines.length === 0 && singleOpts.length > 0 && (
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          Options : {singleOpts.map(([ok, ov]) => `${ok}: ${String(ov)}`).join(' · ')}
+                        </div>
+                      )}
+                      {(fMode || delivAddr) && (
+                        <div className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5 font-semibold">
+                          {fMode || 'Livraison'}
+                          {delivAddr ? ` — ${delivAddr}` : ''}
+                          {delivFee > 0 ? ` (+${delivFee.toLocaleString('fr-FR')} ${o.currency})` : ''}
+                        </div>
+                      )}
+                      {o.note && <div className="text-[11px] text-slate-500 truncate max-w-[240px] mt-0.5">{o.note}</div>}
                     </td>
-                    <td className="py-2.5 pr-3 text-slate-600 dark:text-slate-300">
+                    <td className="py-2.5 pr-3 text-slate-600 dark:text-slate-300 align-top">
                       <div>
                         {o.customerName || 'Visiteur'} {o.customerPhone ? `· ${o.customerPhone}` : ''}
                       </div>
@@ -2293,17 +2585,33 @@ export function LocalCommercePanel({
                         </div>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3 font-bold">
-                      {o.declaredAmountMinor > 0
-                        ? `${o.declaredAmountMinor.toLocaleString('fr-FR')} ${o.currency}`
-                        : '—'}
+                    <td className="py-2.5 pr-3 font-bold align-top">
+                      {o.status !== 'confirmed_sale' && o.status !== 'cancelled' ? (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={0}
+                            aria-label={`Montant confirmé pour ${o.verificationCode}`}
+                            value={pendingAmountStr}
+                            onChange={(e) =>
+                              setConfirmAmounts((prev) => ({ ...prev, [o.id]: e.target.value }))
+                            }
+                            className="w-24 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-xs font-mono font-bold"
+                          />
+                          <span className="text-[10px] text-slate-500">{o.currency}</span>
+                        </div>
+                      ) : o.declaredAmountMinor > 0 ? (
+                        `${o.declaredAmountMinor.toLocaleString('fr-FR')} ${o.currency}`
+                      ) : (
+                        '—'
+                      )}
                       {o.affiliateCommissionMinor > 0 && o.status !== 'cancelled' && (
-                        <div className="text-[10px] text-indigo-600 font-mono">
+                        <div className="text-[10px] text-indigo-600 font-mono mt-0.5">
                           Comm: {o.affiliateCommissionMinor.toLocaleString('fr-FR')}
                         </div>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3">
+                    <td className="py-2.5 pr-3 align-top">
                       <span
                         className={`inline-flex px-2 py-0.5 rounded-lg text-[10px] font-bold ${
                           o.status === 'confirmed_sale'
@@ -2322,12 +2630,12 @@ export function LocalCommercePanel({
                               : 'WhatsApp initié'}
                       </span>
                     </td>
-                    <td className="py-2.5 text-right whitespace-nowrap">
+                    <td className="py-2.5 text-right whitespace-nowrap align-top">
                       {o.status !== 'confirmed_sale' && o.status !== 'cancelled' && (
                         <div className="inline-flex gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleVerifyOrder(o.id, 'confirmed_sale', o.declaredAmountMinor)}
+                            onClick={() => handleVerifyOrder(o.id, 'confirmed_sale', parsedConfirmedAmount)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
                           >
                             <CheckCircle2 className="w-3 h-3" />
@@ -2380,7 +2688,8 @@ export function LocalCommercePanel({
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {orders.length === 0 && (
                   <tr>
                     <td colSpan={6} className="py-5 text-center text-slate-500">

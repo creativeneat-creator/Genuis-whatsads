@@ -5,6 +5,7 @@ import {
   addBusinessProduct,
   adminUpdateBusinessAffiliateConfig,
   createBusinessOrderOrLead,
+  deleteBusinessForUser,
   deleteBusinessProduct,
   generateBusinessQrKit,
   getBusinessAffiliateSummary,
@@ -215,7 +216,8 @@ localCommerceRouter.post('/businesses', authenticateSession, (req: AuthRequest, 
 
 localCommerceRouter.get('/businesses/:id/details', authenticateSession, (req: AuthRequest, res) => {
   const userId = req.user!.id;
-  const biz = getBusinessByIdForOwner(String(req.params.id), userId);
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+  const biz = getBusinessByIdForOwner(String(req.params.id), userId, isAdmin);
   if (!biz) {
     res.status(404).json({ error: 'Vitrine introuvable.' });
     return;
@@ -223,11 +225,21 @@ localCommerceRouter.get('/businesses/:id/details', authenticateSession, (req: Au
   res.json({
     business: biz,
     products: listBusinessProducts(biz.id),
-    orders: listBusinessOrders(biz.id, userId),
+    orders: listBusinessOrders(biz.id, userId, isAdmin),
     stats: getBusinessDashboardStats(biz.id, 30),
     roas: getBusinessRoasSummary(biz.id),
     affiliateSummary: getBusinessAffiliateSummary(biz.id),
   });
+});
+
+localCommerceRouter.delete('/businesses/:id', authenticateSession, (req: AuthRequest, res) => {
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+  const deleted = deleteBusinessForUser(String(req.params.id), req.user!.id, isAdmin);
+  if (!deleted) {
+    res.status(404).json({ error: 'Vitrine introuvable ou accès refusé.' });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 localCommerceRouter.post('/businesses/:id/products', authenticateSession, (req: AuthRequest, res) => {
@@ -259,9 +271,31 @@ localCommerceRouter.post('/businesses/:id/products', authenticateSession, (req: 
 localCommerceRouter.patch('/products/:productId', authenticateSession, (req: AuthRequest, res) => {
   try {
     const b = req.body || {};
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
     const product = updateBusinessProduct({
       productId: String(req.params.productId),
       ownerUserId: req.user!.id,
+      isAdmin,
+      itemType: b.itemType === 'service' || b.itemType === 'offer' || b.itemType === 'product' ? b.itemType : undefined,
+      title: typeof b.title === 'string' ? b.title : undefined,
+      description: typeof b.description === 'string' ? b.description : undefined,
+      priceMinor: b.priceMinor != null && b.priceMinor !== '' ? Number(b.priceMinor) : undefined,
+      comparePriceMinor:
+        b.comparePriceMinor === null || b.comparePriceMinor === ''
+          ? b.comparePriceMinor !== undefined
+            ? null
+            : undefined
+          : b.comparePriceMinor != null
+            ? Number(b.comparePriceMinor)
+            : undefined,
+      imageUrl: typeof b.imageUrl === 'string' ? b.imageUrl : undefined,
+      studioAssetId: b.studioAssetId !== undefined ? (b.studioAssetId ? String(b.studioAssetId) : null) : undefined,
+      affiliateCommissionBps:
+        b.affiliateCommissionBps !== undefined
+          ? b.affiliateCommissionBps === null || b.affiliateCommissionBps === ''
+            ? null
+            : Number(b.affiliateCommissionBps)
+          : undefined,
       isFeatured: b.isFeatured !== undefined ? Boolean(b.isFeatured) : undefined,
       available: b.available !== undefined ? Boolean(b.available) : undefined,
       options: Array.isArray(b.options) ? b.options : undefined,
@@ -274,7 +308,8 @@ localCommerceRouter.patch('/products/:productId', authenticateSession, (req: Aut
 });
 
 localCommerceRouter.delete('/products/:productId', authenticateSession, (req: AuthRequest, res) => {
-  const deleted = deleteBusinessProduct(String(req.params.productId), req.user!.id);
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+  const deleted = deleteBusinessProduct(String(req.params.productId), req.user!.id, isAdmin);
   if (!deleted) {
     res.status(404).json({ error: 'Produit introuvable.' });
     return;
@@ -318,7 +353,8 @@ localCommerceRouter.post('/orders/:orderId/affiliate-payout', authenticateSessio
 
 localCommerceRouter.get('/businesses/:id/qr', authenticateSession, async (req: AuthRequest, res) => {
   try {
-    const kit = await generateBusinessQrKit(String(req.params.id), req.user!.id, resolveBaseUrlFromReq(req));
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const kit = await generateBusinessQrKit(String(req.params.id), req.user!.id, resolveBaseUrlFromReq(req), isAdmin);
     res.json(kit);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de générer le QR code.' });

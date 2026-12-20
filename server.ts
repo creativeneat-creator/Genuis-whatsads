@@ -972,7 +972,7 @@ app.get('/vitrine/:slug', rateLimit(120, 60_000), async (req, res, next) => {
       logBotCrawl({ botName: bot, path: req.originalUrl, statusCode: 200, renderMs: Date.now() - start, renderedSsr: true, userAgent: ua });
     }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', 'public, max-age=10, must-revalidate');
     res.status(200).send(html);
   } catch (err) {
     next(err);

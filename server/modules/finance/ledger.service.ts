@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getDb, withTransaction } from '../../db/client.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import { ensureUserWallet } from '../identity/auth.service.ts';
 import { convertCurrencyMinor, getDefaultCurrencyForCountryCode, normalizeCurrencyCode } from './currencyPricing.service.ts';
 import { triggerBridgeWebhookAsync } from '../bridge/geniisBridge.service.ts';
@@ -200,6 +201,8 @@ export function postDoubleEntryTransaction(params: {
     }
   });
 
+  schedulePostgresTablesSync(['wallets', 'ledger_transactions', 'ledger_entries'], 250);
+
   return { transactionId: txId, deduplicated: false };
 }
 
@@ -238,17 +241,23 @@ export function settleLocalAffiliateWalletPayout(params: {
   verificationCode: string;
   affiliateRef: string;
   createdBy?: string | null;
-}): { transactionId: string; deduplicated: boolean } {
-  const cur = (params.currency || 'XOF').toUpperCase();
+}): { transactionId: string; deduplicated: boolean; publisherCurrency: string; isCrossCurrency: boolean } {
+  const cur = normalizeCurrencyCode(params.currency || 'XOF');
   const amt = Math.round(Number(params.amountMinor || 0));
   if (!Number.isInteger(amt) || amt <= 0) {
     throw new Error('Montant de commission invalide.');
   }
+  const pubCurrency = getUserPrimaryCurrency(params.publisherUserId, cur);
+  const isCrossCurrency = pubCurrency !== cur;
   const advWalletId = ensureUserWallet('advertiser', params.ownerUserId, cur);
-  const pubWalletId = ensureUserWallet('publisher', params.publisherUserId, cur);
+  const platWalletId = ensureUserWallet('platform', 'whatsads_platform', cur);
+  const pubWalletId = isCrossCurrency
+    ? platWalletId
+    : ensureUserWallet('publisher', params.publisherUserId, cur);
 
-  return postDoubleEntryTransaction({
-    idempotencyKey: `local_aff_payout:${params.orderId}`,
+  const idempotencyKey = `local_aff_payout:${params.orderId}`;
+  const tx = postDoubleEntryTransaction({
+    idempotencyKey,
     txType: 'LOCAL_AFFILIATE_COMMISSION',
     referenceType: 'business_order',
     referenceId: params.orderId,
@@ -260,6 +269,20 @@ export function settleLocalAffiliateWalletPayout(params: {
       { walletId: pubWalletId, bucket: 'available_minor', direction: 'CREDIT', amountMinor: amt },
     ],
   });
+
+  if (!tx.deduplicated && isCrossCurrency) {
+    postPublisherFxClearingLeg({
+      idempotencyKey,
+      referenceType: 'business_order',
+      referenceId: params.orderId,
+      publisherUserId: params.publisherUserId,
+      campaignCurrency: cur,
+      publisherCurrency: pubCurrency,
+      publisherNetCampaignMinor: amt,
+    });
+  }
+
+  return { ...tx, publisherCurrency: pubCurrency, isCrossCurrency };
 }
 
 export function reserveCampaignBudget(params: {
@@ -1145,6 +1168,10 @@ export function reconcileWalletsWithLedger(): {
       }
     }
   });
+
+  if (corrections.length > 0) {
+    schedulePostgresTablesSync(['wallets'], 250);
+  }
 
   return {
     ledgerBalanced: true,

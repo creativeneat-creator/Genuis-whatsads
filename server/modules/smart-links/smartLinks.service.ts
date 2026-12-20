@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import QRCode from 'qrcode';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
 import { incrementDailyRollup } from '../asset-registry/assetRegistry.service.ts';
 import { resolveCountryGeo } from '../web-ads/geoCentroids.ts';
 import { extractRequestTelemetry } from '../tracking/telemetry.service.ts';
@@ -202,6 +202,7 @@ export function deleteSmartLink(id: string, ownerUserId: string, isAdmin = false
     ? db.prepare('DELETE FROM smart_links WHERE id = ?').run(id)
     : db.prepare('DELETE FROM smart_links WHERE id = ? AND owner_user_id = ?').run(id, ownerUserId);
   if (res.changes > 0) {
+    void deleteRemotePostgresRow('smart_links', id).catch(() => {});
     schedulePostgresTablesSync(['smart_links'], 600);
     return true;
   }

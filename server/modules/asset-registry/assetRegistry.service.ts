@@ -18,7 +18,7 @@ export type CanonicalAssetKind =
   | 'social_profile'
   | 'landing_page';
 
-export type RollupScopeType = 'platform' | 'local_store' | 'web_placement' | 'campaign';
+export type RollupScopeType = 'platform' | 'local_store' | 'local_store_aff' | 'web_placement' | 'campaign';
 
 export interface CanonicalAssetRecord {
   id: string;

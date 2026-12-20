@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { getDb } from '../../db/client.ts';
+import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof import('web-push');
@@ -76,16 +77,31 @@ export function savePushSubscription(params: {
 
   // Ensure web_push preference is enabled when user subscribes explicitly
   db.prepare(`UPDATE notification_preferences SET web_push = 1, updated_at = ? WHERE user_id = ?`).run(now, params.userId);
+  schedulePostgresTablesSync(['push_subscriptions', 'notification_preferences'], 400);
   return { id, updated: false };
 }
 
 export function removePushSubscription(userId: string, endpoint?: string | null): number {
   const db = getDb();
   if (endpoint) {
+    const existing = db
+      .prepare('SELECT id FROM push_subscriptions WHERE user_id = ? AND endpoint = ?')
+      .all(userId, endpoint) as Array<{ id: string }>;
     const res = db.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?').run(userId, endpoint);
+    for (const s of existing) {
+      void deleteRemotePostgresRow('push_subscriptions', s.id).catch(() => {});
+    }
+    if (res.changes > 0) schedulePostgresTablesSync(['push_subscriptions'], 600);
     return Number(res.changes);
   }
+  const existing = db
+    .prepare('SELECT id FROM push_subscriptions WHERE user_id = ?')
+    .all(userId) as Array<{ id: string }>;
   const res = db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(userId);
+  for (const s of existing) {
+    void deleteRemotePostgresRow('push_subscriptions', s.id).catch(() => {});
+  }
+  if (res.changes > 0) schedulePostgresTablesSync(['push_subscriptions'], 600);
   return Number(res.changes);
 }
 
@@ -144,6 +160,7 @@ export async function dispatchWebPushForUser(
         const statusCode = (err as { statusCode?: number })?.statusCode;
         if (statusCode === 404 || statusCode === 410) {
           db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
+          void deleteRemotePostgresRow('push_subscriptions', sub.id).catch(() => {});
         }
       }
     })

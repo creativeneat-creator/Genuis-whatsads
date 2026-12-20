@@ -42,6 +42,8 @@ interface CampaignBuilderProps {
   onOpenWebCampaignStudio?: (prefill: { url?: string; name?: string }) => void;
   pendingStudioReturn?: AiStudioCampaignReturnPayload | null;
   onConsumedStudioReturn?: () => void;
+  initialStorefrontPrefill?: { url?: string; name?: string; imageUrl?: string; clientId?: string; nonce?: number } | null;
+  onConsumedStorefrontPrefill?: () => void;
 }
 
 const EXPRESS_STEPS = ['1. Objectif & Canal', '2. Annonce & Aperçu', '3. Zone & Budget', '4. Prévisions & Lancement'];
@@ -72,6 +74,8 @@ export function CampaignBuilder({
   onOpenWebCampaignStudio,
   pendingStudioReturn,
   onConsumedStudioReturn,
+  initialStorefrontPrefill,
+  onConsumedStorefrontPrefill,
 }: CampaignBuilderProps) {
   const [channelScope, setChannelScope] = useState<'social' | 'multichannel'>('social');
   const isAdminUser = Boolean(
@@ -306,6 +310,7 @@ export function CampaignBuilder({
   const [submitting, setSubmitting] = useState(false);
   const [mediaUploading, setMediaUploading] = useState(false);
   const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
+  const consumedStorefrontNonceRef = useRef<number | null>(null);
   const [showMediaChoiceModal, setShowMediaChoiceModal] = useState(false);
   const [showStudioLibraryModal, setShowStudioLibraryModal] = useState(false);
   const [studioLibraryLoading, setStudioLibraryLoading] = useState(false);
@@ -720,6 +725,47 @@ export function CampaignBuilder({
     setSuccessMsg('Création Studio Créa débloquée et pré-sélectionnée dans votre campagne.');
     onConsumedStudioReturn?.();
   }, [draftLoaded, pendingStudioReturn, onConsumedStudioReturn]);
+
+  // Apply Local Commerce storefront / product prefill (+ Social) once draft is loaded
+  useEffect(() => {
+    if (!draftLoaded || !initialStorefrontPrefill) return;
+    const nonce = initialStorefrontPrefill.nonce ?? 0;
+    if (consumedStorefrontNonceRef.current === nonce) return;
+    consumedStorefrontNonceRef.current = nonce;
+
+    const cleanName = (initialStorefrontPrefill.name || '').trim();
+    const cleanUrl = (initialStorefrontPrefill.url || '').trim();
+    const cleanImageUrl = (initialStorefrontPrefill.imageUrl || '').trim();
+    const cleanClientId = (initialStorefrontPrefill.clientId || '').trim();
+    if (cleanName) {
+      setTitle(cleanName.slice(0, 95));
+    }
+    if (cleanClientId) {
+      setClientId(cleanClientId);
+    }
+    setCreative((prev) => ({
+      ...prev,
+      ...(cleanUrl ? { destinationUrl: cleanUrl } : {}),
+      ...(cleanName ? { headline: cleanName.slice(0, 90) } : {}),
+      ...(cleanImageUrl
+        ? {
+            mediaUrl: cleanImageUrl,
+            mediaType: 'image' as const,
+            format: prev.format === 'story_status' ? 'story_status' : ('image' as const),
+          }
+        : {}),
+      ...(cleanName && (!prev.brandName || prev.brandName === 'Ma Boutique')
+        ? { brandName: cleanName.split('—').pop()?.trim().slice(0, 60) || cleanName.slice(0, 60) }
+        : {}),
+    }));
+    setIsLocalBusiness(true);
+    setSuccessMsg(
+      cleanName
+        ? `Vitrine / produit « ${cleanName.slice(0, 60)} » pré-rempli depuis Vitrines & Commerce Local.`
+        : 'Lien vitrine pré-rempli dans votre campagne Social.'
+    );
+    onConsumedStorefrontPrefill?.();
+  }, [draftLoaded, initialStorefrontPrefill, onConsumedStorefrontPrefill]);
 
   const handleOpenAiStudioWithContext = async () => {
     setShowMediaChoiceModal(false);

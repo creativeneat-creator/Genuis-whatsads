@@ -582,20 +582,9 @@ export function PublisherWorkspace({
       hasDirectDeal?: boolean;
     }>
   >([]);
-  const [localAffiliateOffers, setLocalAffiliateOffers] = useState<
-    Array<{
-      id: string;
-      slug: string;
-      businessName: string;
-      category: string;
-      city: string;
-      countryCode: string;
-      commissionPercent: number;
-      currency: string;
-    }>
-  >([]);
-  const [copiedAffOfferId, setCopiedAffOfferId] = useState<string | null>(null);
   const [showWithdrawSheet, setShowWithdrawSheet] = useState(false);
+  const [mapDomainScope, setMapDomainScope] = useState<'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce'>('all');
+  const [mapBusinessId, setMapBusinessId] = useState<string | undefined>(undefined);
   const [showTrustSheet, setShowTrustSheet] = useState(false);
   const [showNotifSheet, setShowNotifSheet] = useState(false);
   const [showMoreNavMenu, setShowMoreNavMenu] = useState(false);
@@ -941,21 +930,6 @@ export function PublisherWorkspace({
           }))
         );
       })
-      .catch(() => {});
-
-    apiRequest<{
-      offers: Array<{
-        id: string;
-        slug: string;
-        businessName: string;
-        category: string;
-        city: string;
-        countryCode: string;
-        commissionPercent: number;
-        currency: string;
-      }>;
-    }>('/api/v1/local-commerce/affiliate-offers')
-      .then((res) => setLocalAffiliateOffers(res.offers || []))
       .catch(() => {});
   }, [user.countryCode]);
 
@@ -1992,7 +1966,11 @@ export function PublisherWorkspace({
             </div>
             <button
               type="button"
-              onClick={() => setActiveTab('traffic_map')}
+              onClick={() => {
+                setMapDomainScope('all');
+                setMapBusinessId(undefined);
+                setActiveTab('traffic_map');
+              }}
               aria-label="Carte des Visites"
               title="Carte des Visites"
               className={`hidden sm:flex md:hidden w-10 h-10 rounded-xl items-center justify-center transition-colors shrink-0 ${
@@ -2327,7 +2305,11 @@ export function PublisherWorkspace({
 
                     <button
                       type="button"
-                      onClick={() => setActiveTab('traffic_map')}
+                      onClick={() => {
+                        setMapDomainScope('all');
+                        setMapBusinessId(undefined);
+                        setActiveTab('traffic_map');
+                      }}
                       className="bg-white border border-slate-200 rounded-2xl p-3 flex flex-col justify-between gap-2.5 text-left hover:bg-slate-50 active:scale-[0.99] transition-all min-w-0 shadow-2xs"
                     >
                       <div className="flex items-center justify-between gap-2 w-full">
@@ -4134,7 +4116,9 @@ export function PublisherWorkspace({
 
                   {/* Local Commerce Affiliate Hub for Publishers (ONLY place where commission % is displayed) */}
                   <PublisherLocalAffiliatePanel
-                    onOpenTrafficMap={() => {
+                    onOpenTrafficMap={(bizId) => {
+                      setMapDomainScope('local_commerce');
+                      setMapBusinessId(bizId || 'ALL');
                       setActiveTab('traffic_map');
                     }}
                   />
@@ -5314,7 +5298,8 @@ export function PublisherWorkspace({
                 <WorldTrafficMap
                   liveIncomingEvent={liveTrackingEvent}
                   compactMobile
-                  initialDomainScope="local_commerce"
+                  initialDomainScope={mapDomainScope}
+                  initialCampaignId={mapBusinessId}
                 />
               )}
             </>

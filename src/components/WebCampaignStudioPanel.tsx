@@ -124,7 +124,7 @@ interface GuardAlertItem {
 }
 
 interface WebCampaignStudioPanelProps {
-  initialPrefill?: { url?: string; name?: string } | null;
+  initialPrefill?: { url?: string; name?: string; imageUrl?: string; clientId?: string; nonce?: number } | null;
   onOpenAiStudio?: () => void;
   currency?: string;
   clients?: Array<{ id: string; name: string; currency?: string }>;
@@ -230,18 +230,23 @@ export function WebCampaignStudioPanel({
     setForm((p) => ({ ...p, clientId: selectedClientId || '' }));
   }, [selectedClientId]);
 
+  const consumedPrefillKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (initialPrefill?.url || initialPrefill?.name) {
-      setForm((p) => ({
-        ...p,
-        destinationUrl: initialPrefill.url || p.destinationUrl,
-        title: initialPrefill.name ? `Vitrine ${initialPrefill.name}` : p.title,
-        headline: initialPrefill.name || p.headline,
-        adCategory: 'local_commerce',
-        creativeMediaType: 'local_offer',
-        objective: 'local',
-      }));
-    }
+    if (!initialPrefill?.url && !initialPrefill?.name && !initialPrefill?.imageUrl) return;
+    const key = `${initialPrefill.nonce ?? ''}|${initialPrefill.url ?? ''}|${initialPrefill.name ?? ''}|${initialPrefill.imageUrl ?? ''}`;
+    if (consumedPrefillKeyRef.current === key) return;
+    consumedPrefillKeyRef.current = key;
+    setForm((p) => ({
+      ...p,
+      destinationUrl: initialPrefill.url || p.destinationUrl,
+      title: initialPrefill.name ? `Vitrine ${initialPrefill.name}`.slice(0, 95) : p.title,
+      headline: initialPrefill.name ? initialPrefill.name.slice(0, 90) : p.headline,
+      imageUrl: initialPrefill.imageUrl || p.imageUrl,
+      clientId: initialPrefill.clientId || p.clientId,
+      adCategory: 'local_commerce',
+      creativeMediaType: 'local_offer',
+      objective: 'local',
+    }));
   }, [initialPrefill]);
 
   const load = useCallback(async () => {

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import dns from 'node:dns/promises';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
 import {
   getRollupTotals,
   incrementDailyRollup,
@@ -1189,6 +1189,7 @@ export function deleteWebPlacement(placementId: string, publisherUserId: string)
     .prepare('DELETE FROM web_placements WHERE id = ? AND publisher_user_id = ?')
     .run(placementId, publisherUserId);
   if (res.changes > 0) {
+    void deleteRemotePostgresRow('web_placements', placementId).catch(() => {});
     schedulePostgresTablesSync(['web_placements'], 600);
     return true;
   }

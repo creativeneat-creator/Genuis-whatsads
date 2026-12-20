@@ -242,6 +242,8 @@ const BOOLEAN_COLUMNS: Record<string, Set<string>> = {
   ai_studio_audio_tracks: new Set(['is_official', 'active']),
   ai_studio_templates: new Set(['is_community_remix', 'is_admin_curated', 'active']),
   ai_studio_custom_backdrops: new Set(['is_light', 'active']),
+  oauth_bridge_clients: new Set(['active']),
+  platform_feature_flags: new Set(['enabled']),
 };
 
 export interface AggregateSyncSummary {
@@ -538,6 +540,8 @@ const TABLE_PRIMARY_KEY: Record<string, string> = {
   webauthn_challenges: 'token',
   legal_user_dossiers: 'user_id',
   ai_studio_wallets: 'user_id',
+  platform_feature_flags: 'flag_key',
+  translation_cache: 'cache_key',
 };
 
 export function checkpointLocalDatabaseWal(): void {
@@ -728,6 +732,39 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
     ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS moderation_note TEXT;
     ALTER TABLE web_campaigns ADD COLUMN IF NOT EXISTS client_id TEXT;
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS client_id TEXT;
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS affiliate_enabled INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS affiliate_default_bps INTEGER NOT NULL DEFAULT 1000;
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS affiliate_payout_mode TEXT NOT NULL DEFAULT 'manual';
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS affiliate_attribution_days INTEGER NOT NULL DEFAULT 30;
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS affiliate_note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS fallback_impressions_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS delivery_mode TEXT NOT NULL DEFAULT 'both';
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS delivery_fee_minor BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS delivery_free_threshold_minor BIGINT;
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS delivery_delay_label TEXT NOT NULL DEFAULT '';
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS delivery_zones_text TEXT NOT NULL DEFAULT '';
+    ALTER TABLE businesses ADD COLUMN IF NOT EXISTS pickup_address_note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE business_products ADD COLUMN IF NOT EXISTS affiliate_commission_bps INTEGER;
+    ALTER TABLE business_products ADD COLUMN IF NOT EXISTS options_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE business_products ADD COLUMN IF NOT EXISTS delivery_note TEXT NOT NULL DEFAULT '';
+    ALTER TABLE business_orders ADD COLUMN IF NOT EXISTS affiliate_ref TEXT;
+    ALTER TABLE business_orders ADD COLUMN IF NOT EXISTS affiliate_commission_minor BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE business_orders ADD COLUMN IF NOT EXISTS affiliate_payout_status TEXT NOT NULL DEFAULT 'none';
+    ALTER TABLE business_orders ADD COLUMN IF NOT EXISTS affiliate_paid_at TIMESTAMPTZ;
+    ALTER TABLE business_orders ADD COLUMN IF NOT EXISTS affiliate_paid_by TEXT;
+    ALTER TABLE business_orders ADD COLUMN IF NOT EXISTS affiliate_payout_tx_id TEXT;
+    ALTER TABLE business_orders ADD COLUMN IF NOT EXISTS selected_options_json TEXT NOT NULL DEFAULT '{}';
+    ALTER TABLE business_events ADD COLUMN IF NOT EXISTS affiliate_ref TEXT;
+    ALTER TABLE business_events ADD COLUMN IF NOT EXISTS city TEXT;
+    ALTER TABLE business_events ADD COLUMN IF NOT EXISTS region TEXT;
+    ALTER TABLE business_events ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION;
+    ALTER TABLE business_events ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION;
+    CREATE INDEX IF NOT EXISTS idx_businesses_client ON businesses(client_id);
+    CREATE INDEX IF NOT EXISTS idx_business_orders_source_camp ON business_orders(source_campaign_id, status);
+    CREATE INDEX IF NOT EXISTS idx_business_orders_aff_ref ON business_orders(affiliate_ref, status);
+    CREATE INDEX IF NOT EXISTS idx_business_events_aff_ref ON business_events(affiliate_ref, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_business_events_biz_created ON business_events(business_id, created_at DESC);
   `);
   await activeClient.query(`
     DO $$
@@ -1585,6 +1622,9 @@ async function reconcileAndUpsertTablesToPostgres(
   const trackingEventIdRemap = new Map<string, string>();
   const ledgerTxIdRemap = new Map<string, string>();
   const agencyClientIdRemap = new Map<string, string>();
+  const businessIdRemap = new Map<string, string>();
+  const canonicalAssetIdRemap = new Map<string, string>();
+  const websiteIdRemap = new Map<string, string>();
 
   const remapVal = (map: Map<string, string>, val: unknown): unknown => {
     if (val === null || val === undefined) return val;
@@ -1651,8 +1691,17 @@ async function reconcileAndUpsertTablesToPostgres(
           row[col] = remapVal(trackingEventIdRemap, row[col]);
         } else if (col === 'transaction_id' && tableName === 'ledger_entries') {
           row[col] = remapVal(ledgerTxIdRemap, row[col]);
-        } else if (col === 'client_id' && tableName === 'campaigns') {
+        } else if (
+          col === 'client_id' &&
+          (tableName === 'campaigns' || tableName === 'businesses' || tableName === 'web_campaigns')
+        ) {
           row[col] = remapVal(agencyClientIdRemap, row[col]);
+        } else if (col === 'business_id') {
+          row[col] = remapVal(businessIdRemap, row[col]);
+        } else if (col === 'canonical_asset_id') {
+          row[col] = remapVal(canonicalAssetIdRemap, row[col]);
+        } else if (col === 'website_id') {
+          row[col] = remapVal(websiteIdRemap, row[col]);
         }
       }
       if (tableName === 'wallets' && row.owner_type !== 'platform') {
@@ -1963,6 +2012,85 @@ async function reconcileAndUpsertTablesToPostgres(
       const map = new Map(existing.rows.map((r) => [String(r.audit_date), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.audit_date || ''));
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'canonical_assets') {
+      const existing = await activeClient.query('SELECT id, canonical_site_id FROM canonical_assets');
+      const map = new Map(existing.rows.map((r) => [String(r.canonical_site_id), String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(String(row.canonical_site_id || ''));
+        if (matchedId && matchedId !== String(row.id)) {
+          canonicalAssetIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
+      }
+    } else if (tableName === 'asset_mappings') {
+      const existing = await activeClient.query('SELECT id, canonical_asset_id, external_product FROM asset_mappings');
+      const map = new Map(existing.rows.map((r) => [`${r.canonical_asset_id}|${r.external_product}`, String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(`${row.canonical_asset_id}|${row.external_product}`);
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'daily_traffic_rollups') {
+      const existing = await activeClient.query('SELECT id, rollup_date, scope_type, scope_id, country_code FROM daily_traffic_rollups');
+      const map = new Map(existing.rows.map((r) => [`${r.rollup_date}|${r.scope_type}|${r.scope_id}|${r.country_code}`, String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(`${row.rollup_date}|${row.scope_type}|${row.scope_id}|${row.country_code}`);
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'businesses') {
+      const existing = await activeClient.query('SELECT id, slug FROM businesses');
+      const map = new Map(existing.rows.map((r) => [String(r.slug || '').toLowerCase(), String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(String(row.slug || '').toLowerCase());
+        if (matchedId && matchedId !== String(row.id)) {
+          businessIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
+      }
+    } else if (tableName === 'business_orders') {
+      const existing = await activeClient.query('SELECT id, verification_code FROM business_orders');
+      const map = new Map(existing.rows.map((r) => [String(r.verification_code || '').toUpperCase(), String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(String(row.verification_code || '').toUpperCase());
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'websites') {
+      const existing = await activeClient.query('SELECT id, domain FROM websites');
+      const map = new Map(existing.rows.map((r) => [String(r.domain || '').toLowerCase(), String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(String(row.domain || '').toLowerCase());
+        if (matchedId && matchedId !== String(row.id)) {
+          websiteIdRemap.set(String(row.id), matchedId);
+          row.id = matchedId;
+        }
+      }
+    } else if (tableName === 'web_placements') {
+      const existing = await activeClient.query('SELECT id, placement_key FROM web_placements');
+      const map = new Map(existing.rows.map((r) => [String(r.placement_key || ''), String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(String(row.placement_key || ''));
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'sdk_apps') {
+      const existing = await activeClient.query('SELECT id, app_key FROM sdk_apps');
+      const map = new Map(existing.rows.map((r) => [String(r.app_key || ''), String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(String(row.app_key || ''));
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'smart_links') {
+      const existing = await activeClient.query('SELECT id, short_code FROM smart_links');
+      const map = new Map(existing.rows.map((r) => [String(r.short_code || ''), String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(String(row.short_code || ''));
+        if (matchedId) row.id = matchedId;
+      }
+    } else if (tableName === 'seo_google_trends') {
+      const existing = await activeClient.query('SELECT id, trend_topic, country_code FROM seo_google_trends');
+      const map = new Map(existing.rows.map((r) => [`${r.trend_topic}|${r.country_code}`, String(r.id)]));
+      for (const row of rows) {
+        const matchedId = map.get(`${row.trend_topic}|${row.country_code}`);
         if (matchedId) row.id = matchedId;
       }
     }

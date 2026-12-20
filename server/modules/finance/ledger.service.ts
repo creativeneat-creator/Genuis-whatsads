@@ -229,6 +229,39 @@ export function depositToAdvertiserWallet(params: {
   });
 }
 
+export function settleLocalAffiliateWalletPayout(params: {
+  ownerUserId: string;
+  publisherUserId: string;
+  currency: string;
+  amountMinor: number;
+  orderId: string;
+  verificationCode: string;
+  affiliateRef: string;
+  createdBy?: string | null;
+}): { transactionId: string; deduplicated: boolean } {
+  const cur = (params.currency || 'XOF').toUpperCase();
+  const amt = Math.round(Number(params.amountMinor || 0));
+  if (!Number.isInteger(amt) || amt <= 0) {
+    throw new Error('Montant de commission invalide.');
+  }
+  const advWalletId = ensureUserWallet('advertiser', params.ownerUserId, cur);
+  const pubWalletId = ensureUserWallet('publisher', params.publisherUserId, cur);
+
+  return postDoubleEntryTransaction({
+    idempotencyKey: `local_aff_payout:${params.orderId}`,
+    txType: 'LOCAL_AFFILIATE_COMMISSION',
+    referenceType: 'business_order',
+    referenceId: params.orderId,
+    currency: cur,
+    description: `Commission Affiliation Locale [${params.verificationCode}] (${params.affiliateRef})`,
+    createdBy: params.createdBy ?? params.ownerUserId,
+    postings: [
+      { walletId: advWalletId, bucket: 'available_minor', direction: 'DEBIT', amountMinor: amt },
+      { walletId: pubWalletId, bucket: 'available_minor', direction: 'CREDIT', amountMinor: amt },
+    ],
+  });
+}
+
 export function reserveCampaignBudget(params: {
   advertiserUserId: string;
   campaignId: string;

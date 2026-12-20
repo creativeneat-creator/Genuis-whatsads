@@ -155,10 +155,12 @@ export function AdvertiserWorkspace({
   requestedTab,
   requestedTabNonce,
   initialWebPrefill,
+  onOpenTrafficMap,
   onUserFullNameChange,
 }: {
   onCreateCampaign?: (prefill?: { url?: string; name?: string }) => void;
   onOpenStudio?: () => void;
+  onOpenTrafficMap?: (opts: { domainScope?: 'local_commerce'; campaignId?: string }) => void;
   initialTab?: 'campaigns' | 'web_ads' | 'local_commerce' | 'smart_links' | 'guide' | 'community' | 'profile' | 'tips';
   requestedTab?: 'campaigns' | 'web_ads' | 'local_commerce' | 'smart_links' | 'guide' | 'community' | 'profile' | 'tips';
   requestedTabNonce?: number;
@@ -979,60 +981,68 @@ export function AdvertiserWorkspace({
       {/* Top Navigation Tabs & Export Buttons */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/90 dark:border dark:border-slate-700/80 rounded-2xl overflow-x-auto max-w-full">
+          <span className="hidden sm:inline-flex items-center px-2 text-[9px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
+            Acquisition
+          </span>
           <button
             type="button"
             onClick={() => setActiveTab('campaigns')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'campaigns'
                 ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            📢 Campagnes ({campaigns.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('guide')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'guide'
-                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5 text-emerald-600" /> Guide Annonceur
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('local_commerce')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'local_commerce'
-                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Store className="w-3.5 h-3.5 text-emerald-600" /> Local Commerce
+            📢 Campagnes Social ({campaigns.length})
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('web_ads')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'web_ads'
                 ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Globe className="w-3.5 h-3.5 text-emerald-600" /> Campagnes Web
+            <Globe className="w-3.5 h-3.5 text-sky-600" /> Campagnes Web
+          </button>
+          <span aria-hidden="true" className="h-5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5 shrink-0" />
+          <span className="hidden sm:inline-flex items-center px-2 text-[9px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 shrink-0">
+            Conversion
+          </span>
+          <button
+            type="button"
+            onClick={() => setActiveTab('local_commerce')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'local_commerce'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Store className="w-3.5 h-3.5 text-emerald-600" /> Vitrines &amp; Local
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('smart_links')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'smart_links'
                 ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <Link2 className="w-3.5 h-3.5 text-emerald-600" /> Smart Links &amp; QR
+          </button>
+          <span aria-hidden="true" className="h-5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5 shrink-0" />
+          <button
+            type="button"
+            onClick={() => setActiveTab('guide')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'guide'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-emerald-600" /> Guide Annonceur
           </button>
           <button
             type="button"
@@ -1153,6 +1163,22 @@ export function AdvertiserWorkspace({
       {/* TAB 1: CAMPAIGNS & TRACKING */}
       {activeTab === 'campaigns' && (
         <div className="space-y-6">
+          {/* Pre-campaign Local Commerce Maturity Shortcut */}
+          <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/80 dark:bg-emerald-950/30 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-emerald-950 dark:text-emerald-100">
+              <Store className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                <strong>Pas de site e-commerce ?</strong> Créez votre vitrine <strong>Vitrines &amp; Local</strong> en 2 minutes pour convertir vos clics Social &amp; Web en commandes WhatsApp vérifiées et mesurer votre ROAS.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('local_commerce')}
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+            >
+              Ouvrir Vitrines &amp; Local →
+            </button>
+          </div>
           {/* Executive Advertiser KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-4">
             <div className="bg-white border border-slate-200 rounded-2xl sm:rounded-3xl p-3 sm:p-4 space-y-1 min-w-0">
@@ -2305,6 +2331,7 @@ export function AdvertiserWorkspace({
         <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Local Commerce…</div>}>
           <LazyLocalCommercePanel
             onOpenStudio={onOpenStudio}
+            onOpenTrafficMap={(bizId) => onOpenTrafficMap?.({ domainScope: 'local_commerce', campaignId: bizId })}
             onPromoteStorefront={(url, name) => onCreateCampaign?.({ url, name })}
             onPromoteStorefrontWeb={(url, name) => {
               setWebAdsPrefill({ url, name });

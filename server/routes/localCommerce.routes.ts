@@ -1,21 +1,29 @@
 import { Router } from 'express';
-import { authenticateSession, type AuthRequest } from '../modules/identity/auth.middleware.ts';
+import { ADMIN_ROLES, authenticateSession, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { isFeatureEnabled } from '../modules/asset-registry/assetRegistry.service.ts';
 import {
   addBusinessProduct,
+  adminUpdateBusinessAffiliateConfig,
   createBusinessOrderOrLead,
   deleteBusinessProduct,
   generateBusinessQrKit,
+  getBusinessAffiliateSummary,
   getBusinessByIdForOwner,
   getBusinessDashboardStats,
+  getBusinessRoasSummary,
+  getPublicAffiliateStorefronts,
+  getPublisherAffiliateDashboard,
   getPublishedBusinessBySlug,
   linkCreativeToCampaign,
+  listAllBusinessesForAdmin,
   listBusinessOrders,
   listBusinessProducts,
   listUserBusinesses,
   listUserStudioAssetsForCommerce,
   recordBusinessEvent,
+  settleBusinessOrderAffiliatePayout,
   updateBusinessOrderStatus,
+  updateBusinessProduct,
   upsertBusiness,
 } from '../modules/local-commerce/localCommerce.service.ts';
 
@@ -62,7 +70,9 @@ localCommerceRouter.post('/public/:slug/event', (req, res) => {
       productId: typeof req.body?.productId === 'string' ? req.body.productId : null,
       eventType: ev as 'local_store_view' | 'local_product_view' | 'local_whatsapp_click' | 'local_phone_click',
       sourceCampaignId: typeof req.body?.sourceCampaignId === 'string' ? req.body.sourceCampaignId : null,
+      affiliateRef: typeof req.body?.affiliateRef === 'string' ? req.body.affiliateRef : null,
       countryCode: biz.countryCode,
+      city: biz.city,
       deviceType: /mobile|android|iphone/i.test(String(req.headers['user-agent'] || '')) ? 'mobile' : 'desktop',
     });
     res.json({ ok: true });
@@ -73,15 +83,24 @@ localCommerceRouter.post('/public/:slug/event', (req, res) => {
 
 localCommerceRouter.post('/public/:slug/order', (req, res) => {
   try {
+    const body = req.body || {};
     const result = createBusinessOrderOrLead({
       slug: String(req.params.slug || ''),
-      productId: typeof req.body?.productId === 'string' ? req.body.productId : null,
-      customerName: typeof req.body?.customerName === 'string' ? req.body.customerName : '',
-      customerPhone: typeof req.body?.customerPhone === 'string' ? req.body.customerPhone : '',
-      note: typeof req.body?.note === 'string' ? req.body.note : '',
-      quantity: req.body?.quantity != null ? Number(req.body.quantity) : 1,
-      sourceCampaignId: typeof req.body?.sourceCampaignId === 'string' ? req.body.sourceCampaignId : null,
-      kind: req.body?.kind === 'quote' ? 'quote' : 'whatsapp',
+      productId: typeof body.productId === 'string' ? body.productId : null,
+      selectedOptions:
+        body.selectedOptions && typeof body.selectedOptions === 'object' && !Array.isArray(body.selectedOptions)
+          ? (body.selectedOptions as Record<string, string>)
+          : undefined,
+      items: Array.isArray(body.items) ? body.items : undefined,
+      fulfillmentMode: body.fulfillmentMode === 'pickup' ? 'pickup' : body.fulfillmentMode === 'delivery' ? 'delivery' : undefined,
+      deliveryAddress: typeof body.deliveryAddress === 'string' ? body.deliveryAddress : undefined,
+      customerName: typeof body.customerName === 'string' ? body.customerName : '',
+      customerPhone: typeof body.customerPhone === 'string' ? body.customerPhone : '',
+      note: typeof body.note === 'string' ? body.note : '',
+      quantity: body.quantity != null ? Number(body.quantity) : 1,
+      sourceCampaignId: typeof body.sourceCampaignId === 'string' ? body.sourceCampaignId : null,
+      affiliateRef: typeof body.affiliateRef === 'string' ? body.affiliateRef : null,
+      kind: body.kind === 'quote' ? 'quote' : 'whatsapp',
     });
     res.status(201).json(result);
   } catch (err) {
@@ -90,11 +109,54 @@ localCommerceRouter.post('/public/:slug/order', (req, res) => {
 });
 
 // =============================================================================
-// Authenticated merchant workspace routes
+// Authenticated merchant workspace & publisher local affiliation routes
 // =============================================================================
+localCommerceRouter.get('/affiliate-offers', authenticateSession, (req: AuthRequest, res) => {
+  const country = typeof req.query?.country === 'string' ? req.query.country : req.user?.countryCode;
+  res.json({ offers: getPublicAffiliateStorefronts(country, 30) });
+});
+
+localCommerceRouter.get('/publisher/dashboard', authenticateSession, (req: AuthRequest, res) => {
+  const country = typeof req.query?.country === 'string' ? req.query.country : req.user?.countryCode;
+  res.json(getPublisherAffiliateDashboard(req.user!.id, country));
+});
+
+localCommerceRouter.get('/admin/businesses', authenticateSession, (req: AuthRequest, res) => {
+  if (!ADMIN_ROLES.includes(req.user!.role)) {
+    res.status(403).json({ error: 'Accès réservé aux administrateurs.' });
+    return;
+  }
+  res.json({ businesses: listAllBusinessesForAdmin(150) });
+});
+
+localCommerceRouter.patch('/admin/businesses/:id/affiliate', authenticateSession, (req: AuthRequest, res) => {
+  if (!ADMIN_ROLES.includes(req.user!.role)) {
+    res.status(403).json({ error: 'Accès réservé aux administrateurs.' });
+    return;
+  }
+  try {
+    const b = req.body || {};
+    const updated = adminUpdateBusinessAffiliateConfig({
+      businessId: String(req.params.id),
+      affiliateEnabled: b.affiliateEnabled !== undefined ? Boolean(b.affiliateEnabled) : undefined,
+      affiliateDefaultBps: b.affiliateDefaultBps != null ? Number(b.affiliateDefaultBps) : undefined,
+      affiliatePayoutMode:
+        b.affiliatePayoutMode === 'auto_wallet' || b.affiliatePayoutMode === 'manual'
+          ? b.affiliatePayoutMode
+          : undefined,
+      affiliateAttributionDays: b.affiliateAttributionDays != null ? Number(b.affiliateAttributionDays) : undefined,
+      affiliateNote: typeof b.affiliateNote === 'string' ? b.affiliateNote : undefined,
+    });
+    res.json({ business: updated });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Mise à jour impossible.' });
+  }
+});
+
 localCommerceRouter.get('/my-businesses', authenticateSession, (req: AuthRequest, res) => {
   const userId = req.user!.id;
-  const businesses = listUserBusinesses(userId);
+  const clientId = typeof req.query?.clientId === 'string' ? req.query.clientId : null;
+  const businesses = listUserBusinesses(userId, clientId);
   const studioAssets = listUserStudioAssetsForCommerce(userId);
   res.json({ businesses, studioAssets });
 });
@@ -121,10 +183,31 @@ localCommerceRouter.post('/businesses', authenticateSession, (req: AuthRequest, 
       coverImageUrl: typeof b.coverImageUrl === 'string' ? b.coverImageUrl : undefined,
       themeColor: typeof b.themeColor === 'string' ? b.themeColor : undefined,
       currency: typeof b.currency === 'string' ? b.currency : undefined,
+      clientId: b.clientId !== undefined ? (b.clientId ? String(b.clientId) : null) : undefined,
+      affiliateEnabled: b.affiliateEnabled !== undefined ? Boolean(b.affiliateEnabled) : undefined,
+      affiliateDefaultBps: b.affiliateDefaultBps != null ? Number(b.affiliateDefaultBps) : undefined,
+      affiliatePayoutMode:
+        b.affiliatePayoutMode === 'auto_wallet' || b.affiliatePayoutMode === 'manual'
+          ? b.affiliatePayoutMode
+          : undefined,
+      affiliateAttributionDays: b.affiliateAttributionDays != null ? Number(b.affiliateAttributionDays) : undefined,
+      affiliateNote: typeof b.affiliateNote === 'string' ? b.affiliateNote : undefined,
+      deliveryMode: typeof b.deliveryMode === 'string' ? (b.deliveryMode as any) : undefined,
+      deliveryFeeMinor: b.deliveryFeeMinor != null ? Number(b.deliveryFeeMinor) : undefined,
+      deliveryFreeThresholdMinor:
+        b.deliveryFreeThresholdMinor === null || b.deliveryFreeThresholdMinor === ''
+          ? null
+          : b.deliveryFreeThresholdMinor != null
+            ? Number(b.deliveryFreeThresholdMinor)
+            : undefined,
+      deliveryDelayLabel: typeof b.deliveryDelayLabel === 'string' ? b.deliveryDelayLabel : undefined,
+      deliveryZonesText: typeof b.deliveryZonesText === 'string' ? b.deliveryZonesText : undefined,
+      pickupAddressNote: typeof b.pickupAddressNote === 'string' ? b.pickupAddressNote : undefined,
+      initialProducts: Array.isArray(b.initialProducts) ? b.initialProducts : undefined,
       status: b.status === 'draft' || b.status === 'paused' || b.status === 'published' ? b.status : undefined,
       publicBaseUrl: resolveBaseUrlFromReq(req),
     });
-    res.status(b.id ? 200 : 201).json({ business: saved });
+    res.status(b.id ? 200 : 201).json({ business: saved, products: listBusinessProducts(saved.id) });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’enregistrer la vitrine.' });
   }
@@ -142,6 +225,8 @@ localCommerceRouter.get('/businesses/:id/details', authenticateSession, (req: Au
     products: listBusinessProducts(biz.id),
     orders: listBusinessOrders(biz.id, userId),
     stats: getBusinessDashboardStats(biz.id, 30),
+    roas: getBusinessRoasSummary(biz.id),
+    affiliateSummary: getBusinessAffiliateSummary(biz.id),
   });
 });
 
@@ -155,16 +240,36 @@ localCommerceRouter.post('/businesses/:id/products', authenticateSession, (req: 
       title: String(b.title || ''),
       description: typeof b.description === 'string' ? b.description : '',
       priceMinor: Number(b.priceMinor || 0),
-      comparePriceMinor: b.comparePriceMinor != null ? Number(b.comparePriceMinor) : null,
+      comparePriceMinor: b.comparePriceMinor != null && b.comparePriceMinor !== '' ? Number(b.comparePriceMinor) : null,
       currency: typeof b.currency === 'string' ? b.currency : undefined,
       categoryLabel: typeof b.categoryLabel === 'string' ? b.categoryLabel : undefined,
       imageUrl: typeof b.imageUrl === 'string' ? b.imageUrl : '',
       studioAssetId: typeof b.studioAssetId === 'string' ? b.studioAssetId : null,
+      affiliateCommissionBps: b.affiliateCommissionBps != null && b.affiliateCommissionBps !== '' ? Number(b.affiliateCommissionBps) : null,
+      options: Array.isArray(b.options) ? b.options : undefined,
+      deliveryNote: typeof b.deliveryNote === 'string' ? b.deliveryNote : '',
       isFeatured: Boolean(b.isFeatured),
     });
     res.status(201).json({ product });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur ajout produit.' });
+  }
+});
+
+localCommerceRouter.patch('/products/:productId', authenticateSession, (req: AuthRequest, res) => {
+  try {
+    const b = req.body || {};
+    const product = updateBusinessProduct({
+      productId: String(req.params.productId),
+      ownerUserId: req.user!.id,
+      isFeatured: b.isFeatured !== undefined ? Boolean(b.isFeatured) : undefined,
+      available: b.available !== undefined ? Boolean(b.available) : undefined,
+      options: Array.isArray(b.options) ? b.options : undefined,
+      deliveryNote: typeof b.deliveryNote === 'string' ? b.deliveryNote : undefined,
+    });
+    res.json({ product });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Mise à jour produit impossible.' });
   }
 });
 
@@ -180,16 +285,34 @@ localCommerceRouter.delete('/products/:productId', authenticateSession, (req: Au
 localCommerceRouter.patch('/orders/:orderId', authenticateSession, (req: AuthRequest, res) => {
   try {
     const status = req.body?.status === 'cancelled' ? 'cancelled' : 'confirmed_sale';
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
     const order = updateBusinessOrderStatus({
       orderId: String(req.params.orderId),
       ownerUserId: req.user!.id,
+      isAdmin,
       status,
       confirmedAmountMinor:
         req.body?.confirmedAmountMinor != null ? Number(req.body.confirmedAmountMinor) : undefined,
     });
-    res.json({ order });
+    res.json({ order, payoutWarning: order.payoutWarning || null });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de mettre à jour la commande.' });
+  }
+});
+
+localCommerceRouter.post('/orders/:orderId/affiliate-payout', authenticateSession, (req: AuthRequest, res) => {
+  try {
+    const mode = req.body?.mode === 'wallet' ? 'wallet' : 'manual';
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const order = settleBusinessOrderAffiliatePayout({
+      orderId: String(req.params.orderId),
+      actorUserId: req.user!.id,
+      isAdmin,
+      mode,
+    });
+    res.json({ order });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de régler la commission.' });
   }
 });
 

@@ -23,6 +23,7 @@ import { sendNotification } from '../notifications/notifications.service.ts';
 import { releaseCampaignUnusedEscrow, reserveCampaignBudget, settleBillableWebAdEvent } from '../finance/ledger.service.ts';
 import { convertCurrencyMinor } from '../finance/currencyPricing.service.ts';
 import { ensureUserWallet } from '../identity/auth.service.ts';
+import { recordBusinessFallbackImpression } from '../local-commerce/localCommerce.service.ts';
 
 export class WebAdsInsufficientWalletError extends Error {
   code = 'INSUFFICIENT_WALLET_BALANCE' as const;
@@ -2222,10 +2223,19 @@ export function selectAdForPlacement(params: {
 
   if (localOfferAllowed) {
     const localBiz = db
-      .prepare("SELECT slug, business_name, tagline, category, city, cover_image_url FROM businesses WHERE status = 'published' ORDER BY updated_at DESC LIMIT 1")
-      .get() as Record<string, unknown> | undefined;
+      .prepare(`
+        SELECT id, slug, business_name, tagline, category, city, cover_image_url
+        FROM businesses
+        WHERE status = 'published'
+        ORDER BY CASE WHEN country_code = ? THEN 0 ELSE 1 END, updated_at DESC
+        LIMIT 1
+      `)
+      .get(website.countryCode || 'BJ') as Record<string, unknown> | undefined;
 
     if (localBiz) {
+      if (!isPreview && localBiz.id) {
+        recordBusinessFallbackImpression(String(localBiz.id));
+      }
       return {
         requestId,
         placementKey: placement.placementKey,

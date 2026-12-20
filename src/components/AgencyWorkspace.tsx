@@ -28,6 +28,7 @@ import {
   AlertTriangle,
   BookOpen,
   Square,
+  Store,
   Activity,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
@@ -43,6 +44,9 @@ import { TikTokConnectPanel } from './TikTokConnectPanel.tsx';
 import { CommunityWorkspacePanel } from './CommunityWorkspacePanel.tsx';
 import { RoleGuidePanel } from './RoleGuidePanel.tsx';
 import { AgencySpectatorsPanel } from './AgencySpectatorsPanel.tsx';
+const LazyLocalCommercePanel = React.lazy(() =>
+  import('./LocalCommercePanel.tsx').then((m) => ({ default: m.LocalCommercePanel }))
+);
 import { WorldTrafficMap, type WorldTrafficEvent } from './WorldTrafficMap.tsx';
 import { WebTrafficMapAndStats, type WebAnalyticsPayload } from './WebTrafficMapAndStats.tsx';
 
@@ -201,12 +205,12 @@ export function AgencyWorkspace({
   requestedTab,
   requestedTabNonce,
 }: {
-  onInspectMap?: (opts: { clientId?: string; campaignId?: string }) => void;
+  onInspectMap?: (opts: { clientId?: string; campaignId?: string; domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce' }) => void;
   liveIncomingEvent?: WorldTrafficEvent | null;
-  requestedTab?: 'clients' | 'overview' | 'web_ads' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile';
+  requestedTab?: 'clients' | 'overview' | 'web_ads' | 'local_commerce' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile';
   requestedTabNonce?: number;
 } = {}) {
-  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'web_ads' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile'>(
+  const [activeTab, setActiveTab] = useState<'clients' | 'overview' | 'web_ads' | 'local_commerce' | 'spectators' | 'map' | 'invoices' | 'guide' | 'community' | 'tips' | 'profile'>(
     requestedTab || 'clients'
   );
 
@@ -217,7 +221,8 @@ export function AgencyWorkspace({
   }, [requestedTab, requestedTabNonce]);
   const [selectedWorkspaceClientId, setSelectedWorkspaceClientId] = useState<string>('ALL');
   const [selectedWorkspaceCampaignId, setSelectedWorkspaceCampaignId] = useState<string>('ALL');
-  const [mapDomainPreset, setMapDomainPreset] = useState<'all' | 'social' | 'web_ads' | 'smart_links'>('all');
+  const [mapDomainPreset, setMapDomainPreset] = useState<'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce'>('all');
+  const [webAdsPrefill, setWebAdsPrefill] = useState<{ url?: string; name?: string } | null>(null);
   const [selectedTikTokClientId, setSelectedTikTokClientId] = useState<string>('');
   const [data, setData] = useState<AgencyData | null>(null);
   const [invoicesList, setInvoicesList] = useState<AgencyInvoiceItem[]>([]);
@@ -891,13 +896,25 @@ export function AgencyWorkspace({
           <button
             type="button"
             onClick={() => setActiveTab('web_ads')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               activeTab === 'web_ads'
                 ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Globe className="w-3.5 h-3.5 text-emerald-600" /> Campagnes Web
+            <Globe className="w-3.5 h-3.5 text-sky-600" /> Campagnes Web
+          </button>
+          <span aria-hidden="true" className="h-5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5 shrink-0" />
+          <button
+            type="button"
+            onClick={() => setActiveTab('local_commerce')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+              activeTab === 'local_commerce'
+                ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Store className="w-3.5 h-3.5 text-emerald-600" /> Vitrines &amp; Local
           </button>
           <button
             type="button"
@@ -1430,10 +1447,36 @@ export function AgencyWorkspace({
       {activeTab === 'web_ads' && (
         <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Web Campaign Studio…</div>}>
           <LazyWebCampaignStudioPanel
+            initialPrefill={webAdsPrefill}
             currency={data?.financialSummary?.currency || defaultCurrency || 'XOF'}
             clients={clientsList}
             selectedClientId={selectedWorkspaceClientId !== 'ALL' ? selectedWorkspaceClientId : undefined}
             onCampaignUpdated={loadAgency}
+          />
+        </React.Suspense>
+      )}
+
+      {/* TAB: VITRINES & COMMERCE LOCAL CLIENTS (HUB DE CONVERSION) */}
+      {activeTab === 'local_commerce' && (
+        <React.Suspense fallback={<div className="py-12 text-center text-xs text-slate-500">Chargement Vitrines &amp; Commerce Local…</div>}>
+          <LazyLocalCommercePanel
+            roleLabel="agency"
+            defaultCurrency={data?.financialSummary?.currency || defaultCurrency || 'XOF'}
+            agencyClients={clientsList}
+            selectedClientId={selectedWorkspaceClientId !== 'ALL' ? selectedWorkspaceClientId : undefined}
+            onOpenTrafficMap={(bizId) => {
+              setMapDomainPreset('local_commerce');
+              if (bizId) setSelectedWorkspaceCampaignId(bizId);
+              setActiveTab('map');
+            }}
+            onPromoteStorefront={(url, name) => {
+              setWebAdsPrefill({ url, name });
+              setActiveTab('overview');
+            }}
+            onPromoteStorefrontWeb={(url, name) => {
+              setWebAdsPrefill({ url, name });
+              setActiveTab('web_ads');
+            }}
           />
         </React.Suspense>
       )}

@@ -374,6 +374,10 @@ const TIP_CATEGORY_META: Record<string, { label: string; keywords: string }> = {
     label: 'Conseils généraux',
     keywords: 'astuce conseil guide bonne pratique',
   },
+  local_commerce: {
+    label: 'Vitrines & Commerce Local',
+    keywords: 'vitrine local commerce boutique catalogue qr comptoir a5 a4 roas wa-xxxx fallback web affiliation locale booster produit agency client',
+  },
 };
 
 function isTipPriorityActiveServer(pinnedPriorityUntil?: string | null, nowMs = Date.now()): boolean {
@@ -705,6 +709,7 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
   liveDetailsSummary: string;
   tierSummary: string;
   communitySummary: string;
+  localCommerceSummary: string;
   aiStudioConfig: AiStudioAdminConfig | null;
   aiStudioUserSummary: string;
 } {
@@ -765,6 +770,7 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
   const liveLines: string[] = [];
   let tierSummary = '';
   let communitySummary = '';
+  let localCommerceSummary = '';
 
   if (userId && !userId.startsWith('visitor_')) {
     try {
@@ -827,6 +833,55 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
           if (comm) {
             communitySummary = `Niveau **${comm.community_level.toUpperCase()}** · **${formatFr(comm.xp_points)} XP** · Série **${comm.current_streak_weeks} sem.** · **${certCount} certif(s)** · Retraits offerts : **${comm.free_withdrawals_remaining}**`;
             liveLines.push(`• **Community & Certifs** : ${communitySummary}`);
+          }
+        } catch {}
+
+        // Local Commerce Hub (storefronts, confirmed sales, free fallback impressions)
+        try {
+          const bizStats = db
+            .prepare(
+              `SELECT
+                 COUNT(*) as total_biz,
+                 SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) as published_biz,
+                 COALESCE(SUM(fallback_impressions_count), 0) as fallback_views,
+                 SUM(CASE WHEN affiliate_enabled = 1 THEN 1 ELSE 0 END) as affiliate_biz
+               FROM businesses
+               WHERE owner_user_id = ?`
+            )
+            .get(userId) as
+            | {
+                total_biz: number;
+                published_biz: number;
+                fallback_views: number;
+                affiliate_biz: number;
+              }
+            | undefined;
+
+          const totalBiz = Number(bizStats?.total_biz || 0);
+          if (totalBiz > 0) {
+            const ordStats = db
+              .prepare(
+                `SELECT
+                   COUNT(*) as total_orders,
+                   SUM(CASE WHEN o.status = 'confirmed_sale' THEN 1 ELSE 0 END) as confirmed_sales,
+                   COALESCE(SUM(CASE WHEN o.status = 'confirmed_sale' THEN o.declared_amount_minor ELSE 0 END), 0) as confirmed_rev
+                 FROM business_orders o
+                 JOIN businesses b ON b.id = o.business_id
+                 WHERE b.owner_user_id = ?`
+              )
+              .get(userId) as
+              | {
+                  total_orders: number;
+                  confirmed_sales: number;
+                  confirmed_rev: number;
+                }
+              | undefined;
+            const confirmedSales = Number(ordStats?.confirmed_sales || 0);
+            const confirmedRev = Number(ordStats?.confirmed_rev || 0);
+            const fallbackViews = Number(bizStats?.fallback_views || 0);
+            const affiliateBiz = Number(bizStats?.affiliate_biz || 0);
+            localCommerceSummary = `**${totalBiz} vitrine(s)** (${Number(bizStats?.published_biz || 0)} publiée(s)) · **${Number(ordStats?.total_orders || 0)} demande(s)** · **${confirmedSales} vente(s) confirmée(s)** (**${formatFr(confirmedRev)} ${cur}**) · **${formatFr(fallbackViews)} vue(s) bonus Fallback Web**${affiliateBiz > 0 ? ` · Affiliation active sur **${affiliateBiz}**` : ''}`;
+            liveLines.push(`• **Vitrines & Commerce Local** : ${localCommerceSummary}`);
           }
         } catch {}
 
@@ -1034,6 +1089,7 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
     liveDetailsSummary: liveLines.join('\n'),
     tierSummary,
     communitySummary,
+    localCommerceSummary,
     aiStudioConfig,
     aiStudioUserSummary,
   };
@@ -1078,7 +1134,7 @@ function inferConversationContext(
   isAiStudioFollowUp: boolean;
 } {
   const explicitTopicNamed =
-    /(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain|community|xp|certif|pioneer|hybride|cpd|forfait|appel|litige|pwa|crypto|admin|ai studio|retouche|detourage|mannequin|catalogue|filigrane|wan 2 1|flux|voix off|video 25d)/i.test(
+    /(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain|community|xp|certif|pioneer|hybride|cpd|forfait|appel|litige|pwa|crypto|admin|ai studio|retouche|detourage|mannequin|catalogue|filigrane|wan 2 1|flux|voix off|video 25d|local commerce|commerce local|vitrine|roas|affiche qr|comptoir|pack vitrine|affiliation locale|fallback web|wa-)/i.test(
       normalizedCurrentMsg
     );
 
@@ -2795,6 +2851,83 @@ export function evaluateAdvisorMessage(input: {
           { label: 'Ouvrir Community & XP', action: 'open_community', variant: 'primary' },
           { label: 'Voir mes défis & certifs', action: 'check_my_status', prompt: 'Où en est mon compte actuellement ?' },
         ],
+      }),
+    });
+  }
+
+  // Intent R2b: Local Commerce Hub (Vitrines & Commerce Local, ROAS [WA-XXXX], QR A5/A4, Web Fallback, Affiliation Locale)
+  if (
+    hasAny(normalizedMsg, [
+      'local commerce',
+      'commerce local',
+      'vitrine',
+      'vitrines',
+      'boutique locale',
+      'roas',
+      'wa-xxxx',
+      'code wa',
+      'pack vitrine',
+      'affiche qr',
+      'qr comptoir',
+      'a5',
+      'a4',
+      'fallback web',
+      'visibilite bonus',
+      'affiliation locale',
+      'recommander une vitrine',
+      'booster ce produit',
+      'booster produit',
+      'concurrence social',
+      'difference entre local commerce',
+    ])
+  ) {
+    const score =
+      countMatches(normalizedMsg, [
+        'local commerce',
+        'commerce local',
+        'vitrine',
+        'roas',
+        'wa-xxxx',
+        'affiche qr',
+        'comptoir',
+        'fallback web',
+        'affiliation locale',
+        'booster produit',
+        'concurrence',
+      ]) *
+        4 +
+      6;
+    const isPub = role === 'publisher';
+    const isAg = role === 'agency';
+    candidates.push({
+      topic: 'local_commerce_hub',
+      score,
+      build: () => ({
+        reply:
+          "**Vitrines & Commerce Local — Le Hub de Conversion WhatsAds :**\n\n" +
+          "1. **Aucune concurrence avec les campagnes Social ou Sites Web** : les **Campagnes Social & Sites Web** assurent l'**Acquisition**. **Vitrines & Commerce Local** (accessible depuis le menu latéral Annonceur & Agence) assure la **Conversion** avec un **aperçu en direct responsive (Mobile / Desktop)** visible pendant la création.\n" +
+          "2. **Produits phares, Options & Livraison dès la création** : ajoutez vos premiers articles dès le formulaire (prix, prix barré promo, mini-description, photo via bouton **Média** / Studio Créa, délai propre, mise en avant ★ et **options/variantes** comme Taille ou Couleur), plus vos règles **Livraison / Retrait sur place** (frais et seuil de livraison offerte).\n" +
+          "3. **Vitrine publique hybride + Mini-Panier WhatsApp** : vos clients profitent d'une **Sélection en direct** horizontale, d'un catalogue filtrable/recherchable, de choix d'options en 1 tap et d'un **Mini-Panier WhatsApp** calculant automatiquement sous-total, livraison ou retrait avant l'envoi du message pré-rempli.\n" +
+          "4. **Boucle ROAS fermée `[WA-XXXX]` & Carte des Visites** : chaque commande génère un code `[WA-XXXX]`. Après confirmation en 1 clic, WhatsAds calcule le **ROAS réel** par campagne et affiche tout le trafic dans **Carte des Visites → Vitrines Locales** (Annonceur, Agence par client, Admin global, et Éditeur filtré sur `?ref=PUB-XXXXXX`).\n" +
+          "5. **Boost produit (`+ Social` / `+ Web`), Pack QR A5/A4 & Affiliation confidentielle** : boostez un produit précis (`?product=<id>`), imprimez l'affiche comptoir, ou activez l'affiliation (**manuel validé** ou **auto via portefeuille**). Le taux de commission est affiché **uniquement dans la carte vitrine chez l'éditeur** (jamais sur l'aperçu ni sur la vitrine publique)." +
+          (isAg
+            ? "\n\n🏢 **Astuce Agence :** passez par **Vitrines & Local** dans la barre latérale pour créer avec aperçu live la vitrine d'un **sous-client** (`clientId`), paramétrer ses produits/options/livraison et suivre son ROAS."
+            : isPub
+              ? "\n\n💰 **Astuce Éditeur :** ouvrez **Mes Canaux → Affiliation Locale** pour voir vos cartes vitrines (avec taux global et spéciaux par produit), copier votre lien `?ref=PUB-XXXXXX`, suivre vos vues/clics/ventes/commissions et cliquer sur **Carte de mon trafic**."
+              : "\n\n🧭 **Guide intégré :** suivez le guide interactif en 4 étapes dans **Vitrines & Local** et le **Chapitre 7 du Guide par rôle**.") +
+          (ctx.localCommerceSummary ? `\n\n🛍️ **Vos données locales en direct :** ${ctx.localCommerceSummary}` : ''),
+        escalatedToHuman: false,
+        confidenceScore: 0.98,
+        matchedTopic: 'local_commerce_hub',
+        suggestedQuickActions: isPub
+          ? [
+              { label: 'Ouvrir Mes Canaux (Affiliation)', action: 'open_local_commerce', variant: 'primary' },
+              { label: 'Voir le Guide (Chap. 7)', action: 'open_role_guide', variant: 'secondary' },
+            ]
+          : [
+              { label: 'Ouvrir Vitrines & Local', action: 'open_local_commerce', variant: 'primary' },
+              { label: 'Guide par rôle (Chap. 7)', action: 'open_role_guide', variant: 'secondary' },
+            ],
       }),
     });
   }

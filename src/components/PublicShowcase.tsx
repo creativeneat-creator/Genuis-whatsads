@@ -14,11 +14,14 @@ import {
   MapPin,
   Menu,
   Phone,
+  QrCode,
   Scale,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Store,
+  TrendingUp,
   Wand2,
   X,
 } from 'lucide-react';
@@ -1977,6 +1980,62 @@ export function PublicShowcase({
             <p className="text-xs text-slate-600 leading-relaxed">
               Chaque clic, vue, scan QR ou sonde est horodaté et scellé cryptographiquement (ville, quartier, appareil, latence, anti-VPN/WebRTC) afin de prouver la qualité du trafic ou d’écarter toute fraude à 0 {pricing.currencySymbol}.
             </p>
+          </div>
+        </div>
+
+        {/* Local Commerce Conversion Hub Spotlight */}
+        <div className="rounded-3xl bg-slate-900 text-white p-6 sm:p-8 border border-emerald-500/30 space-y-6">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-2 max-w-2xl">
+              <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                <Store className="w-4 h-4" />
+                Hub de Conversion · Vitrines &amp; Commerce Local
+              </div>
+              <h3 className="text-xl sm:text-2xl font-extrabold leading-tight">
+                Pas de site e-commerce ? Transformez chaque clic Social &amp; Web en vente WhatsApp vérifiée
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                <strong>Vitrines &amp; Local</strong> ne remplace pas vos campagnes Social ou Sites Web : c’est la page d’atterrissage ultra-rapide qui convertit leur trafic en commandes réelles avec code <span className="font-mono text-emerald-300">[WA-XXXX]</span>, booste votre référencement local Google et mesure votre vrai <strong>ROAS</strong>.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenAuth('register', 'advertiser')}
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-extrabold shrink-0 cursor-pointer transition-colors"
+            >
+              Créer ma vitrine locale
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="rounded-2xl bg-slate-800/80 border border-slate-700/80 p-4 space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-emerald-300 text-xs font-bold">
+                <TrendingUp className="w-4 h-4" />
+                Boucle ROAS fermée
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Comparez en temps réel ce que chaque campagne Social ou Site Web rapporte en ventes confirmées grâce aux codes uniques <span className="font-mono text-white">[WA-XXXX]</span>.
+              </p>
+            </div>
+            <div className="rounded-2xl bg-slate-800/80 border border-slate-700/80 p-4 space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-sky-300 text-xs font-bold">
+                <QrCode className="w-4 h-4" />
+                Pack Affiche QR Comptoir (A5 / A4)
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Imprimez votre affiche boutique en 1 clic, reliez vos clients physiques à votre catalogue relié au Studio Créa et boostez chaque article en 1 clic sur Social ou Web.
+              </p>
+            </div>
+            <div className="rounded-2xl bg-slate-800/80 border border-slate-700/80 p-4 space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-amber-300 text-xs font-bold">
+                <Globe className="w-4 h-4" />
+                Fallback Web &amp; Affiliation Locale
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Profitez d’affichages gratuits sur les emplacements Web partenaires disponibles de votre pays et, si vous le souhaitez, ouvrez une commission aux apporteurs WhatsApp à la vente confirmée.
+              </p>
+            </div>
           </div>
         </div>
       </section>

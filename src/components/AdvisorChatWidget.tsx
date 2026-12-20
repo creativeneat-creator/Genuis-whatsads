@@ -77,6 +77,7 @@ const NAVIGATION_ACTIONS = new Set([
   'open_wallet',
   'open_security',
   'open_community',
+  'open_local_commerce',
   'open_billing_guide',
   'open_agency_clients',
   'open_agency_spectators',

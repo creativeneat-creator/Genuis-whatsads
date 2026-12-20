@@ -99,6 +99,8 @@ trackingAndDocsRouter.get('/world-traffic', authenticateSession, async (req: Aut
         'web_campaigns',
         'smart_links',
         'smart_link_events',
+        'businesses',
+        'business_events',
       ],
       15_000
     );
@@ -116,7 +118,11 @@ trackingAndDocsRouter.get('/world-traffic', authenticateSession, async (req: Aut
     } = req.query;
     const scopeStr = domainScope ? String(domainScope) : undefined;
     const normalizedScope =
-      scopeStr === 'social' || scopeStr === 'web_ads' || scopeStr === 'smart_links' || scopeStr === 'all'
+      scopeStr === 'social' ||
+      scopeStr === 'web_ads' ||
+      scopeStr === 'smart_links' ||
+      scopeStr === 'local_commerce' ||
+      scopeStr === 'all'
         ? scopeStr
         : undefined;
     const data = getWorldTrafficAnalytics({

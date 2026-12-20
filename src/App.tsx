@@ -158,6 +158,7 @@ type WorkspaceTab =
   | 'profile'
   | 'agency'
   | 'agency_clients'
+  | 'local_commerce'
   | 'admin'
   | 'admin_contacts'
   | 'security';
@@ -439,7 +440,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [agencyClientsNonce, setAgencyClientsNonce] = useState(0);
   const [agencyTabIntent, setAgencyTabIntent] = useState<
-    'clients' | 'overview' | 'spectators' | 'invoices' | 'profile' | 'tips' | undefined
+    'clients' | 'overview' | 'local_commerce' | 'spectators' | 'invoices' | 'profile' | 'tips' | undefined
   >(undefined);
   const [advertiserTipsNonce, setAdvertiserTipsNonce] = useState(0);
   const [advertiserLocalNonce, setAdvertiserLocalNonce] = useState(0);
@@ -454,7 +455,7 @@ export default function App() {
   const [mapPreset, setMapPreset] = useState<{
     clientId?: string;
     campaignId?: string;
-    domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links';
+    domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce';
   }>({});
   const [showNotifs, setShowNotifs] = useState(false);
   const [showMobileMenuDrawer, setShowMobileMenuDrawer] = useState(false);
@@ -1426,7 +1427,7 @@ export default function App() {
           ? 'guide'
           : action === 'open_publisher_contacts'
           ? 'contacts'
-          : action === 'open_channels'
+          : action === 'open_channels' || action === 'open_local_commerce'
           ? 'channels'
           : action === 'open_wallet'
           ? 'wallet'
@@ -1482,6 +1483,15 @@ export default function App() {
       setActiveTab('billing_guide');
     } else if (action === 'open_community') {
       setActiveTab(user.role === 'agency' ? 'agency' : 'overview');
+    } else if (action === 'open_local_commerce') {
+      if (user.role === 'agency') {
+        setAgencyTabIntent('local_commerce');
+        setAgencyClientsNonce((n) => n + 1);
+        setActiveTab('agency');
+      } else {
+        setAdvertiserLocalNonce((n) => Math.max(Date.now(), n + 1));
+        setActiveTab('overview');
+      }
     } else if (action === 'open_builder') {
       setActiveTab('builder');
       setHighlightCampaignBuilder(true);
@@ -1868,6 +1878,7 @@ export default function App() {
     { id: 'builder', label: 'Créer une campagne', mobileLabel: 'Créer', group: 'Croissance & Réseau', icon: PlusCircle, show: user.role === 'advertiser' || user.role === 'agency' || (isAdmin && !isFinancier && !isSuperviseur), mobilePriority: 3 },
     { id: 'ai_studio', label: 'Studio Créa', mobileLabel: 'Studio Créa', group: 'Croissance & Réseau', icon: Wand2, show: user.role === 'advertiser' || user.role === 'agency' || (isAdmin && !isFinancier && !isSuperviseur), mobilePriority: 4 },
     { id: 'agency_clients', label: 'Gestion des Clients', mobileLabel: 'Client', group: 'Pilotage', icon: Briefcase, show: user.role === 'agency', mobilePriority: 3 },
+    { id: 'local_commerce', label: 'Vitrines & Local', mobileLabel: 'Vitrines', group: 'Pilotage', icon: Store, show: user.role === 'agency' || user.role === 'advertiser', mobilePriority: 5 },
     { id: 'marketplace', label: 'Catalogue Éditeurs', mobileLabel: 'Éditeurs', group: 'Croissance & Réseau', icon: Store, show: !isFinancier, mobilePriority: 7 },
     { id: 'wallet', label: 'Portefeuille & Historique', mobileLabel: 'Solde', group: 'Finances & Sécurité', icon: Wallet, show: !isAdmin || isFinancier, mobilePriority: 4 },
     {
@@ -2176,6 +2187,10 @@ export default function App() {
                 initialWebPrefill={webAdsBuilderPrefill}
                 onCreateCampaign={() => setActiveTab('builder')}
                 onOpenStudio={() => setActiveTab('ai_studio')}
+                onOpenTrafficMap={(opts) => {
+                  setMapPreset(opts);
+                  setActiveTab('traffic_map');
+                }}
                 onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
               />
             )}
@@ -2231,15 +2246,27 @@ export default function App() {
                 onNavigateToWallet={() => setActiveTab('wallet')}
               />
             )}
-            {(activeTab === 'agency' || activeTab === 'agency_clients') && (
+            {(activeTab === 'agency' || activeTab === 'agency_clients' || (activeTab === 'local_commerce' && user.role === 'agency')) && (
               <AgencyWorkspace
-                requestedTab={activeTab === 'agency_clients' ? 'clients' : agencyTabIntent}
+                requestedTab={activeTab === 'agency_clients' ? 'clients' : activeTab === 'local_commerce' ? 'local_commerce' : agencyTabIntent}
                 requestedTabNonce={agencyClientsNonce}
                 liveIncomingEvent={liveTrackingEvent}
                 onInspectMap={(opts) => {
                   setMapPreset(opts);
                   setActiveTab('traffic_map');
                 }}
+              />
+            )}
+            {activeTab === 'local_commerce' && user.role === 'advertiser' && (
+              <AdvertiserWorkspace
+                initialTab="local_commerce"
+                onCreateCampaign={() => setActiveTab('builder')}
+                onOpenStudio={() => setActiveTab('ai_studio')}
+                onOpenTrafficMap={(opts) => {
+                  setMapPreset(opts);
+                  setActiveTab('traffic_map');
+                }}
+                onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
               />
             )}
             {activeTab === 'wallet' && (

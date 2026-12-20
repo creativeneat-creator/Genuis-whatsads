@@ -451,7 +451,7 @@ export function saveUserGeoMatrixPrefs(userId: string, role: string, incoming: P
 export function getWorldTrafficAnalytics(params: {
   userId: string;
   role: string;
-  domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links';
+  domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce';
   windowMinutes?: number;
   eventType?: string;
   status?: string;
@@ -493,10 +493,13 @@ export function getWorldTrafficAnalytics(params: {
   const includeSocial = !hasWebsiteFilter && (domainScope === 'all' || domainScope === 'social');
   const includeWebAds = domainScope === 'all' || domainScope === 'web_ads' || hasWebsiteFilter;
   const includeSmartLinks = !hasWebsiteFilter && (domainScope === 'all' || domainScope === 'smart_links');
+  const includeLocalCommerce = !hasWebsiteFilter && (domainScope === 'all' || domainScope === 'local_commerce');
+  const isPublisherViewer = params.role === 'publisher' || params.role === 'creator' || params.role === 'influencer';
+  const publisherAffRef = `PUB-${String(params.userId || '').slice(0, 6).toUpperCase()}`;
 
   let rows: Array<Record<string, unknown>> = [];
 
-  if (includeSocial && (!params.trafficSource || (params.trafficSource !== 'web_ads' && params.trafficSource !== 'smart_links'))) {
+  if (includeSocial && (!params.trafficSource || (params.trafficSource !== 'web_ads' && params.trafficSource !== 'smart_links' && params.trafficSource !== 'local_commerce'))) {
     let sql = `
       SELECT te.id, te.campaign_id, te.publisher_id, te.event_type, te.status, te.rejection_reason,
              te.ip_hash, te.ua_hash, te.metadata_json,
@@ -770,6 +773,140 @@ export function getWorldTrafficAnalytics(params: {
         evidenceSha256: sr.evidence_sha256 || null,
       });
       rows.push(sr);
+    }
+  }
+
+  if (includeLocalCommerce && (!params.trafficSource || params.trafficSource === 'ALL' || params.trafficSource === 'local_commerce')) {
+    const lcCoords: Record<string, [number, number, string]> = {
+      BJ: [6.3703, 2.3912, 'Africa'],
+      TG: [6.1319, 1.2228, 'Africa'],
+      CI: [5.3599, -4.0083, 'Africa'],
+      SN: [14.7167, -17.4677, 'Africa'],
+      CM: [4.0511, 9.7679, 'Africa'],
+      BF: [12.3714, -1.5197, 'Africa'],
+      ML: [12.6392, -8.0029, 'Africa'],
+      GN: [9.6412, -13.5784, 'Africa'],
+      NE: [13.5116, 2.1254, 'Africa'],
+      GA: [0.4162, 9.4673, 'Africa'],
+      CD: [-4.4419, 15.2663, 'Africa'],
+      NG: [6.5244, 3.3792, 'Africa'],
+      GH: [5.6037, -0.187, 'Africa'],
+      MA: [33.5731, -7.5898, 'Africa'],
+      DZ: [36.7538, 3.0588, 'Africa'],
+      TN: [36.8065, 10.1815, 'Africa'],
+      FR: [48.8566, 2.3522, 'Europe'],
+      BE: [50.8503, 4.3517, 'Europe'],
+      CA: [45.5017, -73.5673, 'North America'],
+      US: [40.7128, -74.006, 'North America'],
+    };
+
+    let lcSql = `
+      SELECT
+        e.id,
+        b.id as campaign_id,
+        b.owner_user_id as publisher_id,
+        CASE
+          WHEN e.event_type IN ('local_store_view', 'local_product_view') THEN 'impression'
+          WHEN e.event_type IN ('local_whatsapp_click', 'local_phone_click') THEN 'click'
+          WHEN e.event_type IN ('local_quote_request', 'local_order_created') THEN 'lead'
+          WHEN e.event_type = 'local_order_confirmed' THEN 'conversion'
+          ELSE 'click'
+        END as event_type,
+        'validated' as status,
+        NULL as rejection_reason,
+        NULL as ip_hash, NULL as ua_hash, NULL as metadata_json,
+        0 as is_bot_flagged,
+        'Africa' as continent,
+        COALESCE(NULLIF(UPPER(e.country_code), ''), UPPER(b.country_code), 'BJ') as country_code,
+        e.region,
+        COALESCE(NULLIF(e.city, ''), b.city) as city,
+        NULL as district,
+        e.latitude, e.longitude,
+        COALESCE(e.device_type, 'mobile') as device_type,
+        NULL as os_name, NULL as browser_name,
+        'Vitrine Locale' as connection_type,
+        'local_commerce' as traffic_source,
+        e.affiliate_ref as referrer_host,
+        e.created_at,
+        'Vitrine · ' || b.business_name as campaign_title,
+        'local_commerce' as campaign_channel,
+        b.country_code as campaign_country,
+        b.client_id as campaign_client_id,
+        ac.name as campaign_client_name,
+        '/vitrine/' || b.slug as publisher_name,
+        b.city as publisher_city, NULL as publisher_region, NULL as publisher_district,
+        NULL as ip_address,
+        NULL as evidence_sha256,
+        'fr' as language,
+        0 as is_repeat_visit,
+        e.event_type as visit_objective,
+        NULL as age_bracket, NULL as gender,
+        NULL as s_isp_or_asn,
+        NULL as s_latency_ms,
+        0 as s_webrtc_leak,
+        NULL as s_vpn_risk_score,
+        'local_commerce' as event_domain
+      FROM business_events e
+      INNER JOIN businesses b ON b.id = e.business_id
+      LEFT JOIN agency_clients ac ON ac.id = b.client_id
+      WHERE 1=1
+    `;
+    const lcArgs: Array<string | number> = [];
+    if (!isAdmin) {
+      if (isPublisherViewer) {
+        lcSql += " AND UPPER(COALESCE(e.affiliate_ref, '')) = UPPER(?)";
+        lcArgs.push(publisherAffRef);
+      } else {
+        lcSql += ' AND b.owner_user_id = ?';
+        lcArgs.push(params.userId);
+      }
+    }
+    if (filterPublisherUserId) {
+      const fRef = `PUB-${String(filterPublisherUserId).slice(0, 6).toUpperCase()}`;
+      lcSql += " AND UPPER(COALESCE(e.affiliate_ref, '')) = UPPER(?)";
+      lcArgs.push(fRef);
+    }
+    if (params.clientId && params.clientId !== 'ALL') {
+      if (params.clientId === 'DIRECT') {
+        lcSql += ' AND b.client_id IS NULL';
+      } else {
+        lcSql += ' AND b.client_id = ?';
+        lcArgs.push(params.clientId);
+      }
+    }
+    if (params.campaignId && params.campaignId !== 'ALL') {
+      lcSql += ' AND (b.id = ? OR e.source_campaign_id = ?)';
+      lcArgs.push(params.campaignId, params.campaignId);
+    }
+    if (cutoffIso) {
+      lcSql += ' AND e.created_at >= ?';
+      lcArgs.push(cutoffIso);
+    }
+    if (params.countryCode && params.countryCode !== 'ALL') {
+      lcSql += ' AND UPPER(COALESCE(e.country_code, b.country_code)) = UPPER(?)';
+      lcArgs.push(params.countryCode);
+    }
+    lcSql += ' ORDER BY e.created_at DESC LIMIT 1000';
+    try {
+      const lcRows = db.prepare(lcSql).all(...lcArgs) as Array<Record<string, unknown>>;
+      for (const lr of lcRows) {
+        if (params.eventType && params.eventType !== 'all' && String(lr.event_type) !== params.eventType) continue;
+        if (params.status && params.status !== 'all' && String(lr.status) !== params.status) continue;
+        const cc = String(lr.country_code || 'BJ').toUpperCase();
+        const fallback = lcCoords[cc] || [6.3703, 2.3912, 'Africa'];
+        if (lr.latitude == null || lr.longitude == null) {
+          lr.latitude = fallback[0];
+          lr.longitude = fallback[1];
+        }
+        lr.continent = fallback[2];
+        lr.metadata_json = JSON.stringify({
+          affiliateRef: lr.referrer_host || null,
+          rawLocalEvent: lr.visit_objective || null,
+        });
+        rows.push(lr);
+      }
+    } catch {
+      // safe fallback if columns missing prior to migration
     }
   }
 
@@ -1717,6 +1854,46 @@ export function getWorldTrafficAnalytics(params: {
     campaign_domain: 'smart_links' as const,
   }));
 
+  let scopedBusinesses: Array<{
+    id: string;
+    title: string;
+    client_id: string | null;
+    client_name: string | null;
+    status: string;
+    channel_type: string;
+    campaign_domain: 'local_commerce';
+  }> = [];
+  try {
+    const bizRows = (
+      isAdmin
+        ? db
+            .prepare(
+              `SELECT b.id, ('Vitrine · ' || b.business_name) as title, b.client_id, ac.name as client_name, b.status, 'local_commerce' as channel_type
+               FROM businesses b LEFT JOIN agency_clients ac ON ac.id = b.client_id
+               ORDER BY b.updated_at DESC LIMIT 80`
+            )
+            .all()
+        : isPublisherViewer
+          ? db
+              .prepare(
+                `SELECT b.id, ('Vitrine · ' || b.business_name) as title, NULL as client_id, NULL as client_name, b.status, 'local_commerce' as channel_type
+                 FROM businesses b
+                 WHERE b.status = 'published' AND b.affiliate_enabled = 1
+                 ORDER BY b.updated_at DESC LIMIT 80`
+              )
+              .all()
+          : db
+              .prepare(
+                `SELECT b.id, ('Vitrine · ' || b.business_name) as title, b.client_id, ac.name as client_name, b.status, 'local_commerce' as channel_type
+                 FROM businesses b LEFT JOIN agency_clients ac ON ac.id = b.client_id
+                 WHERE b.owner_user_id = ?
+                 ORDER BY b.updated_at DESC LIMIT 80`
+              )
+              .all(params.userId)
+    ) as Array<{ id: string; title: string; client_id: string | null; client_name: string | null; status: string; channel_type: string }>;
+    scopedBusinesses = bizRows.map((b) => ({ ...b, campaign_domain: 'local_commerce' as const }));
+  } catch {}
+
   const scopedWebsites = isAdmin
     ? (db
         .prepare(`
@@ -1897,14 +2074,54 @@ export function getWorldTrafficAnalytics(params: {
     if (smartLinksTotalCount > 0) domainBySource.smart_links = smartLinksTotalCount;
   }
 
+  let localCommerceTotalCount = 0;
+  try {
+    let lcCntSql = `
+      SELECT COUNT(*) as cnt
+      FROM business_events e
+      INNER JOIN businesses b ON b.id = e.business_id
+      WHERE 1=1
+    `;
+    const lcCntArgs: Array<string | number> = [];
+    if (!isAdmin) {
+      if (isPublisherViewer) {
+        lcCntSql += " AND UPPER(COALESCE(e.affiliate_ref, '')) = UPPER(?)";
+        lcCntArgs.push(publisherAffRef);
+      } else {
+        lcCntSql += ' AND b.owner_user_id = ?';
+        lcCntArgs.push(params.userId);
+      }
+    }
+    if (params.clientId && params.clientId !== 'ALL') {
+      if (params.clientId === 'DIRECT') lcCntSql += ' AND b.client_id IS NULL';
+      else {
+        lcCntSql += ' AND b.client_id = ?';
+        lcCntArgs.push(params.clientId);
+      }
+    }
+    if (cutoffIso) {
+      lcCntSql += ' AND e.created_at >= ?';
+      lcCntArgs.push(cutoffIso);
+    }
+    if (params.countryCode && params.countryCode !== 'ALL') {
+      lcCntSql += ' AND UPPER(COALESCE(e.country_code, b.country_code)) = UPPER(?)';
+      lcCntArgs.push(params.countryCode);
+    }
+    const lcCntRow = db.prepare(lcCntSql).get(...lcCntArgs) as { cnt?: number } | undefined;
+    localCommerceTotalCount = Number(lcCntRow?.cnt || 0);
+    if (localCommerceTotalCount > 0) domainBySource.local_commerce = localCommerceTotalCount;
+  } catch {}
+
   const allScopedCampaigns =
     domainScope === 'web_ads'
       ? scopedWebCampaigns
       : domainScope === 'smart_links'
         ? scopedSmartLinks
-        : domainScope === 'social'
-          ? scopedCampaigns
-          : [...scopedCampaigns, ...scopedWebCampaigns, ...scopedSmartLinks];
+        : domainScope === 'local_commerce'
+          ? scopedBusinesses
+          : domainScope === 'social'
+            ? scopedCampaigns
+            : [...scopedCampaigns, ...scopedWebCampaigns, ...scopedSmartLinks, ...scopedBusinesses];
 
   return {
     scope: isAdmin ? 'global_admin' : params.role,
@@ -1913,10 +2130,11 @@ export function getWorldTrafficAnalytics(params: {
     generatedAt: new Date().toISOString(),
     geoMatrixPrefs,
     domainSummary: {
-      all: socialTotalCount + webTotalCount + smartLinksTotalCount,
+      all: socialTotalCount + webTotalCount + smartLinksTotalCount + localCommerceTotalCount,
       social: socialTotalCount,
       web_ads: webTotalCount,
       smart_links: smartLinksTotalCount,
+      local_commerce: localCommerceTotalCount,
       bySource: domainBySource,
     },
     summary: {

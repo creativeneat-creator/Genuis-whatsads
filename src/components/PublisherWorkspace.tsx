@@ -48,6 +48,7 @@ import { formatDateTime, formatMoney } from '../lib/formatters.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
 import { exportHtmlToPdf } from '../lib/pdfExport.ts';
 import { downloadTikTokStickerPng } from '../lib/tiktokStickerGenerator.ts';
+import { PublisherLocalAffiliatePanel } from './PublisherLocalAffiliatePanel.tsx';
 import type { AppLanguage } from '../lib/i18n.ts';
 import type {
   ChannelStatusSummary,
@@ -581,6 +582,19 @@ export function PublisherWorkspace({
       hasDirectDeal?: boolean;
     }>
   >([]);
+  const [localAffiliateOffers, setLocalAffiliateOffers] = useState<
+    Array<{
+      id: string;
+      slug: string;
+      businessName: string;
+      category: string;
+      city: string;
+      countryCode: string;
+      commissionPercent: number;
+      currency: string;
+    }>
+  >([]);
+  const [copiedAffOfferId, setCopiedAffOfferId] = useState<string | null>(null);
   const [showWithdrawSheet, setShowWithdrawSheet] = useState(false);
   const [showTrustSheet, setShowTrustSheet] = useState(false);
   const [showNotifSheet, setShowNotifSheet] = useState(false);
@@ -927,6 +941,21 @@ export function PublisherWorkspace({
           }))
         );
       })
+      .catch(() => {});
+
+    apiRequest<{
+      offers: Array<{
+        id: string;
+        slug: string;
+        businessName: string;
+        category: string;
+        city: string;
+        countryCode: string;
+        commissionPercent: number;
+        currency: string;
+      }>;
+    }>('/api/v1/local-commerce/affiliate-offers')
+      .then((res) => setLocalAffiliateOffers(res.offers || []))
       .catch(() => {});
   }, [user.countryCode]);
 
@@ -4102,6 +4131,13 @@ export function PublisherWorkspace({
                       </div>
                     )}
                   </div>
+
+                  {/* Local Commerce Affiliate Hub for Publishers (ONLY place where commission % is displayed) */}
+                  <PublisherLocalAffiliatePanel
+                    onOpenTrafficMap={() => {
+                      setActiveTab('traffic_map');
+                    }}
+                  />
                 </div>
               )}
 
@@ -5275,7 +5311,11 @@ export function PublisherWorkspace({
 
               {/* TAB 7: CARTE TRAFIC MONDE */}
               {activeTab === 'traffic_map' && (
-                <WorldTrafficMap liveIncomingEvent={liveTrackingEvent} compactMobile />
+                <WorldTrafficMap
+                  liveIncomingEvent={liveTrackingEvent}
+                  compactMobile
+                  initialDomainScope="local_commerce"
+                />
               )}
             </>
           )}

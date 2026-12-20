@@ -27,6 +27,26 @@ import {
 } from '../server/modules/security/forensicDossier.service.ts';
 import { getSanctionedWebsitesQueue } from '../server/modules/compliance/compliance.service.ts';
 import { getUserCommunityMetrics } from '../server/modules/community/community.service.ts';
+import {
+  addBusinessProduct,
+  adminUpdateBusinessAffiliateConfig,
+  buildPublisherAffiliateRef,
+  createBusinessOrderOrLead,
+  getBusinessAffiliateSummary,
+  getBusinessRoasSummary,
+  getPublicAffiliateStorefronts,
+  getPublisherAffiliateDashboard,
+  listAllBusinessesForAdmin,
+  listUserBusinesses,
+  recordBusinessEvent,
+  recordBusinessFallbackImpression,
+  renderLocalStorefrontHtml,
+  settleBusinessOrderAffiliatePayout,
+  updateBusinessOrderStatus,
+  updateBusinessProduct,
+  upsertBusiness,
+} from '../server/modules/local-commerce/localCommerce.service.ts';
+import { evaluateAdvisorMessage } from '../server/modules/advisor/advisorEngine.service.ts';
 
 console.log('🌐 Starting Web Ads, Lifecycle, RBAC & SEO Tests...');
 
@@ -596,6 +616,325 @@ assert.ok(
   'Community campaigns_launched must include web_campaigns_launched'
 );
 console.log('✅ 14. Legal Forensics Web sync, Sanctioned Websites Queue, and Community Web metrics verified');
+
+// 15. Local Commerce Hub: Agency clientId, Affiliation Locale, ROAS [WA-XXXX], Fallback Web & Advisor sync
+const lcOwnerId = createTestUser('agency', 'lc_owner');
+const lcClientId = `client-${suffix}`;
+const biz = upsertBusiness({
+  ownerUserId: lcOwnerId,
+  clientId: lcClientId,
+  businessName: `Boutique Test ${suffix}`,
+  city: 'Cotonou',
+  countryCode: 'BJ',
+  whatsappPhone: '+22997000001',
+  currency: 'XOF',
+  status: 'published',
+  affiliateEnabled: true,
+  affiliateDefaultBps: 1500, // 15%
+});
+assert.equal(biz.clientId, lcClientId, 'Storefront must preserve Agency clientId');
+assert.equal(biz.affiliateEnabled, true, 'Storefront must enable local affiliation');
+assert.equal(biz.affiliateDefaultBps, 1500, 'Storefront must store affiliateDefaultBps');
+
+const scopedList = listUserBusinesses(lcOwnerId, lcClientId);
+assert.equal(scopedList.length, 1, 'Agency client filter must return the linked storefront');
+
+const prod = addBusinessProduct({
+  businessId: biz.id,
+  ownerUserId: lcOwnerId,
+  title: 'Sneakers Pro',
+  priceMinor: 20000,
+  currency: 'XOF',
+  affiliateCommissionBps: 1000, // 10% override
+});
+
+const affOffers = getPublicAffiliateStorefronts('BJ', 20);
+assert.ok(
+  affOffers.some((s) => s.id === biz.id),
+  'Public affiliate discovery must expose published affiliate-enabled storefronts'
+);
+
+recordBusinessFallbackImpression(biz.id);
+recordBusinessFallbackImpression(biz.id);
+const bizAfterFallback = listUserBusinesses(lcOwnerId, lcClientId)[0];
+assert.equal(
+  bizAfterFallback.fallbackImpressionsCount,
+  2,
+  'recordBusinessFallbackImpression must increment fallback_impressions_count'
+);
+
+const { order, whatsappUrl } = createBusinessOrderOrLead({
+  slug: biz.slug,
+  productId: prod.id,
+  customerName: 'Jean Test',
+  quantity: 2,
+  sourceCampaignId: camp.id,
+  affiliateRef: 'PUB-TEST99',
+});
+assert.ok(order.verificationCode.startsWith('WA-'), 'Order must generate a [WA-XXXX] verification code');
+assert.ok(whatsappUrl && whatsappUrl.includes('PUB-TEST99'), 'WhatsApp URL must include partner affiliate ref');
+assert.equal(order.affiliateCommissionMinor, 4000, '10% override on 40000 must equal 4000');
+
+const confirmed = updateBusinessOrderStatus({
+  orderId: order.id,
+  ownerUserId: lcOwnerId,
+  status: 'confirmed_sale',
+  confirmedAmountMinor: 50000,
+});
+assert.equal(confirmed.affiliateCommissionMinor, 5000, 'Confirmed amount 50000 at 10% override must recompute commission to 5000');
+
+const affSummary = getBusinessAffiliateSummary(biz.id);
+assert.equal(affSummary.confirmedOrders, 1, 'Affiliate summary must count confirmed order');
+assert.equal(affSummary.totalCommissionMinor, 5000, 'Affiliate summary must total confirmed commission');
+
+const roas = getBusinessRoasSummary(biz.id);
+assert.equal(roas.totalConfirmedOrders, 1, 'ROAS summary must count confirmed sale');
+assert.equal(roas.totalConfirmedRevenueMinor, 50000, 'ROAS summary must sum confirmed revenue');
+assert.ok(roas.byCampaign.some((c) => c.campaignId === camp.id), 'ROAS must attribute order to source web campaign');
+
+const advisorReply = evaluateAdvisorMessage({
+  userMessage: 'Explique-moi le rôle de Local Commerce et s’il est en concurrence avec les campagnes Social ou Sites Web',
+  conversationHistory: [],
+  userRole: 'agency',
+  userId: lcOwnerId,
+});
+assert.equal(advisorReply.matchedTopic, 'local_commerce_hub', 'Advisor must route Local Commerce questions to local_commerce_hub');
+assert.ok(
+  advisorReply.reply.includes('WA-XXXX') && advisorReply.reply.includes('50'),
+  'Advisor must explain [WA-XXXX] ROAS and recall live confirmed revenue from DB'
+);
+assert.ok(
+  advisorReply.reply.includes('2 vue(s) bonus Fallback Web'),
+  'Advisor must recall live Fallback Web bonus views from DB'
+);
+console.log('✅ 15. Local Commerce Hub (Agency clientId, Affiliation, Fallback Web, ROAS, Advisor live recall) verified');
+
+// 16. Payout modes (manual & auto_wallet), Admin override, Public HTML commission privacy, Publisher Hub & Map domainScope
+const lcPubUserId = createTestUser('publisher', 'lc_aff_pub');
+const lcPubRef = buildPublisherAffiliateRef(lcPubUserId);
+const lcPubOtherId = createTestUser('publisher', 'lc_aff_other');
+depositToAdvertiserWallet({
+  userId: lcOwnerId,
+  currency: 'XOF',
+  amountMinor: 100000,
+  idempotencyKey: `lc_aff_fund_${suffix}`,
+  paymentId: `pay_${suffix}`,
+  description: 'Fund owner wallet for auto affiliate payout test',
+});
+
+// Public HTML must NEVER display commission rate / affiliate note
+const pubStoreHtml = renderLocalStorefrontHtml('https://whatsads.test', biz.slug) || '';
+assert.ok(pubStoreHtml.includes(biz.businessName), 'Public storefront HTML must render business name');
+assert.ok(!/commission/i.test(pubStoreHtml), 'Public storefront HTML must NEVER leak affiliate commission info');
+
+// Manual payout flow on Test 15 confirmed order
+assert.equal(confirmed.affiliatePayoutStatus, 'pending_manual', 'Default manual mode must mark confirmed commission pending_manual');
+const paidManual = settleBusinessOrderAffiliatePayout({
+  orderId: order.id,
+  actorUserId: lcOwnerId,
+  mode: 'manual',
+});
+assert.equal(paidManual.affiliatePayoutStatus, 'paid_manual', 'Manual payout must mark order paid_manual');
+
+// Admin switches storefront to auto_wallet + attributionDays + note
+const adminList = listAllBusinessesForAdmin(100);
+assert.ok(adminList.some((r) => r.id === biz.id), 'Admin list must expose all storefronts');
+const switchedBiz = adminUpdateBusinessAffiliateConfig({
+  businessId: biz.id,
+  affiliatePayoutMode: 'auto_wallet',
+  affiliateAttributionDays: 14,
+  affiliateNote: 'Livraison Cotonou uniquement',
+});
+assert.equal(switchedBiz.affiliatePayoutMode, 'auto_wallet', 'Admin override must switch payout mode to auto_wallet');
+assert.equal(switchedBiz.affiliateAttributionDays, 14, 'Admin override must update attribution days');
+
+// Track affiliate storefront view & confirm auto-wallet order
+recordBusinessEvent({
+  businessId: biz.id,
+  eventType: 'local_store_view',
+  affiliateRef: lcPubRef,
+  countryCode: 'BJ',
+  city: 'Cotonou',
+});
+const { order: autoOrder } = createBusinessOrderOrLead({
+  slug: biz.slug,
+  productId: prod.id,
+  customerName: 'Marie Auto',
+  quantity: 1,
+  affiliateRef: lcPubRef,
+});
+const autoConfirmed = updateBusinessOrderStatus({
+  orderId: autoOrder.id,
+  ownerUserId: lcOwnerId,
+  status: 'confirmed_sale',
+  confirmedAmountMinor: 20000,
+});
+assert.equal(autoConfirmed.affiliateCommissionMinor, 2000, '10% override on 20000 must equal 2000');
+assert.equal(autoConfirmed.affiliatePayoutStatus, 'paid_wallet', 'auto_wallet mode must settle commission directly via wallet');
+assert.ok(autoConfirmed.affiliatePaidAt, 'auto_wallet payout must stamp affiliatePaidAt');
+assert.ok(autoConfirmed.affiliatePayoutTxId, 'auto_wallet payout must link ledger transaction ID');
+
+// Verify Publisher Affiliate Dashboard exposes commission % + productRates + exact KPIs
+const pubDash = getPublisherAffiliateDashboard(lcPubUserId, 'BJ');
+assert.equal(pubDash.refCode, lcPubRef);
+const myOffer = pubDash.offers.find((o) => o.id === biz.id);
+assert.ok(myOffer, 'Publisher dashboard must include storefront');
+assert.equal(myOffer.commissionPercent, 15, 'Publisher card must show default 15% commission');
+assert.equal(myOffer.payoutMode, 'auto_wallet', 'Publisher card must show auto_wallet mode');
+assert.equal(myOffer.attributionDays, 14, 'Publisher card must show attributionDays');
+assert.equal(myOffer.affiliateNote, 'Livraison Cotonou uniquement', 'Publisher card must show partner note');
+assert.equal(myOffer.productRates.length, 1, 'Publisher card must show custom per-product rate');
+assert.equal(myOffer.productRates[0].commissionPercent, 10, 'Publisher card must show exact 10% custom rate');
+assert.equal(myOffer.myPaidCommissionMinor, 2000, 'Publisher card must show 2000 XOF paid commission');
+assert.ok(myOffer.myViews >= 1, 'Publisher card must count attributed views');
+assert.equal(pubDash.totals.confirmedSales, 1, 'Publisher dashboard totals must count confirmed sale');
+
+// WorldTrafficMap domainScope: 'local_commerce' scoping by role
+const ownerMap = getWorldTrafficAnalytics({
+  userId: lcOwnerId,
+  role: 'agency',
+  domainScope: 'local_commerce',
+  clientId: lcClientId,
+});
+assert.ok(
+  (ownerMap.domainSummary?.local_commerce ?? 0) >= 3,
+  'Agency map must show local_commerce events for linked clientId'
+);
+assert.ok(ownerMap.liveEvents.some((e) => e.campaignId === biz.id), 'Agency map must list storefront events');
+
+const pubMap = getWorldTrafficAnalytics({
+  userId: lcPubUserId,
+  role: 'publisher',
+  domainScope: 'local_commerce',
+});
+assert.ok((pubMap.domainSummary?.local_commerce ?? 0) >= 1, 'Publisher map must show own attributed affiliate events');
+
+const otherPubMap = getWorldTrafficAnalytics({
+  userId: lcPubOtherId,
+  role: 'publisher',
+  domainScope: 'local_commerce',
+});
+assert.equal(
+  otherPubMap.domainSummary?.local_commerce ?? 0,
+  0,
+  'Other publisher must NOT see another publisher affiliate traffic on map'
+);
+console.log('✅ 16. Payout modes (manual + auto_wallet), Admin override, commission privacy, Publisher Hub & Map local_commerce scoping verified');
+
+// 17. Delivery & Pickup config, Quick initialProducts with options, hybrid HTML + WhatsApp Mini-Cart + threshold
+const quickBiz = upsertBusiness({
+  ownerUserId: lcOwnerId,
+  businessName: 'Boutique Express Cotonou',
+  category: 'Mode & Chaussures',
+  city: 'Cotonou',
+  countryCode: 'BJ',
+  currency: 'XOF',
+  whatsappPhone: '+2290197001122',
+  deliveryMode: 'both',
+  deliveryFeeMinor: 1000,
+  deliveryFreeThresholdMinor: 25000,
+  deliveryDelayLabel: '30-45 min',
+  deliveryZonesText: 'Cotonou & Calavi',
+  pickupAddressNote: 'Retrait gratuit Ganhi',
+  affiliateEnabled: true,
+  affiliateDefaultBps: 1000,
+  initialProducts: [
+    {
+      title: 'Sneakers Urban',
+      description: 'Semelle confortable',
+      priceMinor: 15000,
+      comparePriceMinor: 19000,
+      options: [{ name: 'Taille', choices: ['M', 'L'] }],
+      deliveryNote: 'Livré en 30 min',
+      isFeatured: true,
+    },
+    {
+      title: 'Sac Cuir Atelier',
+      description: 'Cuir véritable cousu main',
+      priceMinor: 12000,
+      options: [{ name: 'Couleur', choices: ['Noir', 'Marron'] }],
+      deliveryNote: 'Dispo aujourd’hui',
+      isFeatured: true,
+    },
+    {
+      title: 'Casquette Classique',
+      priceMinor: 5000,
+      isFeatured: false,
+    },
+    {
+      title: 'Ceinture Tressée',
+      priceMinor: 4500,
+      isFeatured: false,
+    },
+    {
+      title: 'T-Shirt Coton',
+      priceMinor: 6000,
+      isFeatured: false,
+    },
+  ],
+});
+assert.equal(quickBiz.deliveryMode, 'both');
+assert.equal(quickBiz.deliveryFeeMinor, 1000);
+assert.equal(quickBiz.deliveryFreeThresholdMinor, 25000);
+
+const quickProds = listUserBusinesses(lcOwnerId).find((b) => b.id === quickBiz.id);
+assert.ok(quickProds, 'Quick business must be listed for owner');
+// Fetch products via addBusinessProduct / listBusinessProducts? Let's verify via rendered HTML & orders using DB query
+const quickProductRows = db
+  .prepare('SELECT id, title, price_minor, is_featured FROM business_products WHERE business_id = ? ORDER BY sort_order ASC')
+  .all(quickBiz.id) as Array<{ id: string; title: string; price_minor: number; is_featured: number }>;
+assert.equal(quickProductRows.length, 5, 'All 5 initialProducts must be persisted on business creation');
+
+const pSneakers = quickProductRows.find((r) => r.title === 'Sneakers Urban')!;
+const pSac = quickProductRows.find((r) => r.title === 'Sac Cuir Atelier')!;
+const pCap = quickProductRows.find((r) => r.title === 'Casquette Classique')!;
+
+// Update product featured flag
+const toggled = updateBusinessProduct({
+  productId: pCap.id,
+  ownerUserId: lcOwnerId,
+  isFeatured: true,
+});
+assert.ok(toggled && toggled.isFeatured === true, 'updateBusinessProduct must toggle isFeatured');
+
+// Single-product delivery order (< 25000 free threshold => +1000 delivery fee)
+const singleDelivery = createBusinessOrderOrLead({
+  slug: quickBiz.slug,
+  productId: pSneakers.id,
+  selectedOptions: { Taille: 'L' },
+  fulfillmentMode: 'delivery',
+  deliveryAddress: 'Haie Vive',
+  quantity: 1,
+});
+assert.equal(singleDelivery.order.declaredAmountMinor, 16000, '15000 item + 1000 delivery fee must equal 16000');
+assert.ok(singleDelivery.whatsappUrl?.includes('Taille'), 'Single WhatsApp link must include selected option');
+
+// Multi-item mini-cart order (15000 + 12000 = 27000 >= 25000 => free delivery!) + affiliateRef
+const cartOrder = createBusinessOrderOrLead({
+  slug: quickBiz.slug,
+  items: [
+    { productId: pSneakers.id, quantity: 1, selectedOptions: { Taille: 'M' } },
+    { productId: pSac.id, quantity: 1, selectedOptions: { Couleur: 'Noir' } },
+  ],
+  fulfillmentMode: 'delivery',
+  deliveryAddress: 'Akpakpa',
+  affiliateRef: lcPubRef,
+});
+assert.equal(cartOrder.order.declaredAmountMinor, 27000, 'Mini-cart >= 25000 threshold must apply 0 delivery fee');
+assert.equal(cartOrder.order.affiliateCommissionMinor, 2700, '10% commission on 27000 subtotal must equal 2700');
+assert.ok(
+  cartOrder.whatsappUrl?.includes('Sneakers') && cartOrder.whatsappUrl?.includes('Sac') && cartOrder.whatsappUrl?.includes(cartOrder.order.verificationCode),
+  'Multi-item WhatsApp URL must contain both products and verification code'
+);
+
+// Public HTML checks: hybrid direct strip, delivery pills, option buttons, checkout cart btn, AND zero commission leakage
+const hybridHtml = renderLocalStorefrontHtml('https://whatsads.test', quickBiz.slug) || '';
+assert.ok(hybridHtml.includes('Sélection en direct'), 'Hybrid storefront with >4 products must render direct featured strip');
+assert.ok(hybridHtml.includes('data-opt-name="Taille"'), 'Public HTML must render interactive option buttons');
+assert.ok(hybridHtml.includes('checkout-cart-btn'), 'Public HTML must include WhatsApp mini-cart checkout button');
+assert.ok(hybridHtml.includes('Offerte dès'), 'Public HTML must show free delivery threshold banner');
+assert.ok(!/commission/i.test(hybridHtml), 'Hybrid storefront HTML must NEVER leak commission text');
+console.log('✅ 17. Quick initialProducts, options, delivery/pickup rules, hybrid HTML & WhatsApp mini-cart verified');
 
 const ledgerCheck = verifyLedgerIntegrity();
 assert.equal(ledgerCheck.balanced, true, 'Ledger must remain balanced after Web Ads tests');

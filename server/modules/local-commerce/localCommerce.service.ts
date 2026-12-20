@@ -9,11 +9,57 @@ import {
   normalizeAssetUrl,
 } from '../asset-registry/assetRegistry.service.ts';
 import { getAdminSiteSettings } from '../site/siteConfig.service.ts';
+import { settleLocalAffiliateWalletPayout } from '../finance/ledger.service.ts';
+
+export type AffiliatePayoutMode = 'manual' | 'auto_wallet';
+export type AffiliatePayoutStatus = 'none' | 'pending_manual' | 'paid_manual' | 'paid_wallet';
+export type DeliveryMode = 'pickup' | 'local_delivery' | 'both' | 'national_shipping' | 'digital_service';
+
+export interface ProductOptionGroup {
+  name: string;
+  choices: string[];
+}
+
+export interface InitialProductInput {
+  itemType?: 'product' | 'service' | 'offer';
+  title: string;
+  description?: string;
+  priceMinor: number;
+  comparePriceMinor?: number | null;
+  imageUrl?: string;
+  studioAssetId?: string | null;
+  affiliateCommissionBps?: number | null;
+  options?: ProductOptionGroup[];
+  deliveryNote?: string;
+  isFeatured?: boolean;
+}
+
+export function buildPublisherAffiliateRef(userId: string): string {
+  return `PUB-${String(userId || '').slice(0, 6).toUpperCase()}`;
+}
+
+export function resolvePublisherByAffiliateRef(ref: string): { id: string; fullName: string; countryCode: string } | null {
+  const clean = String(ref || '').trim().toUpperCase();
+  if (!clean.startsWith('PUB-') || clean.length < 10) return null;
+  const prefix = clean.slice(4, 10).toLowerCase();
+  if (!/^[a-z0-9]{6}$/.test(prefix)) return null;
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, full_name, country_code FROM users
+       WHERE LOWER(SUBSTR(id, 1, 6)) = ? AND role IN ('publisher', 'creator', 'influencer')
+       LIMIT 1`
+    )
+    .get(prefix) as { id: string; full_name: string; country_code: string } | undefined;
+  if (!row) return null;
+  return { id: String(row.id), fullName: String(row.full_name || 'Éditeur'), countryCode: String(row.country_code || 'BJ') };
+}
 
 export interface BusinessRecord {
   id: string;
   ownerUserId: string;
   organizationId: string | null;
+  clientId: string | null;
   slug: string;
   canonicalAssetId: string | null;
   businessName: string;
@@ -34,6 +80,18 @@ export interface BusinessRecord {
   themeColor: string;
   currency: string;
   status: 'draft' | 'published' | 'paused';
+  affiliateEnabled: boolean;
+  affiliateDefaultBps: number;
+  affiliatePayoutMode: AffiliatePayoutMode;
+  affiliateAttributionDays: number;
+  affiliateNote: string;
+  fallbackImpressionsCount: number;
+  deliveryMode: DeliveryMode;
+  deliveryFeeMinor: number;
+  deliveryFreeThresholdMinor: number | null;
+  deliveryDelayLabel: string;
+  deliveryZonesText: string;
+  pickupAddressNote: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -51,6 +109,9 @@ export interface BusinessProductRecord {
   categoryLabel: string;
   imageUrl: string;
   studioAssetId: string | null;
+  affiliateCommissionBps: number | null;
+  options: ProductOptionGroup[];
+  deliveryNote: string;
   isFeatured: boolean;
   available: boolean;
   sortOrder: number;
@@ -72,6 +133,13 @@ export interface BusinessOrderRecord {
   currency: string;
   sourceCampaignId: string | null;
   sourceChannel: string;
+  affiliateRef: string | null;
+  affiliateCommissionMinor: number;
+  affiliatePayoutStatus: AffiliatePayoutStatus;
+  affiliatePaidAt: string | null;
+  affiliatePaidBy: string | null;
+  affiliatePayoutTxId: string | null;
+  selectedOptions: Record<string, unknown>;
   status: 'whatsapp_initiated' | 'quote_requested' | 'confirmed_sale' | 'cancelled';
   verifiedByOwnerAt: string | null;
   createdAt: string;
@@ -130,11 +198,78 @@ function sanitizeThemeColor(raw: unknown): string {
   return /^#[0-9a-fA-F]{6}$/.test(str) ? str : '#059669';
 }
 
+const DELIVERY_MODES: DeliveryMode[] = [
+  'pickup',
+  'local_delivery',
+  'both',
+  'national_shipping',
+  'digital_service',
+];
+
+function sanitizeDeliveryMode(raw: unknown): DeliveryMode {
+  const val = String(raw || '').trim() as DeliveryMode;
+  return DELIVERY_MODES.includes(val) ? val : 'both';
+}
+
+function sanitizeProductOptions(raw: unknown): ProductOptionGroup[] {
+  let list: unknown[] = [];
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      return [];
+    }
+  } else if (Array.isArray(raw)) {
+    list = raw;
+  }
+  const out: ProductOptionGroup[] = [];
+  for (const entry of list.slice(0, 4)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as { name?: unknown; choices?: unknown };
+    const name = String(obj.name || '').trim().slice(0, 40);
+    if (!name) continue;
+    const rawChoices = Array.isArray(obj.choices)
+      ? obj.choices
+      : typeof obj.choices === 'string'
+        ? obj.choices.split(',')
+        : [];
+    const seen = new Set<string>();
+    const choices: string[] = [];
+    for (const c of rawChoices) {
+      const label = String(c || '').trim().slice(0, 40);
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      choices.push(label);
+      if (choices.length >= 12) break;
+    }
+    if (choices.length > 0) {
+      out.push({ name, choices });
+    }
+  }
+  return out;
+}
+
+function safeParseAnyObj(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'string') return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 function mapBusinessRow(r: Record<string, unknown>): BusinessRecord {
   return {
     id: String(r.id),
     ownerUserId: String(r.owner_user_id),
     organizationId: r.organization_id ? String(r.organization_id) : null,
+    clientId: r.client_id ? String(r.client_id) : null,
     slug: String(r.slug),
     canonicalAssetId: r.canonical_asset_id ? String(r.canonical_asset_id) : null,
     businessName: String(r.business_name || ''),
@@ -157,6 +292,21 @@ function mapBusinessRow(r: Record<string, unknown>): BusinessRecord {
     status: (['draft', 'published', 'paused'].includes(String(r.status))
       ? String(r.status)
       : 'draft') as BusinessRecord['status'],
+    affiliateEnabled: Number(r.affiliate_enabled || 0) === 1,
+    affiliateDefaultBps: Math.max(0, Math.min(5000, Number(r.affiliate_default_bps ?? 1000))),
+    affiliatePayoutMode: String(r.affiliate_payout_mode || 'manual') === 'auto_wallet' ? 'auto_wallet' : 'manual',
+    affiliateAttributionDays: Math.max(1, Math.min(90, Number(r.affiliate_attribution_days ?? 30))),
+    affiliateNote: String(r.affiliate_note || ''),
+    fallbackImpressionsCount: Math.max(0, Number(r.fallback_impressions_count || 0)),
+    deliveryMode: sanitizeDeliveryMode(r.delivery_mode),
+    deliveryFeeMinor: Math.max(0, Number(r.delivery_fee_minor || 0)),
+    deliveryFreeThresholdMinor:
+      r.delivery_free_threshold_minor != null && Number(r.delivery_free_threshold_minor) > 0
+        ? Math.round(Number(r.delivery_free_threshold_minor))
+        : null,
+    deliveryDelayLabel: String(r.delivery_delay_label || ''),
+    deliveryZonesText: String(r.delivery_zones_text || ''),
+    pickupAddressNote: String(r.pickup_address_note || ''),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -178,6 +328,10 @@ function mapProductRow(r: Record<string, unknown>): BusinessProductRecord {
     categoryLabel: String(r.category_label || 'Catalogue'),
     imageUrl: String(r.image_url || ''),
     studioAssetId: r.studio_asset_id ? String(r.studio_asset_id) : null,
+    affiliateCommissionBps:
+      r.affiliate_commission_bps != null ? Math.max(0, Math.min(5000, Number(r.affiliate_commission_bps))) : null,
+    options: sanitizeProductOptions(r.options_json),
+    deliveryNote: String(r.delivery_note || ''),
     isFeatured: Number(r.is_featured || 0) === 1,
     available: Number(r.available ?? 1) === 1,
     sortOrder: Number(r.sort_order || 0),
@@ -201,6 +355,15 @@ function mapOrderRow(r: Record<string, unknown>): BusinessOrderRecord {
     currency: String(r.currency || 'XOF'),
     sourceCampaignId: r.source_campaign_id ? String(r.source_campaign_id) : null,
     sourceChannel: String(r.source_channel || 'direct'),
+    affiliateRef: r.affiliate_ref ? String(r.affiliate_ref) : null,
+    affiliateCommissionMinor: Math.max(0, Number(r.affiliate_commission_minor || 0)),
+    affiliatePayoutStatus: (['none', 'pending_manual', 'paid_manual', 'paid_wallet'].includes(String(r.affiliate_payout_status))
+      ? String(r.affiliate_payout_status)
+      : 'none') as AffiliatePayoutStatus,
+    affiliatePaidAt: r.affiliate_paid_at ? String(r.affiliate_paid_at) : null,
+    affiliatePaidBy: r.affiliate_paid_by ? String(r.affiliate_paid_by) : null,
+    affiliatePayoutTxId: r.affiliate_payout_tx_id ? String(r.affiliate_payout_tx_id) : null,
+    selectedOptions: safeParseAnyObj(r.selected_options_json),
     status: (['whatsapp_initiated', 'quote_requested', 'confirmed_sale', 'cancelled'].includes(String(r.status))
       ? String(r.status)
       : 'whatsapp_initiated') as BusinessOrderRecord['status'],
@@ -210,11 +373,15 @@ function mapOrderRow(r: Record<string, unknown>): BusinessOrderRecord {
   };
 }
 
-export function listUserBusinesses(userId: string): BusinessRecord[] {
+export function listUserBusinesses(userId: string, clientId?: string | null): BusinessRecord[] {
   const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM businesses WHERE owner_user_id = ? ORDER BY updated_at DESC')
-    .all(userId) as Array<Record<string, unknown>>;
+  const rows = clientId && clientId !== 'ALL'
+    ? (db
+        .prepare('SELECT * FROM businesses WHERE owner_user_id = ? AND client_id = ? ORDER BY updated_at DESC')
+        .all(userId, clientId) as Array<Record<string, unknown>>)
+    : (db
+        .prepare('SELECT * FROM businesses WHERE owner_user_id = ? ORDER BY updated_at DESC')
+        .all(userId) as Array<Record<string, unknown>>);
   return rows.map(mapBusinessRow);
 }
 
@@ -240,6 +407,7 @@ export function upsertBusiness(params: {
   id?: string;
   ownerUserId: string;
   organizationId?: string | null;
+  clientId?: string | null;
   businessName: string;
   slug?: string;
   category?: string;
@@ -259,6 +427,18 @@ export function upsertBusiness(params: {
   themeColor?: string;
   currency?: string;
   status?: 'draft' | 'published' | 'paused';
+  affiliateEnabled?: boolean;
+  affiliateDefaultBps?: number;
+  affiliatePayoutMode?: AffiliatePayoutMode;
+  affiliateAttributionDays?: number;
+  affiliateNote?: string;
+  deliveryMode?: DeliveryMode;
+  deliveryFeeMinor?: number;
+  deliveryFreeThresholdMinor?: number | null;
+  deliveryDelayLabel?: string;
+  deliveryZonesText?: string;
+  pickupAddressNote?: string;
+  initialProducts?: InitialProductInput[];
   publicBaseUrl?: string;
 }): BusinessRecord {
   const db = getDb();
@@ -324,18 +504,104 @@ export function upsertBusiness(params: {
     },
   });
 
+  const cleanAffiliateEnabled =
+    params.affiliateEnabled !== undefined
+      ? params.affiliateEnabled
+        ? 1
+        : 0
+      : existing
+        ? Number(existing.affiliate_enabled || 0)
+        : 0;
+  const cleanAffiliateBps =
+    params.affiliateDefaultBps !== undefined && Number.isFinite(Number(params.affiliateDefaultBps))
+      ? Math.max(0, Math.min(5000, Math.round(Number(params.affiliateDefaultBps))))
+      : existing
+        ? Math.max(0, Math.min(5000, Number(existing.affiliate_default_bps ?? 1000)))
+        : 1000;
+  const cleanClientId =
+    params.clientId !== undefined
+      ? params.clientId
+        ? String(params.clientId).trim().slice(0, 64)
+        : null
+      : existing && existing.client_id
+        ? String(existing.client_id)
+        : null;
+
+  const cleanAffiliatePayoutMode: AffiliatePayoutMode =
+    params.affiliatePayoutMode === 'auto_wallet' || params.affiliatePayoutMode === 'manual'
+      ? params.affiliatePayoutMode
+      : existing && String(existing.affiliate_payout_mode) === 'auto_wallet'
+        ? 'auto_wallet'
+        : 'manual';
+  const cleanAttributionDays =
+    params.affiliateAttributionDays !== undefined && Number.isFinite(Number(params.affiliateAttributionDays))
+      ? Math.max(1, Math.min(90, Math.round(Number(params.affiliateAttributionDays))))
+      : existing
+        ? Math.max(1, Math.min(90, Number(existing.affiliate_attribution_days ?? 30)))
+        : 30;
+  const cleanAffiliateNote =
+    params.affiliateNote !== undefined
+      ? String(params.affiliateNote || '').trim().slice(0, 400)
+      : existing
+        ? String(existing.affiliate_note || '')
+        : '';
+
+  const cleanDeliveryMode: DeliveryMode =
+    params.deliveryMode !== undefined
+      ? sanitizeDeliveryMode(params.deliveryMode)
+      : existing
+        ? sanitizeDeliveryMode(existing.delivery_mode)
+        : 'both';
+  const cleanDeliveryFeeMinor =
+    params.deliveryFeeMinor !== undefined && Number.isFinite(Number(params.deliveryFeeMinor))
+      ? Math.max(0, Math.round(Number(params.deliveryFeeMinor)))
+      : existing
+        ? Math.max(0, Number(existing.delivery_fee_minor || 0))
+        : 0;
+  const cleanDeliveryFreeThreshold =
+    params.deliveryFreeThresholdMinor !== undefined
+      ? params.deliveryFreeThresholdMinor != null && Number(params.deliveryFreeThresholdMinor) > 0
+        ? Math.round(Number(params.deliveryFreeThresholdMinor))
+        : null
+      : existing && existing.delivery_free_threshold_minor != null && Number(existing.delivery_free_threshold_minor) > 0
+        ? Math.round(Number(existing.delivery_free_threshold_minor))
+        : null;
+  const cleanDeliveryDelayLabel =
+    params.deliveryDelayLabel !== undefined
+      ? String(params.deliveryDelayLabel || '').trim().slice(0, 80)
+      : existing
+        ? String(existing.delivery_delay_label || '')
+        : '';
+  const cleanDeliveryZonesText =
+    params.deliveryZonesText !== undefined
+      ? String(params.deliveryZonesText || '').trim().slice(0, 220)
+      : existing
+        ? String(existing.delivery_zones_text || '')
+        : '';
+  const cleanPickupAddressNote =
+    params.pickupAddressNote !== undefined
+      ? String(params.pickupAddressNote || '').trim().slice(0, 200)
+      : existing
+        ? String(existing.pickup_address_note || '')
+        : '';
+
   if (existing) {
     db.prepare(`
       UPDATE businesses
-      SET slug = ?, canonical_asset_id = ?, business_name = ?, category = ?, tagline = ?,
+      SET slug = ?, canonical_asset_id = ?, client_id = ?, business_name = ?, category = ?, tagline = ?,
           description = ?, country_code = ?, city = ?, address_text = ?,
           whatsapp_phone = ?, call_phone = ?, email_public = ?, website_url = ?,
           opening_hours_json = ?, social_links_json = ?, logo_url = ?, cover_image_url = ?,
-          theme_color = ?, currency = ?, status = ?, updated_at = ?
+          theme_color = ?, currency = ?, status = ?, affiliate_enabled = ?, affiliate_default_bps = ?,
+          affiliate_payout_mode = ?, affiliate_attribution_days = ?, affiliate_note = ?,
+          delivery_mode = ?, delivery_fee_minor = ?, delivery_free_threshold_minor = ?,
+          delivery_delay_label = ?, delivery_zones_text = ?, pickup_address_note = ?,
+          updated_at = ?
       WHERE id = ? AND owner_user_id = ?
     `).run(
       slug,
       canonicalAsset.id,
+      cleanClientId,
       cleanName,
       String(params.category || existing.category || 'Commerce général').slice(0, 60),
       String(params.tagline ?? existing.tagline ?? '').slice(0, 160),
@@ -354,6 +620,17 @@ export function upsertBusiness(params: {
       sanitizeThemeColor(params.themeColor ?? existing.theme_color),
       String(params.currency ?? existing.currency ?? 'XOF').toUpperCase().slice(0, 6),
       status,
+      cleanAffiliateEnabled,
+      cleanAffiliateBps,
+      cleanAffiliatePayoutMode,
+      cleanAttributionDays,
+      cleanAffiliateNote,
+      cleanDeliveryMode,
+      cleanDeliveryFeeMinor,
+      cleanDeliveryFreeThreshold,
+      cleanDeliveryDelayLabel,
+      cleanDeliveryZonesText,
+      cleanPickupAddressNote,
       ts,
       bizId,
       params.ownerUserId
@@ -361,16 +638,21 @@ export function upsertBusiness(params: {
   } else {
     db.prepare(`
       INSERT INTO businesses (
-        id, owner_user_id, organization_id, slug, canonical_asset_id, business_name,
+        id, owner_user_id, organization_id, client_id, slug, canonical_asset_id, business_name,
         category, tagline, description, country_code, city, address_text,
         whatsapp_phone, call_phone, email_public, website_url, opening_hours_json,
         social_links_json, logo_url, cover_image_url, theme_color, currency,
-        status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        status, affiliate_enabled, affiliate_default_bps, affiliate_payout_mode,
+        affiliate_attribution_days, affiliate_note,
+        delivery_mode, delivery_fee_minor, delivery_free_threshold_minor,
+        delivery_delay_label, delivery_zones_text, pickup_address_note,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       bizId,
       params.ownerUserId,
       params.organizationId || null,
+      cleanClientId,
       slug,
       canonicalAsset.id,
       cleanName,
@@ -391,12 +673,76 @@ export function upsertBusiness(params: {
       sanitizeThemeColor(params.themeColor),
       String(params.currency || 'XOF').toUpperCase().slice(0, 6),
       status,
+      cleanAffiliateEnabled,
+      cleanAffiliateBps,
+      cleanAffiliatePayoutMode,
+      cleanAttributionDays,
+      cleanAffiliateNote,
+      cleanDeliveryMode,
+      cleanDeliveryFeeMinor,
+      cleanDeliveryFreeThreshold,
+      cleanDeliveryDelayLabel,
+      cleanDeliveryZonesText,
+      cleanPickupAddressNote,
       ts,
       ts
     );
   }
 
-  schedulePostgresTablesSync(['businesses', 'canonical_assets'], 600);
+  // Allow adding featured/initial products directly during storefront creation (up to 8 at once)
+  let addedInitial = 0;
+  if (Array.isArray(params.initialProducts) && params.initialProducts.length > 0) {
+    const bizCurrency = String(params.currency || (existing ? existing.currency : 'XOF') || 'XOF')
+      .toUpperCase()
+      .slice(0, 6);
+    for (const item of params.initialProducts.slice(0, 8)) {
+      const title = String(item?.title || '').trim().slice(0, 120);
+      if (!title) continue;
+      const itemType: BusinessProductRecord['itemType'] =
+        item.itemType && ['product', 'service', 'offer'].includes(item.itemType) ? item.itemType : 'product';
+      const cleanAffBps =
+        item.affiliateCommissionBps != null && Number.isFinite(Number(item.affiliateCommissionBps))
+          ? Math.max(0, Math.min(5000, Math.round(Number(item.affiliateCommissionBps))))
+          : null;
+      const cleanOptions = sanitizeProductOptions(item.options);
+      db.prepare(`
+        INSERT INTO business_products (
+          id, business_id, owner_user_id, item_type, title, description,
+          price_minor, compare_price_minor, currency, category_label, image_url,
+          studio_asset_id, affiliate_commission_bps, options_json, delivery_note,
+          is_featured, available, sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      `).run(
+        randomUUID(),
+        bizId,
+        params.ownerUserId,
+        itemType,
+        title,
+        String(item.description || '').trim().slice(0, 600),
+        Math.max(0, Math.round(Number(item.priceMinor || 0))),
+        item.comparePriceMinor != null && Number(item.comparePriceMinor) > 0
+          ? Math.round(Number(item.comparePriceMinor))
+          : null,
+        bizCurrency,
+        'Catalogue',
+        String(item.imageUrl || '').trim().slice(0, 500),
+        item.studioAssetId ? String(item.studioAssetId) : null,
+        cleanAffBps,
+        JSON.stringify(cleanOptions),
+        String(item.deliveryNote || '').trim().slice(0, 120),
+        item.isFeatured === false ? 0 : 1,
+        addedInitial,
+        ts,
+        ts
+      );
+      addedInitial += 1;
+    }
+  }
+
+  schedulePostgresTablesSync(
+    addedInitial > 0 ? ['businesses', 'canonical_assets', 'business_products'] : ['businesses', 'canonical_assets'],
+    600
+  );
   const saved = db
     .prepare('SELECT * FROM businesses WHERE id = ?')
     .get(bizId) as Record<string, unknown>;
@@ -429,6 +775,9 @@ export function addBusinessProduct(params: {
   categoryLabel?: string;
   imageUrl?: string;
   studioAssetId?: string | null;
+  affiliateCommissionBps?: number | null;
+  options?: ProductOptionGroup[];
+  deliveryNote?: string;
   isFeatured?: boolean;
 }): BusinessProductRecord {
   const db = getDb();
@@ -443,13 +792,19 @@ export function addBusinessProduct(params: {
   const ts = nowIso();
   const itemType: BusinessProductRecord['itemType'] =
     params.itemType && ['product', 'service', 'offer'].includes(params.itemType) ? params.itemType : 'product';
+  const cleanAffBps =
+    params.affiliateCommissionBps != null && Number.isFinite(Number(params.affiliateCommissionBps))
+      ? Math.max(0, Math.min(5000, Math.round(Number(params.affiliateCommissionBps))))
+      : null;
+  const cleanOptions = sanitizeProductOptions(params.options);
 
   db.prepare(`
     INSERT INTO business_products (
       id, business_id, owner_user_id, item_type, title, description,
       price_minor, compare_price_minor, currency, category_label, image_url,
-      studio_asset_id, is_featured, available, sort_order, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+      studio_asset_id, affiliate_commission_bps, options_json, delivery_note,
+      is_featured, available, sort_order, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
   `).run(
     id,
     biz.id,
@@ -465,6 +820,9 @@ export function addBusinessProduct(params: {
     String(params.categoryLabel || 'Catalogue').slice(0, 60),
     String(params.imageUrl || '').trim().slice(0, 500),
     params.studioAssetId ? String(params.studioAssetId) : null,
+    cleanAffBps,
+    JSON.stringify(cleanOptions),
+    String(params.deliveryNote || '').trim().slice(0, 120),
     params.isFeatured ? 1 : 0,
     ts,
     ts
@@ -474,6 +832,38 @@ export function addBusinessProduct(params: {
     .prepare('SELECT * FROM business_products WHERE id = ?')
     .get(id) as Record<string, unknown>;
   return mapProductRow(created);
+}
+
+export function updateBusinessProduct(params: {
+  productId: string;
+  ownerUserId: string;
+  isFeatured?: boolean;
+  available?: boolean;
+  options?: ProductOptionGroup[];
+  deliveryNote?: string;
+}): BusinessProductRecord {
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT * FROM business_products WHERE id = ? AND owner_user_id = ?')
+    .get(params.productId, params.ownerUserId) as Record<string, unknown> | undefined;
+  if (!existing) throw new Error('Produit introuvable ou accès refusé.');
+  const ts = nowIso();
+  const isFeatured = params.isFeatured !== undefined ? (params.isFeatured ? 1 : 0) : Number(existing.is_featured || 0);
+  const available = params.available !== undefined ? (params.available ? 1 : 0) : Number(existing.available ?? 1);
+  const optionsJson =
+    params.options !== undefined ? JSON.stringify(sanitizeProductOptions(params.options)) : String(existing.options_json || '[]');
+  const deliveryNote =
+    params.deliveryNote !== undefined ? String(params.deliveryNote || '').trim().slice(0, 120) : String(existing.delivery_note || '');
+
+  db.prepare(`
+    UPDATE business_products
+    SET is_featured = ?, available = ?, options_json = ?, delivery_note = ?, updated_at = ?
+    WHERE id = ? AND owner_user_id = ?
+  `).run(isFeatured, available, optionsJson, deliveryNote, ts, params.productId, params.ownerUserId);
+
+  schedulePostgresTablesSync(['business_products'], 600);
+  const updated = db.prepare('SELECT * FROM business_products WHERE id = ?').get(params.productId) as Record<string, unknown>;
+  return mapProductRow(updated);
 }
 
 export function deleteBusinessProduct(productId: string, ownerUserId: string): boolean {
@@ -500,7 +890,12 @@ export function recordBusinessEvent(params: {
     | 'local_order_created'
     | 'local_order_confirmed';
   sourceCampaignId?: string | null;
+  affiliateRef?: string | null;
   countryCode?: string;
+  city?: string | null;
+  region?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   deviceType?: string;
   revenueMinor?: number;
   idempotencyKey?: string;
@@ -509,13 +904,17 @@ export function recordBusinessEvent(params: {
   const ts = nowIso();
   const id = randomUUID();
   const country = (params.countryCode || 'ZZ').toUpperCase().slice(0, 2);
+  const cleanAffRef = params.affiliateRef
+    ? String(params.affiliateRef).trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48).toUpperCase() || null
+    : null;
 
   try {
     db.prepare(`
       INSERT OR IGNORE INTO business_events (
         id, idempotency_key, business_id, product_id, event_type,
-        source_campaign_id, country_code, device_type, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        source_campaign_id, affiliate_ref, country_code, city, region,
+        latitude, longitude, device_type, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       params.idempotencyKey || null,
@@ -523,7 +922,12 @@ export function recordBusinessEvent(params: {
       params.productId || null,
       params.eventType,
       params.sourceCampaignId || null,
+      cleanAffRef,
       country,
+      params.city ? String(params.city).slice(0, 80) : null,
+      params.region ? String(params.region).slice(0, 80) : null,
+      typeof params.latitude === 'number' && Number.isFinite(params.latitude) ? params.latitude : null,
+      typeof params.longitude === 'number' && Number.isFinite(params.longitude) ? params.longitude : null,
       String(params.deviceType || 'mobile').slice(0, 24),
       ts
     );
@@ -565,12 +969,17 @@ function generateOrderVerificationCode(): string {
 export function createBusinessOrderOrLead(params: {
   slug: string;
   productId?: string | null;
+  selectedOptions?: Record<string, string>;
+  items?: Array<{ productId: string; quantity?: number; selectedOptions?: Record<string, string> }>;
+  fulfillmentMode?: 'delivery' | 'pickup';
+  deliveryAddress?: string;
   customerName?: string;
   customerPhone?: string;
   note?: string;
   quantity?: number;
   sourceCampaignId?: string | null;
   sourceChannel?: string;
+  affiliateRef?: string | null;
   kind?: 'whatsapp' | 'quote';
   countryCode?: string;
 }): { order: BusinessOrderRecord; whatsappUrl: string | null } {
@@ -580,17 +989,100 @@ export function createBusinessOrderOrLead(params: {
     throw new Error('Vitrine publiée introuvable.');
   }
 
-  let product: BusinessProductRecord | null = null;
-  if (params.productId) {
+  const cleanAffRef = params.affiliateRef
+    ? String(params.affiliateRef).trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || null
+    : null;
+
+  const sanitizeOptSelection = (raw?: Record<string, string>): Record<string, string> => {
+    const res: Record<string, string> = {};
+    if (!raw || typeof raw !== 'object') return res;
+    for (const [k, v] of Object.entries(raw)) {
+      const ck = String(k || '').trim().slice(0, 40);
+      const cv = String(v || '').trim().slice(0, 60);
+      if (ck && cv) res[ck] = cv;
+    }
+    return res;
+  };
+
+  interface ResolvedCartLine {
+    product: BusinessProductRecord;
+    quantity: number;
+    selectedOptions: Record<string, string>;
+    lineSubtotalMinor: number;
+    lineCommissionMinor: number;
+  }
+
+  const cartLines: ResolvedCartLine[] = [];
+  if (Array.isArray(params.items) && params.items.length > 0) {
+    for (const rawItem of params.items.slice(0, 20)) {
+      if (!rawItem?.productId) continue;
+      const pRow = db
+        .prepare('SELECT * FROM business_products WHERE id = ? AND business_id = ?')
+        .get(rawItem.productId, biz.id) as Record<string, unknown> | undefined;
+      if (!pRow) continue;
+      const prod = mapProductRow(pRow);
+      const qty = Math.min(99, Math.max(1, Math.round(Number(rawItem.quantity || 1))));
+      const sub = prod.priceMinor * qty;
+      const effBps =
+        biz.affiliateEnabled && cleanAffRef
+          ? prod.affiliateCommissionBps != null
+            ? prod.affiliateCommissionBps
+            : biz.affiliateDefaultBps
+          : 0;
+      const comm = effBps > 0 && sub > 0 ? Math.round((sub * effBps) / 10000) : 0;
+      cartLines.push({
+        product: prod,
+        quantity: qty,
+        selectedOptions: sanitizeOptSelection(rawItem.selectedOptions),
+        lineSubtotalMinor: sub,
+        lineCommissionMinor: comm,
+      });
+    }
+  } else if (params.productId) {
     const pRow = db
       .prepare('SELECT * FROM business_products WHERE id = ? AND business_id = ?')
       .get(params.productId, biz.id) as Record<string, unknown> | undefined;
-    if (pRow) product = mapProductRow(pRow);
+    if (pRow) {
+      const prod = mapProductRow(pRow);
+      const qty = Math.min(99, Math.max(1, Math.round(Number(params.quantity || 1))));
+      const sub = prod.priceMinor * qty;
+      const effBps =
+        biz.affiliateEnabled && cleanAffRef
+          ? prod.affiliateCommissionBps != null
+            ? prod.affiliateCommissionBps
+            : biz.affiliateDefaultBps
+          : 0;
+      const comm = effBps > 0 && sub > 0 ? Math.round((sub * effBps) / 10000) : 0;
+      cartLines.push({
+        product: prod,
+        quantity: qty,
+        selectedOptions: sanitizeOptSelection(params.selectedOptions),
+        lineSubtotalMinor: sub,
+        lineCommissionMinor: comm,
+      });
+    }
   }
 
-  const quantity = Math.min(99, Math.max(1, Math.round(Number(params.quantity || 1))));
-  const unitPrice = product ? product.priceMinor : 0;
-  const amountMinor = unitPrice * quantity;
+  const primaryProduct = cartLines[0]?.product || null;
+  const totalQuantity = cartLines.reduce((acc, l) => acc + l.quantity, 0) || Math.min(99, Math.max(1, Math.round(Number(params.quantity || 1))));
+  const itemsSubtotalMinor = cartLines.reduce((acc, l) => acc + l.lineSubtotalMinor, 0);
+  const affiliateCommissionMinor = cartLines.reduce((acc, l) => acc + l.lineCommissionMinor, 0);
+
+  const fulfillmentMode: 'delivery' | 'pickup' =
+    params.fulfillmentMode === 'pickup' || biz.deliveryMode === 'pickup' || biz.deliveryMode === 'digital_service'
+      ? 'pickup'
+      : 'delivery';
+
+  let deliveryFeeAppliedMinor = 0;
+  if (fulfillmentMode === 'delivery' && cartLines.length > 0 && biz.deliveryFeeMinor > 0) {
+    const freeReached =
+      biz.deliveryFreeThresholdMinor != null &&
+      biz.deliveryFreeThresholdMinor > 0 &&
+      itemsSubtotalMinor >= biz.deliveryFreeThresholdMinor;
+    deliveryFeeAppliedMinor = freeReached ? 0 : biz.deliveryFeeMinor;
+  }
+
+  const amountMinor = itemsSubtotalMinor + deliveryFeeAppliedMinor;
 
   let code = generateOrderVerificationCode();
   for (let tries = 0; tries < 5; tries++) {
@@ -604,26 +1096,73 @@ export function createBusinessOrderOrLead(params: {
   const id = randomUUID();
   const ts = nowIso();
   const status: BusinessOrderRecord['status'] = params.kind === 'quote' ? 'quote_requested' : 'whatsapp_initiated';
+  const cleanDeliveryAddr = String(params.deliveryAddress || '').trim().slice(0, 180);
+  const cartSummaryNoteParts: string[] = [];
+  if (cartLines.length > 1) {
+    cartSummaryNoteParts.push(
+      cartLines
+        .map((l) => {
+          const opts = Object.entries(l.selectedOptions)
+            .map(([k, v]) => `${k}:${v}`)
+            .join(', ');
+          return `${l.product.title}${opts ? ` (${opts})` : ''} x${l.quantity}`;
+        })
+        .join(' + ')
+    );
+  } else if (cartLines.length === 1 && Object.keys(cartLines[0].selectedOptions).length > 0) {
+    cartSummaryNoteParts.push(
+      Object.entries(cartLines[0].selectedOptions)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(' · ')
+    );
+  }
+  if (cartLines.length > 0 && biz.deliveryMode !== 'digital_service') {
+    const modeTxt =
+      fulfillmentMode === 'pickup'
+        ? 'Retrait sur place'
+        : `Livraison${cleanDeliveryAddr ? ` (${cleanDeliveryAddr})` : ''}${deliveryFeeAppliedMinor > 0 ? ` · +${deliveryFeeAppliedMinor.toLocaleString('fr-FR')} ${biz.currency}` : biz.deliveryFreeThresholdMinor && itemsSubtotalMinor >= biz.deliveryFreeThresholdMinor ? ' · Offerte' : ''}`;
+    cartSummaryNoteParts.push(modeTxt);
+  }
+  if (params.note && String(params.note).trim()) {
+    cartSummaryNoteParts.push(String(params.note).trim());
+  }
+  const combinedNote = cartSummaryNoteParts.join(' | ').slice(0, 500);
+
+  const storedOptionsPayload = {
+    fulfillmentMode: cartLines.length > 0 ? fulfillmentMode : null,
+    deliveryAddress: cleanDeliveryAddr || null,
+    deliveryFeeAppliedMinor,
+    items: cartLines.map((l) => ({
+      productId: l.product.id,
+      title: l.product.title,
+      quantity: l.quantity,
+      unitPriceMinor: l.product.priceMinor,
+      selectedOptions: l.selectedOptions,
+    })),
+  };
 
   db.prepare(`
     INSERT INTO business_orders (
       id, business_id, product_id, verification_code, customer_name, customer_phone,
       note, quantity, declared_amount_minor, currency, source_campaign_id, source_channel,
-      status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      affiliate_ref, affiliate_commission_minor, selected_options_json, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     biz.id,
-    product?.id || null,
+    primaryProduct?.id || null,
     code,
     String(params.customerName || '').trim().slice(0, 100),
     String(params.customerPhone || '').trim().slice(0, 32),
-    String(params.note || '').trim().slice(0, 500),
-    quantity,
+    combinedNote,
+    totalQuantity,
     amountMinor,
-    product?.currency || biz.currency,
+    primaryProduct?.currency || biz.currency,
     params.sourceCampaignId ? String(params.sourceCampaignId).slice(0, 64) : null,
-    String(params.sourceChannel || 'vitrine').slice(0, 32),
+    String(params.sourceChannel || (cleanAffRef ? 'affiliation_locale' : 'vitrine')).slice(0, 32),
+    cleanAffRef,
+    affiliateCommissionMinor,
+    JSON.stringify(storedOptionsPayload),
     status,
     ts,
     ts
@@ -631,25 +1170,59 @@ export function createBusinessOrderOrLead(params: {
 
   recordBusinessEvent({
     businessId: biz.id,
-    productId: product?.id || null,
+    productId: primaryProduct?.id || null,
     eventType: params.kind === 'quote' ? 'local_quote_request' : 'local_whatsapp_click',
     sourceCampaignId: params.sourceCampaignId,
+    affiliateRef: cleanAffRef,
     countryCode: params.countryCode || biz.countryCode,
+    city: biz.city,
   });
   recordBusinessEvent({
     businessId: biz.id,
-    productId: product?.id || null,
+    productId: primaryProduct?.id || null,
     eventType: 'local_order_created',
     sourceCampaignId: params.sourceCampaignId,
+    affiliateRef: cleanAffRef,
     countryCode: params.countryCode || biz.countryCode,
+    city: biz.city,
   });
 
   schedulePostgresTablesSync(['business_orders'], 600);
 
   const phoneDigits = sanitizePhoneDigits(biz.whatsappPhone || biz.callPhone);
-  const msg = product
-    ? `Bonjour ${biz.businessName} ! Je souhaite commander : ${product.title} (x${quantity}${amountMinor > 0 ? ` · ${amountMinor.toLocaleString('fr-FR')} ${biz.currency}` : ''}). Code vérifié : [${code}]`
-    : `Bonjour ${biz.businessName} ! Je vous contacte depuis votre vitrine WhatsAds. Code référence : [${code}]`;
+  const affSuffix = cleanAffRef ? ` (Partenaire: ${cleanAffRef})` : '';
+  let msg = '';
+  if (cartLines.length > 1) {
+    const lineSummary = cartLines
+      .map((l) => {
+        const opts = Object.entries(l.selectedOptions)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(', ');
+        return `• ${l.product.title}${opts ? ` [${opts}]` : ''} x${l.quantity}${l.lineSubtotalMinor > 0 ? ` = ${l.lineSubtotalMinor.toLocaleString('fr-FR')} ${biz.currency}` : ''}`;
+      })
+      .join('\n');
+    const modeLine =
+      fulfillmentMode === 'pickup'
+        ? '\nMode : Retrait sur place'
+        : `\nLivraison${cleanDeliveryAddr ? ` : ${cleanDeliveryAddr}` : ''}${deliveryFeeAppliedMinor > 0 ? ` (+${deliveryFeeAppliedMinor.toLocaleString('fr-FR')} ${biz.currency})` : ' (offerte / selon zone)'}`;
+    msg = `Bonjour ${biz.businessName} ! Voici ma commande :\n${lineSummary}${modeLine}${amountMinor > 0 ? `\nTotal estimé : ${amountMinor.toLocaleString('fr-FR')} ${biz.currency}` : ''}\nCode vérifié : [${code}]${affSuffix}`;
+  } else if (primaryProduct) {
+    const opts = Object.entries(cartLines[0].selectedOptions)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join(', ');
+    const optPart = opts ? ` [${opts}]` : '';
+    const modePart =
+      biz.deliveryMode !== 'digital_service'
+        ? fulfillmentMode === 'pickup'
+          ? ' · Retrait sur place'
+          : cleanDeliveryAddr
+            ? ` · Livraison: ${cleanDeliveryAddr}`
+            : ''
+        : '';
+    msg = `Bonjour ${biz.businessName} ! Je souhaite commander : ${primaryProduct.title}${optPart} (x${totalQuantity}${amountMinor > 0 ? ` · ${amountMinor.toLocaleString('fr-FR')} ${biz.currency}` : ''})${modePart}. Code vérifié : [${code}]${affSuffix}`;
+  } else {
+    msg = `Bonjour ${biz.businessName} ! Je vous contacte depuis votre vitrine WhatsAds. Code référence : [${code}]${affSuffix}`;
+  }
   const whatsappUrl = phoneDigits ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(msg)}` : null;
 
   const row = db
@@ -687,36 +1260,109 @@ export function listBusinessOrders(businessId: string, ownerUserId: string): Bus
 export function updateBusinessOrderStatus(params: {
   orderId: string;
   ownerUserId: string;
+  isAdmin?: boolean;
   status: 'confirmed_sale' | 'cancelled';
   confirmedAmountMinor?: number;
-}): BusinessOrderRecord {
+}): BusinessOrderRecord & { payoutWarning?: string | null } {
   const db = getDb();
   const row = db
     .prepare(`
-      SELECT o.*, b.owner_user_id, b.country_code
+      SELECT o.*, b.owner_user_id, b.country_code, b.city, b.affiliate_enabled,
+             b.affiliate_default_bps, b.affiliate_payout_mode, p.affiliate_commission_bps
       FROM business_orders o
       INNER JOIN businesses b ON b.id = o.business_id
+      LEFT JOIN business_products p ON p.id = o.product_id
       WHERE o.id = ?
     `)
     .get(params.orderId) as Record<string, unknown> | undefined;
-  if (!row || String(row.owner_user_id) !== params.ownerUserId) {
+  if (!row || (!params.isAdmin && String(row.owner_user_id) !== params.ownerUserId)) {
     throw new Error('Commande introuvable ou accès refusé.');
   }
 
   const prevStatus = String(row.status);
+  const prevPayoutStatus = String(row.affiliate_payout_status || 'none') as AffiliatePayoutStatus;
   const ts = nowIso();
   const nextAmount =
     params.confirmedAmountMinor != null && Number.isFinite(Number(params.confirmedAmountMinor))
       ? Math.max(0, Math.round(Number(params.confirmedAmountMinor)))
       : Math.max(0, Number(row.declared_amount_minor || 0));
+  const affRef = row.affiliate_ref ? String(row.affiliate_ref).trim().toUpperCase() : null;
+  const affEnabled = Number(row.affiliate_enabled || 0) === 1 && Boolean(affRef);
+  const affBps = affEnabled
+    ? row.affiliate_commission_bps != null
+      ? Math.max(0, Math.min(5000, Number(row.affiliate_commission_bps)))
+      : Math.max(0, Math.min(5000, Number(row.affiliate_default_bps ?? 1000)))
+    : 0;
+  const nextAffComm =
+    params.status === 'cancelled'
+      ? prevPayoutStatus === 'paid_wallet'
+        ? Number(row.affiliate_commission_minor || 0)
+        : 0
+      : affEnabled && affBps > 0 && nextAmount > 0
+        ? Math.round((nextAmount * affBps) / 10000)
+        : Number(row.affiliate_commission_minor || 0);
+
+  let nextPayoutStatus: AffiliatePayoutStatus = prevPayoutStatus;
+  let paidAt: string | null = row.affiliate_paid_at ? String(row.affiliate_paid_at) : null;
+  let paidBy: string | null = row.affiliate_paid_by ? String(row.affiliate_paid_by) : null;
+  let paidTxId: string | null = row.affiliate_payout_tx_id ? String(row.affiliate_payout_tx_id) : null;
+  let payoutWarning: string | null = null;
+
+  if (params.status === 'cancelled' && prevPayoutStatus !== 'paid_wallet') {
+    nextPayoutStatus = 'none';
+  } else if (params.status === 'confirmed_sale' && nextAffComm > 0 && affRef && prevPayoutStatus !== 'paid_wallet' && prevPayoutStatus !== 'paid_manual') {
+    const mode: AffiliatePayoutMode = String(row.affiliate_payout_mode || 'manual') === 'auto_wallet' ? 'auto_wallet' : 'manual';
+    if (mode === 'auto_wallet') {
+      const pub = resolvePublisherByAffiliateRef(affRef);
+      if (!pub) {
+        nextPayoutStatus = 'pending_manual';
+        payoutWarning = `Code partenaire ${affRef} non rattaché à un compte éditeur actif : commission passée en validation manuelle.`;
+      } else {
+        try {
+          const tx = settleLocalAffiliateWalletPayout({
+            ownerUserId: String(row.owner_user_id),
+            publisherUserId: pub.id,
+            currency: String(row.currency || 'XOF'),
+            amountMinor: nextAffComm,
+            orderId: params.orderId,
+            verificationCode: String(row.verification_code || ''),
+            affiliateRef: affRef,
+            createdBy: params.ownerUserId,
+          });
+          nextPayoutStatus = 'paid_wallet';
+          paidAt = ts;
+          paidBy = params.ownerUserId;
+          paidTxId = tx.transactionId;
+        } catch (err) {
+          nextPayoutStatus = 'pending_manual';
+          payoutWarning = `Paiement auto portefeuille impossible (${err instanceof Error ? err.message : 'solde insuffisant'}). Commission conservée en attente de paiement manuel.`;
+        }
+      }
+    } else {
+      nextPayoutStatus = 'pending_manual';
+    }
+  }
 
   db.prepare(`
     UPDATE business_orders
-    SET status = ?, declared_amount_minor = ?,
+    SET status = ?, declared_amount_minor = ?, affiliate_commission_minor = ?,
+        affiliate_payout_status = ?, affiliate_paid_at = ?, affiliate_paid_by = ?, affiliate_payout_tx_id = ?,
         verified_by_owner_at = CASE WHEN ? = 'confirmed_sale' THEN ? ELSE verified_by_owner_at END,
         updated_at = ?
     WHERE id = ?
-  `).run(params.status, nextAmount, params.status, ts, ts, params.orderId);
+  `).run(
+    params.status,
+    nextAmount,
+    nextAffComm,
+    nextPayoutStatus,
+    paidAt,
+    paidBy,
+    paidTxId,
+    params.status,
+    ts,
+    ts,
+    params.orderId
+  );
 
   if (params.status === 'confirmed_sale' && prevStatus !== 'confirmed_sale') {
     recordBusinessEvent({
@@ -724,10 +1370,86 @@ export function updateBusinessOrderStatus(params: {
       productId: row.product_id ? String(row.product_id) : null,
       eventType: 'local_order_confirmed',
       sourceCampaignId: row.source_campaign_id ? String(row.source_campaign_id) : null,
+      affiliateRef: affRef,
       countryCode: String(row.country_code || 'ZZ'),
+      city: row.city ? String(row.city) : null,
       revenueMinor: nextAmount,
     });
   }
+
+  schedulePostgresTablesSync(['business_orders'], 600);
+  const updated = db
+    .prepare(`
+      SELECT o.*, p.title AS product_title
+      FROM business_orders o
+      LEFT JOIN business_products p ON p.id = o.product_id
+      WHERE o.id = ?
+    `)
+    .get(params.orderId) as Record<string, unknown>;
+  return { ...mapOrderRow(updated), payoutWarning };
+}
+
+export function settleBusinessOrderAffiliatePayout(params: {
+  orderId: string;
+  actorUserId: string;
+  isAdmin?: boolean;
+  mode: 'manual' | 'wallet';
+}): BusinessOrderRecord {
+  const db = getDb();
+  const row = db
+    .prepare(`
+      SELECT o.*, b.owner_user_id
+      FROM business_orders o
+      INNER JOIN businesses b ON b.id = o.business_id
+      WHERE o.id = ?
+    `)
+    .get(params.orderId) as Record<string, unknown> | undefined;
+  if (!row || (!params.isAdmin && String(row.owner_user_id) !== params.actorUserId)) {
+    throw new Error('Commande introuvable ou accès refusé.');
+  }
+  if (String(row.status) !== 'confirmed_sale') {
+    throw new Error('La commission ne peut être réglée que sur une vente confirmée.');
+  }
+  const commMinor = Math.max(0, Number(row.affiliate_commission_minor || 0));
+  if (commMinor <= 0) {
+    throw new Error('Aucune commission à régler sur cette commande.');
+  }
+  const curStatus = String(row.affiliate_payout_status || 'none');
+  if (curStatus === 'paid_manual' || curStatus === 'paid_wallet') {
+    throw new Error('Cette commission a déjà été réglée.');
+  }
+  const affRef = String(row.affiliate_ref || '').trim().toUpperCase();
+  if (!affRef) throw new Error('Aucun code partenaire associé.');
+
+  const ts = nowIso();
+  let nextStatus: AffiliatePayoutStatus = 'paid_manual';
+  let txId: string | null = null;
+
+  if (params.mode === 'wallet') {
+    const pub = resolvePublisherByAffiliateRef(affRef);
+    if (!pub) {
+      throw new Error(`Code partenaire ${affRef} introuvable parmi les éditeurs inscrits.`);
+    }
+    const tx = settleLocalAffiliateWalletPayout({
+      ownerUserId: String(row.owner_user_id),
+      publisherUserId: pub.id,
+      currency: String(row.currency || 'XOF'),
+      amountMinor: commMinor,
+      orderId: params.orderId,
+      verificationCode: String(row.verification_code || ''),
+      affiliateRef: affRef,
+      createdBy: params.actorUserId,
+    });
+    nextStatus = 'paid_wallet';
+    txId = tx.transactionId;
+  }
+
+  db.prepare(`
+    UPDATE business_orders
+    SET affiliate_payout_status = ?, affiliate_paid_at = ?, affiliate_paid_by = ?,
+        affiliate_payout_tx_id = ?, updated_at = ?
+    WHERE id = ?
+  `).run(nextStatus, ts, params.actorUserId, txId, ts, params.orderId);
 
   schedulePostgresTablesSync(['business_orders'], 600);
   const updated = db
@@ -743,6 +1465,404 @@ export function updateBusinessOrderStatus(params: {
 
 export function getBusinessDashboardStats(businessId: string, days = 30) {
   return getRollupTotals({ scopeType: 'local_store', scopeId: businessId, days });
+}
+
+export function recordBusinessFallbackImpression(businessId: string): void {
+  if (!businessId) return;
+  try {
+    const db = getDb();
+    db.prepare('UPDATE businesses SET fallback_impressions_count = fallback_impressions_count + 1 WHERE id = ?').run(businessId);
+  } catch {}
+}
+
+export interface BusinessRoasCampaignRow {
+  campaignId: string;
+  campaignTitle: string;
+  domain: 'social' | 'web_ads' | 'direct';
+  ordersCount: number;
+  revenueMinor: number;
+  spendMinor: number;
+  roas: number | null;
+}
+
+export interface BusinessRoasSummary {
+  totalConfirmedOrders: number;
+  totalConfirmedRevenueMinor: number;
+  totalAttributedSpendMinor: number;
+  overallRoas: number | null;
+  byCampaign: BusinessRoasCampaignRow[];
+}
+
+export function getBusinessRoasSummary(businessId: string): BusinessRoasSummary {
+  const db = getDb();
+  const rows = db
+    .prepare(`
+      SELECT COALESCE(NULLIF(TRIM(source_campaign_id), ''), '__direct__') AS cid,
+             COUNT(*) AS orders_count,
+             COALESCE(SUM(declared_amount_minor), 0) AS revenue_minor
+      FROM business_orders
+      WHERE business_id = ? AND status = 'confirmed_sale'
+      GROUP BY cid
+      ORDER BY revenue_minor DESC
+    `)
+    .all(businessId) as Array<{ cid: string; orders_count: number; revenue_minor: number }>;
+
+  let totalConfirmedOrders = 0;
+  let totalConfirmedRevenueMinor = 0;
+  let totalAttributedSpendMinor = 0;
+  const byCampaign: BusinessRoasCampaignRow[] = [];
+
+  for (const r of rows) {
+    const ordersCount = Number(r.orders_count || 0);
+    const revenueMinor = Number(r.revenue_minor || 0);
+    totalConfirmedOrders += ordersCount;
+    totalConfirmedRevenueMinor += revenueMinor;
+
+    if (r.cid === '__direct__') {
+      byCampaign.push({
+        campaignId: '__direct__',
+        campaignTitle: 'Trafic direct / QR / SEO',
+        domain: 'direct',
+        ordersCount,
+        revenueMinor,
+        spendMinor: 0,
+        roas: null,
+      });
+      continue;
+    }
+
+    let campaignTitle = `Campagne ${r.cid.slice(0, 8)}`;
+    let domain: 'social' | 'web_ads' | 'direct' = 'social';
+    let spendMinor = 0;
+
+    const soc = db
+      .prepare('SELECT title, budget_spent_minor FROM campaigns WHERE id = ?')
+      .get(r.cid) as { title?: string; budget_spent_minor?: number } | undefined;
+    if (soc) {
+      campaignTitle = String(soc.title || campaignTitle);
+      spendMinor = Math.max(0, Number(soc.budget_spent_minor || 0));
+      domain = 'social';
+    } else {
+      const wc = db
+        .prepare('SELECT title, budget_spent_minor FROM web_campaigns WHERE id = ?')
+        .get(r.cid) as { title?: string; budget_spent_minor?: number } | undefined;
+      if (wc) {
+        campaignTitle = String(wc.title || campaignTitle);
+        spendMinor = Math.max(0, Number(wc.budget_spent_minor || 0));
+        domain = 'web_ads';
+      }
+    }
+
+    totalAttributedSpendMinor += spendMinor;
+    const roas = spendMinor > 0 ? Math.round((revenueMinor / spendMinor) * 100) / 100 : null;
+    byCampaign.push({
+      campaignId: r.cid,
+      campaignTitle,
+      domain,
+      ordersCount,
+      revenueMinor,
+      spendMinor,
+      roas,
+    });
+  }
+
+  const overallRoas =
+    totalAttributedSpendMinor > 0
+      ? Math.round((totalConfirmedRevenueMinor / totalAttributedSpendMinor) * 100) / 100
+      : null;
+
+  return {
+    totalConfirmedOrders,
+    totalConfirmedRevenueMinor,
+    totalAttributedSpendMinor,
+    overallRoas,
+    byCampaign,
+  };
+}
+
+export interface BusinessAffiliateSummary {
+  pendingOrders: number;
+  confirmedOrders: number;
+  totalCommissionMinor: number;
+  topAffiliates: Array<{ ref: string; ordersCount: number; confirmedCount: number; commissionMinor: number }>;
+}
+
+export function getBusinessAffiliateSummary(businessId: string): BusinessAffiliateSummary {
+  const db = getDb();
+  const rows = db
+    .prepare(`
+      SELECT affiliate_ref,
+             COUNT(*) AS orders_count,
+             SUM(CASE WHEN status = 'confirmed_sale' THEN 1 ELSE 0 END) AS confirmed_count,
+             SUM(CASE WHEN status = 'confirmed_sale' THEN affiliate_commission_minor ELSE 0 END) AS confirmed_comm,
+             SUM(CASE WHEN status IN ('whatsapp_initiated','quote_requested') THEN 1 ELSE 0 END) AS pending_count
+      FROM business_orders
+      WHERE business_id = ? AND affiliate_ref IS NOT NULL AND LENGTH(TRIM(affiliate_ref)) > 0
+      GROUP BY affiliate_ref
+      ORDER BY confirmed_comm DESC, orders_count DESC
+      LIMIT 20
+    `)
+    .all(businessId) as Array<{
+      affiliate_ref: string;
+      orders_count: number;
+      confirmed_count: number;
+      confirmed_comm: number;
+      pending_count: number;
+    }>;
+
+  let pendingOrders = 0;
+  let confirmedOrders = 0;
+  let totalCommissionMinor = 0;
+  const topAffiliates = rows.map((r) => {
+    const p = Number(r.pending_count || 0);
+    const c = Number(r.confirmed_count || 0);
+    const comm = Number(r.confirmed_comm || 0);
+    pendingOrders += p;
+    confirmedOrders += c;
+    totalCommissionMinor += comm;
+    return {
+      ref: String(r.affiliate_ref),
+      ordersCount: Number(r.orders_count || 0),
+      confirmedCount: c,
+      commissionMinor: comm,
+    };
+  });
+
+  return { pendingOrders, confirmedOrders, totalCommissionMinor, topAffiliates };
+}
+
+export function getPublicAffiliateStorefronts(countryCode?: string, limit = 20) {
+  const db = getDb();
+  const cleanCountry = countryCode && countryCode.trim() ? countryCode.trim().toUpperCase().slice(0, 2) : null;
+  const rows = (cleanCountry
+    ? db
+        .prepare(`
+          SELECT id, slug, business_name, category, city, country_code, tagline, currency,
+                 affiliate_default_bps, affiliate_payout_mode, affiliate_attribution_days,
+                 affiliate_note, cover_image_url, logo_url
+          FROM businesses
+          WHERE status = 'published' AND affiliate_enabled = 1
+          ORDER BY CASE WHEN country_code = ? THEN 0 ELSE 1 END, updated_at DESC
+          LIMIT ?
+        `)
+        .all(cleanCountry, limit)
+    : db
+        .prepare(`
+          SELECT id, slug, business_name, category, city, country_code, tagline, currency,
+                 affiliate_default_bps, affiliate_payout_mode, affiliate_attribution_days,
+                 affiliate_note, cover_image_url, logo_url
+          FROM businesses
+          WHERE status = 'published' AND affiliate_enabled = 1
+          ORDER BY updated_at DESC
+          LIMIT ?
+        `)
+        .all(limit)) as Array<Record<string, unknown>>;
+
+  const customRatesStmt = db.prepare(
+    `SELECT id, title, price_minor, currency, affiliate_commission_bps
+     FROM business_products
+     WHERE business_id = ? AND available = 1 AND affiliate_commission_bps IS NOT NULL
+     ORDER BY is_featured DESC, created_at DESC
+     LIMIT 8`
+  );
+
+  return rows.map((r) => {
+    const bizId = String(r.id);
+    const customProducts = customRatesStmt.all(bizId) as Array<Record<string, unknown>>;
+    return {
+      id: bizId,
+      slug: String(r.slug),
+      businessName: String(r.business_name),
+      category: String(r.category || 'Commerce général'),
+      city: String(r.city || ''),
+      countryCode: String(r.country_code || 'BJ'),
+      tagline: String(r.tagline || ''),
+      currency: String(r.currency || 'XOF'),
+      commissionPercent: Math.round(Number(r.affiliate_default_bps ?? 1000) / 100),
+      payoutMode: (String(r.affiliate_payout_mode || 'manual') === 'auto_wallet' ? 'auto_wallet' : 'manual') as AffiliatePayoutMode,
+      attributionDays: Math.max(1, Math.min(90, Number(r.affiliate_attribution_days ?? 30))),
+      affiliateNote: String(r.affiliate_note || ''),
+      coverImageUrl: String(r.cover_image_url || ''),
+      logoUrl: String(r.logo_url || ''),
+      productRates: customProducts.map((p) => ({
+        id: String(p.id),
+        title: String(p.title),
+        priceMinor: Math.max(0, Number(p.price_minor || 0)),
+        currency: String(p.currency || r.currency || 'XOF'),
+        commissionPercent: Math.round(Number(p.affiliate_commission_bps || 0) / 100),
+      })),
+    };
+  });
+}
+
+export function getPublisherAffiliateDashboard(publisherUserId: string, countryCode?: string) {
+  const db = getDb();
+  const refCode = buildPublisherAffiliateRef(publisherUserId);
+  const offers = getPublicAffiliateStorefronts(countryCode, 50);
+
+  const eventRows = db
+    .prepare(
+      `SELECT business_id,
+              SUM(CASE WHEN event_type IN ('local_store_view','local_product_view') THEN 1 ELSE 0 END) AS views_count,
+              SUM(CASE WHEN event_type = 'local_whatsapp_click' THEN 1 ELSE 0 END) AS wa_clicks,
+              SUM(CASE WHEN event_type = 'local_phone_click' THEN 1 ELSE 0 END) AS phone_clicks
+       FROM business_events
+       WHERE UPPER(COALESCE(affiliate_ref, '')) = UPPER(?)
+       GROUP BY business_id`
+    )
+    .all(refCode) as Array<{ business_id: string; views_count: number; wa_clicks: number; phone_clicks: number }>;
+  const eventMap = new Map(eventRows.map((r) => [String(r.business_id), r]));
+
+  const orderAggRows = db
+    .prepare(
+      `SELECT business_id,
+              COUNT(*) AS orders_count,
+              SUM(CASE WHEN status IN ('whatsapp_initiated','quote_requested') THEN 1 ELSE 0 END) AS pending_orders,
+              SUM(CASE WHEN status = 'confirmed_sale' THEN 1 ELSE 0 END) AS confirmed_sales,
+              SUM(CASE WHEN status = 'confirmed_sale' AND affiliate_payout_status = 'pending_manual' THEN affiliate_commission_minor ELSE 0 END) AS pending_comm_minor,
+              SUM(CASE WHEN status = 'confirmed_sale' AND affiliate_payout_status IN ('paid_manual','paid_wallet') THEN affiliate_commission_minor ELSE 0 END) AS paid_comm_minor
+       FROM business_orders
+       WHERE UPPER(COALESCE(affiliate_ref, '')) = UPPER(?)
+       GROUP BY business_id`
+    )
+    .all(refCode) as Array<{
+      business_id: string;
+      orders_count: number;
+      pending_orders: number;
+      confirmed_sales: number;
+      pending_comm_minor: number;
+      paid_comm_minor: number;
+    }>;
+  const orderAggMap = new Map(orderAggRows.map((r) => [String(r.business_id), r]));
+
+  const enrichedOffers = offers.map((o) => {
+    const ev = eventMap.get(o.id);
+    const ord = orderAggMap.get(o.id);
+    return {
+      ...o,
+      myViews: Number(ev?.views_count || 0),
+      myWhatsappClicks: Number(ev?.wa_clicks || 0),
+      myOrdersCount: Number(ord?.orders_count || 0),
+      myPendingOrders: Number(ord?.pending_orders || 0),
+      myConfirmedSales: Number(ord?.confirmed_sales || 0),
+      myPendingCommissionMinor: Number(ord?.pending_comm_minor || 0),
+      myPaidCommissionMinor: Number(ord?.paid_comm_minor || 0),
+    };
+  });
+
+  const orderRows = db
+    .prepare(
+      `SELECT o.id, o.business_id, b.business_name, b.slug AS business_slug, p.title AS product_title,
+              o.verification_code, o.quantity, o.declared_amount_minor, o.currency,
+              o.affiliate_commission_minor, o.affiliate_payout_status, o.affiliate_paid_at,
+              o.status, o.created_at
+       FROM business_orders o
+       INNER JOIN businesses b ON b.id = o.business_id
+       LEFT JOIN business_products p ON p.id = o.product_id
+       WHERE UPPER(COALESCE(o.affiliate_ref, '')) = UPPER(?)
+       ORDER BY o.created_at DESC
+       LIMIT 100`
+    )
+    .all(refCode) as Array<Record<string, unknown>>;
+
+  const totals = {
+    views: enrichedOffers.reduce((s, o) => s + o.myViews, 0),
+    whatsappClicks: enrichedOffers.reduce((s, o) => s + o.myWhatsappClicks, 0),
+    ordersCount: enrichedOffers.reduce((s, o) => s + o.myOrdersCount, 0),
+    confirmedSales: enrichedOffers.reduce((s, o) => s + o.myConfirmedSales, 0),
+    pendingCommissionMinor: enrichedOffers.reduce((s, o) => s + o.myPendingCommissionMinor, 0),
+    paidCommissionMinor: enrichedOffers.reduce((s, o) => s + o.myPaidCommissionMinor, 0),
+  };
+
+  return {
+    refCode,
+    totals,
+    offers: enrichedOffers,
+    orders: orderRows.map((r) => ({
+      id: String(r.id),
+      businessId: String(r.business_id),
+      businessName: String(r.business_name || ''),
+      businessSlug: String(r.business_slug || ''),
+      productTitle: r.product_title ? String(r.product_title) : null,
+      verificationCode: String(r.verification_code || ''),
+      quantity: Math.max(1, Number(r.quantity || 1)),
+      amountMinor: Math.max(0, Number(r.declared_amount_minor || 0)),
+      currency: String(r.currency || 'XOF'),
+      commissionMinor: Math.max(0, Number(r.affiliate_commission_minor || 0)),
+      payoutStatus: String(r.affiliate_payout_status || 'none') as AffiliatePayoutStatus,
+      paidAt: r.affiliate_paid_at ? String(r.affiliate_paid_at) : null,
+      status: String(r.status || 'whatsapp_initiated'),
+      createdAt: String(r.created_at),
+    })),
+  };
+}
+
+export function listAllBusinessesForAdmin(limit = 100) {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT b.*, u.full_name AS owner_name, u.email AS owner_email, u.role AS owner_role,
+              (SELECT COUNT(*) FROM business_orders o WHERE o.business_id = b.id AND o.status = 'confirmed_sale') AS confirmed_sales,
+              (SELECT COALESCE(SUM(o.declared_amount_minor), 0) FROM business_orders o WHERE o.business_id = b.id AND o.status = 'confirmed_sale') AS confirmed_revenue_minor,
+              (SELECT COALESCE(SUM(o.affiliate_commission_minor), 0) FROM business_orders o WHERE o.business_id = b.id AND o.status = 'confirmed_sale' AND o.affiliate_payout_status = 'pending_manual') AS pending_comm_minor,
+              (SELECT COALESCE(SUM(o.affiliate_commission_minor), 0) FROM business_orders o WHERE o.business_id = b.id AND o.status = 'confirmed_sale' AND o.affiliate_payout_status IN ('paid_manual','paid_wallet')) AS paid_comm_minor
+       FROM businesses b
+       LEFT JOIN users u ON u.id = b.owner_user_id
+       ORDER BY b.updated_at DESC
+       LIMIT ?`
+    )
+    .all(limit) as Array<Record<string, unknown>>;
+
+  return rows.map((r) => ({
+    ...mapBusinessRow(r),
+    ownerName: String(r.owner_name || 'Marchand'),
+    ownerEmail: String(r.owner_email || ''),
+    ownerRole: String(r.owner_role || 'advertiser'),
+    confirmedSales: Number(r.confirmed_sales || 0),
+    confirmedRevenueMinor: Number(r.confirmed_revenue_minor || 0),
+    pendingCommissionMinor: Number(r.pending_comm_minor || 0),
+    paidCommissionMinor: Number(r.paid_comm_minor || 0),
+  }));
+}
+
+export function adminUpdateBusinessAffiliateConfig(params: {
+  businessId: string;
+  affiliateEnabled?: boolean;
+  affiliateDefaultBps?: number;
+  affiliatePayoutMode?: AffiliatePayoutMode;
+  affiliateAttributionDays?: number;
+  affiliateNote?: string;
+}): BusinessRecord {
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM businesses WHERE id = ?').get(params.businessId) as Record<string, unknown> | undefined;
+  if (!existing) throw new Error('Vitrine introuvable.');
+  const ts = nowIso();
+  const enabled = params.affiliateEnabled !== undefined ? (params.affiliateEnabled ? 1 : 0) : Number(existing.affiliate_enabled || 0);
+  const bps =
+    params.affiliateDefaultBps !== undefined && Number.isFinite(Number(params.affiliateDefaultBps))
+      ? Math.max(0, Math.min(5000, Math.round(Number(params.affiliateDefaultBps))))
+      : Math.max(0, Math.min(5000, Number(existing.affiliate_default_bps ?? 1000)));
+  const mode: AffiliatePayoutMode =
+    params.affiliatePayoutMode === 'auto_wallet' || params.affiliatePayoutMode === 'manual'
+      ? params.affiliatePayoutMode
+      : String(existing.affiliate_payout_mode) === 'auto_wallet'
+        ? 'auto_wallet'
+        : 'manual';
+  const days =
+    params.affiliateAttributionDays !== undefined && Number.isFinite(Number(params.affiliateAttributionDays))
+      ? Math.max(1, Math.min(90, Math.round(Number(params.affiliateAttributionDays))))
+      : Math.max(1, Math.min(90, Number(existing.affiliate_attribution_days ?? 30)));
+  const note = params.affiliateNote !== undefined ? String(params.affiliateNote || '').trim().slice(0, 400) : String(existing.affiliate_note || '');
+
+  db.prepare(
+    `UPDATE businesses
+     SET affiliate_enabled = ?, affiliate_default_bps = ?, affiliate_payout_mode = ?,
+         affiliate_attribution_days = ?, affiliate_note = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(enabled, bps, mode, days, note, ts, params.businessId);
+  schedulePostgresTablesSync(['businesses'], 600);
+  const updated = db.prepare('SELECT * FROM businesses WHERE id = ?').get(params.businessId) as Record<string, unknown>;
+  return mapBusinessRow(updated);
 }
 
 export async function generateBusinessQrKit(businessId: string, ownerUserId: string, baseUrl: string) {
@@ -830,6 +1950,50 @@ export function linkCreativeToCampaign(params: {
 /**
  * Ultra-fast, zero-JS-bloat SSR storefront (/vitrine/:slug) — targets PageSpeed 98–100 & rich Schema.org LocalBusiness.
  */
+function formatDeliveryModeSummary(biz: BusinessRecord): { modeLabel: string; pills: string[]; allowsDelivery: boolean; allowsPickup: boolean } {
+  const cur = biz.currency || 'XOF';
+  const pills: string[] = [];
+  let modeLabel = 'Livraison & Retrait';
+  let allowsDelivery = true;
+  let allowsPickup = true;
+
+  if (biz.deliveryMode === 'pickup') {
+    modeLabel = 'Retrait sur place';
+    allowsDelivery = false;
+  } else if (biz.deliveryMode === 'local_delivery') {
+    modeLabel = 'Livraison locale';
+    allowsPickup = false;
+  } else if (biz.deliveryMode === 'national_shipping') {
+    modeLabel = 'Livraison & Expédition';
+  } else if (biz.deliveryMode === 'digital_service') {
+    modeLabel = 'Service / Sur rendez-vous';
+    allowsDelivery = false;
+    allowsPickup = false;
+  }
+
+  pills.push(modeLabel);
+  if (biz.deliveryDelayLabel) pills.push(`Délai : ${biz.deliveryDelayLabel}`);
+  if (allowsDelivery) {
+    if (biz.deliveryFeeMinor > 0) {
+      pills.push(`Livraison : ${biz.deliveryFeeMinor.toLocaleString('fr-FR')} ${cur}`);
+    } else if (biz.deliveryMode !== 'digital_service') {
+      pills.push('Livraison offerte');
+    }
+    if (biz.deliveryFreeThresholdMinor && biz.deliveryFreeThresholdMinor > 0) {
+      pills.push(`Offerte dès ${biz.deliveryFreeThresholdMinor.toLocaleString('fr-FR')} ${cur}`);
+    }
+  }
+  if (allowsPickup && biz.pickupAddressNote) {
+    pills.push(biz.pickupAddressNote);
+  } else if (allowsPickup && biz.deliveryMode === 'pickup') {
+    pills.push('Retrait gratuit en boutique');
+  }
+  if (biz.deliveryZonesText) {
+    pills.push(`Zones : ${biz.deliveryZonesText}`);
+  }
+  return { modeLabel, pills, allowsDelivery, allowsPickup };
+}
+
 export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string | null {
   const biz = getPublishedBusinessBySlug(slug);
   if (!biz) return null;
@@ -841,6 +2005,7 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
   const title = `${biz.businessName} — ${biz.category} à ${biz.city} | ${cfg.siteName}`;
   const desc = (biz.tagline || biz.description || `Découvrez ${biz.businessName} (${biz.category}) à ${biz.city}. Commandez directement sur WhatsApp.`).slice(0, 160);
   const phoneDigits = sanitizePhoneDigits(biz.whatsappPhone || biz.callPhone);
+  const deliveryInfo = formatDeliveryModeSummary(biz);
 
   const jsonLd = safeJsonLd({
     '@context': 'https://schema.org',
@@ -873,30 +2038,105 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
     },
   });
 
+  const renderProductCard = (p: BusinessProductRecord, isDirectCard: boolean) => {
+    const priceLabel =
+      p.priceMinor > 0 ? `${p.priceMinor.toLocaleString('fr-FR')} ${escapeHtml(p.currency)}` : 'Sur devis';
+    const hasPromo = Boolean(p.comparePriceMinor && p.comparePriceMinor > p.priceMinor);
+    const compareLabel = hasPromo
+      ? `<span class="old">${p.comparePriceMinor!.toLocaleString('fr-FR')} ${escapeHtml(p.currency)}</span>`
+      : '';
+    const imgBlock = p.imageUrl
+      ? `<img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.title)}" width="480" height="320" loading="lazy" decoding="async" />`
+      : `<div class="ph">${escapeHtml(p.title.slice(0, 2).toUpperCase())}</div>`;
+
+    const optionsHtml =
+      p.options && p.options.length > 0
+        ? `<div class="opt-wrap" data-product-id="${escapeHtml(p.id)}">${p.options
+            .map(
+              (grp) => `<div class="opt-group">
+                <div class="opt-lbl">${escapeHtml(grp.name)}</div>
+                <div class="opt-chips">${grp.choices
+                  .map(
+                    (choice, idx) =>
+                      `<button type="button" class="opt-chip${idx === 0 ? ' active' : ''}" data-opt-name="${escapeHtml(grp.name)}" data-opt-val="${escapeHtml(choice)}">${escapeHtml(choice)}</button>`
+                  )
+                  .join('')}</div>
+              </div>`
+            )
+            .join('')}</div>`
+        : '';
+
+    const deliveryBadge = p.deliveryNote
+      ? `<div class="deliv-badge">${escapeHtml(p.deliveryNote)}</div>`
+      : '';
+
+    return `<article class="card${isDirectCard ? ' card-direct' : ''}" id="${isDirectCard ? 'feat-' : 'prod-'}${escapeHtml(p.id)}" data-product-id="${escapeHtml(p.id)}" data-item-type="${escapeHtml(p.itemType)}" data-promo="${hasPromo ? '1' : '0'}" data-search="${escapeHtml((p.title + ' ' + p.description).toLowerCase())}">
+      <div class="media">${imgBlock}<span class="tag">${p.itemType === 'service' ? 'Service' : p.itemType === 'offer' ? 'Offre' : 'Produit'}</span>${hasPromo ? '<span class="tag-promo">Promo</span>' : ''}</div>
+      <div class="body">
+        <h3>${escapeHtml(p.title)}</h3>
+        ${p.description ? `<p>${escapeHtml(p.description.slice(0, 140))}</p>` : ''}
+        ${deliveryBadge}
+        ${optionsHtml}
+        <div class="price-row"><strong>${priceLabel}</strong>${compareLabel}</div>
+        <div class="card-actions">
+          <button type="button" class="btn-add-cart" data-product-id="${escapeHtml(p.id)}" title="Ajouter au panier">+ Panier</button>
+          <button type="button" class="btn-wa" data-product-id="${escapeHtml(p.id)}" data-product-title="${escapeHtml(p.title)}">WhatsApp</button>
+        </div>
+      </div>
+    </article>`;
+  };
+
+  const explicitFeatured = products.filter((p) => p.isFeatured);
+  const directItems = explicitFeatured.length > 0 ? explicitFeatured.slice(0, 6) : products.length > 4 ? products.slice(0, 4) : [];
+  const showDirectStrip = directItems.length > 0 && products.length > 4;
+  const directHtml = showDirectStrip
+    ? `<section class="direct-section" aria-label="Sélection directe">
+        <div class="sec-head">
+          <h2>Sélection en direct</h2>
+          <span>Prêt à commander sur WhatsApp</span>
+        </div>
+        <div class="direct-rail">${directItems.map((p) => renderProductCard(p, true)).join('')}</div>
+      </section>`
+    : '';
+
+  const showCatalogFilters = products.length >= 3;
+  const catalogFilterHtml = showCatalogFilters
+    ? `<div class="cat-toolbar">
+        <div class="cat-pills" id="cat-pills">
+          <button type="button" class="pill active" data-filter="all">Tout (${products.length})</button>
+          <button type="button" class="pill" data-filter="product">Produits</button>
+          <button type="button" class="pill" data-filter="service">Services</button>
+          <button type="button" class="pill" data-filter="offer">Offres</button>
+          ${products.some((p) => p.comparePriceMinor && p.comparePriceMinor > p.priceMinor) ? '<button type="button" class="pill" data-filter="promo">Promos</button>' : ''}
+        </div>
+        <input type="search" id="cat-search" class="cat-search" placeholder="Rechercher un article..." aria-label="Rechercher dans le catalogue" />
+      </div>`
+    : '';
+
   const productsHtml = products.length
-    ? products
-        .map((p) => {
-          const priceLabel =
-            p.priceMinor > 0 ? `${p.priceMinor.toLocaleString('fr-FR')} ${escapeHtml(p.currency)}` : 'Sur devis';
-          const compareLabel =
-            p.comparePriceMinor && p.comparePriceMinor > p.priceMinor
-              ? `<span class="old">${p.comparePriceMinor.toLocaleString('fr-FR')} ${escapeHtml(p.currency)}</span>`
-              : '';
-          const imgBlock = p.imageUrl
-            ? `<img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.title)}" width="480" height="320" loading="lazy" decoding="async" />`
-            : `<div class="ph">${escapeHtml(p.title.slice(0, 2).toUpperCase())}</div>`;
-          return `<article class="card" id="prod-${escapeHtml(p.id)}">
-            <div class="media">${imgBlock}<span class="tag">${p.itemType === 'service' ? 'Service' : p.itemType === 'offer' ? 'Offre' : 'Produit'}</span></div>
-            <div class="body">
-              <h3>${escapeHtml(p.title)}</h3>
-              ${p.description ? `<p>${escapeHtml(p.description.slice(0, 140))}</p>` : ''}
-              <div class="price-row"><strong>${priceLabel}</strong>${compareLabel}</div>
-              <button type="button" class="btn-wa" data-product-id="${escapeHtml(p.id)}" data-product-title="${escapeHtml(p.title)}">Commander sur WhatsApp</button>
-            </div>
-          </article>`;
-        })
-        .join('')
+    ? products.map((p) => renderProductCard(p, false)).join('')
     : `<div class="empty">Le catalogue est en cours d’enrichissement. Contactez ${escapeHtml(biz.businessName)} directement sur WhatsApp.</div>`;
+
+  const clientCatalogData = safeJsonLd(
+    products.map((p) => ({
+      id: p.id,
+      title: p.title,
+      priceMinor: p.priceMinor,
+      currency: p.currency,
+      options: p.options || [],
+    }))
+  );
+
+  const clientBizData = safeJsonLd({
+    slug: biz.slug,
+    businessName: biz.businessName,
+    currency: biz.currency,
+    deliveryMode: biz.deliveryMode,
+    deliveryFeeMinor: biz.deliveryFeeMinor,
+    deliveryFreeThresholdMinor: biz.deliveryFreeThresholdMinor,
+    allowsDelivery: deliveryInfo.allowsDelivery,
+    allowsPickup: deliveryInfo.allowsPickup,
+  });
 
   return `<!doctype html>
 <html lang="fr">
@@ -920,42 +2160,79 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
   <script type="application/ld+json">${jsonLd}</script>
   <style>
     :root{--brand:${escapeHtml(biz.themeColor)};--ink:#0f172a;--muted:#475569;--bg:#f8fafc;--card:#fff;--line:#e2e8f0}
-    *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5}
-    .wrap{max-width:1040px;margin:0 auto;padding:16px}
-    .hero{background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden;margin-bottom:20px}
-    .cover{height:180px;background:linear-gradient(135deg,var(--brand),#0f172a);position:relative}
+    *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5;padding-bottom:76px}
+    .wrap{max-width:1040px;margin:0 auto;padding:14px}
+    .hero{background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden;margin-bottom:14px}
+    .cover{height:168px;background:linear-gradient(135deg,var(--brand),#0f172a);position:relative}
     .cover img{width:100%;height:100%;object-fit:cover;display:block}
-    .hero-body{padding:20px;display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between}
-    .brand-row{display:flex;gap:14px;align-items:center}
-    .logo{width:64px;height:64px;border-radius:16px;object-fit:cover;border:2px solid #fff;background:#e2e8f0;display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--brand);font-size:22px;flex-shrink:0}
-    h1{margin:0;font-size:clamp(22px,4vw,30px);line-height:1.15}
-    .sub{margin:4px 0 0;color:var(--muted);font-size:14px}
-    .meta{font-size:13px;color:var(--muted);margin-top:6px}
-    .actions{display:flex;flex-wrap:wrap;gap:10px}
-    .btn{display:inline-flex;align-items:center;justify-content:center;padding:11px 18px;border-radius:12px;font-weight:700;font-size:14px;text-decoration:none;border:0;cursor:pointer}
+    .hero-body{padding:16px 18px;display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}
+    .brand-row{display:flex;gap:12px;align-items:center;min-width:0}
+    .logo{width:60px;height:60px;border-radius:16px;object-fit:cover;border:2px solid #fff;background:#e2e8f0;display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--brand);font-size:21px;flex-shrink:0}
+    h1{margin:0;font-size:clamp(20px,4vw,28px);line-height:1.15;word-break:break-word}
+    .sub{margin:3px 0 0;color:var(--muted);font-size:13.5px}
+    .meta{font-size:12.5px;color:var(--muted);margin-top:4px}
+    .actions{display:flex;flex-wrap:wrap;gap:8px}
+    .btn{display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:12px;font-weight:700;font-size:13.5px;text-decoration:none;border:0;cursor:pointer}
     .btn-primary{background:#16a34a;color:#fff}
     .btn-sec{background:#0f172a;color:#fff}
-    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}
+    .deliv-bar{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px 14px;margin-bottom:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+    .deliv-pill{display:inline-flex;align-items:center;gap:4px;background:#f1f5f9;color:#0f172a;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600}
+    .deliv-pill:first-child{background:rgba(5,150,105,.12);color:var(--brand);font-weight:700}
+    .sec-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px;margin:6px 0 10px}
+    .sec-head h2{margin:0;font-size:17px;font-weight:800}
+    .sec-head span{font-size:12px;color:var(--muted)}
+    .direct-section{margin-bottom:18px}
+    .direct-rail{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(236px,265px);gap:12px;overflow-x:auto;padding-bottom:6px;scroll-snap-type:x mandatory}
+    .card-direct{scroll-snap-align:start}
+    .cat-toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:14px}
+    .cat-pills{display:flex;flex-wrap:wrap;gap:6px}
+    .pill{border:1px solid var(--line);background:var(--card);color:#334155;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:700;cursor:pointer}
+    .pill.active{background:var(--brand);border-color:var(--brand);color:#fff}
+    .cat-search{width:100%;max-width:260px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:13px;background:#fff}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:14px}
     .card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
     .media{position:relative;aspect-ratio:3/2;background:#f1f5f9}
     .media img{width:100%;height:100%;object-fit:cover;display:block}
-    .ph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:800;color:var(--muted)}
-    .tag{position:absolute;top:10px;left:10px;background:rgba(15,23,42,.82);color:#fff;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px}
-    .body{padding:14px;display:flex;flex-direction:column;gap:8px;flex:1}
-    .body h3{margin:0;font-size:16px}
-    .body p{margin:0;font-size:13px;color:var(--muted);flex:1}
-    .price-row{display:flex;gap:8px;align-items:baseline}
+    .ph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800;color:var(--muted)}
+    .tag{position:absolute;top:9px;left:9px;background:rgba(15,23,42,.82);color:#fff;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px}
+    .tag-promo{position:absolute;top:9px;right:9px;background:#e11d48;color:#fff;font-size:10.5px;font-weight:800;padding:3px 8px;border-radius:999px}
+    .body{padding:13px;display:flex;flex-direction:column;gap:7px;flex:1}
+    .body h3{margin:0;font-size:15.5px;line-height:1.25}
+    .body p{margin:0;font-size:12.5px;color:var(--muted);flex:1}
+    .deliv-badge{display:inline-flex;align-self:flex-start;background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;font-size:11px;font-weight:700;padding:2px 8px;border-radius:8px}
+    .opt-wrap{display:flex;flex-direction:column;gap:5px;padding-top:2px}
+    .opt-lbl{font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+    .opt-chips{display:flex;flex-wrap:wrap;gap:4px}
+    .opt-chip{border:1px solid #cbd5e1;background:#f8fafc;color:#1e293b;padding:3px 8px;border-radius:8px;font-size:11px;font-weight:600;cursor:pointer}
+    .opt-chip.active{border-color:var(--brand);background:var(--brand);color:#fff}
+    .price-row{display:flex;gap:8px;align-items:baseline;margin-top:2px}
     .price-row strong{font-size:16px;color:var(--brand)}
     .price-row .old{font-size:12px;color:#94a3b8;text-decoration:line-through}
-    .btn-wa{width:100%;padding:10px 12px;border-radius:10px;border:0;background:var(--brand);color:#fff;font-weight:700;font-size:13px;cursor:pointer}
-    .quote{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin-top:22px}
-    .quote h2{margin:0 0 10px;font-size:17px}
-    .qgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
-    input,textarea{width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-family:inherit;font-size:14px}
+    .card-actions{display:flex;gap:7px;margin-top:2px}
+    .btn-add-cart{padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:#f8fafc;color:#0f172a;font-weight:700;font-size:12.5px;cursor:pointer;white-space:nowrap}
+    .btn-wa{flex:1;padding:9px 11px;border-radius:10px;border:0;background:var(--brand);color:#fff;font-weight:700;font-size:12.5px;cursor:pointer}
+    .quote{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-top:22px}
+    .quote h2{margin:0 0 10px;font-size:16.5px}
+    .qgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px}
+    input,textarea,select{width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-family:inherit;font-size:14px}
     .empty{grid-column:1/-1;padding:24px;background:var(--card);border:1px dashed #cbd5e1;border-radius:16px;text-align:center;color:var(--muted)}
-    footer{text-align:center;padding:24px 0 8px;font-size:12px;color:var(--muted)}
+    footer{text-align:center;padding:20px 0 8px;font-size:12px;color:var(--muted)}
     footer a{color:var(--brand);text-decoration:none;font-weight:700}
-    .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:10px 16px;border-radius:12px;font-size:13px;display:none;z-index:50}
+    .toast{position:fixed;bottom:84px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:10px 16px;border-radius:12px;font-size:13px;display:none;z-index:70;max-width:90vw;text-align:center}
+    .cart-bar{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:calc(100% - 24px);max-width:560px;background:#0f172a;color:#fff;border-radius:16px;padding:10px 14px;display:none;align-items:center;justify-content:space-between;gap:10px;box-shadow:0 12px 32px rgba(15,23,42,.32);z-index:55}
+    .cart-bar-btn{background:#16a34a;color:#fff;border:0;border-radius:10px;padding:9px 14px;font-weight:800;font-size:13px;cursor:pointer;white-space:nowrap}
+    .drawer-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.55);display:none;align-items:flex-end;justify-content:center;z-index:60}
+    @media(min-width:640px){.drawer-backdrop{align-items:center;padding:16px}}
+    .drawer{background:#fff;width:100%;max-width:500px;max-height:88vh;overflow-y:auto;border-radius:20px 20px 0 0;padding:16px;display:flex;flex-direction:column;gap:12px}
+    @media(min-width:640px){.drawer{border-radius:20px}}
+    .drawer-head{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:8px}
+    .drawer-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #f1f5f9;font-size:13px}
+    .qty-ctrl{display:inline-flex;align-items:center;gap:6px}
+    .qty-btn{width:26px;height:26px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;font-weight:800;cursor:pointer}
+    .mode-switch{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .mode-btn{padding:9px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;font-size:12.5px;font-weight:700;cursor:pointer}
+    .mode-btn.active{border-color:var(--brand);background:rgba(5,150,105,.1);color:var(--brand)}
+    @media(max-width:639px){.cat-search{max-width:none}.actions{width:100%}.btn{flex:1}}
   </style>
 </head>
 <body>
@@ -976,10 +2253,20 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
           ${biz.callPhone ? `<a class="btn btn-sec" id="btn-call" href="tel:${escapeHtml(biz.callPhone)}">Appeler</a>` : ''}
         </div>
       </div>
-      ${biz.description ? `<div style="padding:0 20px 18px;font-size:14px;color:#334155">${escapeHtml(biz.description)}</div>` : ''}
+      ${biz.description ? `<div style="padding:0 18px 16px;font-size:13.5px;color:#334155">${escapeHtml(biz.description)}</div>` : ''}
     </section>
 
-    <section class="grid" aria-label="Catalogue">${productsHtml}</section>
+    <section class="deliv-bar" aria-label="Livraison et retrait">
+      ${deliveryInfo.pills.map((pill) => `<span class="deliv-pill">${escapeHtml(pill)}</span>`).join('')}
+    </section>
+
+    ${directHtml}
+
+    <section aria-label="Catalogue complet">
+      ${products.length > 0 ? `<div class="sec-head"><h2>Catalogue (${products.length})</h2><span>Choisissez vos options et commandez</span></div>` : ''}
+      ${catalogFilterHtml}
+      <div class="grid" id="catalog-grid">${productsHtml}</div>
+    </section>
 
     <section class="quote">
       <h2>Demander un devis / disponibilité</h2>
@@ -993,12 +2280,46 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
 
     <footer>Vitrine locale propulsée par <a href="${escapeHtml(cleanBase)}/">${escapeHtml(cfg.siteName)}</a> · Commande vérifiée WhatsApp</footer>
   </main>
+
+  <div class="cart-bar" id="cart-bar">
+    <div style="min-width:0">
+      <div style="font-size:13px;font-weight:800" id="cart-bar-title">0 article</div>
+      <div style="font-size:11px;color:#cbd5e1" id="cart-bar-sub">Finalisez sur WhatsApp</div>
+    </div>
+    <button type="button" class="cart-bar-btn" id="open-cart-btn">Voir panier</button>
+  </div>
+
+  <div class="drawer-backdrop" id="cart-drawer">
+    <div class="drawer" role="dialog" aria-modal="true" aria-label="Votre panier WhatsApp">
+      <div class="drawer-head">
+        <strong style="font-size:16px">Votre commande WhatsApp</strong>
+        <button type="button" id="close-cart-btn" style="border:0;background:transparent;font-size:20px;cursor:pointer" aria-label="Fermer">&times;</button>
+      </div>
+      <div id="cart-items-list"></div>
+      <div id="fulfillment-box" style="display:flex;flex-direction:column;gap:8px">
+        ${deliveryInfo.allowsDelivery && deliveryInfo.allowsPickup ? `<div class="mode-switch">
+          <button type="button" class="mode-btn active" data-fulfill="delivery">Livraison</button>
+          <button type="button" class="mode-btn" data-fulfill="pickup">Retrait boutique</button>
+        </div>` : ''}
+        <input id="cart-delivery-addr" placeholder="Quartier / adresse de livraison" style="display:${deliveryInfo.allowsDelivery ? 'block' : 'none'}" />
+        <input id="cart-cust-name" placeholder="Votre nom (optionnel)" />
+      </div>
+      <div id="cart-totals" style="background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13px"></div>
+      <button type="button" class="btn btn-primary" id="checkout-cart-btn" style="width:100%">Envoyer la commande sur WhatsApp</button>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
   <script>
     (function(){
-      var slug=${safeJsonLd(biz.slug)};
+      var biz=${clientBizData};
+      var catalog=${clientCatalogData};
+      var catalogMap={};
+      catalog.forEach(function(item){catalogMap[item.id]=item;});
+      var slug=biz.slug;
       var params=new URLSearchParams(location.search);
       var campaignId=params.get('cid')||params.get('utm_campaign')||'';
+      var affiliateRef=params.get('ref')||params.get('aff')||'';
       var focusProductId=params.get('product')||'';
       if(focusProductId){
         var targetCard=document.getElementById('prod-'+focusProductId);
@@ -1010,24 +2331,169 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
       }
       var toast=document.getElementById('toast');
       function show(m){toast.textContent=m;toast.style.display='block';setTimeout(function(){toast.style.display='none'},3200);}
-      fetch('/api/v1/local-commerce/public/'+encodeURIComponent(slug)+'/event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({eventType:'local_store_view',sourceCampaignId:campaignId||null})}).catch(function(){});
-      function order(productId){
-        fetch('/api/v1/local-commerce/public/'+encodeURIComponent(slug)+'/order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({productId:productId||null,kind:'whatsapp',sourceCampaignId:campaignId||null})})
+      fetch('/api/v1/local-commerce/public/'+encodeURIComponent(slug)+'/event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({eventType:'local_store_view',sourceCampaignId:campaignId||null,affiliateRef:affiliateRef||null})}).catch(function(){});
+
+      function readCardOptions(cardEl){
+        var chosen={};
+        if(!cardEl) return chosen;
+        cardEl.querySelectorAll('.opt-chip.active').forEach(function(chip){
+          var k=chip.getAttribute('data-opt-name');
+          var v=chip.getAttribute('data-opt-val');
+          if(k&&v) chosen[k]=v;
+        });
+        return chosen;
+      }
+
+      document.querySelectorAll('.opt-chip').forEach(function(chip){
+        chip.addEventListener('click',function(){
+          var group=chip.closest('.opt-chips');
+          if(group) group.querySelectorAll('.opt-chip').forEach(function(c){c.classList.remove('active');});
+          chip.classList.add('active');
+        });
+      });
+
+      // Catalog filtering & search
+      var activeFilter='all';
+      var searchInput=document.getElementById('cat-search');
+      function applyCatalogFilter(){
+        var q=searchInput?String(searchInput.value||'').trim().toLowerCase():'';
+        document.querySelectorAll('#catalog-grid .card').forEach(function(card){
+          var t=card.getAttribute('data-item-type')||'';
+          var promo=card.getAttribute('data-promo')==='1';
+          var hay=card.getAttribute('data-search')||'';
+          var matchFilter=activeFilter==='all'||(activeFilter==='promo'?promo:t===activeFilter);
+          var matchSearch=!q||hay.indexOf(q)!==-1;
+          card.style.display=(matchFilter&&matchSearch)?'flex':'none';
+        });
+      }
+      document.querySelectorAll('#cat-pills .pill').forEach(function(btn){
+        btn.addEventListener('click',function(){
+          document.querySelectorAll('#cat-pills .pill').forEach(function(p){p.classList.remove('active');});
+          btn.classList.add('active');
+          activeFilter=btn.getAttribute('data-filter')||'all';
+          applyCatalogFilter();
+        });
+      });
+      if(searchInput) searchInput.addEventListener('input',applyCatalogFilter);
+
+      // Single-item WhatsApp order
+      function orderSingle(productId, cardEl){
+        var selOpts=readCardOptions(cardEl);
+        fetch('/api/v1/local-commerce/public/'+encodeURIComponent(slug)+'/order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({productId:productId||null,selectedOptions:selOpts,fulfillmentMode:biz.allowsDelivery?'delivery':'pickup',kind:'whatsapp',sourceCampaignId:campaignId||null,affiliateRef:affiliateRef||null})})
           .then(function(r){return r.json()})
           .then(function(d){
             if(d&&d.order&&d.order.verificationCode){show('Code commande généré : '+d.order.verificationCode);}
             if(d&&d.whatsappUrl){location.href=d.whatsappUrl;}
           }).catch(function(){show('Erreur réseau, réessayez.');});
       }
+
+      // Mini-panier state
+      var cart=[];
+      var fulfillmentMode=biz.allowsDelivery?'delivery':'pickup';
+      var cartBar=document.getElementById('cart-bar');
+      var cartDrawer=document.getElementById('cart-drawer');
+
+      function renderCart(){
+        var totalQty=cart.reduce(function(s,i){return s+i.quantity;},0);
+        var subtotal=cart.reduce(function(s,i){return s+(i.unitPriceMinor*i.quantity);},0);
+        if(totalQty===0){
+          cartBar.style.display='none';
+          cartDrawer.style.display='none';
+          return;
+        }
+        cartBar.style.display='flex';
+        document.getElementById('cart-bar-title').textContent=totalQty+(totalQty>1?' articles':' article')+(subtotal>0?' · '+subtotal.toLocaleString('fr-FR')+' '+biz.currency:'');
+        var listEl=document.getElementById('cart-items-list');
+        listEl.innerHTML='';
+        cart.forEach(function(item,idx){
+          var row=document.createElement('div');
+          row.className='drawer-item';
+          var optTxt=Object.keys(item.selectedOptions||{}).map(function(k){return k+': '+item.selectedOptions[k];}).join(' · ');
+          var left=document.createElement('div');
+          left.innerHTML='<div style="font-weight:700"></div>'+(optTxt?'<div style="font-size:11px;color:#64748b"></div>':'')+'<div style="font-size:11px;color:var(--brand);font-weight:700"></div>';
+          left.children[0].textContent=item.title;
+          if(optTxt){left.children[1].textContent=optTxt;left.children[2].textContent=item.unitPriceMinor>0?(item.unitPriceMinor*item.quantity).toLocaleString('fr-FR')+' '+biz.currency:'Sur devis';}
+          else{left.children[1].textContent=item.unitPriceMinor>0?(item.unitPriceMinor*item.quantity).toLocaleString('fr-FR')+' '+biz.currency:'Sur devis';}
+          var ctrl=document.createElement('div');
+          ctrl.className='qty-ctrl';
+          var dec=document.createElement('button');dec.type='button';dec.className='qty-btn';dec.textContent='-';
+          dec.onclick=function(){item.quantity-=1;if(item.quantity<=0)cart.splice(idx,1);renderCart();};
+          var qtySpan=document.createElement('span');qtySpan.textContent=String(item.quantity);qtySpan.style.fontWeight='700';
+          var inc=document.createElement('button');inc.type='button';inc.className='qty-btn';inc.textContent='+';
+          inc.onclick=function(){item.quantity=Math.min(99,item.quantity+1);renderCart();};
+          ctrl.appendChild(dec);ctrl.appendChild(qtySpan);ctrl.appendChild(inc);
+          row.appendChild(left);row.appendChild(ctrl);
+          listEl.appendChild(row);
+        });
+        var freeReached=biz.deliveryFreeThresholdMinor&&subtotal>=biz.deliveryFreeThresholdMinor;
+        var delivFee=(fulfillmentMode==='delivery'&&biz.deliveryFeeMinor>0&&!freeReached)?biz.deliveryFeeMinor:0;
+        var total=subtotal+delivFee;
+        var delivTxt=fulfillmentMode==='pickup'?'Retrait gratuit':(delivFee>0?(delivFee.toLocaleString('fr-FR')+' '+biz.currency):(freeReached?'Offerte (seuil atteint)':'Offerte / selon zone'));
+        document.getElementById('cart-totals').innerHTML='<div>Sous-total : <strong>'+subtotal.toLocaleString('fr-FR')+' '+biz.currency+'</strong></div><div>Livraison : <strong>'+delivTxt+'</strong></div><div style="font-size:15px;margin-top:4px;color:var(--brand)">Total estimé : <strong>'+total.toLocaleString('fr-FR')+' '+biz.currency+'</strong></div>';
+      }
+
+      document.querySelectorAll('.btn-add-cart').forEach(function(b){
+        b.addEventListener('click',function(){
+          var pid=b.getAttribute('data-product-id');
+          var info=catalogMap[pid];
+          if(!info) return;
+          var opts=readCardOptions(b.closest('.card'));
+          var key=pid+'::'+JSON.stringify(opts);
+          var found=cart.find(function(c){return c.key===key;});
+          if(found){found.quantity=Math.min(99,found.quantity+1);}
+          else{cart.push({key:key,productId:pid,title:info.title,unitPriceMinor:info.priceMinor,quantity:1,selectedOptions:opts});}
+          renderCart();
+          show(info.title+' ajouté au panier');
+        });
+      });
+
+      document.querySelectorAll('.mode-btn').forEach(function(btn){
+        btn.addEventListener('click',function(){
+          document.querySelectorAll('.mode-btn').forEach(function(m){m.classList.remove('active');});
+          btn.classList.add('active');
+          fulfillmentMode=btn.getAttribute('data-fulfill')||'delivery';
+          var addrInput=document.getElementById('cart-delivery-addr');
+          if(addrInput) addrInput.style.display=fulfillmentMode==='delivery'?'block':'none';
+          renderCart();
+        });
+      });
+
+      document.getElementById('open-cart-btn').addEventListener('click',function(){cartDrawer.style.display='flex';});
+      document.getElementById('close-cart-btn').addEventListener('click',function(){cartDrawer.style.display='none';});
+      cartDrawer.addEventListener('click',function(e){if(e.target===cartDrawer)cartDrawer.style.display='none';});
+
+      document.getElementById('checkout-cart-btn').addEventListener('click',function(){
+        if(cart.length===0) return;
+        var addrEl=document.getElementById('cart-delivery-addr');
+        var nameEl=document.getElementById('cart-cust-name');
+        fetch('/api/v1/local-commerce/public/'+encodeURIComponent(slug)+'/order',{
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({
+            kind:'whatsapp',
+            items:cart.map(function(i){return{productId:i.productId,quantity:i.quantity,selectedOptions:i.selectedOptions};}),
+            fulfillmentMode:fulfillmentMode,
+            deliveryAddress:addrEl?addrEl.value:'',
+            customerName:nameEl?nameEl.value:'',
+            sourceCampaignId:campaignId||null,
+            affiliateRef:affiliateRef||null
+          })
+        }).then(function(r){return r.json()}).then(function(d){
+          if(d&&d.order&&d.order.verificationCode){show('Code commande généré : '+d.order.verificationCode);}
+          cart=[];renderCart();
+          if(d&&d.whatsappUrl){location.href=d.whatsappUrl;}
+        }).catch(function(){show('Erreur réseau, réessayez.');});
+      });
+
       var mainWa=document.getElementById('btn-main-wa');
-      if(mainWa) mainWa.addEventListener('click',function(){order(null)});
+      if(mainWa) mainWa.addEventListener('click',function(){orderSingle(null,null)});
       var callBtn=document.getElementById('btn-call');
-      if(callBtn) callBtn.addEventListener('click',function(){navigator.sendBeacon&&navigator.sendBeacon('/api/v1/local-commerce/public/'+encodeURIComponent(slug)+'/event',new Blob([JSON.stringify({eventType:'local_phone_click',sourceCampaignId:campaignId||null})],{type:'application/json'}))});
-      document.querySelectorAll('.btn-wa').forEach(function(b){b.addEventListener('click',function(){order(b.getAttribute('data-product-id'))})});
+      if(callBtn) callBtn.addEventListener('click',function(){navigator.sendBeacon&&navigator.sendBeacon('/api/v1/local-commerce/public/'+encodeURIComponent(slug)+'/event',new Blob([JSON.stringify({eventType:'local_phone_click',sourceCampaignId:campaignId||null,affiliateRef:affiliateRef||null})],{type:'application/json'}))});
+      document.querySelectorAll('.btn-wa').forEach(function(b){b.addEventListener('click',function(){orderSingle(b.getAttribute('data-product-id'),b.closest('.card'))})});
       document.getElementById('quote-form').addEventListener('submit',function(e){
         e.preventDefault();
         var fd=new FormData(e.target);
-        fetch('/api/v1/local-commerce/public/'+encodeURIComponent(slug)+'/order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'quote',customerName:fd.get('customerName'),customerPhone:fd.get('customerPhone'),note:fd.get('note'),sourceCampaignId:campaignId||null})})
+        fetch('/api/v1/local-commerce/public/'+encodeURIComponent(slug)+'/order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'quote',customerName:fd.get('customerName'),customerPhone:fd.get('customerPhone'),note:fd.get('note'),sourceCampaignId:campaignId||null,affiliateRef:affiliateRef||null})})
           .then(function(r){return r.json()})
           .then(function(d){e.target.reset();show('Demande envoyée ! Code : '+(d&&d.order?d.order.verificationCode:'OK'));})
           .catch(function(){show('Impossible d’envoyer la demande.');});

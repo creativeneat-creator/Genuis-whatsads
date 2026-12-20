@@ -29,6 +29,7 @@ import {
   Scale,
   Radio,
   Globe,
+  Store,
 } from 'lucide-react';
 
 export type GuideRole = 'advertiser' | 'agency' | 'publisher' | 'admin';
@@ -41,7 +42,7 @@ interface RoleGuidePanelProps {
   onNavigateTab?: (tab: string) => void;
 }
 
-type ChapterFilter = 'all' | 'overview' | 'tiktok' | 'youtube_others' | 'tracking_finance' | 'ai_studio' | 'web_ads';
+type ChapterFilter = 'all' | 'overview' | 'tiktok' | 'youtube_others' | 'tracking_finance' | 'ai_studio' | 'web_ads' | 'local_commerce';
 
 export function RoleGuidePanel({
   role,
@@ -161,6 +162,7 @@ export function RoleGuidePanel({
               { id: 'tracking_finance', label: '4. Tracking, Paiements & Conseiller Intégré' },
               { id: 'ai_studio', label: '5. Studio Créa (Moteur Interne & IA)' },
               { id: 'web_ads', label: '6. Sites Web, Brand Safety & /whatsads.js' },
+              { id: 'local_commerce', label: '7. Vitrines & Commerce Local (ROAS)' },
             ] as Array<{ id: ChapterFilter; label: string }>
           ).map((item) => (
             <button
@@ -944,6 +946,77 @@ export function RoleGuidePanel({
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* CHAPTER 7: VITRINES & COMMERCE LOCAL (HUB DE CONVERSION & ROAS) */}
+      {showSection('local_commerce') && (
+        <section className="rounded-3xl border border-emerald-200 dark:border-emerald-800/60 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5 shadow-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                <Store className="w-4 h-4" />
+                7. Hub de Conversion · Vitrines &amp; Commerce Local
+              </div>
+              <h3 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+                Aucunement concurrent du Social ou du Web : c’est votre moteur de vente &amp; de ROAS
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-3xl">
+                Les campagnes <strong>Social</strong> et <strong>Sites Web</strong> apportent le trafic qualifié (<em>Acquisition</em>). Votre vitrine <strong>/vitrine/...</strong> transforme ces clics en commandes WhatsApp vérifiées avec code unique <span className="font-mono font-bold">[WA-XXXX]</span> (<em>Conversion &amp; Preuve de ROI</em>).
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-4 space-y-1.5">
+              <div className="text-[11px] font-extrabold uppercase text-emerald-700 dark:text-emerald-400">1. Acquisition</div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">Campagnes Social &amp; Sites Web</div>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram ou bannières <span className="font-mono">/whatsads.js</span> attirent des prospects ciblés par ville et pays.
+              </p>
+            </div>
+            <div className="rounded-2xl border border-emerald-300 dark:border-emerald-700/60 bg-emerald-50 dark:bg-emerald-950/30 p-4 space-y-1.5">
+              <div className="text-[11px] font-extrabold uppercase text-emerald-700 dark:text-emerald-400">2. Conversion</div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">Vitrine /vitrine/:slug + Affiche QR</div>
+              <p className="text-xs text-slate-700 dark:text-slate-200">
+                Page SSR ultra-rapide (SEO Google prêt), catalogue relié au Studio Créa, commandes WhatsApp / devis et Pack Affiche Comptoir A5/A4 imprimable.
+              </p>
+            </div>
+            <div className="rounded-2xl border border-sky-200 dark:border-sky-800/60 bg-sky-50 dark:bg-sky-950/30 p-4 space-y-1.5">
+              <div className="text-[11px] font-extrabold uppercase text-sky-700 dark:text-sky-300">3. Preuve &amp; Croissance</div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">Boucle ROAS &amp; Fallback gratuit</div>
+              <p className="text-xs text-slate-700 dark:text-slate-200">
+                Chaque vente confirmée met à jour votre ROAS exact (×CA / dépense) par campagne. Votre vitrine profite aussi d’affichages gratuits en fallback sur les sites partenaires.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 p-4 space-y-2">
+            <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+              Ce que cela change concrètement pour votre rôle ({role === 'advertiser' ? 'Annonceur' : role === 'agency' ? 'Agence' : role === 'publisher' ? 'Éditeur' : 'Admin'})
+            </div>
+            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              {role === 'advertiser'
+                ? 'Pas besoin de site e-commerce coûteux : créez votre vitrine en 2 minutes depuis le menu « Vitrines & Local » avec aperçu en direct Mobile/PC, ajoutez vos premiers produits, options (Taille, Couleur...) et règles de Livraison/Retrait dès le formulaire, puis importez vos visuels via le bouton « Média » (Upload ou Studio Créa). Vos clients commandent à l’unité ou via le Mini-Panier WhatsApp, vous validez les ventes [WA-XXXX] en 1 clic, suivez tout dans « Carte des Visites → Vitrines Locales », et activez l’Affiliation Locale en mode manuel ou automatique (taux affiché uniquement chez l’éditeur).'
+                : role === 'agency'
+                ? 'Accédez en 1 clic au menu « Vitrines & Local » de la barre latérale pour créer avec aperçu en direct Mobile/PC une vitrine SEO dédiée à chacun de vos clients (rattachée au sélecteur Client), avec produits rapides + options dès la création, paramètres Livraison/Retrait, bouton « Média » (Upload ou Studio Créa), Pack Affiche QR A5/A4, ROAS fermé et suivi sur « Carte des Visites → Vitrines Locales ». Configurez l’affiliation locale (manuel ou auto portefeuille) en toute confidentialité.'
+                : role === 'publisher'
+                ? 'Dans « Mes Canaux → Affiliation Locale — Mes Vitrines & Commissions », retrouvez votre espace complet : code partenaire ?ref=PUB-XXXXXX, cartes des vitrines avec le taux de commission global et par produit (affiché uniquement dans votre espace Éditeur), consignes marchand, mode de paiement (manuel validé ou auto portefeuille), suivi de vos vues/clics/ventes/commissions et bouton « Carte de mon trafic » filtré sur votre lien.'
+                : 'Supervisez l’ensemble des vitrines dans « Écosystème V2 → Vitrines Locales & Affiliation » : vérifiez les ventes confirmées [WA-XXXX], les vues bonus Fallback Web, activez/désactivez l’affiliation locale, ajustez le taux et choisissez pour chaque vitrine le mode de paiement des commissions (manuel validé ou automatique via portefeuille). Consultez également tout le trafic dans « Carte des Visites → Vitrines Locales ».'}
+            </p>
+            {onNavigateTab && (role === 'advertiser' || role === 'agency') && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('local_commerce')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <span>Ouvrir Vitrines &amp; Local maintenant</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
           </div>

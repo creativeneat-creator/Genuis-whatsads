@@ -224,7 +224,7 @@ interface WorldTrafficSpectatorProfile {
 
 interface WorldTrafficPayload {
   scope: string;
-  domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links';
+  domainScope?: 'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce';
   generatedAt: string;
   geoMatrixPrefs?: GeoMatrixUserPrefs;
   domainSummary?: {
@@ -232,6 +232,7 @@ interface WorldTrafficPayload {
     social: number;
     web_ads: number;
     smart_links: number;
+    local_commerce?: number;
     bySource: Record<string, number>;
   };
   summary: {
@@ -307,6 +308,7 @@ const SOURCE_LABELS: Record<string, string> = {
   web_partner: 'Site Web Partenaire',
   web_ads: 'Sites Web (/whatsads.js)',
   smart_links: 'Smart Links & QR',
+  local_commerce: 'Vitrines Locales',
 };
 
 const DEVICE_LABELS: Record<string, string> = {
@@ -322,7 +324,7 @@ function formatHms(iso: string): string {
   return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-type MapDomainScope = 'all' | 'social' | 'web_ads' | 'smart_links';
+type MapDomainScope = 'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce';
 
 const SOCIAL_NETWORK_KEYS = [
   'whatsapp_status',
@@ -514,7 +516,9 @@ export function WorldTrafficMap({
         ? 'web_ads'
         : liveIncomingEvent.trafficSource === 'smart_links'
           ? 'smart_links'
-          : 'social');
+          : liveIncomingEvent.trafficSource === 'local_commerce'
+            ? 'local_commerce'
+            : 'social');
     if (domainScope !== 'all' && incomingDomain !== domainScope) return;
     if (campaignId !== 'ALL' && liveIncomingEvent.campaignId !== campaignId) return;
     if (clientId !== 'ALL' && liveIncomingEvent.clientId !== clientId) return;
@@ -725,10 +729,12 @@ export function WorldTrafficMap({
     }
     if (nextScope === 'web_ads') {
       setTrafficSourceFilter('ALL');
-    } else if (nextScope === 'smart_links') {
+    } else if (nextScope === 'smart_links' || nextScope === 'local_commerce') {
       setTrafficSourceFilter('ALL');
     } else if (nextScope === 'social') {
-      setTrafficSourceFilter((prev) => (prev === 'web_ads' || prev === 'smart_links' ? 'ALL' : prev));
+      setTrafficSourceFilter((prev) =>
+        prev === 'web_ads' || prev === 'smart_links' || prev === 'local_commerce' ? 'ALL' : prev
+      );
     } else {
       setTrafficSourceFilter('ALL');
     }
@@ -752,6 +758,12 @@ export function WorldTrafficMap({
       setTrafficSourceFilter('ALL');
       return;
     }
+    if (srcKey === 'local_commerce') {
+      setDomainScope('local_commerce');
+      setWebsiteId('ALL');
+      setTrafficSourceFilter('ALL');
+      return;
+    }
     setDomainScope('social');
     setWebsiteId('ALL');
     setTrafficSourceFilter(srcKey);
@@ -761,7 +773,15 @@ export function WorldTrafficMap({
     let list = data?.campaigns || [];
     if (domainScope !== 'all') {
       list = list.filter((c) => {
-        const dom = c.campaign_domain || (c.channel_type === 'web_ads' ? 'web_ads' : c.channel_type === 'smart_links' ? 'smart_links' : 'social');
+        const dom =
+          c.campaign_domain ||
+          (c.channel_type === 'web_ads'
+            ? 'web_ads'
+            : c.channel_type === 'smart_links'
+              ? 'smart_links'
+              : c.channel_type === 'local_commerce'
+                ? 'local_commerce'
+                : 'social');
         return dom === domainScope;
       });
     }
@@ -1025,6 +1045,7 @@ export function WorldTrafficMap({
                   { id: 'social', label: 'Réseaux Sociaux', count: data?.domainSummary?.social ?? 0 },
                   { id: 'web_ads', label: 'Campagnes Sites Web', count: data?.domainSummary?.web_ads ?? 0 },
                   { id: 'smart_links', label: 'Smart Links & QR', count: data?.domainSummary?.smart_links ?? 0 },
+                  { id: 'local_commerce', label: 'Vitrines Locales', count: data?.domainSummary?.local_commerce ?? 0 },
                 ] as const
               ).map((tab) => {
                 const active = domainScope === tab.id;
@@ -1050,7 +1071,7 @@ export function WorldTrafficMap({
           </div>
 
           {/* Niveau 2 : Choix du Réseau (Social / Site Web / Smart Links) OU du Site Web */}
-          {domainScope !== 'smart_links' && (
+          {domainScope !== 'smart_links' && domainScope !== 'local_commerce' && (
             <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
               {domainScope === 'web_ads' ? (
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1257,11 +1278,21 @@ export function WorldTrafficMap({
                   ? `Toutes les campagnes Réseaux (${availableCampaigns.length})`
                   : domainScope === 'smart_links'
                     ? `Tous les Smart Links (${availableCampaigns.length})`
-                    : `Toutes les campagnes (${availableCampaigns.length})`}
+                    : domainScope === 'local_commerce'
+                      ? `Toutes les vitrines (${availableCampaigns.length})`
+                      : `Toutes les campagnes (${availableCampaigns.length})`}
             </option>
             {availableCampaigns.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.campaign_domain === 'web_ads' ? '[Site Web] ' : c.campaign_domain === 'smart_links' ? '[Smart Link] ' : c.channel_type ? `[${SOURCE_LABELS[c.channel_type] || c.channel_type}] ` : ''}
+                {c.campaign_domain === 'web_ads'
+                  ? '[Site Web] '
+                  : c.campaign_domain === 'smart_links'
+                    ? '[Smart Link] '
+                    : c.campaign_domain === 'local_commerce'
+                      ? '[Vitrine] '
+                      : c.channel_type
+                        ? `[${SOURCE_LABELS[c.channel_type] || c.channel_type}] `
+                        : ''}
                 {c.title} {c.status ? `(${c.status})` : ''}
               </option>
             ))}

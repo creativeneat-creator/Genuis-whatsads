@@ -14,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { AdminLocalCommercePanel } from './AdminLocalCommercePanel.tsx';
 
 interface FeatureFlag {
   flagKey: string;
@@ -724,6 +725,8 @@ export function AdminEcosystemV2Panel() {
           </div>
         </div>
       )}
+
+      <AdminLocalCommercePanel />
     </div>
   );
 }

@@ -1985,6 +1985,91 @@ function ensureDefaultFaqsSeeded(): void {
       ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
     `).run(now);
   }
+
+  // V27 Migration: Local Commerce (« Vitrines & Commerce Local ») Hub de Conversion, ROAS, Agency & Local Affiliation
+  const v27Flag = db
+    .prepare("SELECT value FROM system_settings WHERE key = 'faq_v27_local_commerce_hub'")
+    .get() as { value?: string } | undefined;
+  if (!v27Flag || v27Flag.value !== 'true') {
+    const now = new Date().toISOString();
+    const insertFaq = db.prepare(`
+      INSERT INTO faq_items (id, category, question, answer, tags, sort_order, active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        category = excluded.category,
+        question = excluded.question,
+        answer = excluded.answer,
+        tags = excluded.tags,
+        sort_order = excluded.sort_order,
+        active = 1,
+        updated_at = excluded.updated_at
+    `);
+
+    const v27Items: Array<{
+      id: string;
+      category: string;
+      question: string;
+      answer: string;
+      tags: string;
+      sortOrder: number;
+    }> = [
+      {
+        id: 'faq_v27_lc_role_synergy',
+        category: 'annonceurs',
+        question: 'Quel est le rôle de Local Commerce (Vitrines & Local) et est-ce en concurrence avec les campagnes Social ou Web ?',
+        answer:
+          'Non, pas du tout ! Les **campagnes Social** (WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram) et les **campagnes Sites Web** (`/whatsads.js`) servent à l’**Acquisition** (attirer des vues et des clics). **Vitrines & Local** (`/vitrine/:slug`) est votre **Hub de Conversion** : une mini-boutique SEO ultra-rapide qui transforme ces clics en commandes WhatsApp vérifiées, sans avoir besoin de créer un site e-commerce coûteux.',
+        tags: 'local commerce vitrine concurrence social web acquisition conversion boutique whatsapp',
+        sortOrder: 840,
+      },
+      {
+        id: 'faq_v27_lc_roas_wa_code',
+        category: 'annonceurs',
+        question: 'Comment fonctionne le calcul du ROAS et des ventes vérifiées [WA-XXXX] sur ma vitrine locale ?',
+        answer:
+          'Chaque clic « Commander sur WhatsApp » ou demande de devis depuis votre vitrine génère un **code unique `[WA-XXXX]`** lié à la campagne d’origine (Social, Web ou QR). Un clic n’est compté en vente qu’après votre **validation en 1 clic**. {{site_name}} calcule alors automatiquement votre **ROAS exact** (chiffre d’affaires confirmé ÷ dépense attribuée) par campagne.',
+        tags: 'roas vente verifiee wa-xxxx commande whatsapp retour investissement conversion',
+        sortOrder: 845,
+      },
+      {
+        id: 'faq_v27_lc_boost_qr_poster',
+        category: 'annonceurs',
+        question: 'Comment booster un produit précis ou imprimer une affiche QR code pour mon commerce ?',
+        answer:
+          'Dans **Vitrines & Local**, chaque article de votre catalogue relié au **Studio Créa** dispose des boutons **+ Social** et **+ Web** pour lancer une campagne ciblée pointant directement vers la fiche produit (`?product=...`). Vous pouvez aussi ouvrir le **Pack Vitrine Express** pour imprimer une affiche comptoir **A5** ou vitrine **A4** avec QR code traqué.',
+        tags: 'booster produit qr code affiche comptoir a5 a4 studio crea catalogue',
+        sortOrder: 850,
+      },
+      {
+        id: 'faq_v27_lc_agency_clients',
+        category: 'agences',
+        question: 'Une agence peut-elle créer et gérer des vitrines Local Commerce pour ses clients ?',
+        answer:
+          'Oui ! Dans l’espace **Agence → Vitrines & Local**, vous pouvez créer une vitrine `/vitrine/:slug` dédiée pour chacun de vos clients locaux (rattachée au sélecteur **Client**), imprimer leur affiche QR comptoir et prouver vos performances avec de vraies ventes WhatsApp confirmées et un ROAS fermé comparant Social vs Sites Web.',
+        tags: 'agence client vitrine locale local commerce roas qr code devis',
+        sortOrder: 855,
+      },
+      {
+        id: 'faq_v27_lc_fallback_affiliate',
+        category: 'editeurs',
+        question: 'Comment fonctionnent le Fallback Web « Commerce Local » et l’Affiliation Locale pour les éditeurs ?',
+        answer:
+          'Sur les sites éditeurs équipés de `/whatsads.js`, l’option par défaut **Commerce Local** remplit les emplacements vides avec des vitrines vérifiées du même pays (zéro trou vide, non facturé). De plus, dans **Mes Canaux → Affiliation Locale**, les éditeurs peuvent relayer les vitrines participantes avec leur lien `?ref=CODE` : les commissions sont calculées uniquement sur les ventes confirmées par code `[WA-XXXX]`.',
+        tags: 'editeur fallback web commerce local affiliation locale commission ref whatsapp',
+        sortOrder: 860,
+      },
+    ];
+
+    for (const item of v27Items) {
+      insertFaq.run(item.id, item.category, item.question, item.answer, item.tags, item.sortOrder, now, now);
+    }
+
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('faq_v27_local_commerce_hub', 'true', ?)
+      ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+    `).run(now);
+  }
 }
 
 export function stripMarkdownForSchema(text: string): string {

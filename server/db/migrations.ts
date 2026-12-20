@@ -2817,6 +2817,45 @@ export function runMigrations(): void {
 
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_web_ad_events_camp ON web_ad_events(web_campaign_id, created_at DESC)"); } catch {}
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_web_ad_events_sess ON web_ad_events(session_id, web_campaign_id)"); } catch {}
+
+  const localCommerceCols = [
+    "ALTER TABLE businesses ADD COLUMN client_id TEXT",
+    "ALTER TABLE businesses ADD COLUMN affiliate_enabled INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE businesses ADD COLUMN affiliate_default_bps INTEGER NOT NULL DEFAULT 1000",
+    "ALTER TABLE businesses ADD COLUMN affiliate_payout_mode TEXT NOT NULL DEFAULT 'manual'",
+    "ALTER TABLE businesses ADD COLUMN affiliate_attribution_days INTEGER NOT NULL DEFAULT 30",
+    "ALTER TABLE businesses ADD COLUMN affiliate_note TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE businesses ADD COLUMN fallback_impressions_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE business_products ADD COLUMN affiliate_commission_bps INTEGER",
+    "ALTER TABLE business_products ADD COLUMN options_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE business_products ADD COLUMN delivery_note TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE businesses ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'both'",
+    "ALTER TABLE businesses ADD COLUMN delivery_fee_minor INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE businesses ADD COLUMN delivery_free_threshold_minor INTEGER",
+    "ALTER TABLE businesses ADD COLUMN delivery_delay_label TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE businesses ADD COLUMN delivery_zones_text TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE businesses ADD COLUMN pickup_address_note TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE business_orders ADD COLUMN affiliate_ref TEXT",
+    "ALTER TABLE business_orders ADD COLUMN affiliate_commission_minor INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE business_orders ADD COLUMN affiliate_payout_status TEXT NOT NULL DEFAULT 'none'",
+    "ALTER TABLE business_orders ADD COLUMN affiliate_paid_at TEXT",
+    "ALTER TABLE business_orders ADD COLUMN affiliate_paid_by TEXT",
+    "ALTER TABLE business_orders ADD COLUMN affiliate_payout_tx_id TEXT",
+    "ALTER TABLE business_orders ADD COLUMN selected_options_json TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE business_events ADD COLUMN affiliate_ref TEXT",
+    "ALTER TABLE business_events ADD COLUMN city TEXT",
+    "ALTER TABLE business_events ADD COLUMN region TEXT",
+    "ALTER TABLE business_events ADD COLUMN latitude REAL",
+    "ALTER TABLE business_events ADD COLUMN longitude REAL",
+  ];
+  for (const sql of localCommerceCols) {
+    try { db.exec(sql); } catch {}
+  }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_businesses_client ON businesses(client_id)"); } catch {}
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_business_orders_source_camp ON business_orders(source_campaign_id, status)"); } catch {}
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_business_orders_aff_ref ON business_orders(affiliate_ref, status)"); } catch {}
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_business_events_aff_ref ON business_events(affiliate_ref, created_at DESC)"); } catch {}
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_business_events_biz_created ON business_events(business_id, created_at DESC)"); } catch {}
 }
 
 

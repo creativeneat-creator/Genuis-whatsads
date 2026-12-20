@@ -1067,6 +1067,113 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
             liveLines.push(`• **Studio Créa** : ${aiStudioUserSummary}`);
           } catch {}
         }
+
+        // V2 Ecosystem live status summary (strictly scoped to user_id / admin role)
+        try {
+          const v2Parts: string[] = [];
+          const webSitesRow = db
+            .prepare(
+              `SELECT
+                 COUNT(*) as total,
+                 SUM(CASE WHEN verification_status = 'verified' THEN 1 ELSE 0 END) as verified,
+                 SUM(CASE WHEN status = 'sanctioned' THEN 1 ELSE 0 END) as sanctioned
+               FROM websites
+               WHERE publisher_user_id = ?`
+            )
+            .get(userId) as { total: number; verified: number | null; sanctioned: number | null } | undefined;
+          const webPlRow = db
+            .prepare('SELECT COUNT(*) as total, SUM(CASE WHEN active = 1 THEN 1 ELSE 0 END) as active FROM web_placements WHERE publisher_user_id = ?')
+            .get(userId) as { total: number; active: number | null } | undefined;
+          if (Number(webSitesRow?.total || 0) > 0) {
+            v2Parts.push(
+              `**${Number(webSitesRow?.total || 0)} site(s) web** (${Number(webSitesRow?.verified || 0)} vérifié(s)${
+                Number(webSitesRow?.sanctioned || 0) > 0 ? `, ${Number(webSitesRow?.sanctioned || 0)} sanctionné(s)` : ''
+              }) · **${Number(webPlRow?.active || 0)}/${Number(webPlRow?.total || 0)} emplacement(s) actif(s)**`
+            );
+          }
+
+          const webCampRow = db
+            .prepare(
+              `SELECT
+                 COUNT(*) as total,
+                 SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) as active
+               FROM web_campaigns
+               WHERE advertiser_user_id = ?`
+            )
+            .get(userId) as { total: number; active: number | null } | undefined;
+          if (Number(webCampRow?.total || 0) > 0) {
+            v2Parts.push(
+              `**${Number(webCampRow?.total || 0)} campagne(s) Sites Web** (${Number(webCampRow?.active || 0)} active(s))`
+            );
+          }
+
+          const slRow = db
+            .prepare('SELECT COUNT(*) as total, COALESCE(SUM(clicks_count), 0) as clicks FROM smart_links WHERE owner_user_id = ?')
+            .get(userId) as { total: number; clicks: number | null } | undefined;
+          if (Number(slRow?.total || 0) > 0) {
+            v2Parts.push(`**${Number(slRow?.total || 0)} Smart Link(s)** (${formatFr(Number(slRow?.clicks || 0))} clic(s))`);
+          }
+
+          const sdkRow = db
+            .prepare("SELECT COUNT(*) as total, SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) as active FROM sdk_apps WHERE owner_user_id = ?")
+            .get(userId) as { total: number; active: number | null } | undefined;
+          if (Number(sdkRow?.total || 0) > 0) {
+            v2Parts.push(`**${Number(sdkRow?.total || 0)} app(s) SDK** (${Number(sdkRow?.active || 0)} active(s))`);
+          }
+
+          const ttRow = db
+            .prepare("SELECT COUNT(*) as total FROM tiktok_connected_accounts WHERE user_id = ? AND status = 'active'")
+            .get(userId) as { total: number } | undefined;
+          if (Number(ttRow?.total || 0) > 0) {
+            v2Parts.push(`**${Number(ttRow?.total || 0)} compte(s) TikTok connecté(s)**`);
+          }
+
+          const assetsRow = db
+            .prepare('SELECT COUNT(*) as total FROM canonical_assets WHERE owner_user_id = ?')
+            .get(userId) as { total: number } | undefined;
+          if (Number(assetsRow?.total || 0) > 0) {
+            v2Parts.push(`**${Number(assetsRow?.total || 0)} actif(s) canonique(s)**`);
+          }
+
+          if (u.role === 'agency') {
+            const agCli = db
+              .prepare("SELECT COUNT(*) as total FROM agency_clients WHERE owner_user_id = ? AND status = 'active'")
+              .get(userId) as { total: number } | undefined;
+            const agInv = db
+              .prepare(
+                "SELECT COUNT(*) as total, SUM(CASE WHEN status IN ('draft', 'issued', 'pending') THEN 1 ELSE 0 END) as pending FROM agency_invoices WHERE agency_user_id = ?"
+              )
+              .get(userId) as { total: number; pending: number | null } | undefined;
+            v2Parts.push(
+              `**${Number(agCli?.total || 0)} client(s) Agence actif(s)** · **${Number(agInv?.total || 0)} facture(s)** (${Number(agInv?.pending || 0)} en attente)`
+            );
+          }
+
+          if (localCommerceSummary) {
+            liveLines.push(`• **Vitrines & Commerce Local** : ${localCommerceSummary}`);
+          }
+          if (v2Parts.length > 0) {
+            liveLines.push(`• **Écosystème V2** : ${v2Parts.join(' · ')}`);
+          }
+
+          if ((ADMIN_ROLES as readonly string[]).includes(String(u.role || '').toLowerCase())) {
+            const admSanctioned = db
+              .prepare("SELECT COUNT(*) as cnt FROM websites WHERE status = 'sanctioned'")
+              .get() as { cnt: number };
+            const admContest = db
+              .prepare("SELECT COUNT(*) as cnt FROM web_score_contestations WHERE status = 'pending'")
+              .get() as { cnt: number };
+            const admIncidents = db
+              .prepare("SELECT COUNT(*) as cnt FROM legal_forensic_incidents WHERE legal_status = 'open'")
+              .get() as { cnt: number };
+            const admBackdrops = db
+              .prepare('SELECT COUNT(*) as cnt FROM ai_studio_custom_backdrops WHERE active = 1')
+              .get() as { cnt: number };
+            liveLines.push(
+              `• **Supervision Admin V2** : **${Number(admSanctioned?.cnt || 0)} site(s) sanctionné(s)** · **${Number(admContest?.cnt || 0)} contestation(s) score en attente** · **${Number(admIncidents?.cnt || 0)} incident(s) légal(aux) ouvert(s)** · **${Number(admBackdrops?.cnt || 0)} décor(s) Studio Créa actif(s)**`
+            );
+          }
+        } catch {}
       }
     } catch {}
   }
@@ -1134,7 +1241,7 @@ function inferConversationContext(
   isAiStudioFollowUp: boolean;
 } {
   const explicitTopicNamed =
-    /(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain|community|xp|certif|pioneer|hybride|cpd|forfait|appel|litige|pwa|crypto|admin|ai studio|retouche|detourage|mannequin|catalogue|filigrane|wan 2 1|flux|voix off|video 25d|local commerce|commerce local|vitrine|roas|affiche qr|comptoir|pack vitrine|affiliation locale|fallback web|wa-)/i.test(
+    /(tiktok|youtube|whatsapp|facebook|instagram|telegram|web|agence|parrain|community|xp|certif|pioneer|hybride|cpd|forfait|appel|litige|pwa|crypto|admin|ai studio|retouche|detourage|mannequin|catalogue|filigrane|wan 2 1|flux|voix off|video 25d|local commerce|commerce local|vitrine|roas|affiche qr|comptoir|pack vitrine|affiliation locale|fallback web|wa-|smart link|lien court|\/s\/|sdk|whatsads-sdk|badge|createur\/|geniis|bridge|autopilote|oauth|canonical|actif canonique|seo|ga4|search console|google trends|sanctionn|dossier legal|forensic|contestation|auto_wallet|portefeuille auto|mini-panier|options|livraison|retrait|carte.*trafic|carte des visites|facture.*agence|virement|iban|backdrop|decor perso|remix video|template communautaire)/i.test(
       normalizedCurrentMsg
     );
 
@@ -1786,15 +1893,27 @@ export function evaluateAdvisorMessage(input: {
 
   // Intent A3: Arrêt de campagne en cours, récupération de budget & séquestre protecteur (1 clic)
   const isAskingCampaignStop =
-    (hasAny(normalizedMsg, ['stopper', 'arreter', 'pause', 'annuler', 'interrompre']) &&
-      hasAny(normalizedMsg, ['campagne', 'budget', 'recuperer', 'rembours', 'sequestre', 'solde', 'cours'])) ||
-    /\b(stopper|arreter|annuler)\s+(une\s+)?campagne\b/i.test(normalizedMsg) ||
+    (hasAny(normalizedMsg, [
+      'stopper',
+      'stoppe',
+      'arreter',
+      'arrete',
+      'j arrete',
+      'arret',
+      'pause',
+      'annuler',
+      'annule',
+      'interrompre',
+      'interromps',
+    ]) &&
+      hasAny(normalizedMsg, ['campagne', 'budget', 'recuperer', 'rembours', 'sequestre', 'solde', 'cours', 'protege'])) ||
+    /\b(stopper|stoppe|arreter|arrete|annuler|annule|interrompre)\s+(ma\s+|une\s+|la\s+)?campagne\b/i.test(normalizedMsg) ||
     /\b(recuperer|rembourser)\s+(mon\s+)?budget\b/i.test(normalizedMsg);
 
   if (isAskingCampaignStop) {
     candidates.push({
       topic: 'campaign_stop_and_escrow_recovery',
-      score: 24,
+      score: 30,
       build: () => ({
         reply:
           "**Arrêt de Campagne en Cours & Récupération Sécurisée du Budget (1 Clic) :**\n\n" +
@@ -1962,7 +2081,10 @@ export function evaluateAdvisorMessage(input: {
 
   // Intent B: Specific Channel — YouTube Power-Boost
   if (effectiveChannel === 'youtube') {
-    const score = (normalizedMsg.includes('youtube') || /\byt\b/.test(normalizedMsg) ? 10 : 6) + (isAskingHowItWorks ? 3 : 0);
+    const score =
+      (normalizedMsg.includes('youtube') || /\byt\b/.test(normalizedMsg) ? 16 : 8) +
+      (isAskingHowItWorks ? 3 : 0) +
+      (hasAny(normalizedMsg, ['30', 'retention', 'desabonne', 'verrou', 'penalite', 'seconde', 'abonne']) ? 10 : 0);
     candidates.push({
       topic: 'channel_youtube',
       score,
@@ -2343,21 +2465,44 @@ export function evaluateAdvisorMessage(input: {
   }
 
   // Intent L: Agency Multi-Brand Specific Guidance (ONLY when user explicitly mentions agency concepts, NEVER just because role === 'agency')
-  if (hasAny(normalizedMsg, ['agence', 'mes clients', 'comptes clients', 'client agence', 'honoraires', 'rapport public', 'rapport partageable', 'sous-compte'])) {
+  if (
+    hasAny(normalizedMsg, [
+      'agence',
+      'mes clients',
+      'comptes clients',
+      'client agence',
+      'honoraires',
+      'rapport public',
+      'rapport partageable',
+      'sous-compte',
+      'facture agence',
+      'agency_invoice',
+      'budget combine',
+      'social web',
+    ])
+  ) {
+    const mentionsInvoiceOrCombined = hasAny(normalizedMsg, ['facture', 'invoice', 'combine', 'mensuel', 'social web', 'plafond', 'clientid']);
+    const mentionsSpecificChannel = hasAny(normalizedMsg, ['tiktok', 'ugc', 'youtube', 'whatsapp', 'telegram', 'instagram', 'facebook']);
     candidates.push({
       topic: 'agency_guide',
-      score: countMatches(normalizedMsg, ['agence', 'mes clients', 'comptes clients', 'client', 'honoraires', 'rapport']) * 3 + 3,
+      score:
+        mentionsSpecificChannel && !mentionsInvoiceOrCombined
+          ? 8
+          : countMatches(normalizedMsg, ['agence', 'mes clients', 'comptes clients', 'client', 'honoraires', 'rapport', 'facture', 'combine', 'social', 'web', 'plafond']) *
+              4 +
+            (mentionsInvoiceOrCombined ? 12 : 6),
       build: () => {
         const agencyTips = searchDatabaseTips(rawMsg, isAgency ? 'agency' : role, { limit: 2, preferTemplates: true });
         const kit = buildTipTemplatesAndActions(isAgency ? 'agency' : role, agencyTips);
         return {
           reply:
-            "**Espace Agence & Gestion Multi-Marques WhatsAds :**\n\n" +
-            "• **Portefeuille centralisé & Sous-comptes** : Créez les fiches de vos clients annonceurs, fixez des plafonds budgétaires (`budget_cap_minor`) avec alertes 80 % / 100 % (campagnes CPV/CPM dès 1 000 vues) et générez des **rapports publics certifiés en marque blanche** sans exposer vos marges.\n" +
-            "• **ROI, Anti-Fraude & A/B Testing 80/20** : Démontrez les clics bots/VPN filtrés à 0 F dans le Cockpit Spectateurs, lancez 2 variantes créatives automatiques et branchez le suivi CAPI / postback.\n" +
-            "• **Honoraires bps & Délégation sécurisée** : Automatisez vos commissions bps et factures mensuelles groupées tout en cloisonnant les comptes TikTok/YouTube/Meta de chaque client.",
+            "**Espace Agence — Multi-Marques, Factures & Budget Combiné Social + Web :**\n\n" +
+            "• **Sous-comptes clients (`agency_clients`) & Budget combiné Social + Web** : Créez la fiche de chaque client avec son plafond mensuel (`budget_cap_minor`). Ce plafond est **partagé et contrôlé ensemble** entre ses campagnes **Social** et ses campagnes **Sites Web** : toute tentative qui dépasserait la limite combinée du mois est bloquée automatiquement (alertes 80 % / 100 %).\n" +
+            "• **Factures Agence (`agency_invoices`)** : Générez depuis **Factures** des factures mensuelles numérotées par client (`invoice_number`, `period_month`), incluant automatiquement le sous-total média, vos **honoraires bps** (`agency_fee_minor`), la taxe éventuelle et le statut (`draft`, `issued`, `paid`).\n" +
+            "• **Vitrines Locales & Carte par client** : Rattachez la vitrine locale d'un client (`clientId`) depuis **Vitrines & Local** ; la **Carte des Visites** filtre automatiquement ses données Social, Web et Locales en totale isolation.\n" +
+            "• **Rapports publics marque blanche, Seuil 1 000 vues & Anti-Fraude** : Lancez des campagnes client dès **1 000 vues minimum** garanties, partagez des rapports certifiés sans exposer vos marges, démontrez le filtrage à 0 F et cloisonnez les comptes TikTok/YouTube/Meta de chaque marque.",
           escalatedToHuman: false,
-          confidenceScore: 0.94,
+          confidenceScore: 0.96,
           matchedTopic: 'agency_guide',
           contextualBadges: kit.contextualBadges,
           copyableTemplates: kit.copyableTemplates,
@@ -2492,16 +2637,89 @@ export function evaluateAdvisorMessage(input: {
     });
   }
 
-  // Intent P: CMO Marketing & Channel Strategy Coach (ONLY when user asks to compare/choose channels)
-  if (isAskingStrategyComparison) {
+  // Intent P: CMO Marketing & Channel Strategy Coach (dynamic quantified budget & sector plan)
+  const budgetMatch = rawMsg.match(/(\d[\d\s.,]{1,12})\s*(xof|fcfa|xaf|cfa|eur|euros|€|usd|dollars|\$|cad)/i);
+  const hasBusinessSectorWord = hasAny(normalizedMsg, [
+    'restaurant',
+    'resto',
+    'maquis',
+    'boutique',
+    'magasin',
+    'vetement',
+    'mode',
+    'beaute',
+    'salon',
+    'coiffure',
+    'formation',
+    'coaching',
+    'immobilier',
+    'e-commerce',
+    'ecommerce',
+    'hotel',
+    'boulangerie',
+    'pharmacie',
+    'clinic',
+    'clinique',
+  ]);
+  if (isAskingStrategyComparison || (Boolean(budgetMatch) && (hasBusinessSectorWord || hasAny(normalizedMsg, ['strategie', 'plan', 'conseil', 'budget', 'repartir'])))) {
     candidates.push({
       topic: 'marketing_coaching',
-      score: 8,
+      score: budgetMatch && hasBusinessSectorWord ? 26 : 16,
       build: () => {
         const mktTips = searchDatabaseTips('conversion whatsapp visuel 9:16 ab testing', role, { limit: 2, preferTemplates: true });
         const kit = buildTipTemplatesAndActions(role, mktTips);
+
+        let quantifiedPlan = '';
+        if (budgetMatch) {
+          const numericRaw = budgetMatch[1].replace(/[\s.]/g, '').replace(',', '.');
+          const totalBudget = Math.max(0, Math.round(Number(numericRaw) || 0));
+          const rawCur = budgetMatch[2].toUpperCase();
+          const curLabel =
+            rawCur.includes('EUR') || rawCur === '€'
+              ? 'EUR'
+              : rawCur.includes('USD') || rawCur === '$'
+                ? 'USD'
+                : rawCur.includes('CAD')
+                  ? 'CAD'
+                  : rawCur.includes('XAF')
+                    ? 'XAF'
+                    : 'XOF';
+          if (totalBudget > 0) {
+            const isFoodOrLocal = hasAny(normalizedMsg, ['restaurant', 'resto', 'maquis', 'boutique', 'magasin', 'salon', 'coiffure', 'boulangerie', 'beaute', 'pharmacie', 'hotel']);
+            const isEduOrB2B = hasAny(normalizedMsg, ['formation', 'coaching', 'immobilier', 'clinique']);
+            const s1Pct = isFoodOrLocal ? 60 : isEduOrB2B ? 35 : 50;
+            const s2Pct = isFoodOrLocal ? 25 : isEduOrB2B ? 40 : 30;
+            const s3Pct = 100 - s1Pct - s2Pct;
+            const p1 = Math.round((totalBudget * s1Pct) / 100);
+            const p2 = Math.round((totalBudget * s2Pct) / 100);
+            const p3 = totalBudget - p1 - p2;
+            const fmt = (n: number) => `${n.toLocaleString('fr-FR')} ${curLabel}`;
+            const sectorLabel = hasAny(normalizedMsg, ['restaurant', 'resto', 'maquis'])
+              ? 'Restauration locale'
+              : hasAny(normalizedMsg, ['immobilier'])
+                ? 'Immobilier'
+                : hasAny(normalizedMsg, ['formation', 'coaching'])
+                  ? 'Formation & Coaching'
+                  : isFoodOrLocal
+                    ? 'Commerce local'
+                    : 'Business multi-canaux';
+
+            quantifiedPlan =
+              `**Plan d’action chiffré — ${sectorLabel} (${fmt(totalBudget)}) :**\n\n` +
+              `1. **${s1Pct} % (${fmt(p1)}) — Acquisition principale (` +
+              (isEduOrB2B ? 'YouTube / Facebook / Chaînes WhatsApp' : 'Statuts WhatsApp géolocalisés') +
+              `)** : ciblez votre ville/quartier en CPV/CPM (min. 1 000 vues garanties), publiez aux heures fortes (**12h30** et **19h30**) avec **2 visuels en test A/B**.\n` +
+              `2. **${s2Pct} % (${fmt(p2)}) — Conversion & Vitrine Locale (\`/vitrine/...\`)** : créez votre vitrine avec vos plats/offres phares, photos optimisées Studio Créa, **Mini-Panier WhatsApp**, options (Taille/Formule/Menu) et **règles Livraison / Retrait**, puis imprimez votre **affiche QR comptoir A5/A4** pour traquer le vrai **ROAS \`[WA-XXXX]\`**.\n` +
+              `3. **${s3Pct} % (${fmt(p3)}) — Relais viral / Retargeting (` +
+              (isEduOrB2B ? 'TikTok / Telegram' : 'TikTok local / Sites Web') +
+              `)** : relancez les visiteurs avec une offre limitée et un **Smart Link (\`/s/...\`)** relié à votre message pré-rempli WhatsApp.\n\n` +
+              `⚡ **Règle d’or ROI :** répondez aux messages WhatsApp en **moins de 5 minutes**, activez la confirmation \`[WA-XXXX]\` sur chaque vente encaissée et consultez **Carte des Visites** pour réallouer le budget vers le canal le plus rentable.\n\n`;
+          }
+        }
+
         return {
           reply:
+            quantifiedPlan +
             "**Stratégie Marketing WhatsAds — Choisir le Meilleur Levier :**\n\n" +
             "• **WhatsApp Status & Chaînes WhatsApp** : Le roi de la **conversion directe** (e-commerce, restauration, mode, services locaux) grâce à la recommandation par des contacts de confiance.\n" +
             "• **TikTok & Instagram Reels** : Le meilleur format pour la **viralité rapide** auprès des 18–35 ans (vidéo courte 15–30s avec lien bio/QR).\n" +
@@ -2509,13 +2727,13 @@ export function evaluateAdvisorMessage(input: {
             "• **Telegram & Web Partenaire** : Parfait pour les communautés tech, finance, offres éducatives et trafic continu.\n\n" +
             "🎯 *Recommandation d'expert :* Activez le message pré-rempli WhatsApp, répondez en **moins de 5 minutes**, testez **2 visuels (A/B 80/20)** et démarrez avec au moins **1 000 vues garanties** (CPV/CPM).",
           escalatedToHuman: false,
-          confidenceScore: 0.93,
+          confidenceScore: budgetMatch ? 0.96 : 0.93,
           matchedTopic: 'marketing_coaching',
           contextualBadges: kit.contextualBadges,
           copyableTemplates: kit.copyableTemplates,
           suggestedQuickActions: [
             { label: 'Lancer une campagne', action: 'open_builder', variant: 'primary' },
-            { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'secondary' },
+            { label: 'Ouvrir Vitrines & Local', action: 'open_local_commerce', variant: 'secondary' },
             { label: 'Estimer mon budget', action: 'view_pricing', variant: 'secondary' },
           ],
         };
@@ -2639,26 +2857,89 @@ export function evaluateAdvisorMessage(input: {
     allowAllPublicForBroadGuide: asksTipsOrGuideContent,
   });
 
+  const isSpecificV2ModuleQuery = hasAny(normalizedMsg, [
+    'whatsads.js',
+    'whatsads-sdk',
+    'sdk',
+    'smart link',
+    'smartlink',
+    'lien court',
+    '/s/',
+    'site web',
+    'sites web',
+    'emplacement',
+    'banniere',
+    'monetiser mon site',
+    'domainscope',
+    'contester',
+    'contestation',
+    'badge',
+    'svg',
+    'createur/',
+    'fiche publique',
+    'geniis',
+    'bridge',
+    'autopilote',
+    'oauth',
+    'canonical',
+    'actif canonique',
+    'mini-panier',
+    'auto_wallet',
+    'portefeuille auto',
+    'manuel',
+    'frais de livraison',
+    'carte de mon trafic',
+    'carte des visites',
+    'ref=pub',
+    'seo',
+    'ga4',
+    'search console',
+    'google trends',
+    'sanctionne',
+    'dossier legal',
+    'dossiers legaux',
+    'forensic',
+    'virement bancaire',
+    'iban',
+    'decor perso',
+    'fond perso',
+    'backdrop',
+    'remix video',
+    '0 credit',
+    'template communaut',
+    'facture agence',
+    'budget combine',
+    'mes vitrines',
+    'ma vitrine',
+    'mes commandes',
+    'mes sites',
+    'mes applis',
+    'mes liens courts',
+    'youtube',
+    'retention 30',
+  ]);
+
   if (
     !asksForBillingGuide &&
     (asksForRoleGuideOverview ||
       (dbTipHits.length > 0 &&
-        (asksTipsOrGuideContent ||
-          asksForCopyKit ||
+        ((asksTipsOrGuideContent && !isSpecificV2ModuleQuery) ||
+          (asksForCopyKit && !isSpecificV2ModuleQuery) ||
           (dbTipHits[0].score >= 10 &&
             !isAskingPricing &&
             !isAskingAntiMonopoly &&
             !isAskingCrossBorderOrVpn &&
             !isAskingCampaignStop &&
-            !hasAiStudioKeywords))))
+            !hasAiStudioKeywords &&
+            !isSpecificV2ModuleQuery))))
   ) {
     const topTipScore = dbTipHits[0]?.score ?? 12;
     const intentScore =
       asksForRoleGuideOverview
         ? 26
         : asksTipsOrGuideContent || asksForCopyKit
-        ? 15 + Math.min(18, topTipScore * 1.4)
-        : Math.min(11, topTipScore);
+        ? 14 + Math.min(12, topTipScore)
+        : Math.min(8, topTipScore * 0.7);
     candidates.push({
       topic: 'tips_and_guides_db',
       score: intentScore,
@@ -2725,30 +3006,62 @@ export function evaluateAdvisorMessage(input: {
     });
   }
 
-  // Intent R1: Live Personal Account Status ("Où en est ma campagne / mon retrait / mon compte / mes preuves ?")
+  // Intent R1: Live Personal Account Status ("Où en est ma campagne / mon retrait / mon compte / mes preuves / mes sites / ma vitrine ?")
+  const asksExplicitLiveStatus = hasAny(normalizedMsg, [
+    'ou en est',
+    'ou en sont',
+    'mon compte',
+    'ma situation',
+    'mon solde',
+    'mes gains',
+    'statut exact',
+    'mon statut actuel',
+    'verifier mon compte',
+    'etat de mon compte',
+    'my status',
+    'my balance',
+  ]);
+  const asksRuleOrHowTo = hasAny(normalizedMsg, [
+    'est-ce que',
+    'est ce que',
+    'difference entre',
+    'comment configurer',
+    'comment fonctionne',
+    'comment marche',
+    'c est quoi',
+    'frais de livraison',
+    'auto_wallet',
+    'roas',
+    'score qualite',
+    'baisse de score',
+    'contester',
+  ]);
   if (
-    hasAny(normalizedMsg, [
-      'ou en est',
-      'mon compte',
-      'ma situation',
-      'mes campagnes',
-      'ma campagne',
-      'mes retraits',
-      'mon retrait',
-      'mon solde',
-      'mes gains',
-      'mes missions',
-      'mon statut actuel',
-      'verifier mon compte',
-      'etat de mon compte',
-      'my status',
-      'my campaign',
-      'my balance',
-    ])
+    !isAskingCampaignStop &&
+    (asksExplicitLiveStatus ||
+      (!asksRuleOrHowTo &&
+        hasAny(normalizedMsg, [
+          'mes campagnes',
+          'ma campagne',
+          'mes retraits',
+          'mon retrait',
+          'mes missions',
+          'mes sites',
+          'mon site',
+          'mes liens courts',
+          'mes smart links',
+          'mes applis',
+          'mon sdk',
+          'ma vitrine',
+          'mes vitrines',
+          'mes commandes',
+          'mes factures',
+          'my campaign',
+        ])))
   ) {
     candidates.push({
       topic: 'my_live_status',
-      score: 18,
+      score: asksExplicitLiveStatus ? 28 : 22,
       build: () => {
         if (!input.userId || input.userId.startsWith('visitor_')) {
           return {
@@ -2855,33 +3168,51 @@ export function evaluateAdvisorMessage(input: {
     });
   }
 
-  // Intent R2b: Local Commerce Hub (Vitrines & Commerce Local, ROAS [WA-XXXX], QR A5/A4, Web Fallback, Affiliation Locale)
+  // Intent R2b: Local Commerce Hub (Vitrines & Commerce Local, ROAS [WA-XXXX], QR A5/A4, Web Fallback, Affiliation Locale, Mini-Panier, Options, Livraison, auto_wallet vs manuel)
+  const asksLocalDeliveryCommission =
+    hasAny(normalizedMsg, ['frais de livraison', 'livraison']) &&
+    hasAny(normalizedMsg, ['commission', 'affiliation', 'affilie', 'pourcentage', 'taux', 'roas', 'chiffre d affaires', 'ca ', 'inclus', 'comptes', 'compte']);
+  const asksLocalPayoutMode =
+    hasAny(normalizedMsg, ['auto_wallet', 'portefeuille auto', 'mode manuel', 'manuel et auto', 'auto ou manuel', 'mode de paiement']) &&
+    hasAny(normalizedMsg, ['affili', 'vitrine', 'commission', 'locale', 'local', 'paiement', 'manuel', 'auto']);
+  const asksLocalMiniCartOrOptions =
+    hasAny(normalizedMsg, ['mini-panier', 'mini panier', 'multi-produits', 'multi-articles', 'taille', 'couleur', 'variante', 'options produit', 'retrait sur place']);
+  const asksLocalRatePrivacy =
+    hasAny(normalizedMsg, ['taux']) && hasAny(normalizedMsg, ['confidentiel', 'visible', 'masque', 'cache', 'public', 'uniquement']);
+
   if (
-    hasAny(normalizedMsg, [
-      'local commerce',
-      'commerce local',
-      'vitrine',
-      'vitrines',
-      'boutique locale',
-      'roas',
-      'wa-xxxx',
-      'code wa',
-      'pack vitrine',
-      'affiche qr',
-      'qr comptoir',
-      'a5',
-      'a4',
-      'fallback web',
-      'visibilite bonus',
-      'affiliation locale',
-      'recommander une vitrine',
-      'booster ce produit',
-      'booster produit',
-      'concurrence social',
-      'difference entre local commerce',
-    ])
+    !hasAny(normalizedMsg, ['statut exact', 'ou en est', 'ou en sont']) &&
+    (asksLocalDeliveryCommission ||
+      asksLocalPayoutMode ||
+      asksLocalMiniCartOrOptions ||
+      asksLocalRatePrivacy ||
+      hasAny(normalizedMsg, [
+        'local commerce',
+        'commerce local',
+        'vitrine',
+        'vitrines',
+        'boutique locale',
+        'roas',
+        'wa-xxxx',
+        'code wa',
+        'pack vitrine',
+        'affiche qr',
+        'qr comptoir',
+        'a5',
+        'a4',
+        'fallback web',
+        'visibilite bonus',
+        'affiliation locale',
+        'recommander une vitrine',
+        'booster ce produit',
+        'booster produit',
+        'concurrence social',
+        'difference entre local commerce',
+        'commission ponderee',
+      ]))
   ) {
     const score =
+      (asksLocalDeliveryCommission || asksLocalPayoutMode || asksLocalMiniCartOrOptions || asksLocalRatePrivacy ? 28 : 0) +
       countMatches(normalizedMsg, [
         'local commerce',
         'commerce local',
@@ -2894,40 +3225,439 @@ export function evaluateAdvisorMessage(input: {
         'affiliation locale',
         'booster produit',
         'concurrence',
+        'mini-panier',
+        'auto_wallet',
+        'livraison',
       ]) *
         4 +
-      6;
+      8;
     const isPub = role === 'publisher';
     const isAg = role === 'agency';
     candidates.push({
       topic: 'local_commerce_hub',
       score,
+      build: () => {
+        let directLead = '';
+        if (asksLocalDeliveryCommission) {
+          directLead =
+            "✅ **Réponse directe : Non, les frais de livraison sont exclus de la commission d’affiliation locale (et du sous-total produits utilisé pour le calcul ROAS).**\n" +
+            "La commission est calculée **uniquement sur le sous-total net des produits** (hors frais de livraison). Sur une commande multi-produits avec des taux spécifiques différents par article, WhatsAds applique automatiquement une **moyenne pondérée** au prorata du sous-total de chaque ligne.\n\n";
+        } else if (asksLocalPayoutMode) {
+          directLead =
+            "✅ **Différence entre `auto_wallet` et `manuel` en affiliation locale :**\n" +
+            "• **`auto_wallet` (Automatique via portefeuille)** : dès que le marchand confirme la commande `[WA-XXXX]`, la commission (hors frais de livraison) est transférée instantanément depuis le **solde disponible du marchand** vers le portefeuille de l’éditeur affilié (si le solde est suffisant ; sinon le paiement reste en attente de validation/rechargement).\n" +
+            "• **`manuel` (Validé manuellement)** : la commission passe en statut *À payer* après confirmation `[WA-XXXX]` ; le marchand (ou l’Admin) règle l’éditeur hors flux automatique puis la marque comme **Payée**.\n" +
+            "*(Le mode est configurable par vitrine dans l’espace Marchand/Admin.)*\n\n";
+        } else if (asksLocalMiniCartOrOptions) {
+          directLead =
+            "✅ **Mini-Panier WhatsApp, Options (Taille/Couleur) & Livraison/Retrait :**\n" +
+            "• **Dès la création de la vitrine**, ajoutez vos premiers produits (`initialProducts`) avec prix, prix barré promo, description, photo (**Média** / Studio Créa), mise en avant ★ et **options/variantes** (Taille, Couleur, Formule…).\n" +
+            "• **Règles Livraison / Retrait** : définissez les frais de livraison, le seuil de livraison offerte et le retrait sur place.\n" +
+            "• **Expérience client** : vos visiteurs choisissent leurs options en 1 tap, ajoutent plusieurs articles au **Mini-Panier WhatsApp** (qui calcule sous-total, frais de livraison/retrait et total) puis envoient le message pré-rempli avec le code unique **`[WA-XXXX]`**.\n\n";
+        } else if (asksLocalRatePrivacy) {
+          directLead =
+            "✅ **Confidentialité des taux d’affiliation :** le taux global et les taux spéciaux par produit sont **strictement confidentiels** et affichés **uniquement dans la carte vitrine de l’espace Éditeur** (`Mes Canaux → Affiliation Locale`). Ils ne sont jamais visibles sur la vitrine publique ni dans l’aperçu live.\n\n";
+        }
+        return {
+          reply:
+            directLead +
+            "**Vitrines & Commerce Local — Le Hub de Conversion WhatsAds :**\n\n" +
+            "1. **Aucune concurrence avec les campagnes Social ou Sites Web** : les **Campagnes Social & Sites Web** assurent l'**Acquisition**. **Vitrines & Commerce Local** assure la **Conversion** avec un **aperçu en direct responsive (Mobile / Desktop)**.\n" +
+            "2. **Produits phares, Options & Livraison dès la création** : prix, promo, photos Studio Créa, variantes (Taille/Couleur…) et règles **Livraison / Retrait** (seuil de livraison offerte).\n" +
+            "3. **Vitrine publique hybride + Mini-Panier WhatsApp** : catalogue filtrable, **Sélection en direct** et message pré-rempli avec code unique **`[WA-XXXX]`**.\n" +
+            "4. **Boucle ROAS fermée & Carte des Visites** : après confirmation en 1 clic, WhatsAds calcule le **ROAS réel** et affiche tout le trafic dans **Carte des Visites → Vitrines Locales** (Éditeur filtré sur `?ref=PUB-XXXXXX`, Agence par `clientId`, Admin global).\n" +
+            "5. **Boost produit (`+ Social` / `+ Web`), Pack QR A5/A4 & Affiliation confidentielle** : boostez un article précis (`?product=<id>`), imprimez votre affiche comptoir et choisissez le mode **manuel** ou **`auto_wallet`** (taux visible uniquement chez l’éditeur, frais de livraison exclus)." +
+            (isAg
+              ? "\n\n🏢 **Astuce Agence :** créez la vitrine d’un **sous-client** (`clientId`) depuis **Vitrines & Local** pour suivre son ROAS et sa carte isolée."
+              : isPub
+                ? "\n\n💰 **Astuce Éditeur :** ouvrez **Mes Canaux → Affiliation Locale** pour voir vos taux, copier `?ref=PUB-XXXXXX`, suivre vos vues/ventes/commissions et ouvrir **Carte de mon trafic**."
+                : "\n\n🧭 **Guide intégré :** suivez le guide interactif en 4 étapes dans **Vitrines & Local** et le **Chapitre 7 du Guide par rôle**.") +
+            (ctx.localCommerceSummary ? `\n\n🛍️ **Vos données locales en direct :** ${ctx.localCommerceSummary}` : ''),
+          escalatedToHuman: false,
+          confidenceScore: 0.98,
+          matchedTopic: 'local_commerce_hub',
+          suggestedQuickActions: isPub
+            ? [
+                { label: 'Ouvrir Mes Canaux (Affiliation)', action: 'open_local_commerce', variant: 'primary' },
+                { label: 'Voir le Guide (Chap. 7)', action: 'open_role_guide', variant: 'secondary' },
+              ]
+            : [
+                { label: 'Ouvrir Vitrines & Local', action: 'open_local_commerce', variant: 'primary' },
+                { label: 'Guide par rôle (Chap. 7)', action: 'open_role_guide', variant: 'secondary' },
+              ],
+        };
+      },
+    });
+  }
+
+  // Intent R2c: Web Ads & Monétisation Sites Web (/whatsads.js, placements, Direct Deals, Fallback, Score Contestations)
+  const hasWebSiteContext = hasAny(normalizedMsg, [
+    'site',
+    'sites',
+    'web',
+    'domaine',
+    'banniere',
+    'emplacement',
+    'whatsads.js',
+    'regie',
+    'direct deal',
+    'score qualite',
+    'baisse de score',
+  ]);
+  if (
+    !hasAny(normalizedMsg, ['statut exact', 'ou en est', 'ou en sont']) &&
+    (hasAny(normalizedMsg, [
+      'whatsads.js',
+      'regie site',
+      'monetiser mon site',
+      'monetisation web',
+      'emplacement web',
+      'emplacements web',
+      'banniere',
+      'web_placement',
+      'web_campaign',
+      'direct deal',
+      'contestation score',
+      'score qualite',
+      'baisse de score',
+      'sanctionne',
+    ]) ||
+      (hasWebSiteContext && hasAny(normalizedMsg, ['contester', 'contestation']))) &&
+    !hasAny(normalizedMsg, ['dossier legal', 'dossiers legaux', 'forensic', 'legal_forensic', 'capture rejetee', 'cgnat'])
+  ) {
+    const asksContest = hasAny(normalizedMsg, ['contester', 'contestation', 'baisse de score', 'baisse score', 'sanction', 'penalite']);
+    candidates.push({
+      topic: 'web_ads_guide',
+      score: 28,
       build: () => ({
         reply:
-          "**Vitrines & Commerce Local — Le Hub de Conversion WhatsAds :**\n\n" +
-          "1. **Aucune concurrence avec les campagnes Social ou Sites Web** : les **Campagnes Social & Sites Web** assurent l'**Acquisition**. **Vitrines & Commerce Local** (accessible depuis le menu latéral Annonceur & Agence) assure la **Conversion** avec un **aperçu en direct responsive (Mobile / Desktop)** visible pendant la création.\n" +
-          "2. **Produits phares, Options & Livraison dès la création** : ajoutez vos premiers articles dès le formulaire (prix, prix barré promo, mini-description, photo via bouton **Média** / Studio Créa, délai propre, mise en avant ★ et **options/variantes** comme Taille ou Couleur), plus vos règles **Livraison / Retrait sur place** (frais et seuil de livraison offerte).\n" +
-          "3. **Vitrine publique hybride + Mini-Panier WhatsApp** : vos clients profitent d'une **Sélection en direct** horizontale, d'un catalogue filtrable/recherchable, de choix d'options en 1 tap et d'un **Mini-Panier WhatsApp** calculant automatiquement sous-total, livraison ou retrait avant l'envoi du message pré-rempli.\n" +
-          "4. **Boucle ROAS fermée `[WA-XXXX]` & Carte des Visites** : chaque commande génère un code `[WA-XXXX]`. Après confirmation en 1 clic, WhatsAds calcule le **ROAS réel** par campagne et affiche tout le trafic dans **Carte des Visites → Vitrines Locales** (Annonceur, Agence par client, Admin global, et Éditeur filtré sur `?ref=PUB-XXXXXX`).\n" +
-          "5. **Boost produit (`+ Social` / `+ Web`), Pack QR A5/A4 & Affiliation confidentielle** : boostez un produit précis (`?product=<id>`), imprimez l'affiche comptoir, ou activez l'affiliation (**manuel validé** ou **auto via portefeuille**). Le taux de commission est affiché **uniquement dans la carte vitrine chez l'éditeur** (jamais sur l'aperçu ni sur la vitrine publique)." +
-          (isAg
-            ? "\n\n🏢 **Astuce Agence :** passez par **Vitrines & Local** dans la barre latérale pour créer avec aperçu live la vitrine d'un **sous-client** (`clientId`), paramétrer ses produits/options/livraison et suivre son ROAS."
-            : isPub
-              ? "\n\n💰 **Astuce Éditeur :** ouvrez **Mes Canaux → Affiliation Locale** pour voir vos cartes vitrines (avec taux global et spéciaux par produit), copier votre lien `?ref=PUB-XXXXXX`, suivre vos vues/clics/ventes/commissions et cliquer sur **Carte de mon trafic**."
-              : "\n\n🧭 **Guide intégré :** suivez le guide interactif en 4 étapes dans **Vitrines & Local** et le **Chapitre 7 du Guide par rôle**.") +
-          (ctx.localCommerceSummary ? `\n\n🛍️ **Vos données locales en direct :** ${ctx.localCommerceSummary}` : ''),
+          (asksContest
+            ? "**Contester une baisse de score qualité sur votre Site Web :**\n\n" +
+              "1. Rendez-vous dans votre espace **Éditeur → Monétisation Web**, sélectionnez le site concerné puis cliquez sur **Contester le score**.\n" +
+              "2. Indiquez la raison précise et joignez une URL de preuve si disponible (`evidence_url`). Le ticket est créé dans `web_score_contestations` avec votre score et partage revenus précédents.\n" +
+              "3. Un administrateur révise la demande dans la file dédiée (**Sites Web & Contestations**) et laisse une note de résolution (`admin_note`). Vous êtes notifié dès la décision.\n\n"
+            : "**Régie Sites Web (`/whatsads.js`) — Guide complet Éditeur & Annonceur :**\n\n" +
+              "1. **Enregistrement & Vérification (Éditeur)** : ajoutez votre domaine dans **Monétisation Web**, puis prouvez la propriété via le jeton unique (`verification_token` : balise meta HTML ou enregistrement DNS). Dès validation, votre site reçoit son **score qualité** et son taux de partage (`revenue_share_bps`).\n" +
+              "2. **Intégration du script & Emplacements** : insérez `<script src=\"/whatsads.js\" async></script>` sur vos pages et créez vos **emplacements** (`web_placements` : formats bannière, pavé, natif, appareils autorisés, CPM plancher et tarif **Direct Deal** forfaitaire).\n" +
+              "3. **Fallback Commerce Local (zéro espace vide)** : quand aucune campagne web payante ne remplit un emplacement, WhatsAds peut afficher automatiquement des **vitrines locales vérifiées** du même pays (sans facturation).\n" +
+              "4. **Campagnes Web (Annonceur / Agence)** : lancez vos campagnes depuis **Sites Web** (budget total sous séquestre, plafond journalier `budget_daily_minor`, ciblage pays/formats ou Direct Deal direct). Les Agences bénéficient du **plafond mensuel combiné Social + Web**.\n" +
+              "5. **Carte & Contestations** : suivez vos stats dans **Carte des Visites** (mode **Sites Web**). En cas de baisse de score qualité ou de sanction, ouvrez une **contestation argumentée** directement depuis la fiche du site."),
         escalatedToHuman: false,
-        confidenceScore: 0.98,
-        matchedTopic: 'local_commerce_hub',
-        suggestedQuickActions: isPub
+        confidenceScore: 0.97,
+        matchedTopic: 'web_ads_guide',
+        suggestedQuickActions: isPublisher
           ? [
-              { label: 'Ouvrir Mes Canaux (Affiliation)', action: 'open_local_commerce', variant: 'primary' },
-              { label: 'Voir le Guide (Chap. 7)', action: 'open_role_guide', variant: 'secondary' },
+              { label: 'Ouvrir Monétisation Web', action: 'open_channels', variant: 'primary' },
+              { label: 'Carte des Visites', action: 'open_dashboard', variant: 'secondary' },
             ]
           : [
-              { label: 'Ouvrir Vitrines & Local', action: 'open_local_commerce', variant: 'primary' },
-              { label: 'Guide par rôle (Chap. 7)', action: 'open_role_guide', variant: 'secondary' },
+              { label: 'Lancer une campagne Web', action: 'open_builder', variant: 'primary' },
+              { label: 'Vitrines & Fallback Local', action: 'open_local_commerce', variant: 'secondary' },
             ],
+      }),
+    });
+  }
+
+  // Intent R2d: Smart Links (/s/:code)
+  if (
+    !hasAny(normalizedMsg, ['statut exact', 'ou en est', 'ou en sont']) &&
+    hasAny(normalizedMsg, ['smart link', 'smartlink', 'smart links', 'lien court', 'liens courts', '/s/'])
+  ) {
+    candidates.push({
+      topic: 'smart_links_guide',
+      score: 29,
+      build: () => ({
+        reply:
+          "**Smart Links WhatsAds (`/s/:code`) — Guide complet :**\n\n" +
+          "1. **À quoi ça sert ?** Un Smart Link est un **lien court intelligent et traqué** qui redirige automatiquement chaque visiteur vers la meilleure destination selon son appareil et son pays :\n" +
+          "   • **URL par défaut** (`target_url_default`)\n" +
+          "   • **Redirection Android / iOS** (`target_url_android`, `target_url_ios`)\n" +
+          "   • **Lien WhatsApp direct** (`target_url_whatsapp`)\n" +
+          "   • **Routage par pays** (`country_routes_json`)\n" +
+          "2. **Création rapide** : ouvrez l’outil **Smart Links**, donnez un titre, choisissez ou générez votre code court (`/s/votre-code`), rattachez éventuellement une **vitrine locale** (`business_id`) ou un **produit** (`product_id`) et vos balises **UTM** (`utm_source`, `utm_medium`, `utm_campaign`).\n" +
+          "3. **Suivi & Fiabilité** : chaque clic incrémente les statistiques en temps réel (`clicks_count` + journal `smart_link_events`). Le préfixe `/s/` est exclu du cache PWA hors ligne pour garantir une redirection serveur immédiate.",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'smart_links_guide',
+        suggestedQuickActions: [
+          { label: 'Ouvrir Vitrines & Liens', action: 'open_local_commerce', variant: 'primary' },
+          { label: 'Lancer une campagne', action: 'open_builder', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent R2e: Mobile & App SDK (/whatsads-sdk.js)
+  if (
+    !hasAny(normalizedMsg, ['statut exact', 'ou en est', 'ou en sont']) &&
+    hasAny(normalizedMsg, ['whatsads-sdk', 'sdk mobile', 'sdk app', 'sdk', 'app_key', 'bundle_id', 'application mobile'])
+  ) {
+    candidates.push({
+      topic: 'sdk_apps_guide',
+      score: 29,
+      build: () => ({
+        reply:
+          "**SDK Applications WhatsAds (`/whatsads-sdk.js`) — Guide d’intégration :**\n\n" +
+          "1. **Déclarer votre application** : créez une entrée **App SDK** (`sdk_apps`) en renseignant le nom, la plateforme (`android`, `ios`, `web`), le `bundle_id`, les formats autorisés (`allowed_formats_json`) et le mode de consentement (`consent_mode`).\n" +
+          "2. **Récupérer votre clé unique** : WhatsAds génère une clé **`app_key`** unique permettant d’authentifier les événements remontés par votre application.\n" +
+          "3. **Charger le script / SDK** : intégrez `/whatsads-sdk.js` (ainsi que `/whatsads-consent.js` si vous utilisez le bandeau de consentement) dans votre app ou web-app afin d’afficher les formats autorisés et de suivre les impressions/clics/conversions dans `sdk_app_events`.\n" +
+          "4. **Suivi & Sécurité** : vérifiez le statut actif de votre app depuis votre tableau de bord et combinez-la avec des **Smart Links (`/s/...`)** pour le routage intelligent Android/iOS.",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'sdk_apps_guide',
+        suggestedQuickActions: [
+          { label: 'Ouvrir Monétisation', action: 'open_channels', variant: 'primary' },
+          { label: 'Voir Smart Links', action: 'open_local_commerce', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent R2f: Canonical Assets Registry
+  if (hasAny(normalizedMsg, ['canonical asset', 'actif canonique', 'actifs canoniques', 'asset registry', 'registre d actif', 'canonical_site_id', 'asset_mapping'])) {
+    candidates.push({
+      topic: 'canonical_assets_guide',
+      score: 28,
+      build: () => ({
+        reply:
+          "**Registre d’Actifs Canoniques (`canonical_assets`) :**\n\n" +
+          "• **Objectif** : unifier l’identité de chaque propriété digitale (site web, vitrine locale, app, profil) sous un identifiant maître unique (**`canonical_site_id`**).\n" +
+          "• **Interconnexion (`asset_mappings`)** : ce registre relie automatiquement vos sites Web (`/whatsads.js`), vos vitrines locales (`/vitrine/...`) et les modules externes sans créer de doublons.\n" +
+          "• **Synchronisation SEO & Statut** : suit le statut de vérification (`verification_status`) et l’état de synchronisation (`seo_sync_status`, `last_synced_at`).",
+        escalatedToHuman: false,
+        confidenceScore: 0.96,
+        matchedTopic: 'canonical_assets_guide',
+      }),
+    });
+  }
+
+  // Intent R2g: Verified Badge SVG (/badge/:slug.svg)
+  if (hasAny(normalizedMsg, ['badge verifie', 'badge svg', '/badge/', 'afficher mon badge', 'integrer mon badge', 'auto-verified'])) {
+    candidates.push({
+      topic: 'verified_badge_guide',
+      score: 29,
+      build: () => ({
+        reply:
+          "**Badge Vérifié SVG WhatsAds (`/badge/:slug.svg`) :**\n\n" +
+          "1. **À quoi ça sert ?** Un badge SVG dynamique et léger servi directement par WhatsAds (`/badge/votre-slug.svg`) attestant publiquement que votre site, vitrine ou profil créateur est vérifié.\n" +
+          "2. **Comment l’obtenir ?** Vérifiez votre site (`/whatsads.js` + jeton DNS/HTML) ou validez votre profil créateur/vitrine dans votre espace.\n" +
+          "3. **Comment l’intégrer ?** Copiez simplement la balise HTML `<img src=\"/badge/votre-slug.svg\" alt=\"Vérifié WhatsAds\" />` (ou un lien vers votre fiche `/createur/...` ou `/vitrine/...`). Le badge est servi hors cache PWA pour refléter instantanément votre statut.",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'verified_badge_guide',
+      }),
+    });
+  }
+
+  // Intent R2h: Public Creator Showcase (/createur/:slug)
+  if (hasAny(normalizedMsg, ['/createur/', 'fiche createur', 'fiche publique', 'vitrine createur', 'page createur'])) {
+    candidates.push({
+      topic: 'creator_showcase_guide',
+      score: 29,
+      build: () => ({
+        reply:
+          "**Fiche Publique Créateur (`/createur/:slug`) :**\n\n" +
+          "• **Double rendu intelligent (SEO + SPA)** : les moteurs de recherche et aperçus réseaux sociaux reçoivent une **page SSR complète** (métadonnées OpenGraph, titre, description), tandis que les visiteurs interactifs accèdent à l’expérience complète WhatsAds.\n" +
+          "• **Contenu présenté** : nom public, bio, pays, canaux actifs vérifiés (WhatsApp, TikTok, YouTube, etc.), portée déclarée/calibrée, **Score de Confiance** et lien vers le **Badge Vérifié SVG (`/badge/:slug.svg`)**.\n" +
+          "• **Bonnes pratiques** : complétez votre bio, connectez tous vos canaux actifs et partagez votre lien `/createur/votre-slug` dans vos bios pour attirer plus de propositions directes.",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'creator_showcase_guide',
+        suggestedQuickActions: [
+          { label: 'Ouvrir Mes Canaux', action: 'open_channels', variant: 'primary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent R2i: Geniis Bridge, OAuth & Autopilot
+  if (hasAny(normalizedMsg, ['geniis', 'bridge', 'autopilote', 'autopilot', 'oauth_bridge', 'checkout intent'])) {
+    candidates.push({
+      topic: 'geniis_bridge_guide',
+      score: 30,
+      build: () => ({
+        reply:
+          "**Bridge Geniis, OAuth & Mode Autopilote :**\n\n" +
+          "1. **Connexion sécurisée OAuth (`oauth_bridge_*`)** : autorise un client externe comme Geniis à agir pour votre compte via jetons Bearer chiffrés (`access_token_hash` / `refresh_token_hash`), sans jamais exposer vos secrets.\n" +
+          "2. **Brouillons & Soumissions (`bridge_checkout_intents`)** : créez vos brouillons créatifs et soumettez une campagne complète sous séquestre directement depuis Geniis. Chaque soumission déclenche une modération Admin, la création du lien `/t/...` et un **webhook signé HMAC-SHA256** (`campaign.submitted`).\n" +
+          "3. **Mode Autopilote (`bridge_autopilot_proposals`)** : propose des optimisations/actions budgétaires encadrées, soumises à validation et traçables de bout en bout dans votre espace.",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'geniis_bridge_guide',
+        suggestedQuickActions: [
+          { label: 'Mes campagnes', action: 'open_dashboard', variant: 'primary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent R2j: Traffic Map & domainScope
+  if (
+    hasAny(normalizedMsg, [
+      'carte du trafic',
+      'carte de mon trafic',
+      'carte des visites',
+      'domainscope',
+      'ref=pub',
+      'ou voir la carte',
+    ])
+  ) {
+    candidates.push({
+      topic: 'traffic_map_guide',
+      score: 29,
+      build: () => ({
+        reply:
+          "**Carte des Visites & Filtrage par Domaine (`domainScope`) :**\n\n" +
+          "La carte interactive distingue **3 univers isolés** selon votre rôle :\n" +
+          "• **Social** : clics et vues des campagnes WhatsApp, TikTok, YouTube, Meta & Telegram.\n" +
+          "• **Sites Web** : impressions et clics issus de `/whatsads.js`.\n" +
+          "• **Vitrines Locales (`local_commerce`)** : visites, clics produit et ventes confirmées `[WA-XXXX]`.\n\n" +
+          "**Où y accéder selon votre rôle :**\n" +
+          "• **Éditeur** : ouvrez **Mes Canaux → Affiliation Locale → Carte de mon trafic** (filtrée automatiquement sur votre lien partenaire **`?ref=PUB-XXXXXX`**).\n" +
+          "• **Annonceur** : ouvrez **Carte des Visites** et basculez vers **Vitrines Locales**, **Sites Web** ou **Social**.\n" +
+          "• **Agence** : filtrez par **client (`clientId`)** pour isoler totalement chaque marque.\n" +
+          "• **Administrateur** : vue globale sur l’ensemble du trafic et des rollups quotidiens (`daily_traffic_rollups`).",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'traffic_map_guide',
+        suggestedQuickActions: isPublisher
+          ? [{ label: 'Ouvrir Affiliation Locale', action: 'open_local_commerce', variant: 'primary' }]
+          : [{ label: 'Ouvrir Carte des Visites', action: 'open_dashboard', variant: 'primary' }],
+      }),
+    });
+  }
+
+  // Intent R2k: Bank Transfer / IBAN
+  if (hasAny(normalizedMsg, ['virement bancaire', 'virement', 'iban', 'bank transfer', 'rib'])) {
+    candidates.push({
+      topic: 'bank_transfer_guide',
+      score: 27,
+      build: () => ({
+        reply:
+          "**Virement Bancaire / IBAN (Dépôts & Retraits) :**\n\n" +
+          "• **Dépôts Annonceurs** : sélectionnez *Virement bancaire* dans votre portefeuille, effectuez le transfert vers les coordonnées affichées et joignez votre référence/justificatif. Le solde est crédité après validation comptable équilibrée dans le Grand Livre.\n" +
+          "• **Retraits Éditeurs** : enregistrez vos coordonnées bancaires (IBAN / RIB / titulaire) dans **Mes Préférences de Paiement**, puis validez votre demande avec votre sécurité **Zéro-SMS** (PIN de retrait, TOTP ou Passkey WebAuthn).\n" +
+          "• **Délai** : comptez généralement **24 à 72 h ouvrées** selon la banque (plus rapide via Mobile Money FeexPay).",
+        escalatedToHuman: false,
+        confidenceScore: 0.96,
+        matchedTopic: 'bank_transfer_guide',
+      }),
+    });
+  }
+
+  // Intent R2l: Studio Créa Nouveautés (Remix vidéo 0 crédit, Custom Backdrops, Templates communautaires)
+  if (
+    hasAny(normalizedMsg, [
+      'remix video',
+      'remixer une video',
+      'remixer ma video',
+      'remixer video',
+      'remix d une video',
+      'mode video',
+      '0 credit',
+      'swap music',
+      'changer la musique',
+      'musique sur une video',
+      'voix-off sur une video',
+    ])
+  ) {
+    candidates.push({
+      topic: 'ai_studio_video_remix',
+      score: 36,
+      build: () => ({
+        reply:
+          "**Remix Vidéo à 0 Crédit (Studio Créa) :**\n\n" +
+          "Sur une vidéo master déjà générée dans votre bibliothèque **Studio Créa**, vous pouvez effectuer un **remix complet à 0 crédit** sans relancer la génération vidéo :\n" +
+          "• **Changer ou ajouter la musique** (bibliothèque **646+ pistes**).\n" +
+          "• **Ajouter ou remplacer une voix-off** (enregistrement micro 0 cr. ou synthèse TTS).\n" +
+          "• **Mettre à jour le texte superposé / CTA / prix** directement sur la vidéo existante.\n\n" +
+          "Ouvrez votre vidéo dans **Studio Créa → Mes Créations → Remixer (0 crédit)**.",
+        escalatedToHuman: false,
+        confidenceScore: 0.98,
+        matchedTopic: 'ai_studio_video_remix',
+        suggestedQuickActions: [{ label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'primary' }],
+      }),
+    });
+  }
+  if (hasAny(normalizedMsg, ['decor perso', 'decors perso', 'fond perso', 'fonds perso', 'custom backdrop', 'propres decors', 'importer un decor', 'importer mes propres'])) {
+    candidates.push({
+      topic: 'ai_studio_custom_backdrops',
+      score: 32,
+      build: () => ({
+        reply:
+          "**Décors & Fonds Personnalisés (`ai_studio_custom_backdrops`) — Studio Créa :**\n\n" +
+          "• **Oui !** Vous pouvez importer et gérer vos propres décors personnalisés (couleurs primaires/secondaires/accent, ancrage produit `anchor_x_pct` / `anchor_y_pct`, échelle par défaut et mode clair/sombre).\n" +
+          "• **Stockage & Synchronisation** : les visuels lourds sont hébergés sur **Cloudflare R2** tandis que les métadonnées sont synchronisées en base SQLite + PostgreSQL. Toute suppression nettoie à la fois R2 et la base distante.\n" +
+          "• **Usage** : réutilisez vos décors de marque dans **Retouche & Décor** (Local ou IA FLUX) et dans vos **Catalogues QR** pour une identité visuelle parfaitement cohérente.",
+        escalatedToHuman: false,
+        confidenceScore: 0.98,
+        matchedTopic: 'ai_studio_custom_backdrops',
+        suggestedQuickActions: [{ label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'primary' }],
+      }),
+    });
+  }
+  if (hasAny(normalizedMsg, ['template communaut', 'templates communaut', 'remixes communaut', 'remix communaut'])) {
+    candidates.push({
+      topic: 'ai_studio_community_templates',
+      score: 32,
+      build: () => ({
+        reply:
+          "**Templates Communautaires & Remixes (`ai_studio_templates`) — Studio Créa :**\n\n" +
+          "• **Parcourir & Réutiliser** : l’onglet **Templates** propose des modèles officiels et des **remixes communautaires** prêts à l’emploi (jusqu’à 200 remixes actifs conservés automatiquement avec purge synchronisée).\n" +
+          "• **Personnalisation en 1 clic** : dupliquez un modèle, adaptez les **7 couleurs**, votre texte, votre prix, votre produit détouré et votre ratio exact (1:1, 4:5, 9:16).\n" +
+          "• **Admin** : vous pouvez créer, épingler ou supprimer tout template depuis **Admin → Studio Créa** (avec suppression immédiate sur PostgreSQL).",
+        escalatedToHuman: false,
+        confidenceScore: 0.98,
+        matchedTopic: 'ai_studio_community_templates',
+        suggestedQuickActions: [{ label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'primary' }],
+      }),
+    });
+  }
+
+  // Intent R2m: Super Admin — SEO Engine / GA4 / Google Search Console
+  if (hasAny(normalizedMsg, ['moteur seo', 'seo', 'ga4', 'search console', 'google trends', 'radar de mots'])) {
+    candidates.push({
+      topic: 'seo_engine_admin_guide',
+      score: 30,
+      build: () => ({
+        reply: isAdmin
+          ? "**Moteur SEO Souverain, GA4 & Google Search Console (`Admin → SEO War Room`) :**\n\n" +
+            "1. **Google Analytics 4 (GA4) & GTM** : renseignez votre ID `G-XXXXXXXXXX` et `GTM-XXXXXXX` dans **Admin → Configuration du site** (anonymisation IP activée) puis comparez vos données réelles via le **Comparateur GA4** (`ga4_comparison_snapshots`).\n" +
+            "2. **Google Search Console** : connectez la propriété pour alimenter automatiquement le **Radar de Mots-Clés** (`seo_keywords_radar`) et suivre clics/impressions/positions.\n" +
+            "3. **Google Trends & Audits Quotidiens** : surveillez les tendances par pays (`seo_google_trends`), les concurrents (`seo_competitors`), les crawls bots (`seo_bot_crawl_logs`) et les audits quotidiens (`seo_daily_audits`).\n" +
+            "4. **SEO Technique & Pages Programmatiques** : `sitemap.xml`, `robots.txt`, données structurées JSON-LD et pages `/pub/:country/:channel` / `/createur/:slug` / `/vitrine/:slug` sont générées automatiquement côté serveur."
+          : "La configuration du moteur SEO, de GA4 et de Google Search Console est réservée à l’équipe d’administration. En revanche, toutes les fiches publiques (`/vitrine/...` et `/createur/...`) que vous créez bénéficient déjà automatiquement du référencement local, des métadonnées sociales et de l’indexation WhatsAds !",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'seo_engine_admin_guide',
+        suggestedQuickActions: isAdmin
+          ? [{ label: 'Ouvrir Configuration Admin', action: 'open_admin_settings', variant: 'primary' }]
+          : [{ label: 'Ouvrir Vitrines & Local', action: 'open_local_commerce', variant: 'primary' }],
+      }),
+    });
+  }
+
+  // Intent R2n: Super Admin — Legal Forensics & Sanctioned Websites Queue (Strict secrecy for non-admins!)
+  if (
+    hasAny(normalizedMsg, ['sites web sanctionnes', 'sites sanctionnes', 'sanctioned websites', 'dossiers legaux', 'dossier legal', 'legal_forensic', 'incidents legaux']) ||
+    (isAdmin && hasAny(normalizedMsg, ['forensic', 'forensics', 'anti-vpn', 'anti vpn']))
+  ) {
+    candidates.push({
+      topic: 'legal_forensics_admin_guide',
+      score: 32,
+      build: () => ({
+        reply: isAdmin
+          ? "**Dossiers Légaux, Forensics & File des Sites Sanctionnés (`Admin → Conformité & Forensics`) :**\n\n" +
+            "• **Incidents & Preuves scellées (`legal_forensic_incidents`)** : chaque événement critique est horodaté, haché en SHA-256 (`evidence_sha256`) et rattaché au dossier utilisateur (`legal_user_dossiers`).\n" +
+            "• **File des Sites Web Sanctionnés** : consultez les domaines `status = 'sanctioned'`, l’historique des incidents liés et les **contestations de score qualité** (`web_score_contestations`) en attente de jugement.\n" +
+            "• **Actions & Traçabilité** : rendez votre décision (`judged_by`, `legal_note`), appliquez ou levez une sanction et répercutez l’événement dans `audit_logs` (synchronisé automatiquement avec PostgreSQL)."
+          : "L’accès aux dossiers légaux internes et à la file de supervision des sites sanctionnés est strictement réservé à l’équipe Conformité / Administration. Si l’un de vos sites fait l’objet d’une restriction, vous pouvez déposer une **contestation argumentée** depuis **Monétisation Web** ou demander un conseiller humain.",
+        escalatedToHuman: false,
+        confidenceScore: 0.98,
+        matchedTopic: 'legal_forensics_admin_guide',
+        suggestedQuickActions: isAdmin
+          ? [{ label: 'Ouvrir Admin Conformité', action: 'open_admin_settings', variant: 'primary' }]
+          : [{ label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' }],
       }),
     });
   }
@@ -3151,16 +3881,16 @@ export function evaluateAdvisorMessage(input: {
   ) {
     candidates.push({
       topic: 'admin_backoffice_guide',
-      score: 16,
+      score: 26,
       build: () => ({
         reply:
           "**Cartographie du Back-Office Administrateur WhatsAds :**\n\n" +
-          "• **Studio Créa (`Admin → Studio Créa`)** : Pilotage des 18 modes (tarifs individuels & groupés par famille, bascule Local vs IA FLUX, kill-switches, packs, abonnements Starter/Pro, essai gratuit, cashback, rétention R2 & santé Wan/FLUX/FFmpeg).\n" +
+          "• **Studio Créa (`Admin → Studio Créa`)** : Pilotage des 19 options (tarifs individuels & groupés par famille, bascule Local vs IA FLUX, kill-switches, décors personnalisés, templates communautaires, packs, abonnements Starter/Pro, essai gratuit, cashback, rétention R2 & santé Wan/FLUX/FFmpeg).\n" +
           "• **Conseiller Intégré & Support Direct** : Supervision des chats utilisateurs/visiteurs, prise de relais humain temps réel, ajout de connaissances (PDF, DOCX, XLSX, notes audio).\n" +
           "• **Gestion Financière & Demandes de Paiement** : Contrôle d'équilibre du Grand Livre (`DEBIT === CREDIT`), double validation sur les retraits élevés, gestion des modes de paiement.\n" +
           "• **Plan de Suivi & Funnel + Statistiques BI (30J)** : Pilotage des 8 modèles de facturation, coûts par canal et suivi de conversion.\n" +
-          "• **WhatsAds Control Room, Conformité & Dossiers Juridiques** : Modération campagnes, revue des dossiers `worth_cases` (D/E/F), preuves scellées SHA-256 et kill-switches d'urgence.\n" +
-          "• **Matrice des Prix, Statuts & Influenceurs, Community & Certifs, SEO War Room, Base & Supabase (89 tables)** : Paramétrage dynamique répliqué en temps réel sur PostgreSQL/Supabase.",
+          "• **WhatsAds Control Room, Conformité, Sites Sanctionnés & Dossiers Juridiques** : Modération campagnes, file des sites web sanctionnés, contestations de score, revue des dossiers `worth_cases` (D/E/F), preuves scellées SHA-256 et kill-switches d'urgence.\n" +
+          "• **Matrice des Prix, Statuts & Influenceurs, Community & Certifs, SEO War Room (GA4/GSC/Trends), Base & Supabase (127 tables)** : Paramétrage dynamique répliqué en temps réel sur PostgreSQL/Supabase.",
         escalatedToHuman: false,
         confidenceScore: 0.97,
         matchedTopic: 'admin_backoffice_guide',
@@ -3566,8 +4296,8 @@ export function evaluateAdvisorMessage(input: {
   candidates.sort((a, b) => b.score - a.score);
   const topIntent = candidates[0];
 
-  // Prefer deterministic specialized intents when strongly matched (>= 7); use general FAQ entries when intent is absent or weak
-  if (topKnowledge && topKnowledge.score >= 8 && (!topIntent || topIntent.score < 7)) {
+  // Prefer deterministic specialized intents when matched (>= 7); require stronger FAQ match (>= 10) to avoid false-positive off-topic hijacks
+  if (topKnowledge && topKnowledge.score >= 10 && (!topIntent || topIntent.score < 7)) {
     const audioNoteLine =
       topKnowledge.docType === 'audio_note' && topKnowledge.fileUrl
         ? `\n\n🔊 *Document audio officiel associé disponible dans l'espace d'administration.*`
@@ -3577,7 +4307,7 @@ export function evaluateAdvisorMessage(input: {
         `Voici l'information officielle issue de notre base de connaissances (**${topKnowledge.question}**) :\n\n` +
         `${renderTemplatePlaceholders(topKnowledge.answer, ctx)}${audioNoteLine}\n\nSouhaitez-vous une précision complémentaire ou passer à l'action ?`,
       escalatedToHuman: false,
-      confidenceScore: Math.min(0.94, 0.65 + topKnowledge.score * 0.03),
+      confidenceScore: Math.min(0.92, 0.62 + topKnowledge.score * 0.025),
       matchedTopic: `knowledge:${topKnowledge.category}`,
       suggestedQuickActions: [
         { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },
@@ -3591,8 +4321,8 @@ export function evaluateAdvisorMessage(input: {
     return topIntent.build();
   }
 
-  // 9. General Admin Knowledge Base / FAQ fallback (for scores >= 3)
-  if (topKnowledge && topKnowledge.score >= 3) {
+  // 9. General Admin Knowledge Base / FAQ fallback (strict threshold >= 6 to prevent unrelated matches)
+  if (topKnowledge && topKnowledge.score >= 6) {
     const audioNoteLine =
       topKnowledge.docType === 'audio_note' && topKnowledge.fileUrl
         ? `\n\n🔊 *Document audio officiel associé disponible dans l'espace d'administration.*`
@@ -3602,7 +4332,7 @@ export function evaluateAdvisorMessage(input: {
         `Voici l'information officielle issue de notre base de connaissances (**${topKnowledge.question}**) :\n\n` +
         `${renderTemplatePlaceholders(topKnowledge.answer, ctx)}${audioNoteLine}\n\nSouhaitez-vous une précision complémentaire ou passer à l'action ?`,
       escalatedToHuman: false,
-      confidenceScore: Math.min(0.9, 0.55 + topKnowledge.score * 0.05),
+      confidenceScore: Math.min(0.86, 0.52 + topKnowledge.score * 0.03),
       matchedTopic: `knowledge:${topKnowledge.category}`,
       suggestedQuickActions: [
         { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'primary' },

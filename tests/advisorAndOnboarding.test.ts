@@ -682,7 +682,7 @@ async function runHeavyDocumentTests() {
     userRole: 'super_admin',
   });
   assert.strictEqual(adminGuideEval.matchedTopic, 'admin_backoffice_guide');
-  assert.ok(adminGuideEval.reply.includes('89 tables'));
+  assert.ok(adminGuideEval.reply.includes('127 tables'));
 
   console.log('✅ Test 18 Passed: All platform modules mastered with strict admin/non-admin security separation.');
 
@@ -778,6 +778,44 @@ async function runHeavyDocumentTests() {
   db.prepare('DELETE FROM users WHERE id = ?').run(memUserId);
 
   console.log('✅ Test 19 Passed: Cross-session persistent user memory, live DB campaign/wallet recall, and memory reset verified.');
+
+  // Test 20: Complete V2 Advisor Mastery (conjugated intents, direct answers, quantified coaching, admin secrecy)
+  const v2Matrix: Array<{ q: string; role: any; expectedTopic: string; mustInclude?: string[]; mustExclude?: string[] }> = [
+    { q: "Comment j'arrête ma campagne en cours et récupère mon argent ?", role: 'advertiser', expectedTopic: 'campaign_stop_and_escrow_recovery', mustInclude: ['stopper', 'séquestre'] },
+    { q: 'Explique-moi la règle des 30 secondes sur YouTube et la pénalité de désabonnement', role: 'publisher', expectedTopic: 'channel_youtube', mustInclude: ['30 secondes', 'YouTube'] },
+    { q: 'Est-ce que les frais de livraison sont comptés dans le CA et le ROAS de ma vitrine ?', role: 'advertiser', expectedTopic: 'local_commerce_hub', mustInclude: ['exclus', 'ROAS'] },
+    { q: 'Quelle est la différence entre le mode auto_wallet et manuel pour la commission des commandes locales ?', role: 'advertiser', expectedTopic: 'local_commerce_hub', mustInclude: ['auto_wallet', 'manuel'] },
+    { q: 'Comment configurer le mini-panier WhatsApp, les options de taille et les règles de livraison sur ma vitrine ?', role: 'advertiser', expectedTopic: 'local_commerce_hub', mustInclude: ['Mini-Panier', 'Livraison'] },
+    { q: 'Comment monétiser mon site web avec des emplacements publicitaires et quel est le score qualité ?', role: 'publisher', expectedTopic: 'web_ads_guide', mustInclude: ['/whatsads.js', 'score qualité'] },
+    { q: 'Comment fonctionnent les Smart Links et les liens courts /s/ ?', role: 'advertiser', expectedTopic: 'smart_links_guide', mustInclude: ['/s/:code', 'UTM'] },
+    { q: 'Comment intégrer le SDK mobile dans mon application ?', role: 'publisher', expectedTopic: 'sdk_apps_guide', mustInclude: ['/whatsads-sdk.js'] },
+    { q: 'C est quoi un actif canonique et le registre canonical assets ?', role: 'publisher', expectedTopic: 'canonical_assets_guide', mustInclude: ['canonical_assets'] },
+    { q: 'Comment obtenir le badge vérifié et le certificat d audience ?', role: 'publisher', expectedTopic: 'verified_badge_guide', mustInclude: ['/badge/:slug.svg'] },
+    { q: 'Comment activer et partager ma vitrine créateur /createur/ ?', role: 'publisher', expectedTopic: 'creator_showcase_guide', mustInclude: ['/createur/:slug'] },
+    { q: 'Comment fonctionne la passerelle Geniis Box SSO et le transfert de wallet ?', role: 'advertiser', expectedTopic: 'geniis_bridge_guide', mustInclude: ['OAuth'] },
+    { q: 'Où voir la carte des visites et la répartition géographique de mes clics ?', role: 'advertiser', expectedTopic: 'traffic_map_guide', mustInclude: ['domainScope'] },
+    { q: 'Comment recharger par virement bancaire et combien de temps pour valider ?', role: 'advertiser', expectedTopic: 'bank_transfer_guide', mustInclude: ['IBAN', '24 à 72'] },
+    { q: 'Comment remixer une vidéo ou utiliser le mode vidéo dans Studio Créa ?', role: 'advertiser', expectedTopic: 'ai_studio_video_remix', mustInclude: ['0 crédit'] },
+    { q: 'Comment utiliser les décors personnalisés dans le Studio Créa ?', role: 'advertiser', expectedTopic: 'ai_studio_custom_backdrops', mustInclude: ['ai_studio_custom_backdrops'] },
+    { q: 'Comment partager ou réutiliser un template communautaire Studio Créa ?', role: 'advertiser', expectedTopic: 'ai_studio_community_templates', mustInclude: ['ai_studio_templates'] },
+    { q: 'Comment gérer les factures agence et le plafond mensuel combiné de mes clients ?', role: 'agency', expectedTopic: 'agency_guide', mustInclude: ['agency_invoices', '1 000 vues'] },
+    { q: 'Je suis un restaurant avec 50 000 XOF de budget, quelle stratégie me conseilles-tu ?', role: 'advertiser', expectedTopic: 'marketing_coaching', mustInclude: ['60 %', 'XOF'] },
+    { q: 'Comment configurer le moteur SEO, OpenGraph et JSON-LD dans le back-office ?', role: 'super_admin', expectedTopic: 'seo_engine_admin_guide', mustInclude: ['GA4', 'Search Console'] },
+    { q: 'Comment configurer le moteur SEO, OpenGraph et JSON-LD dans le back-office ?', role: 'advertiser', expectedTopic: 'seo_engine_admin_guide', mustInclude: ['réservée'], mustExclude: ['seo_keywords_radar', 'ga4_comparison_snapshots'] },
+    { q: 'Comment fonctionnent les incidents légaux, les preuves forensics et la détection anti-VPN ?', role: 'super_admin', expectedTopic: 'legal_forensics_admin_guide', mustInclude: ['legal_forensic_incidents', 'SHA-256'] },
+    { q: 'Comment fonctionne votre détection anti-VPN et forensics ?', role: 'publisher', expectedTopic: 'crossborder_currency_and_vpn', mustExclude: ['legal_forensic_incidents', 'evidence_sha256'] },
+  ];
+  for (const tc of v2Matrix) {
+    const out = evaluateAdvisorMessage({ userMessage: tc.q, conversationHistory: [], userRole: tc.role });
+    assert.strictEqual(out.matchedTopic, tc.expectedTopic, `For "${tc.q}" (${tc.role}) expected ${tc.expectedTopic}, got ${out.matchedTopic}`);
+    for (const token of tc.mustInclude || []) {
+      assert.ok(out.reply.includes(token), `For "${tc.q}" (${tc.role}) expected reply to include "${token}", got: ${out.reply.slice(0, 160)}`);
+    }
+    for (const forbidden of tc.mustExclude || []) {
+      assert.ok(!out.reply.includes(forbidden), `For "${tc.q}" (${tc.role}) reply leaked forbidden "${forbidden}"`);
+    }
+  }
+  console.log(`✅ Test 20 Passed: ${v2Matrix.length}/${v2Matrix.length} V2 advisor mastery, quantified coaching & secrecy checks passed.`);
   console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING, MEMORY & ONBOARDING TESTS PASSED!');
 }
 

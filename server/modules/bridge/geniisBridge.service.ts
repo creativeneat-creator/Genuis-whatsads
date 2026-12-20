@@ -76,6 +76,8 @@ export const BRIDGE_SUPPORTED_SCOPES = [
   'campaigns:write',
   'campaigns:read',
   'analytics:read',
+  'storefronts:read',
+  'storefronts:write',
 ] as const;
 
 export type BridgeScope = (typeof BRIDGE_SUPPORTED_SCOPES)[number];
@@ -88,7 +90,9 @@ export type BridgeWebhookEvent =
   | 'campaign.stats_updated'
   | 'campaign.autopilot_proposal'
   | 'campaign.autopilot_applied'
-  | 'campaign.retargeted';
+  | 'campaign.retargeted'
+  | 'storefront.created'
+  | 'storefront.updated';
 
 export interface OAuthBridgeClientRow {
   id: string;
@@ -991,6 +995,138 @@ export function triggerBridgeWebhookAsync(params: {
 }): void {
   setImmediate(() => {
     void dispatchBridgeWebhookEvent(params).catch(() => {});
+  });
+}
+
+export async function dispatchStorefrontBridgeWebhookEvent(params: {
+  intentId: string;
+  event: 'storefront.created' | 'storefront.updated';
+  businessId: string;
+  externalBusinessId?: string | null;
+  slug: string;
+  publicUrl: string;
+  business: Record<string, unknown>;
+}): Promise<{ dispatched: boolean; delivered?: boolean; deliveryId?: string; httpStatus?: number; reason?: string }> {
+  try {
+    const db = getDb();
+    const intent = db
+      .prepare(`
+        SELECT id, client_id, geniis_organization_id, webhook_callback_url
+        FROM bridge_checkout_intents
+        WHERE id = ? AND webhook_callback_url IS NOT NULL AND webhook_callback_url != ''
+        LIMIT 1
+      `)
+      .get(params.intentId) as
+      | {
+          id: string;
+          client_id: string;
+          geniis_organization_id: string | null;
+          webhook_callback_url: string;
+        }
+      | undefined;
+
+    if (!intent) {
+      return { dispatched: false, reason: 'no_bridge_webhook_configured' };
+    }
+
+    const payload = {
+      event: params.event,
+      intentId: intent.id,
+      geniisOrganizationId: intent.geniis_organization_id,
+      externalBusinessId: params.externalBusinessId || null,
+      businessId: params.businessId,
+      slug: params.slug,
+      publicUrl: params.publicUrl,
+      storefront: params.business,
+      emittedAt: new Date().toISOString(),
+    };
+
+    const rawBody = JSON.stringify(payload);
+    const signature = signOutboundWhatsAdsWebhook(rawBody, intent.client_id);
+    const deliveryId = randomUUID();
+    const nowIso = new Date().toISOString();
+
+    let safeUrl: URL;
+    try {
+      const validated = validateWebhookCallbackUrl(intent.webhook_callback_url);
+      if (!validated) return { dispatched: false, reason: 'empty_webhook_url' };
+      safeUrl = new URL(validated);
+      const isPublic = await verifyResolvedHostIsPublic(safeUrl);
+      if (!isPublic) {
+        throw new Error('Résolution DNS du webhook vers une adresse IP privée interdite.');
+      }
+    } catch (ssrfErr) {
+      const msg = ssrfErr instanceof Error ? ssrfErr.message : 'URL webhook bloquée';
+      db.prepare(`
+        INSERT INTO bridge_webhook_deliveries (
+          id, intent_id, campaign_id, event_name, target_url, payload_json,
+          signature_header, status, http_status, response_body, attempts, created_at, delivered_at
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, 'failed', 0, ?, 1, ?, NULL)
+      `).run(deliveryId, intent.id, params.event, intent.webhook_callback_url, rawBody, signature, msg.slice(0, 400), nowIso);
+      schedulePostgresTablesSync(['bridge_webhook_deliveries'], 250);
+      return { dispatched: true, delivered: false, deliveryId, reason: msg };
+    }
+
+    let httpStatus = 0;
+    let responseText = '';
+    let delivered = false;
+    try {
+      const response = await fetch(safeUrl.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-WhatsAds-Signature': signature,
+          'X-WhatsAds-Event': params.event,
+          'User-Agent': 'WhatsAds-Bridge-Webhook/1.0',
+        },
+        body: rawBody,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(7000),
+      });
+      httpStatus = response.status;
+      responseText = (await response.text().catch(() => '')).slice(0, 400);
+      delivered = response.ok;
+    } catch (netErr) {
+      responseText = (netErr instanceof Error ? netErr.message : 'Webhook network error').slice(0, 400);
+      delivered = false;
+    }
+
+    db.prepare(`
+      INSERT INTO bridge_webhook_deliveries (
+        id, intent_id, campaign_id, event_name, target_url, payload_json,
+        signature_header, status, http_status, response_body, attempts, created_at, delivered_at
+      ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(
+      deliveryId,
+      intent.id,
+      params.event,
+      intent.webhook_callback_url,
+      rawBody,
+      signature,
+      delivered ? 'sent' : 'failed',
+      httpStatus,
+      responseText || null,
+      nowIso,
+      delivered ? new Date().toISOString() : null
+    );
+    schedulePostgresTablesSync(['bridge_webhook_deliveries'], 250);
+    return { dispatched: true, delivered, deliveryId, httpStatus };
+  } catch (err) {
+    return { dispatched: false, reason: err instanceof Error ? err.message : 'storefront_webhook_error' };
+  }
+}
+
+export function triggerStorefrontBridgeWebhookAsync(params: {
+  intentId: string;
+  event: 'storefront.created' | 'storefront.updated';
+  businessId: string;
+  externalBusinessId?: string | null;
+  slug: string;
+  publicUrl: string;
+  business: Record<string, unknown>;
+}): void {
+  setImmediate(() => {
+    void dispatchStorefrontBridgeWebhookEvent(params).catch(() => {});
   });
 }
 

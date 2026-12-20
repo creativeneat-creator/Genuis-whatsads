@@ -67,6 +67,7 @@ import {
   predictCampaignWorthDeliverables,
   rotateGeniisBridgeCredentials,
   triggerBridgeWebhookAsync,
+  triggerStorefrontBridgeWebhookAsync,
   updateGeniisBridgeRedirectUris,
   validateWebhookCallbackUrl,
   verifyBridgeClientSecret,
@@ -74,6 +75,14 @@ import {
   verifyInboundGeniisHmacSignature,
   verifyPkceS256,
 } from '../modules/bridge/geniisBridge.service.ts';
+import {
+  getBusinessDashboardStats,
+  getBusinessRoasSummary,
+  listBusinessProducts,
+  listUserBusinesses,
+  listUserStudioAssetsForCommerce,
+  upsertBusiness,
+} from '../modules/local-commerce/localCommerce.service.ts';
 
 export const bridgeRouter = Router();
 
@@ -100,6 +109,14 @@ const SCOPE_LABELS: Record<string, { title: string; description: string }> = {
   'analytics:read': {
     title: 'Lire les statistiques WORTH & Tracking',
     description: 'Accéder aux impressions, vues certifiées WORTH, clics, leads et budget dépensé.',
+  },
+  'storefronts:read': {
+    title: 'Consulter vos Vitrines Locales & Statistiques',
+    description: 'Afficher vos vitrines WhatsAds, produits, clics WhatsApp, commandes vérifiées et ROAS dans Geniis.',
+  },
+  'storefronts:write': {
+    title: 'Préparer & lier des Vitrines Locales depuis Geniis',
+    description: 'Pré-remplir le formulaire de vitrine commerciale WhatsAds pour vos entreprises Geniis.',
   },
 };
 
@@ -1300,14 +1317,25 @@ bridgeRouter.post(
         resolvedMediaType = 'video';
       }
 
+      const publicBaseForStore = resolvePublicBaseUrl(req);
+      let explicitStoreDestUrl = '';
+      if (typeof body.storefrontSlug === 'string' && body.storefrontSlug.trim()) {
+        explicitStoreDestUrl = `${publicBaseForStore}/vitrine/${encodeURIComponent(body.storefrontSlug.trim())}`;
+      } else if (typeof body.storefrontId === 'string' && body.storefrontId.trim()) {
+        const ownBiz = listUserBusinesses(bridgeUser.userId).find((b) => b.id === String(body.storefrontId).trim());
+        if (ownBiz) {
+          explicitStoreDestUrl = `${publicBaseForStore}/vitrine/${encodeURIComponent(ownBiz.slug)}`;
+        }
+      }
+
       const creativePayload = {
         headline: String(rawCreative.headline || title).trim().slice(0, 140),
         bodyText: String(rawCreative.bodyText || '').trim().slice(0, 600),
-        ctaText: String(rawCreative.ctaText || 'Découvrir').trim().slice(0, 60),
+        ctaText: String(rawCreative.ctaText || (explicitStoreDestUrl ? 'Commander sur WhatsApp' : 'Découvrir')).trim().slice(0, 60),
         destinationUrl:
           typeof rawCreative.destinationUrl === 'string' && rawCreative.destinationUrl.trim()
             ? rawCreative.destinationUrl.trim().slice(0, 500)
-            : 'https://geniis.app',
+            : explicitStoreDestUrl || 'https://geniis.app',
         mediaType: resolvedMediaType,
         mediaUrl: resolvedMediaUrl,
         studioAssetIds: aiStudioAssetId ? [aiStudioAssetId] : [],
@@ -2005,6 +2033,581 @@ bridgeRouter.post('/checkout/intents/:intentId/submit', authenticateSession, asy
 });
 
 // ---------------------------------------------------------------------------
+// 4B) GENIIS ↔ WHATSADS LOCAL STOREFRONTS BRIDGE (/bridge/storefront/new?intent=...)
+// ---------------------------------------------------------------------------
+
+// GET /api/v1/bridge/geniis/storefronts (Bearer token with storefronts:read)
+bridgeRouter.get(
+  '/geniis/storefronts',
+  authenticateBridgeBearer('storefronts:read'),
+  async (req: BridgeBearerRequest, res: Response) => {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      `bridge_stores_${req.bridgeAuth!.userId}`,
+      ['businesses', 'business_products', 'business_orders', 'daily_traffic_rollups'],
+      8_000
+    );
+
+    const bridgeUser = req.bridgeAuth!;
+    const baseUrl = resolvePublicBaseUrl(req).replace(/\/+$/, '');
+    const externalBusinessIdFilter =
+      typeof req.query.externalBusinessId === 'string' ? req.query.externalBusinessId.trim() : '';
+    const geniisOrgFilter =
+      typeof req.query.geniisOrganizationId === 'string'
+        ? req.query.geniisOrganizationId.trim()
+        : typeof req.query.organizationId === 'string'
+        ? req.query.organizationId.trim()
+        : '';
+
+    const allOwned = listUserBusinesses(bridgeUser.userId);
+    const filtered = allOwned.filter((b) => {
+      const extBizId = String(b.socialLinks?.geniis_business_id || '');
+      if (externalBusinessIdFilter && extBizId !== externalBusinessIdFilter) return false;
+      if (geniisOrgFilter && String(b.organizationId || '') !== geniisOrgFilter) return false;
+      return true;
+    });
+
+    const storefronts = filtered.map((b) => {
+      const products = listBusinessProducts(b.id, false);
+      const stats30 = getBusinessDashboardStats(b.id, 30);
+      const roasSummary = getBusinessRoasSummary(b.id);
+      const publicUrl = `${baseUrl}/vitrine/${encodeURIComponent(b.slug)}`;
+      const explorerUrl = `${baseUrl}/explorer/${encodeURIComponent(b.countryCode.toLowerCase())}`;
+      return {
+        id: b.id,
+        slug: b.slug,
+        publicUrl,
+        explorerUrl,
+        externalBusinessId: b.socialLinks?.geniis_business_id || null,
+        organizationId: b.organizationId,
+        businessName: b.businessName,
+        category: b.category,
+        tagline: b.tagline,
+        description: b.description,
+        countryCode: b.countryCode,
+        city: b.city,
+        addressText: b.addressText,
+        whatsappPhone: b.whatsappPhone,
+        callPhone: b.callPhone,
+        emailPublic: b.emailPublic,
+        websiteUrl: b.websiteUrl,
+        logoUrl: b.logoUrl,
+        coverImageUrl: b.coverImageUrl,
+        themeColor: b.themeColor,
+        currency: b.currency,
+        status: b.status,
+        deliveryMode: b.deliveryMode,
+        deliveryFeeMinor: b.deliveryFeeMinor,
+        deliveryFreeThresholdMinor: b.deliveryFreeThresholdMinor,
+        deliveryDelayLabel: b.deliveryDelayLabel,
+        productCount: products.length,
+        featuredProducts: products.slice(0, 6).map((p) => ({
+          id: p.id,
+          itemType: p.itemType,
+          title: p.title,
+          priceMinor: p.priceMinor,
+          comparePriceMinor: p.comparePriceMinor,
+          currency: p.currency,
+          imageUrl: p.imageUrl,
+          available: p.available,
+        })),
+        stats30d: {
+          views: stats30.views,
+          clicks: stats30.clicks,
+          whatsappClicks: stats30.whatsappClicks,
+          phoneClicks: stats30.phoneClicks,
+          leads: stats30.leads,
+          ordersCreated: stats30.ordersCreated,
+          ordersConfirmed: stats30.ordersConfirmed,
+          revenueMinor: stats30.revenueMinor,
+        },
+        roas: {
+          totalConfirmedOrders: roasSummary.totalConfirmedOrders,
+          totalConfirmedRevenueMinor: roasSummary.totalConfirmedRevenueMinor,
+          totalAttributedSpendMinor: roasSummary.totalAttributedSpendMinor,
+          overallRoas: roasSummary.overallRoas,
+        },
+        createdAt: b.createdAt,
+        updatedAt: b.updatedAt,
+      };
+    });
+
+    res.json({ storefronts });
+  }
+);
+
+// POST /api/v1/bridge/geniis/storefronts/prepare (Bearer token with storefronts:write)
+bridgeRouter.post(
+  '/geniis/storefronts/prepare',
+  authenticateBridgeBearer('storefronts:write'),
+  async (req: BridgeBearerRequest, res: Response) => {
+    try {
+      await ensureDynamicConfigFreshFromSupabase();
+      const bridgeUser = req.bridgeAuth!;
+
+      const rawBody =
+        (req as Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body ?? {});
+      const sigHeader =
+        typeof req.headers['x-geniis-signature'] === 'string'
+          ? req.headers['x-geniis-signature']
+          : undefined;
+      if (
+        sigHeader &&
+        !verifyInboundGeniisHmacSignature({
+          rawBody,
+          signatureHeader: sigHeader,
+          clientId: bridgeUser.clientId,
+        })
+      ) {
+        res.status(401).json({ error: 'Signature HMAC X-Geniis-Signature invalide.' });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const businessName = String(body.businessName || body.name || '').trim().slice(0, 120);
+      if (businessName.length < 2) {
+        res.status(400).json({ error: 'Nom de l’entreprise requis (min. 2 caractères).' });
+        return;
+      }
+
+      const externalBusinessId =
+        typeof body.externalBusinessId === 'string' && body.externalBusinessId.trim()
+          ? body.externalBusinessId.trim().slice(0, 128)
+          : null;
+      const geniisOrganizationId =
+        typeof body.geniisOrganizationId === 'string' && body.geniisOrganizationId.trim()
+          ? body.geniisOrganizationId.trim().slice(0, 128)
+          : typeof body.organizationId === 'string' && body.organizationId.trim()
+          ? body.organizationId.trim().slice(0, 128)
+          : null;
+
+      const webhookCallbackUrl = validateWebhookCallbackUrl(body.webhookCallbackUrl);
+      const returnUrl = body.returnUrl ? validateWebhookCallbackUrl(body.returnUrl) : null;
+
+      const db = getDb();
+      const userRow = db
+        .prepare('SELECT country_code FROM users WHERE id = ?')
+        .get(bridgeUser.userId) as { country_code?: string } | undefined;
+      const countryCode = String(body.countryCode || userRow?.country_code || 'BJ')
+        .trim()
+        .toUpperCase()
+        .slice(0, 2);
+      const currency = normalizeCurrencyCode(
+        String(body.currency || getDefaultCurrencyForCountryCode(countryCode) || 'XOF')
+      );
+
+      // Check if an already linked storefront exists for this externalBusinessId or storefrontId
+      const ownBusinesses = listUserBusinesses(bridgeUser.userId);
+      const existingLinked =
+        (typeof body.storefrontId === 'string' && body.storefrontId.trim()
+          ? ownBusinesses.find((b) => b.id === String(body.storefrontId).trim())
+          : undefined) ||
+        (externalBusinessId
+          ? ownBusinesses.find((b) => b.socialLinks?.geniis_business_id === externalBusinessId)
+          : undefined);
+
+      const initialProducts = Array.isArray(body.initialProducts)
+        ? body.initialProducts.slice(0, 8).map((p: Record<string, unknown>) => ({
+            itemType: p?.itemType === 'service' || p?.itemType === 'offer' ? p.itemType : 'product',
+            title: String(p?.title || '').trim().slice(0, 120),
+            description: String(p?.description || '').trim().slice(0, 600),
+            priceMinor: Math.max(0, Math.round(Number(p?.priceMinor || 0))),
+            comparePriceMinor:
+              p?.comparePriceMinor != null && Number(p.comparePriceMinor) > 0
+                ? Math.round(Number(p.comparePriceMinor))
+                : null,
+            imageUrl: typeof p?.imageUrl === 'string' ? p.imageUrl.trim().slice(0, 500) : '',
+            isFeatured: p?.isFeatured !== false,
+          }))
+        : [];
+
+      const draftId = randomUUID();
+      const intentId = randomUUID();
+      const now = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+
+      const storefrontPrefill = {
+        intentType: 'local_storefront',
+        externalBusinessId,
+        geniisOrganizationId,
+        existingBusinessId: existingLinked?.id || null,
+        businessName: existingLinked?.businessName || businessName,
+        category: String(body.category || existingLinked?.category || 'Commerce général').trim().slice(0, 60),
+        tagline: String(body.tagline || existingLinked?.tagline || '').trim().slice(0, 160),
+        description: String(body.description || existingLinked?.description || '').trim().slice(0, 1200),
+        countryCode: existingLinked?.countryCode || countryCode,
+        city: String(body.city || existingLinked?.city || 'Cotonou').trim().slice(0, 60),
+        addressText: String(body.addressText || existingLinked?.addressText || '').trim().slice(0, 220),
+        whatsappPhone: String(body.whatsappPhone || existingLinked?.whatsappPhone || '').trim().slice(0, 32),
+        callPhone: String(body.callPhone || existingLinked?.callPhone || '').trim().slice(0, 32),
+        emailPublic: String(body.emailPublic || existingLinked?.emailPublic || '').trim().slice(0, 120),
+        websiteUrl: String(body.websiteUrl || existingLinked?.websiteUrl || '').trim().slice(0, 500),
+        logoUrl: String(body.logoUrl || existingLinked?.logoUrl || '').trim().slice(0, 500),
+        coverImageUrl: String(body.coverImageUrl || existingLinked?.coverImageUrl || '').trim().slice(0, 500),
+        themeColor: String(body.themeColor || existingLinked?.themeColor || '#059669').trim().slice(0, 16),
+        currency: existingLinked?.currency || currency,
+        deliveryMode: String(body.deliveryMode || existingLinked?.deliveryMode || 'both'),
+        deliveryFeeMinor:
+          body.deliveryFeeMinor != null
+            ? Math.max(0, Math.round(Number(body.deliveryFeeMinor)))
+            : existingLinked?.deliveryFeeMinor || 0,
+        deliveryFreeThresholdMinor:
+          body.deliveryFreeThresholdMinor != null
+            ? Math.max(0, Math.round(Number(body.deliveryFreeThresholdMinor)))
+            : existingLinked?.deliveryFreeThresholdMinor ?? null,
+        deliveryDelayLabel: String(body.deliveryDelayLabel || existingLinked?.deliveryDelayLabel || '').trim().slice(0, 80),
+        deliveryZonesText: String(body.deliveryZonesText || existingLinked?.deliveryZonesText || '').trim().slice(0, 220),
+        pickupAddressNote: String(body.pickupAddressNote || existingLinked?.pickupAddressNote || '').trim().slice(0, 200),
+        status: existingLinked?.status || 'published',
+        initialProducts,
+        returnUrl,
+      };
+
+      withTransaction((txDb) => {
+        txDb.prepare(`
+          INSERT INTO campaign_drafts (id, user_id, mode, current_step, payload_json, updated_at)
+          VALUES (?, ?, 'geniis_storefront_bridge', 1, ?, ?)
+        `).run(draftId, bridgeUser.userId, JSON.stringify(storefrontPrefill), now);
+
+        txDb.prepare(`
+          INSERT INTO bridge_checkout_intents (
+            id, client_id, user_id, draft_id, campaign_id, geniis_organization_id,
+            webhook_callback_url, title, objective, channel_type, billing_model,
+            country_code, currency, estimated_cost_minor, unit_price_minor,
+            payload_json, status, expires_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'local_storefront_create', 'local_commerce', 'STOREFRONT', ?, ?, 0, 0, ?, 'pending_storefront', ?, ?, ?)
+        `).run(
+          intentId,
+          bridgeUser.clientId,
+          bridgeUser.userId,
+          draftId,
+          geniisOrganizationId || externalBusinessId,
+          webhookCallbackUrl,
+          businessName,
+          countryCode,
+          currency,
+          JSON.stringify(storefrontPrefill),
+          expiresAt,
+          now,
+          now
+        );
+      });
+
+      logAudit({
+        actorUserId: bridgeUser.userId,
+        actorRole: bridgeUser.userRole,
+        action: 'BRIDGE_STOREFRONT_PREPARED',
+        targetType: 'bridge_checkout_intent',
+        targetId: intentId,
+        details: { draftId, businessName, externalBusinessId, existingBusinessId: existingLinked?.id || null },
+      });
+      schedulePostgresTablesSync(['campaign_drafts', 'bridge_checkout_intents', 'audit_logs'], 250);
+
+      const baseUrl = resolvePublicBaseUrl(req).replace(/\/+$/, '');
+      res.status(201).json({
+        intentId,
+        draftId,
+        existingBusinessId: existingLinked?.id || null,
+        existingSlug: existingLinked?.slug || null,
+        storefrontPopupUrl: `${baseUrl}/bridge/storefront/new?intent=${encodeURIComponent(intentId)}`,
+        expiresAt,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Erreur préparation vitrine Geniis Bridge.',
+      });
+    }
+  }
+);
+
+// GET /api/v1/bridge/storefront/intents/:intentId (Session auth for popup /bridge/storefront/new?intent=...)
+bridgeRouter.get('/storefront/intents/:intentId', authenticateSession, async (req: AuthRequest, res) => {
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase(
+    `bridge_store_intent_${req.params.intentId}`,
+    ['bridge_checkout_intents', 'businesses', 'business_products', 'users'],
+    5_000
+  );
+
+  const db = getDb();
+  const intent = db
+    .prepare("SELECT * FROM bridge_checkout_intents WHERE id = ? AND objective = 'local_storefront_create'")
+    .get(req.params.intentId) as
+    | {
+        id: string;
+        client_id: string;
+        user_id: string;
+        draft_id: string;
+        geniis_organization_id: string | null;
+        webhook_callback_url: string | null;
+        title: string;
+        country_code: string;
+        currency: string;
+        payload_json: string;
+        status: string;
+        expires_at: string;
+        created_at: string;
+        submitted_at: string | null;
+      }
+    | undefined;
+
+  if (!intent) {
+    res.status(404).json({ error: 'Intention de création de vitrine introuvable.' });
+    return;
+  }
+
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+  if (intent.user_id !== req.user!.id && !isAdmin) {
+    res.status(403).json({
+      error: 'Cette vitrine est rattachée à un autre compte WhatsAds. Connectez-vous avec le compte lié sur Geniis.',
+    });
+    return;
+  }
+
+  let parsedPayload: Record<string, unknown> = {};
+  try {
+    parsedPayload = JSON.parse(intent.payload_json || '{}') as Record<string, unknown>;
+  } catch {}
+
+  const existingBusinessId =
+    typeof parsedPayload.existingBusinessId === 'string' && parsedPayload.existingBusinessId
+      ? parsedPayload.existingBusinessId
+      : null;
+  const ownBusinesses = listUserBusinesses(intent.user_id);
+  const extBizId = typeof parsedPayload.externalBusinessId === 'string' ? parsedPayload.externalBusinessId : null;
+  const existingBusiness =
+    (existingBusinessId ? ownBusinesses.find((b) => b.id === existingBusinessId) : undefined) ||
+    (extBizId ? ownBusinesses.find((b) => b.socialLinks?.geniis_business_id === extBizId) : undefined) ||
+    null;
+
+  const isExpired =
+    intent.status === 'pending_storefront' && new Date(intent.expires_at).getTime() <= Date.now();
+
+  res.json({
+    intent: {
+      id: intent.id,
+      draftId: intent.draft_id,
+      geniisOrganizationId: intent.geniis_organization_id,
+      title: intent.title,
+      countryCode: intent.country_code,
+      currency: intent.currency,
+      status: isExpired ? 'expired' : intent.status,
+      expiresAt: intent.expires_at,
+      submittedAt: intent.submitted_at,
+      postMessageOrigin: resolveCampaignOriginForPostMessage(
+        (typeof parsedPayload.returnUrl === 'string' && parsedPayload.returnUrl) || intent.webhook_callback_url
+      ),
+      returnUrl: typeof parsedPayload.returnUrl === 'string' ? parsedPayload.returnUrl : null,
+      payload: parsedPayload,
+    },
+    existingBusiness,
+    existingProducts: existingBusiness ? listBusinessProducts(existingBusiness.id, false) : [],
+    studioAssets: listUserStudioAssetsForCommerce(intent.user_id),
+  });
+});
+
+// POST /api/v1/bridge/storefront/intents/:intentId/submit (Session auth for popup submission)
+bridgeRouter.post('/storefront/intents/:intentId/submit', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const db = getDb();
+    const intent = db
+      .prepare("SELECT * FROM bridge_checkout_intents WHERE id = ? AND objective = 'local_storefront_create'")
+      .get(req.params.intentId) as
+      | {
+          id: string;
+          client_id: string;
+          user_id: string;
+          draft_id: string;
+          geniis_organization_id: string | null;
+          webhook_callback_url: string | null;
+          title: string;
+          country_code: string;
+          currency: string;
+          payload_json: string;
+          status: string;
+          expires_at: string;
+        }
+      | undefined;
+
+    if (!intent) {
+      res.status(404).json({ error: 'Intention de création de vitrine introuvable.' });
+      return;
+    }
+
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    if (intent.user_id !== req.user!.id && !isAdmin) {
+      res.status(403).json({ error: 'Accès refusé à cette intention de vitrine.' });
+      return;
+    }
+
+    if (intent.status === 'pending_storefront' && new Date(intent.expires_at).getTime() <= Date.now()) {
+      res.status(400).json({ error: 'Ce lien de préparation de vitrine a expiré. Relancez depuis Geniis.' });
+      return;
+    }
+
+    let intentPayload: Record<string, unknown> = {};
+    try {
+      intentPayload = JSON.parse(intent.payload_json || '{}') as Record<string, unknown>;
+    } catch {}
+
+    const b = (req.body || {}) as Record<string, unknown>;
+    const extBizId =
+      typeof b.externalBusinessId === 'string' && b.externalBusinessId.trim()
+        ? b.externalBusinessId.trim().slice(0, 128)
+        : typeof intentPayload.externalBusinessId === 'string'
+        ? intentPayload.externalBusinessId
+        : null;
+    const extOrgId =
+      typeof b.geniisOrganizationId === 'string' && b.geniisOrganizationId.trim()
+        ? b.geniisOrganizationId.trim().slice(0, 128)
+        : intent.geniis_organization_id;
+
+    const existingList = listUserBusinesses(intent.user_id);
+    const matchedExisting =
+      (typeof b.id === 'string' && b.id.trim() ? existingList.find((x) => x.id === String(b.id).trim()) : undefined) ||
+      (extBizId ? existingList.find((x) => x.socialLinks?.geniis_business_id === extBizId) : undefined);
+
+    const mergedSocialLinks: Record<string, string> = {
+      ...(matchedExisting?.socialLinks || {}),
+      ...(extBizId ? { geniis_business_id: extBizId } : {}),
+    };
+
+    const baseUrl = resolvePublicBaseUrl(req).replace(/\/+$/, '');
+    const saved = upsertBusiness({
+      id: matchedExisting?.id,
+      ownerUserId: intent.user_id,
+      organizationId: extOrgId || null,
+      businessName: String(b.businessName || intentPayload.businessName || intent.title),
+      slug: typeof b.slug === 'string' ? b.slug : matchedExisting?.slug,
+      category: typeof b.category === 'string' ? b.category : String(intentPayload.category || 'Commerce général'),
+      tagline: typeof b.tagline === 'string' ? b.tagline : String(intentPayload.tagline || ''),
+      description: typeof b.description === 'string' ? b.description : String(intentPayload.description || ''),
+      countryCode: typeof b.countryCode === 'string' ? b.countryCode : String(intentPayload.countryCode || intent.country_code),
+      city: typeof b.city === 'string' ? b.city : String(intentPayload.city || 'Cotonou'),
+      addressText: typeof b.addressText === 'string' ? b.addressText : String(intentPayload.addressText || ''),
+      whatsappPhone: typeof b.whatsappPhone === 'string' ? b.whatsappPhone : String(intentPayload.whatsappPhone || ''),
+      callPhone: typeof b.callPhone === 'string' ? b.callPhone : String(intentPayload.callPhone || ''),
+      emailPublic: typeof b.emailPublic === 'string' ? b.emailPublic : String(intentPayload.emailPublic || ''),
+      websiteUrl: typeof b.websiteUrl === 'string' ? b.websiteUrl : String(intentPayload.websiteUrl || ''),
+      logoUrl: typeof b.logoUrl === 'string' ? b.logoUrl : String(intentPayload.logoUrl || ''),
+      coverImageUrl: typeof b.coverImageUrl === 'string' ? b.coverImageUrl : String(intentPayload.coverImageUrl || ''),
+      themeColor: typeof b.themeColor === 'string' ? b.themeColor : String(intentPayload.themeColor || '#059669'),
+      currency: typeof b.currency === 'string' ? b.currency : String(intentPayload.currency || intent.currency),
+      socialLinks: mergedSocialLinks,
+      status: b.status === 'draft' || b.status === 'paused' || b.status === 'published' ? b.status : 'published',
+      deliveryMode: typeof b.deliveryMode === 'string' ? (b.deliveryMode as any) : (intentPayload.deliveryMode as any),
+      deliveryFeeMinor:
+        b.deliveryFeeMinor != null
+          ? Number(b.deliveryFeeMinor)
+          : intentPayload.deliveryFeeMinor != null
+          ? Number(intentPayload.deliveryFeeMinor)
+          : 0,
+      deliveryFreeThresholdMinor:
+        b.deliveryFreeThresholdMinor === null || b.deliveryFreeThresholdMinor === ''
+          ? null
+          : b.deliveryFreeThresholdMinor != null
+          ? Number(b.deliveryFreeThresholdMinor)
+          : intentPayload.deliveryFreeThresholdMinor != null
+          ? Number(intentPayload.deliveryFreeThresholdMinor)
+          : null,
+      deliveryDelayLabel:
+        typeof b.deliveryDelayLabel === 'string'
+          ? b.deliveryDelayLabel
+          : String(intentPayload.deliveryDelayLabel || ''),
+      deliveryZonesText:
+        typeof b.deliveryZonesText === 'string'
+          ? b.deliveryZonesText
+          : String(intentPayload.deliveryZonesText || ''),
+      pickupAddressNote:
+        typeof b.pickupAddressNote === 'string'
+          ? b.pickupAddressNote
+          : String(intentPayload.pickupAddressNote || ''),
+      initialProducts: Array.isArray(b.initialProducts) ? b.initialProducts : undefined,
+      publicBaseUrl: baseUrl,
+    });
+
+    const now = new Date().toISOString();
+    const updatedPayload = {
+      ...intentPayload,
+      savedBusinessId: saved.id,
+      savedSlug: saved.slug,
+      externalBusinessId: extBizId,
+    };
+    db.prepare(`
+      UPDATE bridge_checkout_intents
+      SET status = 'submitted',
+          payload_json = ?,
+          submitted_at = COALESCE(submitted_at, ?),
+          updated_at = ?
+      WHERE id = ?
+    `).run(JSON.stringify(updatedPayload), now, now, intent.id);
+
+    const products = listBusinessProducts(saved.id, false);
+    const publicUrl = `${baseUrl}/vitrine/${encodeURIComponent(saved.slug)}`;
+    const eventType: 'storefront.created' | 'storefront.updated' = matchedExisting
+      ? 'storefront.updated'
+      : 'storefront.created';
+
+    triggerStorefrontBridgeWebhookAsync({
+      intentId: intent.id,
+      event: eventType,
+      businessId: saved.id,
+      externalBusinessId: extBizId,
+      slug: saved.slug,
+      publicUrl,
+      business: {
+        id: saved.id,
+        slug: saved.slug,
+        publicUrl,
+        businessName: saved.businessName,
+        category: saved.category,
+        city: saved.city,
+        countryCode: saved.countryCode,
+        currency: saved.currency,
+        status: saved.status,
+        deliveryMode: saved.deliveryMode,
+        productCount: products.length,
+      },
+    });
+
+    sendNotification({
+      userId: intent.user_id,
+      title: matchedExisting ? 'Vitrine locale mise à jour (Geniis)' : 'Vitrine locale créée depuis Geniis !',
+      body: `« ${saved.businessName} » est accessible sur ${publicUrl}.`,
+      channel: 'in_app',
+      linkView: 'local_commerce',
+    });
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: matchedExisting ? 'BRIDGE_STOREFRONT_UPDATED' : 'BRIDGE_STOREFRONT_CREATED',
+      targetType: 'business',
+      targetId: saved.id,
+      details: { intentId: intent.id, slug: saved.slug, externalBusinessId: extBizId },
+    });
+    schedulePostgresTablesSync(['bridge_checkout_intents', 'businesses', 'business_products', 'notifications', 'audit_logs'], 250);
+
+    res.status(matchedExisting ? 200 : 201).json({
+      business: saved,
+      products,
+      publicUrl,
+      externalBusinessId: extBizId,
+      intentStatus: 'submitted',
+      postMessageOrigin: resolveCampaignOriginForPostMessage(
+        (typeof intentPayload.returnUrl === 'string' && intentPayload.returnUrl) || intent.webhook_callback_url
+      ),
+      returnUrl: typeof intentPayload.returnUrl === 'string' ? intentPayload.returnUrl : null,
+    });
+  } catch (err: unknown) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Impossible d’enregistrer la vitrine.',
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // 5) ON-DEMAND WORTH & TRACKING STATS / CAMPAIGNS / WALLET (GENIIS)
 // ---------------------------------------------------------------------------
 
@@ -2575,6 +3178,8 @@ bridgeRouter.get(
         revoke: `${baseUrl}/api/v1/bridge/revoke`,
         studioGenerate: `${baseUrl}/api/v1/bridge/geniis/studio/generate`,
         prepareCampaign: `${baseUrl}/api/v1/bridge/geniis/prepare-campaign`,
+        storefronts: `${baseUrl}/api/v1/bridge/geniis/storefronts`,
+        storefrontsPrepare: `${baseUrl}/api/v1/bridge/geniis/storefronts/prepare`,
         campaignStats: `${baseUrl}/api/v1/bridge/geniis/campaigns/:campaignId/stats`,
         predictWorth: `${baseUrl}/api/v1/bridge/geniis/predict-worth`,
         organizations: `${baseUrl}/api/v1/bridge/geniis/organizations`,

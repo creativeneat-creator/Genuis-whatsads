@@ -1,6 +1,8 @@
 import './testEnvSetup.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import express from 'express';
 import { getDb } from '../server/db/client.ts';
 import { runMigrations } from '../server/db/migrations.ts';
 import { seedReferenceData } from '../server/db/seed.ts';
@@ -51,6 +53,13 @@ import {
   upsertBusiness,
 } from '../server/modules/local-commerce/localCommerce.service.ts';
 import { evaluateAdvisorMessage } from '../server/modules/advisor/advisorEngine.service.ts';
+import { generateSessionToken } from '../server/modules/identity/auth.service.ts';
+import {
+  GENIIS_BRIDGE_CLIENT_ID,
+  ensureGeniisBridgeClientSeeded,
+  issueBridgeTokenPair,
+} from '../server/modules/bridge/geniisBridge.service.ts';
+import { bridgeRouter } from '../server/routes/bridge.routes.ts';
 
 console.log('🌐 Starting Web Ads, Lifecycle, RBAC & SEO Tests...');
 
@@ -1028,8 +1037,203 @@ assert.equal(chatExplorerEval.matchedTopic, 'local_explorer_search', 'Chat advis
 assert.ok(chatExplorerEval.reply.includes('/explorer?q='), 'Chat advisor reply must link to /explorer');
 console.log('✅ 19. Mini-Google /explorer search, zero affiliate leakage, anti-empty-city fallback, cross-discovery, Ghost SEO & chat integration verified');
 
+// 20. Geniis ↔ WhatsAds Local Storefronts Bridge (Prepare -> Hosted Modal Submit -> Sync GET -> 1-Click Boost)
+ensureGeniisBridgeClientSeeded();
+const bridgeApp = express();
+bridgeApp.use(express.json({ limit: '1mb' }));
+bridgeApp.use('/api/v1/bridge', bridgeRouter);
+
+const bridgeServer = http.createServer(bridgeApp);
+await new Promise<void>((resolve) => bridgeServer.listen(0, '127.0.0.1', () => resolve()));
+
+try {
+  const addr = bridgeServer.address() as { port: number };
+  const bridgeBase = `http://127.0.0.1:${addr.port}/api/v1/bridge`;
+  const bridgeUserId = createTestUser('advertiser', 'geniis-store-owner');
+
+  const { rawToken: sessionRaw, tokenHash: sessionHash } = generateSessionToken();
+  db.prepare(`
+    INSERT INTO sessions (id, user_id, token_hash, device_label, mfa_verified, expires_at, created_at)
+    VALUES (?, ?, ?, 'Bridge Test Runner', 1, ?, ?)
+  `).run(randomUUID(), bridgeUserId, sessionHash, new Date(Date.now() + 86_400_000).toISOString(), now);
+
+  const limitedToken = issueBridgeTokenPair({
+    clientId: GENIIS_BRIDGE_CLIENT_ID,
+    userId: bridgeUserId,
+    scopes: ['campaigns:read'],
+  });
+  const deniedPrepareRes = await fetch(`${bridgeBase}/geniis/storefronts/prepare`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${limitedToken.access_token}`,
+    },
+    body: JSON.stringify({ businessName: 'Boutique Refusée' }),
+  });
+  assert.equal(deniedPrepareRes.status, 403, 'Token without storefronts:write scope must be rejected with 403');
+
+  const fullToken = issueBridgeTokenPair({
+    clientId: GENIIS_BRIDGE_CLIENT_ID,
+    userId: bridgeUserId,
+    scopes: ['storefronts:read', 'storefronts:write', 'campaigns:read', 'campaigns:write'],
+  });
+
+  const extBizId = `geniis_biz_${suffix}`;
+  const prepareRes = await fetch(`${bridgeBase}/geniis/storefronts/prepare`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${fullToken.access_token}`,
+    },
+    body: JSON.stringify({
+      externalBusinessId: extBizId,
+      geniisOrganizationId: 'org_geniis_demo',
+      businessName: 'Atelier Kofi Couture',
+      category: 'Mode & Beauté',
+      city: 'Cotonou',
+      countryCode: 'BJ',
+      whatsappPhone: '+2290197001122',
+      tagline: 'Tenues sur mesure en 48h',
+      initialProducts: [
+        { title: 'Ensemble Bazin Royal', priceMinor: 35000, itemType: 'product' },
+      ],
+    }),
+  });
+  assert.equal(prepareRes.status, 201, 'POST /geniis/storefronts/prepare must return 201');
+  const prepared = (await prepareRes.json()) as {
+    intentId: string;
+    storefrontPopupUrl: string;
+    existingBusinessId: string | null;
+  };
+  assert.ok(prepared.intentId, 'prepare must return intentId');
+  assert.equal(prepared.existingBusinessId, null);
+  assert.ok(
+    prepared.storefrontPopupUrl.includes(`/bridge/storefront/new?intent=${prepared.intentId}`),
+    'prepare must return /bridge/storefront/new?intent= URL'
+  );
+
+  const intentGetRes = await fetch(`${bridgeBase}/storefront/intents/${prepared.intentId}`, {
+    headers: { Authorization: `Bearer ${sessionRaw}` },
+  });
+  assert.equal(intentGetRes.status, 200, 'GET /storefront/intents/:intentId must succeed for owning user');
+  const intentDetail = (await intentGetRes.json()) as {
+    intent: { status: string; payload: { businessName: string; externalBusinessId: string } };
+    existingBusiness: unknown;
+  };
+  assert.equal(intentDetail.intent.status, 'pending_storefront');
+  assert.equal(intentDetail.intent.payload.businessName, 'Atelier Kofi Couture');
+  assert.equal(intentDetail.intent.payload.externalBusinessId, extBizId);
+  assert.equal(intentDetail.existingBusiness, null);
+
+  const submitStoreRes = await fetch(`${bridgeBase}/storefront/intents/${prepared.intentId}/submit`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${sessionRaw}`,
+    },
+    body: JSON.stringify({
+      businessName: 'Atelier Kofi Couture Cotonou',
+      category: 'Mode & Beauté',
+      city: 'Cotonou',
+      countryCode: 'BJ',
+      whatsappPhone: '+2290197001122',
+      deliveryMode: 'both',
+      deliveryFeeMinor: 1000,
+      initialProducts: [
+        { title: 'Ensemble Bazin Royal', priceMinor: 35000, itemType: 'product', isFeatured: true },
+      ],
+    }),
+  });
+  assert.equal(submitStoreRes.status, 201, 'POST /storefront/intents/:intentId/submit must create business with 201');
+  const submitted = (await submitStoreRes.json()) as {
+    business: { id: string; slug: string; businessName: string; socialLinks: Record<string, string> };
+    products: Array<{ id: string; title: string }>;
+    publicUrl: string;
+    externalBusinessId: string;
+    intentStatus: string;
+  };
+  assert.equal(submitted.intentStatus, 'submitted');
+  assert.equal(submitted.externalBusinessId, extBizId);
+  assert.equal(submitted.business.socialLinks.geniis_business_id, extBizId);
+  assert.ok(submitted.publicUrl.includes(`/vitrine/${submitted.business.slug}`));
+  assert.equal(submitted.products.length, 1);
+
+  // Repeat prepare with same externalBusinessId -> detects existingBusinessId (no duplicates)
+  const repeatPrepareRes = await fetch(`${bridgeBase}/geniis/storefronts/prepare`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${fullToken.access_token}`,
+    },
+    body: JSON.stringify({
+      externalBusinessId: extBizId,
+      businessName: 'Atelier Kofi Couture',
+    }),
+  });
+  assert.equal(repeatPrepareRes.status, 201);
+  const repeatPrepared = (await repeatPrepareRes.json()) as { existingBusinessId: string | null; existingSlug: string | null };
+  assert.equal(repeatPrepared.existingBusinessId, submitted.business.id, 'Repeat prepare must link existing storefront');
+  assert.equal(repeatPrepared.existingSlug, submitted.business.slug);
+
+  // List storefronts from Geniis
+  const listStoresRes = await fetch(
+    `${bridgeBase}/geniis/storefronts?externalBusinessId=${encodeURIComponent(extBizId)}`,
+    { headers: { Authorization: `Bearer ${fullToken.access_token}` } }
+  );
+  assert.equal(listStoresRes.status, 200);
+  const listStoresData = (await listStoresRes.json()) as {
+    storefronts: Array<{
+      id: string;
+      slug: string;
+      productCount: number;
+      stats30d: { views: number; clicks: number; ordersConfirmed: number; revenueMinor: number };
+      roas: { totalConfirmedOrders: number };
+    }>;
+  };
+  assert.equal(listStoresData.storefronts.length, 1);
+  assert.equal(listStoresData.storefronts[0].id, submitted.business.id);
+  assert.equal(listStoresData.storefronts[0].productCount, 1);
+  assert.equal(typeof listStoresData.storefronts[0].stats30d.views, 'number');
+  assert.equal(typeof listStoresData.storefronts[0].stats30d.clicks, 'number');
+
+  // Boost storefront directly from Geniis via prepare-campaign + storefrontSlug
+  const boostRes = await fetch(`${bridgeBase}/geniis/prepare-campaign`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${fullToken.access_token}`,
+    },
+    body: JSON.stringify({
+      title: 'Boost Atelier Kofi Couture',
+      channelType: 'whatsapp_status',
+      billingModel: 'CPV',
+      storefrontSlug: submitted.business.slug,
+      targetCountries: ['BJ'],
+      geniisOrganizationId: 'org_geniis_demo',
+    }),
+  });
+  assert.equal(boostRes.status, 201, 'prepare-campaign with storefrontSlug must return 201');
+  const boostPrepared = (await boostRes.json()) as { intentId: string; checkoutUrl: string };
+  assert.ok(boostPrepared.checkoutUrl.includes(`/bridge/checkout?intent=${boostPrepared.intentId}`));
+  const boostIntentRow = db
+    .prepare('SELECT payload_json FROM bridge_checkout_intents WHERE id = ?')
+    .get(boostPrepared.intentId) as { payload_json: string };
+  const boostPayload = JSON.parse(boostIntentRow.payload_json) as {
+    creative: { destinationUrl: string; ctaText: string };
+  };
+  assert.ok(
+    boostPayload.creative.destinationUrl.includes(`/vitrine/${submitted.business.slug}`),
+    'Boost campaign creative destinationUrl must point to /vitrine/:slug'
+  );
+  assert.equal(boostPayload.creative.ctaText, 'Commander sur WhatsApp');
+  console.log('✅ 20. Geniis ↔ WhatsAds Local Storefronts Bridge (Prepare, Modal Submit, Sync GET & 1-Click Boost) verified');
+} finally {
+  await new Promise<void>((resolve) => bridgeServer.close(() => resolve()));
+}
+
 const ledgerCheck = verifyLedgerIntegrity();
 assert.equal(ledgerCheck.balanced, true, 'Ledger must remain balanced after Web Ads tests');
 console.log('🎉 All Web Ads & SEO tests passed!');
+
 
 

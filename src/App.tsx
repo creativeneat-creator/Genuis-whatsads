@@ -140,6 +140,9 @@ const BridgeAuthorizeView = lazy(() =>
 const BridgeCheckoutView = lazy(() =>
   import('./components/BridgeCheckoutView.tsx').then((m) => ({ default: m.BridgeCheckoutView }))
 );
+const BridgeStorefrontView = lazy(() =>
+  import('./components/BridgeStorefrontView.tsx').then((m) => ({ default: m.BridgeStorefrontView }))
+);
 
 const LazyRouteFallback = (
   <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6 text-xs text-slate-500">
@@ -428,12 +431,24 @@ export default function App() {
     } catch {}
     return null;
   });
+  const [bridgeStorefrontRoute, setBridgeStorefrontRoute] = useState<{
+    isRoute: boolean;
+    intentId: string;
+  }>(() => {
+    try {
+      if (/^\/bridge\/storefront(?:\/new)?\/?$/i.test(window.location.pathname)) {
+        const sp = new URLSearchParams(window.location.search);
+        return { isRoute: true, intentId: sp.get('intent') || '' };
+      }
+    } catch {}
+    return { isRoute: false, intentId: '' };
+  });
   const [authHydrating, setAuthHydrating] = useState<boolean>(() => {
     try {
       const sp = new URLSearchParams(window.location.search);
       if (sp.get('cert') || sp.get('clientReport') || sp.get('page') || sp.get('creator')) return false;
       if (/^\/createur\/[^/]+/i.test(window.location.pathname)) return false;
-      if (/^\/bridge\/(authorize|checkout)/i.test(window.location.pathname)) return false;
+      if (/^\/bridge\/(authorize|checkout|storefront)/i.test(window.location.pathname)) return false;
       // Never block public landing LCP unless a real returning-session hint exists
       const hasSessionHint = window.localStorage.getItem('whatsads_session_hint') === '1' || Boolean(getAuthToken());
       return hasSessionHint;
@@ -1240,6 +1255,33 @@ export default function App() {
             } catch {}
             setBridgeCheckoutIntentId(null);
             setView(user ? 'workspace' : 'public');
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  if (bridgeStorefrontRoute.isRoute) {
+    return (
+      <Suspense fallback={LazyRouteFallback}>
+        <BridgeStorefrontView
+          intentId={bridgeStorefrontRoute.intentId}
+          language={language}
+          onLanguageChange={handleLanguageChange}
+          onAuthenticated={(signedUser) => {
+            setUser(signedUser);
+          }}
+          onOpenDashboard={() => {
+            try {
+              window.history.replaceState({}, '', '/');
+            } catch {}
+            setBridgeStorefrontRoute({ isRoute: false, intentId: '' });
+            if (user) {
+              setActiveTab('local_commerce');
+              setView('workspace');
+            } else {
+              setView('public');
+            }
           }}
         />
       </Suspense>

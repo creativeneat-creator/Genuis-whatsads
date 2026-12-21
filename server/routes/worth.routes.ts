@@ -217,19 +217,18 @@ worthRouter.post('/campaigns/:id/media-variants', authenticateSession, requireRo
         key: objectKey,
         buffer: variantBuf,
         contentType: 'image/png',
-      }).catch(() => ({ uploaded: false, key: objectKey, publicUrl: null }));
+      }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
 
       const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
       const secureUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
-      const persistedBase64 = r2Upload.uploaded ? null : watermarkedB64;
       const now = new Date().toISOString();
 
       db.prepare(`
         INSERT INTO media_assets (
           id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
           data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-        ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, 'image', 'image/png', ?, 'approved', ?)
-      `).run(assetId, req.user!.id, objectKey, secureUrl, secureUrl, persistedBase64, variantBuf.byteLength, now);
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'image', 'image/png', ?, 'approved', ?)
+      `).run(assetId, req.user!.id, r2Upload.provider, objectKey, secureUrl, secureUrl, variantBuf.byteLength, now);
 
       db.prepare('UPDATE worth_media_variants SET variant_media_url = ? WHERE id = ?').run(secureUrl, variant.variantId);
       finalVariantUrl = secureUrl;
@@ -402,21 +401,20 @@ worthRouter.post('/proofs', authenticateSession, requireRoles('publisher'), asyn
     });
     const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
     const secureUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
-    const persistedBase64 = r2Upload.uploaded ? null : cleanBase64;
     const now = new Date().toISOString();
 
     db.prepare(`
       INSERT INTO media_assets (
         id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
         data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-      ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'approved', ?)
     `).run(
       assetId,
       req.user!.id,
+      r2Upload.provider,
       objectKey,
       secureUrl,
       safeMime.startsWith('image/') ? secureUrl : null,
-      persistedBase64,
       safeMime.startsWith('video/') ? 'video' : 'image',
       safeMime,
       mediaBuffer.byteLength,

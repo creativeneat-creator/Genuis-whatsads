@@ -52,7 +52,10 @@ export function normalizeSafeMediaOrWebUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('/api/v1/campaigns/media/asset/')) {
+  if (
+    trimmed.startsWith('/api/v1/campaigns/media/asset/') ||
+    trimmed.startsWith('/api/v1/media/public/')
+  ) {
     return trimmed;
   }
   try {

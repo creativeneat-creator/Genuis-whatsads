@@ -506,8 +506,8 @@ export async function saveCustomBackdropAsset(params: {
     params.sourceEngine,
     params.promptUsed ? String(params.promptUsed).slice(0, 400) : null,
     sceneMetaJson,
-    r2.uploaded ? r2Key : null,
-    r2.uploaded ? null : optimizedBuf.toString('base64'),
+    r2Key,
+    null,
     mimeType,
     params.createdBy,
     now

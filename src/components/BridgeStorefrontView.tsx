@@ -455,7 +455,7 @@ export function BridgeStorefrontView({
     setMediaUploading(true);
     setSaveError(null);
     try {
-      const uploaded = await uploadMediaFile(file, 'ads', { commitMode: 'permanent' });
+      const uploaded = await uploadMediaFile(file, 'storefronts', { commitMode: 'permanent' });
       if (target === 'logo') {
         setForm((p) => ({ ...p, logoUrl: uploaded.secureUrl }));
       } else if (target === 'cover') {

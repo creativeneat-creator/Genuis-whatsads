@@ -19,6 +19,7 @@ import {
   fetchFromCloudflareR2,
   uploadBufferToCloudflareR2,
 } from '../modules/media/cloudflare.service.ts';
+import { writeLocalEphemeralBlob } from '../modules/media/objectStorage.service.ts';
 import { optimizeMediaBufferBeforeCloudflare } from '../modules/media/mediaOptimizer.service.ts';
 import {
   assertCanAffordCombinedStudioCost,
@@ -721,8 +722,8 @@ aiStudioRouter.get('/audio/:trackId/stream', authenticateSession, async (req: Au
         if (ma?.data_base64) {
           audioBuf = Buffer.from(ma.data_base64, 'base64');
           audioMime = ma.mime_type || audioMime;
-        } else if (ma?.provider === 'cloudflare_r2' && ma.public_id) {
-          const remote = await fetchFromCloudflareR2(ma.public_id);
+        } else if (ma?.public_id) {
+          const remote = await fetchFromCloudflareR2(ma.public_id, ma.provider);
           if (remote) {
             audioBuf = remote.buffer;
             audioMime = ma.mime_type || remote.contentType || audioMime;
@@ -763,13 +764,21 @@ aiStudioRouter.get('/audio/:trackId/stream', authenticateSession, async (req: Au
           trackType: catTrack.trackType,
           recipe: catTrack.recipe,
         });
-        const b64 = synth.buffer.toString('base64');
+        const storageKey = track?.r2_key || `whatsads/studio-audio/${catTrack.id}.mp3`;
+        const stored = await uploadBufferToCloudflareR2({
+          key: storageKey,
+          buffer: synth.buffer,
+          contentType: synth.mimeType || 'audio/mpeg',
+        });
+        if (!stored.uploaded) {
+          writeLocalEphemeralBlob(storageKey, synth.buffer);
+        }
         const now = new Date().toISOString();
         db.prepare(`
           INSERT INTO ai_studio_audio_tracks (
-            id, title, track_type, mood, genre, sector_tags_json, source_engine, bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'polyphonic_studio', ?, ?, ?, ?, ?, 1, 'system', 1, ?)
-          ON CONFLICT(id) DO UPDATE SET data_base64 = excluded.data_base64, track_type = excluded.track_type
+            id, title, track_type, mood, genre, sector_tags_json, source_engine, bpm, duration_sec, mime_type, audio_url, r2_key, data_base64, is_official, created_by, active, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'polyphonic_studio', ?, ?, ?, ?, ?, NULL, 1, 'system', 1, ?)
+          ON CONFLICT(id) DO UPDATE SET r2_key = excluded.r2_key, data_base64 = NULL, track_type = excluded.track_type
         `).run(
           catTrack.id,
           catTrack.title,
@@ -781,10 +790,11 @@ aiStudioRouter.get('/audio/:trackId/stream', authenticateSession, async (req: Au
           synth.durationSec,
           synth.mimeType,
           catTrack.audioUrl,
-          b64,
+          storageKey,
           now
         );
-        track = { data_base64: b64, mime_type: synth.mimeType, audio_url: catTrack.audioUrl, r2_key: null, active: 1 };
+        sendBufferWithRange(req, res, synth.buffer, synth.mimeType || 'audio/mpeg', 'no-store, private');
+        return;
       }
     }
 
@@ -1161,7 +1171,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       let cleanAudioB64: string | null = null;
 
       let uploadedR2Key: string | null = null;
-      let persistedAudioB64: string | null = null;
+      let uploadedProvider: string = 'local_ephemeral';
       let unlockedAudioMime = optimized.mimeType;
 
       if (unlockCost === 0) {
@@ -1172,10 +1182,10 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
           buffer: optimized.buffer,
           contentType: optimized.mimeType,
         });
-        // Always proxy via protected backend endpoint — never expose raw R2 URL for audio
+        // Always proxy via protected backend endpoint — never expose raw storage URL for audio
         const proxyAudioUrl = `/api/v1/ai-studio/audio/${assetId}/stream`;
         unlockedUrl = proxyAudioUrl;
-        persistedAudioB64 = r2.uploaded ? null : optimized.buffer.toString('base64');
+        uploadedProvider = r2.provider;
         if (r2.uploaded) uploadedR2Key = objectKey;
         unlockedMediaAssetId = mediaId;
         status = 'unlocked';
@@ -1186,13 +1196,9 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
           buffer: optimized.buffer,
           contentType: optimized.mimeType,
         });
+        r2TempAudioKey = tempKey;
         if (r2Temp.uploaded) {
-          r2TempAudioKey = tempKey;
           uploadedR2Key = tempKey;
-        } else {
-          const b64 = optimized.buffer.toString('base64');
-          previewAudioB64 = b64;
-          cleanAudioB64 = b64;
         }
       }
 
@@ -1204,13 +1210,13 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
               INSERT INTO media_assets (
                 id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
                 data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-              ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'audio', ?, ?, 'approved', ?)
+              ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'audio', ?, ?, 'approved', ?)
             `).run(
               unlockedMediaAssetId,
               userId,
+              uploadedProvider,
               mediaObjectKey,
               unlockedUrl,
-              persistedAudioB64,
               unlockedAudioMime,
               optimized.compressedBytes,
               now
@@ -1514,6 +1520,9 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       new Promise<typeof fallbackR2Results>((resolve) => setTimeout(() => resolve(fallbackR2Results), 3500)),
     ]);
 
+    if (!r2Preview.uploaded) writeLocalEphemeralBlob(tempPreviewKey, generated.previewBuffer);
+    if (!r2Clean.uploaded) writeLocalEphemeralBlob(tempCleanKey, generated.cleanBuffer);
+
     try {
       withTransaction((txDb) => {
         txDb.prepare(`
@@ -1544,7 +1553,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
             preview_data_base64, clean_data_base64, r2_preview_key, r2_clean_key,
             thumbnail_preview_base64, template_id, motion_preset,
             expires_at, storage_purged, metadata_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, 'image', ?, ?, ?, 'image/png', ?, ?, ?, 'preview_locked', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, 'image', ?, ?, ?, 'image/png', ?, ?, ?, 'preview_locked', 1, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         `).run(
           assetId,
           jobId,
@@ -1558,10 +1567,8 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
           generated.height,
           generated.cleanBuffer.byteLength,
           wmTag,
-          r2Preview.uploaded ? null : generated.previewBuffer.toString('base64'),
-          r2Clean.uploaded ? null : generated.cleanBuffer.toString('base64'),
-          r2Preview.uploaded ? tempPreviewKey : null,
-          r2Clean.uploaded ? tempCleanKey : null,
+          tempPreviewKey,
+          tempCleanKey,
           generated.thumbnailBase64 || null,
           typeof body.templateId === 'string' ? body.templateId.slice(0, 64) : null,
           motionAnalysis.motionPreset,
@@ -1738,8 +1745,8 @@ aiStudioRouter.get('/preview/:assetId', authenticateSession, async (req: AuthReq
         );
         return;
       }
-      if (m?.provider === 'cloudflare_r2' && m.public_id) {
-        const remote = await fetchFromCloudflareR2(m.public_id);
+      if (m?.public_id) {
+        const remote = await fetchFromCloudflareR2(m.public_id, m.provider);
         if (remote) {
           sendBufferWithRange(
             req,
@@ -1905,13 +1912,13 @@ aiStudioRouter.post('/assets/:assetId/unlock', authenticateSession, async (req: 
       key: objectKey,
       buffer: optimized.buffer,
       contentType: optimized.mimeType,
-    }).catch(() => ({ uploaded: false, key: objectKey, publicUrl: null }));
-    // Always route AI Studio assets through the backend authorization & watermark proxy (never raw public R2 URL)
+    }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
+    if (!r2.uploaded) writeLocalEphemeralBlob(objectKey, optimized.buffer);
+    // Always route AI Studio assets through the backend authorization & watermark proxy
     const guardedProxyUrl =
       asset.asset_kind === 'audio'
         ? `/api/v1/ai-studio/audio/${asset.id}/stream`
         : `/api/v1/campaigns/media/asset/${mediaId}`;
-    const persistedBase64 = r2.uploaded ? null : optimized.buffer.toString('base64');
     const now = new Date().toISOString();
 
     let billing: ReturnType<typeof consumeStudioUnlockBalance>;
@@ -1929,14 +1936,14 @@ aiStudioRouter.post('/assets/:assetId/unlock', authenticateSession, async (req: 
           INSERT INTO media_assets (
             id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
             data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-          ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'approved', ?)
         `).run(
           mediaId,
           req.user!.id,
+          r2.provider,
           objectKey,
           guardedProxyUrl,
           asset.asset_kind === 'image' ? `/api/v1/ai-studio/preview/${asset.id}` : null,
-          persistedBase64,
           optimized.resourceType,
           optimized.mimeType,
           optimized.compressedBytes,
@@ -2086,8 +2093,8 @@ async function resolveStudioAudioTrackBuffer(params: {
         | { data_base64: string | null; provider: string; public_id: string }
         | undefined;
       if (ma?.data_base64) return { buffer: Buffer.from(ma.data_base64, 'base64'), title: usrAud.title };
-      if (ma?.provider === 'cloudflare_r2' && ma.public_id) {
-        const rem = await fetchFromCloudflareR2(ma.public_id);
+      if (ma?.public_id) {
+        const rem = await fetchFromCloudflareR2(ma.public_id, ma.provider);
         if (rem) return { buffer: rem.buffer, title: usrAud.title };
       }
     }
@@ -2495,8 +2502,8 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
           | { data_base64: string | null; provider: string; public_id: string }
           | undefined;
         if (m?.data_base64) imageBuffer = Buffer.from(m.data_base64, 'base64');
-        else if (m?.provider === 'cloudflare_r2' && m.public_id) {
-          const remote = await fetchFromCloudflareR2(m.public_id);
+        else if (m?.public_id) {
+          const remote = await fetchFromCloudflareR2(m.public_id, m.provider);
           if (remote) imageBuffer = remote.buffer;
         }
       }
@@ -2691,7 +2698,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
 
       let baseMediaId: string | null = null;
       let baseKey: string | null = null;
-      let baseR2: { uploaded: boolean; key: string; publicUrl: string | null } | null = null;
+      let baseR2: { uploaded: boolean; provider: string; key: string; publicUrl: string | null } | null = null;
       if (pendingImgAssetToUnlock) {
         baseMediaId = randomUUID();
         baseKey = `whatsads/ads/${userId}/${baseMediaId}_base.png`;
@@ -2699,7 +2706,8 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
           key: baseKey,
           buffer: pendingImgAssetToUnlock.buffer,
           contentType: 'image/png',
-        }).catch(() => ({ uploaded: false, key: baseKey!, publicUrl: null }));
+        }).catch(() => ({ uploaded: false, provider: 'local_ephemeral', key: baseKey!, publicUrl: null }));
+        if (!baseR2.uploaded) writeLocalEphemeralBlob(baseKey, pendingImgAssetToUnlock.buffer);
       }
 
       const videoMediaId = randomUUID();
@@ -2710,11 +2718,13 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       const [r2, r2PreviewVid, r2CleanMaster] = await Promise.all([
         uploadBufferToCloudflareR2({ key: objectKey, buffer: composed.buffer, contentType: 'video/mp4' }).catch(() => ({
           uploaded: false,
+          provider: 'local_ephemeral' as const,
           key: objectKey,
           publicUrl: null,
         })),
         uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewVideoBuffer, contentType: 'video/mp4' }).catch(() => ({
           uploaded: false,
+          provider: 'local_ephemeral' as const,
           key: previewVideoKey,
           publicUrl: null,
         })),
@@ -2725,20 +2735,22 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
               contentType: 'video/mp4',
             }).catch(() => ({
               uploaded: false,
+              provider: 'local_ephemeral' as const,
               key: cleanMasterKey,
               publicUrl: null,
             }))
-          : Promise.resolve({ uploaded: false, key: cleanMasterKey, publicUrl: null }),
+          : Promise.resolve({ uploaded: false, provider: 'local_ephemeral' as const, key: cleanMasterKey, publicUrl: null }),
       ]);
 
+      if (!r2.uploaded) writeLocalEphemeralBlob(objectKey, composed.buffer);
+      if (!r2PreviewVid.uploaded) writeLocalEphemeralBlob(previewVideoKey, previewVideoBuffer);
+      if (composed.cleanBaseBuffer && !r2CleanMaster.uploaded) writeLocalEphemeralBlob(cleanMasterKey, composed.cleanBaseBuffer);
+
       const guardedVideoUrl = `/api/v1/campaigns/media/asset/${videoMediaId}`;
-      const persistedBase64 = r2.uploaded ? null : composed.buffer.toString('base64');
-      const persistedPreviewBase64 = r2PreviewVid.uploaded ? null : previewVideoBuffer.toString('base64');
-      const persistedCleanMasterB64 =
-        composed.cleanBaseBuffer && !r2CleanMaster.uploaded
-          ? composed.cleanBaseBuffer.toString('base64')
-          : null;
-      const storedCleanMasterKey = composed.cleanBaseBuffer && r2CleanMaster.uploaded ? cleanMasterKey : null;
+      const persistedBase64 = null;
+      const persistedPreviewBase64 = null;
+      const persistedCleanMasterB64 = null;
+      const storedCleanMasterKey = composed.cleanBaseBuffer ? cleanMasterKey : null;
       const hasUnburnedMaster = Boolean(composed.cleanBaseBuffer || !composed.hasOverlayBaked);
 
       const now = new Date().toISOString();
@@ -2818,14 +2830,14 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
             const baseUrl = `/api/v1/campaigns/media/asset/${baseMediaId}`;
             txDb.prepare(`
               INSERT INTO media_assets (id, owner_user_id, provider, public_id, secure_url, thumbnail_url, data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at)
-              VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, 'image', 'image/png', ?, 'approved', ?)
+              VALUES (?, ?, ?, ?, ?, ?, NULL, 'image', 'image/png', ?, 'approved', ?)
             `).run(
               baseMediaId,
               userId,
+              baseR2?.provider || 'local_ephemeral',
               baseKey,
               baseUrl,
               `/api/v1/ai-studio/preview/${pendingImgAssetToUnlock.id}`,
-              baseR2?.uploaded ? null : pendingImgAssetToUnlock.buffer.toString('base64'),
               pendingImgAssetToUnlock.buffer.byteLength,
               now
             );
@@ -2855,8 +2867,8 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
             INSERT INTO media_assets (
               id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
               data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-            ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'video', 'video/mp4', ?, 'approved', ?)
-          `).run(videoMediaId, userId, objectKey, guardedVideoUrl, persistedBase64, composed.buffer.byteLength, now);
+            ) VALUES (?, ?, ?, ?, ?, NULL, ?, 'video', 'video/mp4', ?, 'approved', ?)
+          `).run(videoMediaId, userId, r2.provider, objectKey, guardedVideoUrl, persistedBase64, composed.buffer.byteLength, now);
 
           const payload = {
             id: videoAssetId,
@@ -3433,8 +3445,8 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
         | { data_base64: string | null; provider: string; public_id: string }
         | undefined;
       if (m?.data_base64) cleanVideoBuf = Buffer.from(m.data_base64, 'base64');
-      else if (m?.provider === 'cloudflare_r2' && m.public_id) {
-        const rem = await fetchFromCloudflareR2(m.public_id);
+      else if (m?.public_id) {
+        const rem = await fetchFromCloudflareR2(m.public_id, m.provider);
         if (rem) cleanVideoBuf = rem.buffer;
       }
     }
@@ -3529,15 +3541,19 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
     const [r2Clean, r2Prev] = await Promise.all([
       uploadBufferToCloudflareR2({ key: objectKey, buffer: remixed.buffer, contentType: 'video/mp4' }).catch(() => ({
         uploaded: false,
+        provider: 'local_ephemeral' as const,
         key: objectKey,
         publicUrl: null,
       })),
       uploadBufferToCloudflareR2({ key: previewKey, buffer: previewRemixedBuffer, contentType: 'video/mp4' }).catch(() => ({
         uploaded: false,
+        provider: 'local_ephemeral' as const,
         key: previewKey,
         publicUrl: null,
       })),
     ]);
+    if (!r2Clean.uploaded) writeLocalEphemeralBlob(objectKey, remixed.buffer);
+    if (!r2Prev.uploaded) writeLocalEphemeralBlob(previewKey, previewRemixedBuffer);
 
     const guardedUrl = `/api/v1/campaigns/media/asset/${mediaId}`;
     const updatedMeta: Record<string, unknown> = {
@@ -3565,13 +3581,13 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
       withTransaction((txDb) => {
         if (asset.unlocked_media_asset_id) {
           txDb.prepare(
-            `UPDATE media_assets SET public_id = ?, data_base64 = ?, size_bytes = ? WHERE id = ?`
-          ).run(objectKey, r2Clean.uploaded ? null : remixed.buffer.toString('base64'), remixed.buffer.byteLength, mediaId);
+            `UPDATE media_assets SET provider = ?, public_id = ?, data_base64 = NULL, size_bytes = ? WHERE id = ?`
+          ).run(r2Clean.provider, objectKey, remixed.buffer.byteLength, mediaId);
         } else {
           txDb.prepare(`
             INSERT INTO media_assets (id, owner_user_id, provider, public_id, secure_url, data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at)
-            VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, 'video', 'video/mp4', ?, 'approved', ?)
-          `).run(mediaId, asset.user_id, objectKey, guardedUrl, r2Clean.uploaded ? null : remixed.buffer.toString('base64'), remixed.buffer.byteLength, now);
+            VALUES (?, ?, ?, ?, ?, NULL, 'video', 'video/mp4', ?, 'approved', ?)
+          `).run(mediaId, asset.user_id, r2Clean.provider, objectKey, guardedUrl, remixed.buffer.byteLength, now);
         }
 
         txDb.prepare(`
@@ -3579,7 +3595,7 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
           SET unlocked_media_asset_id = ?,
               unlocked_url = ?,
               linked_audio_asset_id = ?,
-              preview_data_base64 = ?,
+              preview_data_base64 = NULL,
               r2_preview_key = ?,
               thumbnail_preview_base64 = COALESCE(?, thumbnail_preview_base64),
               size_bytes = ?,
@@ -3589,8 +3605,7 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
           mediaId,
           guardedUrl,
           nextAudioTrackId || null,
-          r2Prev.uploaded ? null : previewRemixedBuffer.toString('base64'),
-          r2Prev.uploaded ? previewKey : null,
+          previewKey,
           remixed.thumbnailBase64 || null,
           remixed.buffer.byteLength,
           JSON.stringify(updatedMeta),
@@ -3599,13 +3614,13 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
       });
     } catch (txErr) {
       if (r2Clean.uploaded) {
-        await deleteFromCloudflareR2(objectKey).catch(() => {});
+        await deleteFromCloudflareR2(objectKey, r2Clean.provider).catch(() => {});
       }
       throw txErr;
     }
 
-    if (prevMedia?.provider === 'cloudflare_r2' && prevMedia.public_id && prevMedia.public_id !== objectKey) {
-      await deleteFromCloudflareR2(prevMedia.public_id).catch(() => {});
+    if (prevMedia?.public_id && prevMedia.public_id !== objectKey) {
+      await deleteFromCloudflareR2(prevMedia.public_id, prevMedia.provider).catch(() => {});
     }
 
     schedulePostgresTablesSync(['media_assets', 'ai_studio_assets'], 250);
@@ -3746,7 +3761,8 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
       key: objectKey,
       buffer: mp3Buffer,
       contentType: 'audio/mpeg',
-    }).catch(() => ({ uploaded: false, key: objectKey, publicUrl: null }));
+    }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
+    if (!r2.uploaded) writeLocalEphemeralBlob(objectKey, mp3Buffer);
     const proxyUrl = `/api/v1/ai-studio/audio/${assetId}/stream`;
     const voiceoverMode = source === 'mic_upload' ? 'voiceover_mic' : 'voiceover_tts';
 
@@ -3765,8 +3781,8 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
           INSERT INTO media_assets (
             id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
             data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-          ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'audio', 'audio/mpeg', ?, 'approved', ?)
-        `).run(mediaId, userId, objectKey, proxyUrl, r2.uploaded ? null : mp3Buffer.toString('base64'), mp3Buffer.byteLength, now);
+          ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'audio', 'audio/mpeg', ?, 'approved', ?)
+        `).run(mediaId, userId, r2.provider, objectKey, proxyUrl, mp3Buffer.byteLength, now);
 
         txDb.prepare(`
           INSERT INTO ai_studio_jobs (
@@ -4050,8 +4066,8 @@ aiStudioRouter.get('/assets/:assetId/download', authenticateSession, async (req:
         if (m?.data_base64) {
           cleanBuf = Buffer.from(m.data_base64, 'base64');
           resolvedMime = m.mime_type || resolvedMime;
-        } else if (m?.provider === 'cloudflare_r2' && m.public_id) {
-          const remote = await fetchFromCloudflareR2(m.public_id);
+        } else if (m?.public_id) {
+          const remote = await fetchFromCloudflareR2(m.public_id, m.provider);
           if (remote) {
             cleanBuf = remote.buffer;
             resolvedMime = m.mime_type || remote.contentType || resolvedMime;
@@ -4192,8 +4208,8 @@ aiStudioRouter.delete('/assets/:assetId', authenticateSession, async (req: AuthR
         .get(existing.unlocked_media_asset_id) as
         | { id: string; provider: string; public_id: string }
         | undefined;
-      if (mediaRow?.provider === 'cloudflare_r2' && mediaRow.public_id) {
-        await deleteFromCloudflareR2(mediaRow.public_id).catch(() => {});
+      if (mediaRow?.public_id) {
+        await deleteFromCloudflareR2(mediaRow.public_id, mediaRow.provider).catch(() => {});
       }
       if (mediaRow) deletedMediaId = mediaRow.id;
     }
@@ -4413,51 +4429,51 @@ aiStudioRouter.post('/admin/audio-tracks', authenticateSession, requireRoles(...
       ? sectorTags.map((s) => String(s)).slice(0, 8)
       : AUDIO_MOOD_METADATA[cleanMood].sectorTags;
 
-    const db = getDb();
-    db.prepare(`
-      INSERT INTO ai_studio_audio_tracks (
-        id, title, track_type, mood, genre, sector_tags_json, source_engine, r2_key, lyrics_or_prompt,
-        bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audio/mpeg', ?, ?, 1, ?, 1, ?)
-    `).run(
-      id,
-      cleanTitle,
-      cleanType,
-      cleanMood,
-      cleanGenre,
-      JSON.stringify(cleanSectors),
-      chosenEngine,
-      r2.uploaded ? r2Key : null,
-      lyricsOrPrompt,
-      finalBpm,
-      finalDuration,
-      audioUrl,
-      r2.uploaded ? null : generatedBuffer.toString('base64'),
-      req.user!.id,
-      now
-    );
-    schedulePostgresTablesSync(['ai_studio_audio_tracks'], 250);
-    res.status(201).json({
-      track: {
+      const db = getDb();
+      db.prepare(`
+        INSERT INTO ai_studio_audio_tracks (
+          id, title, track_type, mood, genre, sector_tags_json, source_engine, r2_key, lyrics_or_prompt,
+          bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audio/mpeg', ?, NULL, 1, ?, 1, ?)
+      `).run(
         id,
-        title: cleanTitle,
-        track_type: cleanType,
-        mood: cleanMood,
-        genre: cleanGenre,
-        source_engine: chosenEngine,
-        r2_key: r2.uploaded ? r2Key : null,
-        bpm: finalBpm,
-        duration_sec: finalDuration,
-        audio_url: audioUrl,
-      },
-      storedInR2: r2.uploaded,
-    });
-  } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création piste audio.' });
-  }
-});
+        cleanTitle,
+        cleanType,
+        cleanMood,
+        cleanGenre,
+        JSON.stringify(cleanSectors),
+        chosenEngine,
+        r2Key,
+        lyricsOrPrompt,
+        finalBpm,
+        finalDuration,
+        audioUrl,
+        req.user!.id,
+        now
+      );
+      if (!r2.uploaded) writeLocalEphemeralBlob(r2Key, generatedBuffer);
+      schedulePostgresTablesSync(['ai_studio_audio_tracks'], 250);
+      res.status(201).json({
+        track: {
+          id,
+          title: cleanTitle,
+          track_type: cleanType,
+          mood: cleanMood,
+          genre: cleanGenre,
+          source_engine: chosenEngine,
+          r2_key: r2Key,
+          bpm: finalBpm,
+          duration_sec: finalDuration,
+          audio_url: audioUrl,
+        },
+        storedInR2: r2.uploaded,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création piste audio.' });
+    }
+  });
 
-// Admin MP3 / WAV / OGG / M4A Direct Upload -> Normalized MP3 -> Cloudflare R2
+// Admin MP3 / WAV / OGG / M4A Direct Upload -> Normalized MP3 -> Object Storage (Backblaze B2 / Cloudflare R2)
 aiStudioRouter.post('/admin/audio-tracks/upload', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
   try {
     const { dataBase64, mimeType, title, trackType, mood, genre, bpm, sectorTags } = req.body ?? {};
@@ -4486,7 +4502,8 @@ aiStudioRouter.post('/admin/audio-tracks/upload', authenticateSession, requireRo
       key: r2Key,
       buffer: normalized.buffer,
       contentType: normalized.mimeType,
-    }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
+    }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: r2Key, publicUrl: null }));
+    if (!r2.uploaded) writeLocalEphemeralBlob(r2Key, normalized.buffer);
 
     const audioUrl = `/api/v1/ai-studio/audio/${id}/stream`;
 
@@ -4495,7 +4512,7 @@ aiStudioRouter.post('/admin/audio-tracks/upload', authenticateSession, requireRo
       INSERT INTO ai_studio_audio_tracks (
         id, title, track_type, mood, genre, sector_tags_json, source_engine, r2_key,
         bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'admin_upload', ?, ?, ?, ?, ?, ?, 1, ?, 1, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, 'admin_upload', ?, ?, ?, ?, ?, NULL, 1, ?, 1, ?)
     `).run(
       id,
       cleanTitle,
@@ -4503,12 +4520,11 @@ aiStudioRouter.post('/admin/audio-tracks/upload', authenticateSession, requireRo
       cleanMood,
       cleanGenre,
       JSON.stringify(cleanSectors),
-      r2.uploaded ? r2Key : null,
+      r2Key,
       cleanBpm,
       normalized.durationSec,
       normalized.mimeType,
       audioUrl,
-      r2.uploaded ? null : normalized.buffer.toString('base64'),
       req.user!.id,
       now
     );
@@ -4522,7 +4538,7 @@ aiStudioRouter.post('/admin/audio-tracks/upload', authenticateSession, requireRo
         mood: cleanMood,
         genre: cleanGenre,
         source_engine: 'admin_upload',
-        r2_key: r2.uploaded ? r2Key : null,
+        r2_key: r2Key,
         bpm: cleanBpm,
         duration_sec: normalized.durationSec,
         audio_url: audioUrl,
@@ -4534,7 +4550,7 @@ aiStudioRouter.post('/admin/audio-tracks/upload', authenticateSession, requireRo
   }
 });
 
-// Admin Batch Generator (builds Musique + Instru pack to R2 in 1 click)
+// Admin Batch Generator (builds Musique + Instru pack to Object Storage in 1 click)
 aiStudioRouter.post('/admin/audio-tracks/batch-seed', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
   try {
     const engine = req.body?.engine === 'lyria_ai' ? 'lyria_ai' : 'polyphonic_studio';
@@ -4586,7 +4602,8 @@ aiStudioRouter.post('/admin/audio-tracks/batch-seed', authenticateSession, requi
         key: r2Key,
         buffer: buf,
         contentType: 'audio/mpeg',
-      }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
+      }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: r2Key, publicUrl: null }));
+      if (!r2.uploaded) writeLocalEphemeralBlob(r2Key, buf);
       const audioUrl = `/api/v1/ai-studio/audio/${id}/stream`;
       const meta = AUDIO_MOOD_METADATA[spec.mood];
 
@@ -4594,7 +4611,7 @@ aiStudioRouter.post('/admin/audio-tracks/batch-seed', authenticateSession, requi
         INSERT INTO ai_studio_audio_tracks (
           id, title, track_type, mood, genre, sector_tags_json, source_engine, r2_key, lyrics_or_prompt,
           bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audio/mpeg', ?, ?, 1, ?, 1, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'audio/mpeg', ?, NULL, 1, ?, 1, ?)
       `).run(
         id,
         spec.title,
@@ -4603,12 +4620,11 @@ aiStudioRouter.post('/admin/audio-tracks/batch-seed', authenticateSession, requi
         trackType === 'instru' ? meta.genreInstru : meta.genreMusique,
         JSON.stringify(meta.sectorTags),
         engine,
-        r2.uploaded ? r2Key : null,
+        r2Key,
         promptUsed,
         bpm,
         dur,
         audioUrl,
-        r2.uploaded ? null : buf.toString('base64'),
         req.user!.id,
         new Date().toISOString()
       );
@@ -5300,8 +5316,8 @@ aiStudioRouter.post('/video-editor/detect-cuts', authenticateSession, async (req
           .prepare('SELECT data_base64, provider, public_id FROM media_assets WHERE id = ?')
           .get(String(asset.unlocked_media_asset_id)) as { data_base64: string | null; provider: string; public_id: string } | undefined;
         if (m?.data_base64) vidBuf = Buffer.from(m.data_base64, 'base64');
-        else if (m?.provider === 'cloudflare_r2' && m.public_id) {
-          const remote = await fetchFromCloudflareR2(m.public_id).catch(() => null);
+        else if (m?.public_id) {
+          const remote = await fetchFromCloudflareR2(m.public_id, m.provider).catch(() => null);
           if (remote) vidBuf = remote.buffer;
         }
       }
@@ -5454,8 +5470,8 @@ aiStudioRouter.post('/video-editor/render', authenticateSession, async (req: Aut
           .prepare('SELECT data_base64, provider, public_id FROM media_assets WHERE id = ?')
           .get(String(asset.unlocked_media_asset_id)) as { data_base64: string | null; provider: string; public_id: string } | undefined;
         if (m?.data_base64) vidBuf = Buffer.from(m.data_base64, 'base64');
-        else if (m?.provider === 'cloudflare_r2' && m.public_id) {
-          const remote = await fetchFromCloudflareR2(m.public_id).catch(() => null);
+        else if (m?.public_id) {
+          const remote = await fetchFromCloudflareR2(m.public_id, m.provider).catch(() => null);
           if (remote) vidBuf = remote.buffer;
         }
       }
@@ -5573,19 +5589,23 @@ aiStudioRouter.post('/video-editor/render', authenticateSession, async (req: Aut
     const [r2, r2Preview] = await Promise.all([
       uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }).catch(() => ({
         uploaded: false,
+        provider: 'local_ephemeral' as const,
         key: objectKey,
         publicUrl: null,
       })),
       uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }).catch(() => ({
         uploaded: false,
+        provider: 'local_ephemeral' as const,
         key: previewVideoKey,
         publicUrl: null,
       })),
     ]);
+    if (!r2.uploaded) writeLocalEphemeralBlob(objectKey, rendered.buffer);
+    if (!r2Preview.uploaded) writeLocalEphemeralBlob(previewVideoKey, previewBuffer);
 
     const guardedVideoUrl = `/api/v1/campaigns/media/asset/${videoMediaId}`;
-    const persistedBase64 = r2.uploaded ? null : rendered.buffer.toString('base64');
-    const persistedPreviewBase64 = r2Preview.uploaded ? null : previewBuffer.toString('base64');
+    const persistedBase64 = null;
+    const persistedPreviewBase64 = null;
     const now = new Date().toISOString();
     const isDraftDefer = Boolean(deferPermanentStorage || !resolvedBinding.resolvedCampaignId);
     const retentionDays = isDraftDefer ? 1 : Math.max(7, cfg.retentionDays || 30);
@@ -5638,8 +5658,8 @@ aiStudioRouter.post('/video-editor/render', authenticateSession, async (req: Aut
             id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
             data_base64, resource_type, mime_type, size_bytes, moderation_status,
             expires_at, storage_tier, storage_purged, created_at
-          ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'video', 'video/mp4', ?, 'approved', ?, ?, 0, ?)
-        `).run(videoMediaId, userId, objectKey, guardedVideoUrl, persistedBase64, rendered.buffer.byteLength, expiresAt, storageTier, now);
+          ) VALUES (?, ?, ?, ?, ?, NULL, ?, 'video', 'video/mp4', ?, 'approved', ?, ?, 0, ?)
+        `).run(videoMediaId, userId, r2.provider, objectKey, guardedVideoUrl, persistedBase64, rendered.buffer.byteLength, expiresAt, storageTier, now);
 
         const outPayload = {
           id: videoAssetId,

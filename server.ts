@@ -59,6 +59,7 @@ import {
 } from './server/modules/targeting/audienceLearning.service.ts';
 import { authRouter } from './server/modules/identity/auth.routes.ts';
 import { campaignsRouter } from './server/routes/campaigns.routes.ts';
+import { publicMediaRouter } from './server/modules/media/mediaAccess.service.ts';
 import { publishersRouter } from './server/routes/publishers.routes.ts';
 import { financeRouter } from './server/routes/finance.routes.ts';
 import { workspaceRouter } from './server/routes/workspace.routes.ts';
@@ -368,6 +369,7 @@ app.use('/api/v1', (_req, res, next) => {
 
 // 2. Centralized Versioned API (/api/v1)
 app.use('/api/v1/auth', rateLimit(40, 60_000), authRouter);
+app.use('/api/v1/media', publicMediaRouter);
 app.use('/api/v1/campaigns', campaignsRouter);
 app.use('/api/v1/publishers', publishersRouter);
 app.use('/api/v1/finance/withdraw', rateLimit(10, 60_000));

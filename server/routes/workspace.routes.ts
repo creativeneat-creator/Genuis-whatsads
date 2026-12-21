@@ -8,12 +8,19 @@ import {
   deleteRemotePostgresRow,
   deleteRemoteTestAccounts,
   getDatabaseInventory,
+  purgeSupabaseBloatAndVacuum,
   queueIncrementalPostgresRow,
   schedulePostgresTablesSync,
   syncDatabaseToPostgres,
   syncReferenceAggregates,
   syncTablesToPostgresNow,
 } from '../db/sync.service.ts';
+import {
+  getDualStorageOverview,
+  migrateStorageObjects,
+  updateStorageRuntimeSettings,
+  type StorageProviderId,
+} from '../modules/media/objectStorage.service.ts';
 import {
   ensureDynamicConfigFreshFromSupabase,
   ensureMarketplaceFreshFromSupabase,
@@ -2811,6 +2818,155 @@ workspaceRouter.delete('/admin/test-artifacts', authenticateSession, requireRole
     res.json({ purged: true, ...result, inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur purge résidus de test.' });
+  }
+});
+
+// Admin Dual Storage Overview (Backblaze B2 + Cloudflare R2 + Supabase Blob Bloat Audit)
+workspaceRouter.get('/admin/storage-overview', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    res.json(getDualStorageOverview());
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture configuration stockage.' });
+  }
+});
+
+// Admin Update Dual Storage Toggles & Active Provider (B2 vs R2)
+workspaceRouter.put('/admin/storage-config', authenticateSession, requireRoles('super_admin', 'ops_admin', 'finance_admin'), async (req: AuthRequest, res) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const patch: {
+      activeProvider?: StorageProviderId;
+      b2Enabled?: boolean;
+      r2Enabled?: boolean;
+      autoFailoverEnabled?: boolean;
+      zeroBase64InSupabase?: boolean;
+      bucketPrivateMode?: boolean;
+    } = {};
+
+    if (body.activeProvider !== undefined) {
+      if (body.activeProvider !== 'backblaze_b2' && body.activeProvider !== 'cloudflare_r2') {
+        res.status(400).json({ error: 'Fournisseur de stockage invalide (backblaze_b2 ou cloudflare_r2).' });
+        return;
+      }
+      patch.activeProvider = body.activeProvider;
+    }
+    if (typeof body.b2Enabled === 'boolean') patch.b2Enabled = body.b2Enabled;
+    if (typeof body.r2Enabled === 'boolean') patch.r2Enabled = body.r2Enabled;
+    if (typeof body.autoFailoverEnabled === 'boolean') patch.autoFailoverEnabled = body.autoFailoverEnabled;
+    if (typeof body.zeroBase64InSupabase === 'boolean') patch.zeroBase64InSupabase = body.zeroBase64InSupabase;
+    if (typeof body.bucketPrivateMode === 'boolean') patch.bucketPrivateMode = body.bucketPrivateMode;
+
+    const settings = updateStorageRuntimeSettings(patch);
+    invalidateDynamicConfigCache(['system_settings']);
+    await syncTablesToPostgresNow(['system_settings'], 3000).catch(() => {});
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_STORAGE_CONFIG_UPDATED',
+      targetType: 'system_settings',
+      details: { ...settings },
+    });
+
+    res.json({
+      overview: getDualStorageOverview(),
+      inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()),
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour configuration stockage.' });
+  }
+});
+
+// Admin 1-Click Batch Migration Between Backblaze B2 <-> Cloudflare R2
+workspaceRouter.post('/admin/storage/migrate', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const fromProvider = body.fromProvider === 'cloudflare_r2' ? 'cloudflare_r2' : body.fromProvider === 'backblaze_b2' ? 'backblaze_b2' : null;
+    const toProvider = body.toProvider === 'cloudflare_r2' ? 'cloudflare_r2' : body.toProvider === 'backblaze_b2' ? 'backblaze_b2' : null;
+
+    if (!fromProvider || !toProvider || fromProvider === toProvider) {
+      res.status(400).json({ error: 'Spécifiez un fournisseur source et cible distincts (backblaze_b2 / cloudflare_r2).' });
+      return;
+    }
+
+    const batchSize = typeof body.batchSize === 'number' && Number.isFinite(body.batchSize) ? body.batchSize : 50;
+    const deleteSource = Boolean(body.deleteSource);
+    const switchActiveOnComplete = Boolean(body.switchActiveOnComplete);
+
+    const migration = await migrateStorageObjects({
+      fromProvider,
+      toProvider,
+      batchSize,
+      deleteSource,
+    });
+
+    if (switchActiveOnComplete && migration.remainingCount === 0) {
+      updateStorageRuntimeSettings({
+        activeProvider: toProvider,
+        ...(toProvider === 'cloudflare_r2' ? { r2Enabled: true } : { b2Enabled: true }),
+      });
+    }
+
+    invalidateDynamicConfigCache([
+      'media_assets',
+      'ai_studio_assets',
+      'ai_studio_audio_tracks',
+      'ai_studio_custom_backdrops',
+      'system_settings',
+    ]);
+    await syncTablesToPostgresNow(
+      ['media_assets', 'ai_studio_assets', 'ai_studio_audio_tracks', 'ai_studio_custom_backdrops', 'system_settings'],
+      6000
+    ).catch(() => {});
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_STORAGE_OBJECTS_MIGRATED',
+      targetType: 'media_assets',
+      details: { ...migration, deleteSource, switchActiveOnComplete },
+    });
+
+    res.json({
+      migration,
+      overview: getDualStorageOverview(),
+      inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()),
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors du transfert des médias.' });
+  }
+});
+
+// Admin Purge Heavy Base64 / QR Bloat & VACUUM FULL Supabase PostgreSQL
+workspaceRouter.post('/admin/database/purge-bloat', authenticateSession, requireRoles('super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawDays = typeof body.trimColdLogsDays === 'number' && Number.isFinite(body.trimColdLogsDays)
+      ? Math.max(0, Math.min(3650, Math.round(body.trimColdLogsDays)))
+      : 0;
+    const vacuumFull = body.vacuumFull !== false;
+
+    const report = await purgeSupabaseBloatAndVacuum({
+      trimColdLogsDays: rawDays > 0 ? rawDays : undefined,
+      vacuumFull,
+    });
+
+    logAudit({
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+      action: 'ADMIN_DATABASE_PURGE_BLOAT_VACUUM',
+      targetType: 'database',
+      details: { ...report },
+    });
+
+    res.json({
+      report,
+      overview: getDualStorageOverview(),
+      inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur purge & compactage Supabase.' });
   }
 });
 

@@ -1,7 +1,11 @@
 import { randomUUID, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
+import {
+  deleteRemotePostgresRow,
+  queueIncrementalPostgresRow,
+  schedulePostgresTablesSync,
+} from '../../db/sync.service.ts';
 import {
   incrementDailyRollup,
   getRollupTotals,
@@ -1033,6 +1037,12 @@ export function recordBusinessEvent(params: {
       String(params.deviceType || 'mobile').slice(0, 24),
       ts
     );
+    const insertedEv = db
+      .prepare('SELECT * FROM business_events WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    if (insertedEv) {
+      queueIncrementalPostgresRow('business_events', insertedEv);
+    }
   } catch {
     // non-blocking telemetry
   }

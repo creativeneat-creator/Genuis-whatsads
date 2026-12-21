@@ -3,6 +3,8 @@ import { apiRequest } from './api.ts';
 export interface UploadedMediaResult {
   id: string;
   secureUrl: string;
+  publicStreamUrl?: string | null;
+  visibility?: 'public' | 'private';
   resourceType: 'image' | 'video' | 'audio';
   mimeType: string;
   sizeBytes: number;
@@ -20,6 +22,7 @@ export interface UploadMediaOptions {
   retentionDays?: number;
   sha256Hex?: string;
   thumbnailDataUrl?: string;
+  visibility?: 'public' | 'private';
 }
 
 const MAX_PRE_COMPRESSION_BYTES = 90 * 1024 * 1024;
@@ -480,7 +483,7 @@ function inferResourceTypeFromFile(file: File): 'image' | 'video' | 'audio' {
 
 export async function uploadMediaFile(
   file: File,
-  folder: 'ads' | 'proofs' | 'users' = 'ads',
+  folder: 'ads' | 'proofs' | 'users' | 'public' | 'private' | 'docs' | 'storefronts' = 'ads',
   options?: UploadMediaOptions
 ): Promise<UploadedMediaResult> {
   if (file.size > MAX_PRE_COMPRESSION_BYTES) {
@@ -512,6 +515,7 @@ export async function uploadMediaFile(
       dataBase64: dataUrl,
       resourceType,
       folder,
+      visibility: options?.visibility,
       commitMode: defaultCommitMode,
       retentionDays: options?.retentionDays,
       sha256Hex: options?.sha256Hex,

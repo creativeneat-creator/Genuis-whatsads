@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { queueIncrementalPostgresRow, schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import { getAdminSiteSettings } from '../site/siteConfig.service.ts';
 import {
   GENIIS_BRIDGE_CLIENT_ID,
@@ -270,6 +270,12 @@ export function queueAssetIntegrationEvent(params: {
     params.direction === 'inbound' ? 'received' : 'queued',
     ts
   );
+  const insertedEv = db
+    .prepare('SELECT * FROM asset_integration_events WHERE id = ?')
+    .get(id) as Record<string, unknown> | undefined;
+  if (insertedEv) {
+    queueIncrementalPostgresRow('asset_integration_events', insertedEv);
+  }
   return id;
 }
 
@@ -750,6 +756,12 @@ export async function dispatchQueuedAssetEventsToGeniis(webhookUrlOverride?: str
         SET delivery_status = 'failed', attempts = attempts + 1, last_error = ?
         WHERE id = ?
       `).run(err instanceof Error ? err.message.slice(0, 200) : 'network_error', String(ev.id));
+    }
+    const updatedEv = db
+      .prepare('SELECT * FROM asset_integration_events WHERE id = ?')
+      .get(String(ev.id)) as Record<string, unknown> | undefined;
+    if (updatedEv) {
+      queueIncrementalPostgresRow('asset_integration_events', updatedEv);
     }
   }
 

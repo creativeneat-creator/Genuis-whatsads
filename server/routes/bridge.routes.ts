@@ -1033,12 +1033,11 @@ bridgeRouter.post(
         key: objectKey,
         buffer: optimized.buffer,
         contentType: optimized.mimeType,
-      }).catch(() => ({ uploaded: false, key: objectKey, publicUrl: null }));
+      }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
 
       const fallbackPublicPath = `/api/v1/campaigns/media/asset/${mediaAssetId}`;
       const storedUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackPublicPath;
       const absoluteMediaUrl = storedUrl.startsWith('http') ? storedUrl : `${baseUrl}${storedUrl}`;
-      const persistedBase64 = r2Upload.uploaded ? null : optimized.buffer.toString('base64');
       const sha256Hash = createHash('sha256').update(optimized.buffer).digest('hex');
       const expiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
 
@@ -1048,14 +1047,14 @@ bridgeRouter.post(
             id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
             data_base64, resource_type, mime_type, size_bytes, moderation_status,
             expires_at, storage_tier, sha256_hash, storage_purged, created_at
-          ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?, '30_days_campaign_retention', ?, 0, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'approved', ?, '30_days_campaign_retention', ?, 0, ?)
         `).run(
           mediaAssetId,
           bridgeUser.userId,
+          r2Upload.provider,
           objectKey,
           storedUrl,
           finalAssetKind === 'image' ? storedUrl : null,
-          persistedBase64,
           optimized.resourceType,
           optimized.mimeType,
           optimized.compressedBytes,

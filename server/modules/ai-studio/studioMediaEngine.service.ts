@@ -63,6 +63,7 @@ import {
   composeProMultiLayerVideo,
   renderSplitTextOverlayPngs,
 } from './studioMotionRenderer.service.ts';
+import { uploadBufferToCloudflareR2 } from '../media/cloudflare.service.ts';
 
 const rawExecFileAsync = promisify(execFile);
 const CONVERT_BIN = process.env.IMAGEMAGICK_CONVERT_PATH?.trim() || 'convert';
@@ -3210,10 +3211,16 @@ export async function ensureSeededOfficialAudioTracks(): Promise<void> {
         bpm: preset.bpm,
         trackType: preset.trackType,
       });
+      const storageKey = `whatsads/studio-audio/${preset.id}.mp3`;
+      const stored = await uploadBufferToCloudflareR2({
+        key: storageKey,
+        buffer: synth.buffer,
+        contentType: synth.mimeType,
+      });
       db.prepare(`
         INSERT INTO ai_studio_audio_tracks (
-          id, title, track_type, mood, genre, sector_tags_json, source_engine, bpm, duration_sec, mime_type, audio_url, data_base64, is_official, created_by, active, created_at
-        ) VALUES (?, ?, ?, ?, ?, '[]', 'polyphonic_studio', ?, ?, ?, ?, ?, 1, 'system', 1, ?)
+          id, title, track_type, mood, genre, sector_tags_json, source_engine, bpm, duration_sec, mime_type, audio_url, r2_key, data_base64, is_official, created_by, active, created_at
+        ) VALUES (?, ?, ?, ?, ?, '[]', 'polyphonic_studio', ?, ?, ?, ?, ?, NULL, 1, 'system', 1, ?)
       `).run(
         preset.id,
         preset.title,
@@ -3224,7 +3231,7 @@ export async function ensureSeededOfficialAudioTracks(): Promise<void> {
         synth.durationSec,
         synth.mimeType,
         `/api/v1/ai-studio/audio/${preset.id}/stream`,
-        synth.buffer.toString('base64'),
+        stored.key || storageKey,
         now
       );
       inserted += 1;

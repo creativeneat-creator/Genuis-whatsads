@@ -1354,6 +1354,7 @@ export async function storeHeavyDocumentToCloudflareIfNeeded(params: {
 
   let r2Uploaded = false;
   let r2PublicUrl: string | null = null;
+  let usedProvider: string = 'local_ephemeral';
   try {
     const r2 = await uploadBufferToCloudflareR2({
       key: objectKey,
@@ -1362,13 +1363,13 @@ export async function storeHeavyDocumentToCloudflareIfNeeded(params: {
     });
     r2Uploaded = r2.uploaded;
     r2PublicUrl = r2.publicUrl;
+    usedProvider = r2.provider;
   } catch {
     r2Uploaded = false;
   }
 
   const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
   const secureUrl = r2Uploaded && r2PublicUrl ? r2PublicUrl : fallbackUrl;
-  const persistedBase64 = r2Uploaded ? null : buffer.toString('base64');
   const now = new Date().toISOString();
 
   const db = getDb();
@@ -1376,13 +1377,13 @@ export async function storeHeavyDocumentToCloudflareIfNeeded(params: {
     INSERT INTO media_assets (
       id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
       data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-    ) VALUES (?, ?, 'cloudflare_r2', ?, ?, NULL, ?, 'document', ?, ?, 'approved', ?)
+    ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'document', ?, ?, 'approved', ?)
   `).run(
     assetId,
     params.userId,
+    usedProvider,
     objectKey,
     secureUrl,
-    persistedBase64,
     contentType,
     sizeBytes,
     now
@@ -1397,7 +1398,7 @@ export async function storeHeavyDocumentToCloudflareIfNeeded(params: {
 }
 
 // 8. Admin: Extract readable text from uploaded document (PDF, DOCX, XLSX, CSV, MD, TXT)
-//    AND automatically store heavy documents (>= 1 Mo) in Cloudflare R2
+//    AND automatically store heavy documents (>= 1 Mo) in active Object Storage (Backblaze B2 / Cloudflare R2)
 advisorRouter.post(
   '/admin/parse-document',
   authenticateSession,
@@ -1450,7 +1451,7 @@ advisorRouter.post(
         heavyDocumentOffloadedToCloudflare: cloudflareInfo.offloaded,
         storedInCloudflare: cloudflareInfo.storedInCloudflare,
         fileUrl: cloudflareInfo.fileUrl,
-        provider: cloudflareInfo.offloaded ? 'cloudflare_r2' : 'inline_text',
+        provider: cloudflareInfo.offloaded ? 'object_storage' : 'inline_text',
       });
     } catch (err: unknown) {
       res.status(500).json({

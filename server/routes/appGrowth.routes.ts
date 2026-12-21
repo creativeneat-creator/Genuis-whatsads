@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { ensureOperationalTablesFreshFromSupabase } from '../db/supabaseCache.service.ts';
 import {
   ADMIN_ROLES,
   authenticateSession,
@@ -71,8 +72,13 @@ appGrowthRouter.post('/events', (req, res) => {
 });
 
 // Authenticated user routes
-appGrowthRouter.get('/apps', authenticateSession, (req: AuthRequest, res) => {
-  res.json({ apps: listUserSdkApps(req.user!.id) });
+appGrowthRouter.get('/apps', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('sdk_apps_list', ['sdk_apps'], 10_000);
+    res.json({ apps: listUserSdkApps(req.user!.id) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement applications SDK.' });
+  }
 });
 
 appGrowthRouter.post('/apps', authenticateSession, (req: AuthRequest, res) => {
@@ -110,8 +116,9 @@ appGrowthRouter.patch('/apps/:id', authenticateSession, (req: AuthRequest, res) 
   }
 });
 
-appGrowthRouter.get('/apps/:id/analytics', authenticateSession, (req: AuthRequest, res) => {
+appGrowthRouter.get('/apps/:id/analytics', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('sdk_apps_analytics', ['sdk_apps', 'sdk_app_events'], 10_000);
     const isAdmin = ADMIN_ROLES.includes(req.user!.role);
     const includeRawIp = req.user!.role !== 'publisher';
     res.json(getSdkAppAnalytics(String(req.params.id), req.user!.id, isAdmin, includeRawIp));
@@ -121,6 +128,11 @@ appGrowthRouter.get('/apps/:id/analytics', authenticateSession, (req: AuthReques
 });
 
 // Admin overview
-appGrowthRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  res.json(getAdminSdkOverview());
+appGrowthRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('sdk_apps_admin', ['sdk_apps', 'sdk_app_events'], 10_000);
+    res.json(getAdminSdkOverview());
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement overview SDK.' });
+  }
 });

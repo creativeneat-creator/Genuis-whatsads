@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { queueIncrementalPostgresRow, schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import { incrementDailyRollup } from '../asset-registry/assetRegistry.service.ts';
 import { extractRequestTelemetry } from '../tracking/telemetry.service.ts';
 import { evaluateAdvancedAntiVpnSignals } from '../security/geoRisk.service.ts';
@@ -337,7 +337,13 @@ export function recordSdkAppEvent(params: {
     });
   }
 
-  schedulePostgresTablesSync(['sdk_app_events'], 1500);
+  const insertedEv = db
+    .prepare('SELECT * FROM sdk_app_events WHERE id = ?')
+    .get(eventId) as Record<string, unknown> | undefined;
+  if (insertedEv) {
+    queueIncrementalPostgresRow('sdk_app_events', insertedEv);
+  }
+  void schedulePostgresTablesSync;
   return { accepted: !botOrVpn, qualityStatus, eventName, format, evidenceSha256 };
 }
 

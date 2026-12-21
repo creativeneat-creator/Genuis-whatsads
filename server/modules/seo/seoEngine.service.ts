@@ -2441,8 +2441,8 @@ export async function compressWarRoomMediaAsset(params: {
   let inputBuffer: Buffer | null = null;
   if (row.data_base64) {
     inputBuffer = Buffer.from(row.data_base64, 'base64');
-  } else if (row.provider === 'cloudflare_r2' && row.public_id) {
-    const remote = await fetchFromCloudflareR2(row.public_id);
+  } else if (row.public_id) {
+    const remote = await fetchFromCloudflareR2(row.public_id, row.provider);
     if (remote) inputBuffer = remote.buffer;
   }
 
@@ -2479,17 +2479,16 @@ export async function compressWarRoomMediaAsset(params: {
       contentType: optRes.mimeType,
     });
     nextSecureUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : row.secure_url.startsWith('/api/') ? row.secure_url : `/api/v1/campaigns/media/asset/${row.id}`;
-    const nextB64 = r2.uploaded ? null : optRes.buffer.toString('base64');
 
     db.prepare(`
       UPDATE media_assets
-      SET public_id = ?, secure_url = ?, thumbnail_url = ?, data_base64 = ?, mime_type = ?, size_bytes = ?
+      SET provider = ?, public_id = ?, secure_url = ?, thumbnail_url = ?, data_base64 = NULL, mime_type = ?, size_bytes = ?
       WHERE id = ?
     `).run(
+      r2.provider,
       nextPublicId,
       nextSecureUrl,
       isVideo ? null : nextSecureUrl,
-      nextB64,
       optRes.mimeType,
       optRes.compressedBytes,
       row.id

@@ -18,7 +18,16 @@ import {
 } from './supabaseCache.service.ts';
 import { ensureUserWallet } from '../modules/identity/auth.service.ts';
 import { verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
-import { getCloudflareStorageStatus, uploadBufferToCloudflareR2 } from '../modules/media/cloudflare.service.ts';
+import {
+  deleteLocalEphemeralBlob,
+  getBackblazeStorageStatus,
+  getCloudflareR2StorageStatus,
+  getStorageRuntimeSettings,
+  readLocalEphemeralBlob,
+  resolveEffectiveUploadProvider,
+  uploadBufferToActiveStorage,
+  writeLocalEphemeralBlob,
+} from '../modules/media/objectStorage.service.ts';
 
 // All 80 enterprise tables in strict topological parent -> child order for PostgreSQL/Supabase sync
 export const ALL_TABLES_ORDER: readonly string[] = [
@@ -257,21 +266,25 @@ export interface AggregateSyncSummary {
 }
 
 export async function backfillLocalMediaAssetsToCloudflareR2(): Promise<number> {
-  if (!getCloudflareStorageStatus().configured) return 0;
+  const targetProvider = resolveEffectiveUploadProvider();
+  if (!targetProvider) return 0;
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT id, owner_user_id, public_id, secure_url, data_base64, mime_type, resource_type
+      `SELECT id, owner_user_id, provider, public_id, secure_url, thumbnail_url, data_base64, mime_type, resource_type
        FROM media_assets
-       WHERE data_base64 IS NOT NULL AND LENGTH(data_base64) > 0
+       WHERE COALESCE(storage_purged, 0) = 0
+         AND ((data_base64 IS NOT NULL AND LENGTH(data_base64) > 0) OR provider = 'local_ephemeral')
        LIMIT 100`
     )
     .all() as Array<{
     id: string;
     owner_user_id: string;
+    provider: string;
     public_id: string;
     secure_url: string;
-    data_base64: string;
+    thumbnail_url: string | null;
+    data_base64: string | null;
     mime_type: string;
     resource_type: string;
   }>;
@@ -279,34 +292,62 @@ export async function backfillLocalMediaAssetsToCloudflareR2(): Promise<number> 
   let migrated = 0;
   for (const row of rows) {
     try {
-      const clean = row.data_base64.includes(',') ? row.data_base64.split(',')[1] : row.data_base64;
-      const buf = Buffer.from(clean, 'base64');
-      if (buf.byteLength === 0) continue;
+      let buf: Buffer | null = null;
+      if (row.data_base64) {
+        const clean = row.data_base64.includes(',') ? row.data_base64.split(',')[1] : row.data_base64;
+        buf = Buffer.from(clean, 'base64');
+      } else if (row.public_id) {
+        buf = readLocalEphemeralBlob(row.public_id);
+      }
+      if (!buf || buf.byteLength === 0) continue;
+
       const key = row.public_id || `whatsads/users/${row.owner_user_id}/${row.id}`;
-      const r2 = await uploadBufferToCloudflareR2({
+      const up = await uploadBufferToActiveStorage({
         key,
         buffer: buf,
         contentType: row.mime_type || 'application/octet-stream',
+        preferredProvider: targetProvider,
       });
-      if (r2.uploaded) {
-        const nextUrl = r2.publicUrl || row.secure_url || `/api/v1/campaigns/media/asset/${row.id}`;
+      if (up.uploaded) {
+        const isPrivateKey =
+          row.resource_type === 'document' ||
+          key.toLowerCase().startsWith('whatsads/proofs/') ||
+          key.toLowerCase().startsWith('whatsads/docs/') ||
+          key.toLowerCase().startsWith('whatsads/private/') ||
+          key.toLowerCase().startsWith('whatsads/kyc/');
+        const nextUrl =
+          (!isPrivateKey && up.publicUrl) ||
+          (row.secure_url && !row.secure_url.startsWith('data:')
+            ? row.secure_url
+            : isPrivateKey
+              ? `/api/v1/campaigns/media/asset/${row.id}`
+              : `/api/v1/media/public/${row.id}`);
+        const nextThumb =
+          row.resource_type === 'image'
+            ? nextUrl
+            : row.thumbnail_url && !row.thumbnail_url.startsWith('data:')
+              ? row.thumbnail_url
+              : null;
         db.prepare(
           `UPDATE media_assets
-           SET provider = 'cloudflare_r2',
+           SET provider = ?,
                public_id = ?,
                secure_url = ?,
                thumbnail_url = ?,
                data_base64 = NULL
            WHERE id = ?`
-        ).run(key, nextUrl, row.resource_type === 'image' ? nextUrl : null, row.id);
+        ).run(up.provider, key, nextUrl, nextThumb, row.id);
+        deleteLocalEphemeralBlob(key);
         migrated += 1;
       }
     } catch {
-      // Keep local base64 intact if transient network error occurs
+      // Keep local cache intact if transient network error occurs
     }
   }
   return migrated;
 }
+
+export const backfillLocalMediaAssetsToActiveStorage = backfillLocalMediaAssetsToCloudflareR2;
 
 export function syncReferenceAggregates(recordRun = true): AggregateSyncSummary {
   const db = getDb();
@@ -497,16 +538,19 @@ export function getDatabaseInventory() {
       hasGoogle
   );
 
+  const storageSettings = getStorageRuntimeSettings();
+  const b2Status = getBackblazeStorageStatus();
+  const r2Status = getCloudflareR2StorageStatus();
+
   const integrations = {
     databaseUrlConfigured: Boolean(process.env.DATABASE_URL?.trim()),
     supabaseUrlConfigured: Boolean(process.env.SUPABASE_URL?.trim()),
     supabaseServiceRoleConfigured: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()),
-    cloudflareConfigured: Boolean(
-      process.env.CLOUDFLARE_ACCOUNT_ID?.trim() &&
-        process.env.CLOUDFLARE_R2_BUCKET_NAME?.trim() &&
-        process.env.CLOUDFLARE_R2_ACCESS_KEY_ID?.trim() &&
-        process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY?.trim()
-    ),
+    backblazeConfigured: b2Status.configured,
+    backblazeEnabled: storageSettings.b2Enabled,
+    cloudflareConfigured: r2Status.configured,
+    cloudflareEnabled: storageSettings.r2Enabled,
+    activeStorageProvider: storageSettings.activeProvider,
     googleOAuthConfigured: hasGoogle,
     facebookOAuthConfigured: hasFacebook,
     tiktokOAuthConfigured: hasTikTok,
@@ -880,7 +924,16 @@ let fullOperationalSyncPending = false;
 let resyncRequestedWhileActive = false;
 const pendingDirtyTables = new Set<string>();
 
-type AppendLogTable = 'genuis_analytics_events' | 'seo_bot_crawl_logs' | 'audit_logs' | 'legal_forensic_incidents';
+type AppendLogTable =
+  | 'genuis_analytics_events'
+  | 'seo_bot_crawl_logs'
+  | 'audit_logs'
+  | 'legal_forensic_incidents'
+  | 'smart_link_events'
+  | 'sdk_app_events'
+  | 'web_ad_events'
+  | 'business_events'
+  | 'asset_integration_events';
 const pendingAppendRows: Array<{ table: AppendLogTable; row: Record<string, unknown> }> = [];
 let appendFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -984,11 +1037,24 @@ export async function flushIncrementalPostgresRows(): Promise<void> {
                  "last_occurred_at" = COALESCE(EXCLUDED."last_occurred_at", "legal_forensic_incidents"."last_occurred_at"),
                  "replay_trail_json" = COALESCE(EXCLUDED."replay_trail_json", "legal_forensic_incidents"."replay_trail_json"),
                  "evidence_sha256" = EXCLUDED."evidence_sha256"`
-            : `ON CONFLICT ("id") DO NOTHING`;
-        await activeClient.query(
-          `INSERT INTO "${tableName}" (${quotedCols}) VALUES ${tuples.join(', ')} ${conflictSql}`,
-          values
-        );
+            : tableName === 'asset_integration_events'
+              ? `ON CONFLICT ("id") DO UPDATE SET
+                   "delivery_status" = EXCLUDED."delivery_status",
+                   "attempts" = EXCLUDED."attempts",
+                   "last_error" = EXCLUDED."last_error",
+                   "delivered_at" = EXCLUDED."delivered_at"`
+              : `ON CONFLICT DO NOTHING`;
+        try {
+          await activeClient.query(
+            `INSERT INTO "${tableName}" (${quotedCols}) VALUES ${tuples.join(', ')} ${conflictSql}`,
+            values
+          );
+        } catch (tblErr) {
+          console.warn(
+            `[WhatsAds PG] Incremental append skipped for ${tableName}:`,
+            tblErr instanceof Error ? tblErr.message : tblErr
+          );
+        }
       }
     }, 2);
   } catch (err) {
@@ -1322,17 +1388,20 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
           );
           if (meta.colNames.length === 0) continue;
 
-          // Never pull R2 binary fallbacks or heavy AI Studio binary blobs over Postgres egress
+          // Never pull object-storage binary fallbacks, QR data URLs, or heavy AI Studio binary blobs over Postgres egress
           const selectColsSql = meta.colNames
             .map((c) => {
               if (tableName === 'media_assets' && c === 'data_base64') {
-                return `CASE WHEN provider = 'cloudflare_r2' THEN NULL ELSE "data_base64" END AS "data_base64"`;
+                return `CASE WHEN provider IN ('backblaze_b2', 'cloudflare_r2', 'local_ephemeral') THEN NULL ELSE "data_base64" END AS "data_base64"`;
               }
               if (tableName === 'ai_studio_assets' && (c === 'preview_data_base64' || c === 'clean_data_base64')) {
                 return `NULL AS "${c}"`;
               }
-              if (tableName === 'ai_studio_audio_tracks' && c === 'data_base64') {
+              if ((tableName === 'ai_studio_audio_tracks' || tableName === 'ai_studio_custom_backdrops') && c === 'data_base64') {
                 return `NULL AS "data_base64"`;
+              }
+              if (tableName === 'tracking_links' && c === 'qr_data_url') {
+                return `NULL AS "qr_data_url"`;
               }
               return `"${c}"`;
             })
@@ -1714,17 +1783,29 @@ async function reconcileAndUpsertTablesToPostgres(
 
     if (rawRows.length === 0) continue;
 
+    const zeroBase64InSupabase = getStorageRuntimeSettings().zeroBase64InSupabase;
     const rows = rawRows.map((orig) => {
       const row: Record<string, unknown> = { ...orig };
-      // Zero-Egress Protection: never transfer AI Studio heavy binary blobs to/from Supabase Postgres
-      // (heavy assets live in Cloudflare R2; only metadata & small <10KB JPEG thumbnails sync via Postgres)
+      // Zero-Bloat & Zero-Egress Protection: never store binary blobs or regenerable QR data URLs inside Supabase Postgres
       if (tableName === 'ai_studio_assets') {
         row.preview_data_base64 = null;
         row.clean_data_base64 = null;
-      } else if (tableName === 'ai_studio_audio_tracks') {
+      } else if (tableName === 'ai_studio_audio_tracks' || tableName === 'ai_studio_custom_backdrops') {
         row.data_base64 = null;
-      } else if (tableName === 'media_assets' && row.provider === 'cloudflare_r2' && String(row.secure_url || '').startsWith('https://')) {
-        row.data_base64 = null;
+      } else if (tableName === 'tracking_links') {
+        row.qr_data_url = null;
+      } else if (tableName === 'media_assets') {
+        if (
+          zeroBase64InSupabase ||
+          row.provider === 'backblaze_b2' ||
+          row.provider === 'cloudflare_r2' ||
+          row.provider === 'local_ephemeral'
+        ) {
+          row.data_base64 = null;
+        }
+        if (typeof row.thumbnail_url === 'string' && row.thumbnail_url.startsWith('data:') && row.thumbnail_url.length > 4096) {
+          row.thumbnail_url = row.resource_type === 'image' ? row.secure_url : null;
+        }
       }
       for (const col of meta.colNames) {
         if (USER_FK_COLS.has(col)) {
@@ -1789,8 +1870,19 @@ async function reconcileAndUpsertTablesToPostgres(
       return row;
     });
 
+    const uniqStrings = (arr: unknown[]): string[] =>
+      Array.from(new Set(arr.map((v) => String(v || '').trim()).filter(Boolean)));
+
     if (tableName === 'users') {
-      const existing = await activeClient.query('SELECT id, LOWER(email) AS email, phone FROM users');
+      const emails = uniqStrings(rows.map((r) => String(r.email || '').toLowerCase()));
+      const phones = uniqStrings(rows.map((r) => r.phone));
+      const existing =
+        emails.length > 0 || phones.length > 0
+          ? await activeClient.query(
+              'SELECT id, LOWER(email) AS email, phone FROM users WHERE LOWER(email) = ANY($1::text[]) OR phone = ANY($2::text[])',
+              [emails, phones]
+            )
+          : { rows: [] };
       const emailToId = new Map<string, string>();
       const phoneToId = new Map<string, string>();
       for (const r of existing.rows) {
@@ -1813,21 +1905,33 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'sessions') {
-      const existing = await activeClient.query('SELECT id, token_hash FROM sessions');
+      const keys = uniqStrings(rows.map((r) => r.token_hash));
+      const existing =
+        keys.length > 0
+          ? await activeClient.query('SELECT id, token_hash FROM sessions WHERE token_hash = ANY($1::text[])', [keys])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.token_hash), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.token_hash || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'organization_members') {
-      const existing = await activeClient.query('SELECT id, organization_id, user_id FROM organization_members');
+      const orgIds = uniqStrings(rows.map((r) => r.organization_id));
+      const existing =
+        orgIds.length > 0
+          ? await activeClient.query('SELECT id, organization_id, user_id FROM organization_members WHERE organization_id = ANY($1::text[])', [orgIds])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [`${r.organization_id}|${r.user_id}`, String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(`${row.organization_id}|${row.user_id}`);
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'agency_clients') {
-      const existing = await activeClient.query('SELECT id, share_token FROM agency_clients');
+      const tokens = uniqStrings(rows.map((r) => r.share_token));
+      const existing =
+        tokens.length > 0
+          ? await activeClient.query('SELECT id, share_token FROM agency_clients WHERE share_token = ANY($1::text[])', [tokens])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.share_token), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.share_token || ''));
@@ -1837,14 +1941,22 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'advertiser_profiles') {
-      const existing = await activeClient.query('SELECT id, user_id FROM advertiser_profiles');
+      const userIds = uniqStrings(rows.map((r) => r.user_id));
+      const existing =
+        userIds.length > 0
+          ? await activeClient.query('SELECT id, user_id FROM advertiser_profiles WHERE user_id = ANY($1::text[])', [userIds])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.user_id), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.user_id || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'publisher_profiles') {
-      const existing = await activeClient.query('SELECT id, user_id FROM publisher_profiles');
+      const userIds = uniqStrings(rows.map((r) => r.user_id));
+      const existing =
+        userIds.length > 0
+          ? await activeClient.query('SELECT id, user_id FROM publisher_profiles WHERE user_id = ANY($1::text[])', [userIds])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.user_id), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.user_id || ''));
@@ -1854,7 +1966,11 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'wallets') {
-      const existing = await activeClient.query('SELECT id, owner_type, owner_id, currency FROM wallets');
+      const ownerIds = uniqStrings(rows.map((r) => r.owner_id));
+      const existing =
+        ownerIds.length > 0
+          ? await activeClient.query('SELECT id, owner_type, owner_id, currency FROM wallets WHERE owner_id = ANY($1::text[])', [ownerIds])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [`${r.owner_type}|${r.owner_id}|${r.currency}`, String(r.id)]));
       for (const row of rows) {
         const key = `${row.owner_type}|${row.owner_id}|${row.currency}`;
@@ -1865,7 +1981,11 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'tracking_links') {
-      const existing = await activeClient.query('SELECT id, code FROM tracking_links');
+      const codes = uniqStrings(rows.map((r) => r.code));
+      const existing =
+        codes.length > 0
+          ? await activeClient.query('SELECT id, code FROM tracking_links WHERE code = ANY($1::text[])', [codes])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.code), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.code || ''));
@@ -1875,7 +1995,11 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'tracking_events') {
-      const existing = await activeClient.query('SELECT id, idempotency_key FROM tracking_events');
+      const keys = uniqStrings(rows.map((r) => r.idempotency_key));
+      const existing =
+        keys.length > 0
+          ? await activeClient.query('SELECT id, idempotency_key FROM tracking_events WHERE idempotency_key = ANY($1::text[])', [keys])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.idempotency_key), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.idempotency_key || ''));
@@ -1885,7 +2009,11 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'ledger_transactions') {
-      const existing = await activeClient.query('SELECT id, idempotency_key FROM ledger_transactions');
+      const keys = uniqStrings(rows.map((r) => r.idempotency_key));
+      const existing =
+        keys.length > 0
+          ? await activeClient.query('SELECT id, idempotency_key FROM ledger_transactions WHERE idempotency_key = ANY($1::text[])', [keys])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.idempotency_key), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.idempotency_key || ''));
@@ -1895,35 +2023,55 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'payments') {
-      const existing = await activeClient.query('SELECT id, idempotency_key FROM payments');
+      const keys = uniqStrings(rows.map((r) => r.idempotency_key));
+      const existing =
+        keys.length > 0
+          ? await activeClient.query('SELECT id, idempotency_key FROM payments WHERE idempotency_key = ANY($1::text[])', [keys])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.idempotency_key), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.idempotency_key || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'referrals') {
-      const existing = await activeClient.query('SELECT id, referred_user_id FROM referrals');
+      const ids = uniqStrings(rows.map((r) => r.referred_user_id));
+      const existing =
+        ids.length > 0
+          ? await activeClient.query('SELECT id, referred_user_id FROM referrals WHERE referred_user_id = ANY($1::text[])', [ids])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.referred_user_id), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.referred_user_id || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'oauth_accounts') {
-      const existing = await activeClient.query('SELECT id, provider, provider_user_id FROM oauth_accounts');
+      const keys = uniqStrings(rows.map((r) => r.provider_user_id));
+      const existing =
+        keys.length > 0
+          ? await activeClient.query('SELECT id, provider, provider_user_id FROM oauth_accounts WHERE provider_user_id = ANY($1::text[])', [keys])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [`${r.provider}|${r.provider_user_id}`, String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(`${row.provider}|${row.provider_user_id}`);
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'invoices') {
-      const existing = await activeClient.query('SELECT id, invoice_number FROM invoices');
+      const nums = uniqStrings(rows.map((r) => r.invoice_number));
+      const existing =
+        nums.length > 0
+          ? await activeClient.query('SELECT id, invoice_number FROM invoices WHERE invoice_number = ANY($1::text[])', [nums])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.invoice_number), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.invoice_number || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'advertiser_payment_methods') {
-      const existing = await activeClient.query('SELECT id, code FROM advertiser_payment_methods');
+      const codes = uniqStrings(rows.map((r) => r.code));
+      const existing =
+        codes.length > 0
+          ? await activeClient.query('SELECT id, code FROM advertiser_payment_methods WHERE code = ANY($1::text[])', [codes])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.code), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.code || ''));
@@ -2073,23 +2221,33 @@ async function reconcileAndUpsertTablesToPostgres(
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'push_subscriptions') {
-      const existing = await activeClient.query('SELECT id, endpoint FROM push_subscriptions');
+      const endpoints = uniqStrings(rows.map((r) => r.endpoint));
+      const existing =
+        endpoints.length > 0
+          ? await activeClient.query('SELECT id, endpoint FROM push_subscriptions WHERE endpoint = ANY($1::text[])', [endpoints])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.endpoint), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.endpoint || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'webauthn_credentials') {
-      const existing = await activeClient.query('SELECT id, credential_id FROM webauthn_credentials');
+      const credIds = uniqStrings(rows.map((r) => r.credential_id));
+      const existing =
+        credIds.length > 0
+          ? await activeClient.query('SELECT id, credential_id FROM webauthn_credentials WHERE credential_id = ANY($1::text[])', [credIds])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.credential_id), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.credential_id || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'seo_keywords_radar') {
-      const existing = await activeClient.query(
-        'SELECT id, keyword, country_code, channel_type FROM seo_keywords_radar'
-      );
+      const kws = uniqStrings(rows.map((r) => r.keyword));
+      const existing =
+        kws.length > 0
+          ? await activeClient.query('SELECT id, keyword, country_code, channel_type FROM seo_keywords_radar WHERE keyword = ANY($1::text[])', [kws])
+          : { rows: [] };
       const map = new Map(
         existing.rows.map((r) => [`${r.keyword}|${r.country_code}|${r.channel_type}`, String(r.id)])
       );
@@ -2098,21 +2256,33 @@ async function reconcileAndUpsertTablesToPostgres(
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'seo_competitors') {
-      const existing = await activeClient.query('SELECT id, domain FROM seo_competitors');
+      const domains = uniqStrings(rows.map((r) => r.domain));
+      const existing =
+        domains.length > 0
+          ? await activeClient.query('SELECT id, domain FROM seo_competitors WHERE domain = ANY($1::text[])', [domains])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.domain), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.domain || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'seo_daily_audits') {
-      const existing = await activeClient.query('SELECT id, audit_date FROM seo_daily_audits');
+      const dates = uniqStrings(rows.map((r) => r.audit_date));
+      const existing =
+        dates.length > 0
+          ? await activeClient.query('SELECT id, audit_date FROM seo_daily_audits WHERE audit_date = ANY($1::text[])', [dates])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.audit_date), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.audit_date || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'canonical_assets') {
-      const existing = await activeClient.query('SELECT id, canonical_site_id FROM canonical_assets');
+      const siteIds = uniqStrings(rows.map((r) => r.canonical_site_id));
+      const existing =
+        siteIds.length > 0
+          ? await activeClient.query('SELECT id, canonical_site_id FROM canonical_assets WHERE canonical_site_id = ANY($1::text[])', [siteIds])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.canonical_site_id), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.canonical_site_id || ''));
@@ -2122,21 +2292,33 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'asset_mappings') {
-      const existing = await activeClient.query('SELECT id, canonical_asset_id, external_product FROM asset_mappings');
+      const assetIds = uniqStrings(rows.map((r) => r.canonical_asset_id));
+      const existing =
+        assetIds.length > 0
+          ? await activeClient.query('SELECT id, canonical_asset_id, external_product FROM asset_mappings WHERE canonical_asset_id = ANY($1::text[])', [assetIds])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [`${r.canonical_asset_id}|${r.external_product}`, String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(`${row.canonical_asset_id}|${row.external_product}`);
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'daily_traffic_rollups') {
-      const existing = await activeClient.query('SELECT id, rollup_date, scope_type, scope_id, country_code FROM daily_traffic_rollups');
+      const dates = uniqStrings(rows.map((r) => r.rollup_date));
+      const existing =
+        dates.length > 0
+          ? await activeClient.query('SELECT id, rollup_date, scope_type, scope_id, country_code FROM daily_traffic_rollups WHERE rollup_date = ANY($1::text[])', [dates])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [`${r.rollup_date}|${r.scope_type}|${r.scope_id}|${r.country_code}`, String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(`${row.rollup_date}|${row.scope_type}|${row.scope_id}|${row.country_code}`);
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'businesses') {
-      const existing = await activeClient.query('SELECT id, slug FROM businesses');
+      const slugs = uniqStrings(rows.map((r) => String(r.slug || '').toLowerCase()));
+      const existing =
+        slugs.length > 0
+          ? await activeClient.query('SELECT id, slug FROM businesses WHERE LOWER(slug) = ANY($1::text[])', [slugs])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.slug || '').toLowerCase(), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.slug || '').toLowerCase());
@@ -2146,14 +2328,23 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'business_orders') {
-      const existing = await activeClient.query('SELECT id, verification_code FROM business_orders');
+      const codes = uniqStrings(rows.map((r) => String(r.verification_code || '').toUpperCase()));
+      const existing =
+        codes.length > 0
+          ? await activeClient.query('SELECT id, verification_code FROM business_orders WHERE UPPER(verification_code) = ANY($1::text[])', [codes])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.verification_code || '').toUpperCase(), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.verification_code || '').toUpperCase());
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'websites') {
-      const existing = await activeClient.query('SELECT id, domain, verification_token FROM websites');
+      const domains = uniqStrings(rows.map((r) => String(r.domain || '').toLowerCase()));
+      const tokens = uniqStrings(rows.map((r) => r.verification_token));
+      const existing =
+        domains.length > 0 || tokens.length > 0
+          ? await activeClient.query('SELECT id, domain, verification_token FROM websites WHERE LOWER(domain) = ANY($1::text[]) OR verification_token = ANY($2::text[])', [domains, tokens])
+          : { rows: [] };
       const byDomain = new Map(existing.rows.map((r) => [String(r.domain || '').toLowerCase(), String(r.id)]));
       const byToken = new Map(
         existing.rows
@@ -2170,7 +2361,11 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'web_placements') {
-      const existing = await activeClient.query('SELECT id, placement_key FROM web_placements');
+      const keys = uniqStrings(rows.map((r) => r.placement_key));
+      const existing =
+        keys.length > 0
+          ? await activeClient.query('SELECT id, placement_key FROM web_placements WHERE placement_key = ANY($1::text[])', [keys])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.placement_key || ''), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.placement_key || ''));
@@ -2180,7 +2375,11 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'sdk_apps') {
-      const existing = await activeClient.query('SELECT id, app_key FROM sdk_apps');
+      const keys = uniqStrings(rows.map((r) => r.app_key));
+      const existing =
+        keys.length > 0
+          ? await activeClient.query('SELECT id, app_key FROM sdk_apps WHERE app_key = ANY($1::text[])', [keys])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.app_key || ''), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.app_key || ''));
@@ -2190,7 +2389,11 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'smart_links') {
-      const existing = await activeClient.query('SELECT id, short_code FROM smart_links');
+      const codes = uniqStrings(rows.map((r) => r.short_code));
+      const existing =
+        codes.length > 0
+          ? await activeClient.query('SELECT id, short_code FROM smart_links WHERE short_code = ANY($1::text[])', [codes])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.short_code || ''), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.short_code || ''));
@@ -2200,30 +2403,48 @@ async function reconcileAndUpsertTablesToPostgres(
         }
       }
     } else if (tableName === 'seo_google_trends') {
-      const existing = await activeClient.query('SELECT id, trend_topic, country_code FROM seo_google_trends');
+      const topics = uniqStrings(rows.map((r) => r.trend_topic));
+      const existing =
+        topics.length > 0
+          ? await activeClient.query('SELECT id, trend_topic, country_code FROM seo_google_trends WHERE trend_topic = ANY($1::text[])', [topics])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [`${r.trend_topic}|${r.country_code}`, String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(`${row.trend_topic}|${row.country_code}`);
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'oauth_bridge_clients') {
-      const existing = await activeClient.query('SELECT id, client_id FROM oauth_bridge_clients');
+      const cids = uniqStrings(rows.map((r) => r.client_id));
+      const existing =
+        cids.length > 0
+          ? await activeClient.query('SELECT id, client_id FROM oauth_bridge_clients WHERE client_id = ANY($1::text[])', [cids])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.client_id || ''), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.client_id || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'oauth_bridge_codes') {
-      const existing = await activeClient.query('SELECT id, code_hash FROM oauth_bridge_codes');
+      const hashes = uniqStrings(rows.map((r) => r.code_hash));
+      const existing =
+        hashes.length > 0
+          ? await activeClient.query('SELECT id, code_hash FROM oauth_bridge_codes WHERE code_hash = ANY($1::text[])', [hashes])
+          : { rows: [] };
       const map = new Map(existing.rows.map((r) => [String(r.code_hash || ''), String(r.id)]));
       for (const row of rows) {
         const matchedId = map.get(String(row.code_hash || ''));
         if (matchedId) row.id = matchedId;
       }
     } else if (tableName === 'oauth_bridge_tokens') {
-      const existing = await activeClient.query(
-        'SELECT id, access_token_hash, refresh_token_hash FROM oauth_bridge_tokens'
-      );
+      const acc = uniqStrings(rows.map((r) => r.access_token_hash));
+      const ref = uniqStrings(rows.map((r) => r.refresh_token_hash));
+      const existing =
+        acc.length > 0 || ref.length > 0
+          ? await activeClient.query(
+              'SELECT id, access_token_hash, refresh_token_hash FROM oauth_bridge_tokens WHERE access_token_hash = ANY($1::text[]) OR refresh_token_hash = ANY($2::text[])',
+              [acc, ref]
+            )
+          : { rows: [] };
       const byAccess = new Map(
         existing.rows.filter((r) => r.access_token_hash).map((r) => [String(r.access_token_hash), String(r.id)])
       );
@@ -2241,7 +2462,11 @@ async function reconcileAndUpsertTablesToPostgres(
       tableName === 'business_events' ||
       tableName === 'web_ad_events'
     ) {
-      const existing = await activeClient.query(`SELECT id, idempotency_key FROM "${tableName}"`);
+      const keys = uniqStrings(rows.map((r) => r.idempotency_key));
+      const existing =
+        keys.length > 0
+          ? await activeClient.query(`SELECT id, idempotency_key FROM "${tableName}" WHERE idempotency_key = ANY($1::text[])`, [keys])
+          : { rows: [] };
       const map = new Map(
         existing.rows.filter((r) => r.idempotency_key).map((r) => [String(r.idempotency_key), String(r.id)])
       );
@@ -2401,4 +2626,330 @@ async function runSyncDatabaseToPostgres(options?: {
     throw new Error(friendlyMsg);
   }
 }
+
+export interface SupabaseBloatPurgeReport {
+  backfilledMediaCount: number;
+  sqliteScrubbedRows: number;
+  pgScrubbedRows: number;
+  pgConnected: boolean;
+  pgBeforeBytes: number | null;
+  pgAfterBytes: number | null;
+  pgFreedBytes: number | null;
+  vacuumedTables: string[];
+}
+
+/**
+ * Purges heavy Base64 media blobs, redundant QR data URLs, stale sessions/challenges,
+ * optional old append-only telemetry logs, and compacts Supabase PostgreSQL via VACUUM FULL
+ * (outside transaction block) to reclaim disk space below the 500 MB Supabase threshold.
+ */
+export async function purgeSupabaseBloatAndVacuum(options?: {
+  trimColdLogsDays?: number;
+  vacuumFull?: boolean;
+}): Promise<SupabaseBloatPurgeReport> {
+  const backfilledMediaCount = await backfillLocalMediaAssetsToCloudflareR2().catch(() => 0);
+  const db = getDb();
+  let sqliteScrubbedRows = 0;
+
+  // First offload any lingering SQLite base64 blobs to local_media_blobs so nothing breaks locally
+  const legacyMediaRows = db
+    .prepare(
+      `SELECT id, owner_user_id, public_id, secure_url, data_base64, resource_type
+       FROM media_assets
+       WHERE data_base64 IS NOT NULL AND LENGTH(data_base64) > 0`
+    )
+    .all() as Array<{
+    id: string;
+    owner_user_id: string;
+    public_id: string;
+    secure_url: string;
+    data_base64: string;
+    resource_type: string;
+  }>;
+
+  for (const row of legacyMediaRows) {
+    try {
+      const clean = row.data_base64.includes(',') ? row.data_base64.split(',')[1] : row.data_base64;
+      const buf = Buffer.from(clean, 'base64');
+      const key = row.public_id || `whatsads/users/${row.owner_user_id}/${row.id}`;
+      if (buf.byteLength > 0 && row.public_id) {
+        writeLocalEphemeralBlob(key, buf);
+      }
+      const nextUrl =
+        row.secure_url && !row.secure_url.startsWith('data:')
+          ? row.secure_url
+          : `/api/v1/campaigns/media/asset/${row.id}`;
+      db.prepare(
+        `UPDATE media_assets
+         SET provider = CASE WHEN provider IN ('backblaze_b2', 'cloudflare_r2') THEN provider ELSE 'local_ephemeral' END,
+             secure_url = ?,
+             thumbnail_url = CASE WHEN resource_type = 'image' THEN ? ELSE thumbnail_url END,
+             data_base64 = NULL
+         WHERE id = ?`
+      ).run(nextUrl, nextUrl, row.id);
+      sqliteScrubbedRows += 1;
+    } catch {
+      // non-blocking
+    }
+  }
+
+  const studioRows = db
+    .prepare(
+      `SELECT id, r2_preview_key, r2_clean_key, preview_data_base64, clean_data_base64
+       FROM ai_studio_assets
+       WHERE (preview_data_base64 IS NOT NULL AND LENGTH(preview_data_base64) > 0)
+          OR (clean_data_base64 IS NOT NULL AND LENGTH(clean_data_base64) > 0)`
+    )
+    .all() as Array<{
+    id: string;
+    r2_preview_key: string | null;
+    r2_clean_key: string | null;
+    preview_data_base64: string | null;
+    clean_data_base64: string | null;
+  }>;
+  for (const row of studioRows) {
+    if (row.preview_data_base64 && row.r2_preview_key) {
+      const clean = row.preview_data_base64.includes(',') ? row.preview_data_base64.split(',')[1] : row.preview_data_base64;
+      const buf = Buffer.from(clean, 'base64');
+      if (buf.byteLength > 0) writeLocalEphemeralBlob(row.r2_preview_key, buf);
+    }
+    if (row.clean_data_base64 && row.r2_clean_key) {
+      const clean = row.clean_data_base64.includes(',') ? row.clean_data_base64.split(',')[1] : row.clean_data_base64;
+      const buf = Buffer.from(clean, 'base64');
+      if (buf.byteLength > 0) writeLocalEphemeralBlob(row.r2_clean_key, buf);
+    }
+    db.prepare(`UPDATE ai_studio_assets SET preview_data_base64 = NULL, clean_data_base64 = NULL WHERE id = ?`).run(row.id);
+    sqliteScrubbedRows += 1;
+  }
+
+  const audioRows = db
+    .prepare(`SELECT id, r2_key, data_base64 FROM ai_studio_audio_tracks WHERE data_base64 IS NOT NULL AND LENGTH(data_base64) > 0`)
+    .all() as Array<{ id: string; r2_key: string | null; data_base64: string }>;
+  for (const row of audioRows) {
+    const key = row.r2_key || `whatsads/studio-audio/${row.id}.mp3`;
+    const clean = row.data_base64.includes(',') ? row.data_base64.split(',')[1] : row.data_base64;
+    const buf = Buffer.from(clean, 'base64');
+    if (buf.byteLength > 0) writeLocalEphemeralBlob(key, buf);
+    db.prepare(`UPDATE ai_studio_audio_tracks SET r2_key = ?, data_base64 = NULL WHERE id = ?`).run(key, row.id);
+    sqliteScrubbedRows += 1;
+  }
+
+  const dayAgoIso = new Date(Date.now() - 86_400_000).toISOString();
+  const dayAgoEpoch = Date.now() - 86_400_000;
+  const cacheCutoffIso = new Date(Date.now() - 14 * 86_400_000).toISOString();
+
+  withTransaction((database) => {
+    sqliteScrubbedRows += Number(
+      database
+        .prepare(
+          `UPDATE media_assets
+           SET thumbnail_url = CASE WHEN resource_type = 'image' THEN secure_url ELSE NULL END
+           WHERE thumbnail_url LIKE 'data:%' AND LENGTH(thumbnail_url) > 4096`
+        )
+        .run().changes
+    );
+    sqliteScrubbedRows += Number(
+      database
+        .prepare(`UPDATE ai_studio_custom_backdrops SET data_base64 = NULL WHERE data_base64 IS NOT NULL`)
+        .run().changes
+    );
+    sqliteScrubbedRows += Number(
+      database
+        .prepare(`UPDATE tracking_links SET qr_data_url = NULL WHERE qr_data_url IS NOT NULL`)
+        .run().changes
+    );
+    sqliteScrubbedRows += Number(database.prepare(`DELETE FROM sessions WHERE expires_at < ?`).run(dayAgoIso).changes);
+    sqliteScrubbedRows += Number(database.prepare(`DELETE FROM otp_challenges WHERE expires_at < ?`).run(dayAgoIso).changes);
+    sqliteScrubbedRows += Number(database.prepare(`DELETE FROM webauthn_challenges WHERE expires_at < ?`).run(dayAgoEpoch).changes);
+    sqliteScrubbedRows += Number(database.prepare(`DELETE FROM translation_cache WHERE updated_at < ?`).run(cacheCutoffIso).changes);
+    sqliteScrubbedRows += Number(database.prepare(`DELETE FROM ai_cache_logs WHERE created_at < ?`).run(cacheCutoffIso).changes);
+    sqliteScrubbedRows += Number(
+      database
+        .prepare(`DELETE FROM data_sync_runs WHERE id NOT IN (SELECT id FROM data_sync_runs ORDER BY started_at DESC LIMIT 30)`)
+        .run().changes
+    );
+
+    if (options?.trimColdLogsDays && options.trimColdLogsDays > 0) {
+      const trimCutoffIso = new Date(Date.now() - options.trimColdLogsDays * 86_400_000).toISOString();
+      for (const tbl of [
+        'genuis_analytics_events',
+        'seo_bot_crawl_logs',
+        'asset_integration_events',
+        'business_events',
+        'web_ad_events',
+        'sdk_app_events',
+        'smart_link_events',
+      ]) {
+        sqliteScrubbedRows += Number(database.prepare(`DELETE FROM "${tbl}" WHERE created_at < ?`).run(trimCutoffIso).changes);
+      }
+    }
+  });
+
+  checkpointLocalDatabaseWal();
+
+  const pool = getPgPool();
+  if (!pool) {
+    return {
+      backfilledMediaCount,
+      sqliteScrubbedRows,
+      pgScrubbedRows: 0,
+      pgConnected: false,
+      pgBeforeBytes: null,
+      pgAfterBytes: null,
+      pgFreedBytes: null,
+      vacuumedTables: [],
+    };
+  }
+
+  let pgScrubbedRows = 0;
+  let pgBeforeBytes: number | null = null;
+  let pgAfterBytes: number | null = null;
+  const vacuumedTables: string[] = [];
+
+  const beforeRes = await pgQuery<{ sz: string }>('SELECT pg_database_size(current_database())::text AS sz');
+  pgBeforeBytes = Number(beforeRes.rows[0]?.sz || 0) || null;
+
+  await withPgClientRetry(async (activeClient) => {
+    await activeClient.query('BEGIN');
+    try {
+      const r1 = await activeClient.query(`UPDATE media_assets SET data_base64 = NULL WHERE data_base64 IS NOT NULL`);
+      pgScrubbedRows += r1.rowCount || 0;
+
+      const r2 = await activeClient.query(
+        `UPDATE media_assets
+         SET thumbnail_url = CASE WHEN resource_type = 'image' THEN secure_url ELSE NULL END
+         WHERE thumbnail_url LIKE 'data:%' AND LENGTH(thumbnail_url) > 4096`
+      );
+      pgScrubbedRows += r2.rowCount || 0;
+
+      const r3 = await activeClient.query(
+        `UPDATE ai_studio_assets
+         SET preview_data_base64 = NULL, clean_data_base64 = NULL
+         WHERE preview_data_base64 IS NOT NULL OR clean_data_base64 IS NOT NULL`
+      );
+      pgScrubbedRows += r3.rowCount || 0;
+
+      const r4 = await activeClient.query(
+        `UPDATE ai_studio_audio_tracks SET data_base64 = NULL WHERE data_base64 IS NOT NULL`
+      );
+      pgScrubbedRows += r4.rowCount || 0;
+
+      const r5 = await activeClient.query(
+        `UPDATE ai_studio_custom_backdrops SET data_base64 = NULL WHERE data_base64 IS NOT NULL`
+      );
+      pgScrubbedRows += r5.rowCount || 0;
+
+      const r6 = await activeClient.query(
+        `UPDATE tracking_links SET qr_data_url = NULL WHERE qr_data_url IS NOT NULL`
+      );
+      pgScrubbedRows += r6.rowCount || 0;
+
+      const r7 = await activeClient.query(`DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '1 day'`);
+      pgScrubbedRows += r7.rowCount || 0;
+
+      const r8 = await activeClient.query(`DELETE FROM otp_challenges WHERE expires_at < NOW() - INTERVAL '1 day'`);
+      pgScrubbedRows += r8.rowCount || 0;
+
+      const r9 = await activeClient.query(`DELETE FROM webauthn_challenges WHERE expires_at < $1`, [dayAgoEpoch]);
+      pgScrubbedRows += r9.rowCount || 0;
+
+      const r10 = await activeClient.query(`DELETE FROM translation_cache WHERE updated_at < NOW() - INTERVAL '14 days'`);
+      pgScrubbedRows += r10.rowCount || 0;
+
+      const r11 = await activeClient.query(`DELETE FROM ai_cache_logs WHERE created_at < NOW() - INTERVAL '14 days'`);
+      pgScrubbedRows += r11.rowCount || 0;
+
+      const r12 = await activeClient.query(
+        `DELETE FROM data_sync_runs WHERE id NOT IN (SELECT id FROM data_sync_runs ORDER BY started_at DESC LIMIT 30)`
+      );
+      pgScrubbedRows += r12.rowCount || 0;
+
+      if (options?.trimColdLogsDays && options.trimColdLogsDays > 0) {
+        const trimCutoffIso = new Date(Date.now() - options.trimColdLogsDays * 86_400_000).toISOString();
+        for (const tbl of [
+          'genuis_analytics_events',
+          'seo_bot_crawl_logs',
+          'asset_integration_events',
+          'business_events',
+          'web_ad_events',
+          'sdk_app_events',
+          'smart_link_events',
+        ]) {
+          const rCold = await activeClient.query(`DELETE FROM "${tbl}" WHERE created_at < $1`, [trimCutoffIso]);
+          pgScrubbedRows += rCold.rowCount || 0;
+        }
+      }
+
+      await activeClient.query('COMMIT');
+    } catch (err) {
+      await activeClient.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
+  }, 2);
+
+  // Run VACUUM FULL strictly outside transaction blocks to physically shrink Supabase relation files
+  const vacuumTargets = [
+    'media_assets',
+    'ai_studio_assets',
+    'ai_studio_audio_tracks',
+    'ai_studio_custom_backdrops',
+    'tracking_links',
+    'data_sync_runs',
+    'sessions',
+    'otp_challenges',
+    'webauthn_challenges',
+    'translation_cache',
+    'ai_cache_logs',
+  ];
+  if (options?.trimColdLogsDays && options.trimColdLogsDays > 0) {
+    vacuumTargets.push('genuis_analytics_events', 'seo_bot_crawl_logs', 'web_ad_events', 'business_events');
+  }
+
+  const doVacuumFull = options?.vacuumFull !== false;
+  const vacClient = await pool.connect();
+  try {
+    for (const tbl of vacuumTargets) {
+      const safe = tbl.replace(/"/g, '""');
+      try {
+        await vacClient.query(doVacuumFull ? `VACUUM FULL "${safe}"` : `VACUUM "${safe}"`);
+        vacuumedTables.push(tbl);
+      } catch {
+        try {
+          await vacClient.query(`VACUUM "${safe}"`);
+          vacuumedTables.push(tbl);
+        } catch {
+          // Skip if locked or insufficient privilege
+        }
+      }
+    }
+  } finally {
+    vacClient.release();
+  }
+
+  const afterRes = await pgQuery<{ sz: string }>('SELECT pg_database_size(current_database())::text AS sz');
+  pgAfterBytes = Number(afterRes.rows[0]?.sz || 0) || null;
+  const pgFreedBytes =
+    pgBeforeBytes !== null && pgAfterBytes !== null ? Math.max(0, pgBeforeBytes - pgAfterBytes) : null;
+
+  invalidateDynamicConfigCache([
+    'media_assets',
+    'ai_studio_assets',
+    'ai_studio_audio_tracks',
+    'ai_studio_custom_backdrops',
+    'tracking_links',
+    'sessions',
+  ]);
+
+  return {
+    backfilledMediaCount,
+    sqliteScrubbedRows,
+    pgScrubbedRows,
+    pgConnected: true,
+    pgBeforeBytes,
+    pgAfterBytes,
+    pgFreedBytes,
+    vacuumedTables,
+  };
+}
+
 

@@ -1,5 +1,9 @@
 import { Router } from 'express';
 import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+} from '../db/supabaseCache.service.ts';
+import {
   ADMIN_ROLES,
   authenticateSession,
   requireRoles,
@@ -206,17 +210,32 @@ webAdsRouter.post('/forecast', authenticateSession, (req, res) => {
 });
 
 // Direct Deal Express Marketplace (publicly browsable by logged-in advertisers)
-webAdsRouter.get('/marketplace', authenticateSession, (_req, res) => {
-  res.json({ placements: listDirectDealMarketplace() });
+webAdsRouter.get('/marketplace', authenticateSession, async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('web_ads_marketplace', ['websites', 'web_placements'], 15_000);
+    res.json({ placements: listDirectDealMarketplace() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement marketplace Web.' });
+  }
 });
 
 // Publisher Web Center
-webAdsRouter.get('/my-sites', authenticateSession, (req: AuthRequest, res) => {
-  res.json(listPublisherWebsites(req.user!.id));
+webAdsRouter.get('/my-sites', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('web_ads_my_sites', ['websites', 'web_placements'], 10_000);
+    res.json(listPublisherWebsites(req.user!.id));
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement de vos sites.' });
+  }
 });
 
-webAdsRouter.get('/my-deals', authenticateSession, (req: AuthRequest, res) => {
-  res.json({ deals: listPublisherWebDeals(req.user!.id) });
+webAdsRouter.get('/my-deals', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('web_ads_my_deals', ['web_deals', 'websites', 'web_placements'], 10_000);
+    res.json({ deals: listPublisherWebDeals(req.user!.id) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement deals Web.' });
+  }
 });
 
 webAdsRouter.post('/sites', authenticateSession, (req: AuthRequest, res) => {
@@ -376,8 +395,13 @@ webAdsRouter.delete('/placements/:placementId', authenticateSession, (req: AuthR
 });
 
 // Advertiser Web Campaigns & Direct Deal Booking
-webAdsRouter.get('/my-campaigns', authenticateSession, (req: AuthRequest, res) => {
-  res.json({ campaigns: listAdvertiserWebCampaigns(req.user!.id) });
+webAdsRouter.get('/my-campaigns', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('web_ads_my_campaigns', ['web_campaigns', 'web_deals'], 10_000);
+    res.json({ campaigns: listAdvertiserWebCampaigns(req.user!.id) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement campagnes Web.' });
+  }
 });
 
 webAdsRouter.post('/campaigns', authenticateSession, (req: AuthRequest, res) => {
@@ -464,45 +488,91 @@ webAdsRouter.patch('/campaigns/:id/status', authenticateSession, (req: AuthReque
 });
 
 // Publisher Web Analytics, Map Geo & Validation Log (IP strictly hidden for publishers)
-webAdsRouter.get('/my-analytics', authenticateSession, (req: AuthRequest, res) => {
-  const websiteId = typeof req.query.websiteId === 'string' && req.query.websiteId ? req.query.websiteId : undefined;
-  res.json(getPublisherWebAnalytics(req.user!.id, websiteId));
+webAdsRouter.get('/my-analytics', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'web_ads_pub_analytics',
+      ['websites', 'web_placements', 'web_ad_events', 'daily_traffic_rollups'],
+      10_000
+    );
+    const websiteId = typeof req.query.websiteId === 'string' && req.query.websiteId ? req.query.websiteId : undefined;
+    res.json(getPublisherWebAnalytics(req.user!.id, websiteId));
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytics éditeur.' });
+  }
 });
 
 // Dynamic Publisher Terms & Admin-Configured Revenue Share Tiers (authenticated Publishers & Admins only)
-webAdsRouter.get('/publisher-terms', authenticateSession, requireRoles('publisher', ...ADMIN_ROLES), (_req: AuthRequest, res) => {
-  const policy = getWebAdsGlobalPolicy();
-  res.json({
-    defaultStandardShareBps: policy.defaultStandardShareBps,
-    defaultCertifiedShareBps: policy.defaultCertifiedShareBps,
-    defaultPremiumShareBps: policy.defaultPremiumShareBps,
-    autoBotWarningThreshold: policy.autoBotWarningThreshold,
-    autoBotFreezeThreshold: policy.autoBotFreezeThreshold,
-    autoBotSuspendThreshold: policy.autoBotSuspendThreshold,
-    antiFraudZeroPayoutPolicy: true,
-    updatedAt: policy.updatedAt,
-  });
+webAdsRouter.get('/publisher-terms', authenticateSession, requireRoles('publisher', ...ADMIN_ROLES), async (_req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    const policy = getWebAdsGlobalPolicy();
+    res.json({
+      defaultStandardShareBps: policy.defaultStandardShareBps,
+      defaultCertifiedShareBps: policy.defaultCertifiedShareBps,
+      defaultPremiumShareBps: policy.defaultPremiumShareBps,
+      autoBotWarningThreshold: policy.autoBotWarningThreshold,
+      autoBotFreezeThreshold: policy.autoBotFreezeThreshold,
+      autoBotSuspendThreshold: policy.autoBotSuspendThreshold,
+      antiFraudZeroPayoutPolicy: true,
+      updatedAt: policy.updatedAt,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement conditions éditeur.' });
+  }
 });
 
 // Advertiser Web Analytics (own campaigns + IP visible)
-webAdsRouter.get('/advertiser/analytics', authenticateSession, (req: AuthRequest, res) => {
-  const webCampaignId = typeof req.query.webCampaignId === 'string' && req.query.webCampaignId ? req.query.webCampaignId : undefined;
-  res.json(getAdvertiserWebAnalytics(req.user!.id, webCampaignId));
+webAdsRouter.get('/advertiser/analytics', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'web_ads_adv_analytics',
+      ['web_campaigns', 'web_ad_events', 'daily_traffic_rollups'],
+      10_000
+    );
+    const webCampaignId = typeof req.query.webCampaignId === 'string' && req.query.webCampaignId ? req.query.webCampaignId : undefined;
+    res.json(getAdvertiserWebAnalytics(req.user!.id, webCampaignId));
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytics annonceur.' });
+  }
 });
 
 // Agency Web Analytics (organization/managed campaigns + IP visible)
-webAdsRouter.get('/agency/analytics', authenticateSession, requireRoles('agency', ...ADMIN_ROLES), (req: AuthRequest, res) => {
-  const webCampaignId = typeof req.query.webCampaignId === 'string' && req.query.webCampaignId ? req.query.webCampaignId : undefined;
-  res.json(getAgencyWebAnalytics(req.user!.id, webCampaignId));
+webAdsRouter.get('/agency/analytics', authenticateSession, requireRoles('agency', ...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'web_ads_agency_analytics',
+      ['web_campaigns', 'web_ad_events', 'daily_traffic_rollups'],
+      10_000
+    );
+    const webCampaignId = typeof req.query.webCampaignId === 'string' && req.query.webCampaignId ? req.query.webCampaignId : undefined;
+    res.json(getAgencyWebAnalytics(req.user!.id, webCampaignId));
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytics agence.' });
+  }
 });
 
 // Dedicated Admin Web Center
-webAdsRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  res.json(getAdminWebCenterOverview());
+webAdsRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'web_ads_admin_overview',
+      ['websites', 'web_placements', 'web_campaigns', 'web_deals', 'web_ad_events'],
+      10_000
+    );
+    res.json(getAdminWebCenterOverview());
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Admin Web.' });
+  }
 });
 
-webAdsRouter.get('/admin/policy', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
-  res.json({ policy: getWebAdsGlobalPolicy() });
+webAdsRouter.get('/admin/policy', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    res.json({ policy: getWebAdsGlobalPolicy() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement politique Web.' });
+  }
 });
 
 webAdsRouter.put('/admin/policy', authenticateSession, requireRoles(...ADMIN_ROLES), (req, res) => {

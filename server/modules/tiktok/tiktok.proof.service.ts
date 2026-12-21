@@ -1113,7 +1113,7 @@ export async function submitTikTokLiveProofCapture(params: {
     key: objectKey,
     buffer: mediaBuffer,
     contentType: mimeType,
-  }).catch(() => ({ uploaded: false, key: objectKey, publicUrl: null }));
+  }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
 
   const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
   const proofMediaUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
@@ -1123,14 +1123,14 @@ export async function submitTikTokLiveProofCapture(params: {
     INSERT INTO media_assets (
       id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
       data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-    ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, 'image', ?, ?, 'approved', ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'image', ?, ?, 'approved', ?)
   `).run(
     assetId,
     params.callerUserId,
+    r2Upload.provider,
     objectKey,
     proofMediaUrl,
     proofMediaUrl,
-    r2Upload.uploaded ? null : cleanB64,
     mimeType,
     mediaBuffer.byteLength,
     now

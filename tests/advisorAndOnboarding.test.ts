@@ -1,7 +1,7 @@
 import './testEnvSetup.ts';
 import assert from 'node:assert';
 import { deflateRawSync } from 'node:zlib';
-import { ALL_TABLES_ORDER } from '../server/db/sync.service.ts';
+import { ALL_TABLES_ORDER, purgeSupabaseBloatAndVacuum } from '../server/db/sync.service.ts';
 import {
   evaluateAdvisorMessage,
   evaluateAdvisorMessageIntelligent,
@@ -14,10 +14,24 @@ import {
 import { extractDocumentTextFromBase64 } from '../server/modules/advisor/documentParser.ts';
 import { runMigrations } from '../server/db/migrations.ts';
 import { getDb } from '../server/db/client.ts';
+import express from 'express';
+import { hashToken } from '../server/modules/identity/auth.service.ts';
+import { writeLocalEphemeralBlob } from '../server/modules/media/objectStorage.service.ts';
 import {
+  normalizeUploadTarget,
+  publicMediaRouter,
+} from '../server/modules/media/mediaAccess.service.ts';
+import { campaignsRouter } from '../server/routes/campaigns.routes.ts';
+import {
+  deleteFromCloudflareR2,
+  fetchFromCloudflareR2,
+  getDualStorageOverview,
+  getStorageRuntimeSettings,
   HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES,
   inferDocumentMimeFromFilename,
   isAllowedDocumentMime,
+  resolveStorageKeyVisibility,
+  updateStorageRuntimeSettings,
 } from '../server/modules/media/cloudflare.service.ts';
 import { storeHeavyDocumentToCloudflareIfNeeded } from '../server/routes/advisor.routes.ts';
 
@@ -212,20 +226,28 @@ async function runHeavyDocumentTests() {
   assert.ok(heavyRes.fileUrl, 'Heavy document >= 1 Mo must produce a Cloudflare R2 / asset URL');
 
   const insertedAsset = db
-    .prepare("SELECT id, provider, resource_type, public_id, mime_type, size_bytes FROM media_assets WHERE public_id LIKE ? ORDER BY created_at DESC LIMIT 1")
+    .prepare("SELECT id, provider, resource_type, public_id, mime_type, size_bytes, data_base64 FROM media_assets WHERE public_id LIKE ? ORDER BY created_at DESC LIMIT 1")
     .get(`whatsads/docs/${testUserId}/%manuel-lourd.pdf`) as
-    | { id: string; provider: string; resource_type: string; public_id: string; mime_type: string; size_bytes: number }
+    | { id: string; provider: string; resource_type: string; public_id: string; mime_type: string; size_bytes: number; data_base64: string | null }
     | undefined;
 
   assert.ok(insertedAsset, 'Heavy document must be recorded in media_assets');
-  assert.strictEqual(insertedAsset.provider, 'cloudflare_r2');
+  assert.ok(
+    ['backblaze_b2', 'cloudflare_r2', 'local_ephemeral'].includes(insertedAsset.provider),
+    `Expected active/ephemeral storage provider, got ${insertedAsset.provider}`
+  );
+  assert.strictEqual(insertedAsset.data_base64, null, 'data_base64 must NEVER be stored inside SQLite/Supabase');
   assert.strictEqual(insertedAsset.resource_type, 'document');
   assert.strictEqual(insertedAsset.mime_type, 'application/pdf');
   assert.ok(insertedAsset.size_bytes >= HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES);
 
-  // Cleanup test asset
+  const fetchedHeavy = await fetchFromCloudflareR2(insertedAsset.public_id, insertedAsset.provider);
+  assert.ok(fetchedHeavy && fetchedHeavy.buffer.byteLength === heavyBuf.byteLength, 'Heavy document blob must be readable from object storage / local disk cache');
+
+  // Cleanup test asset & blob
+  await deleteFromCloudflareR2(insertedAsset.public_id, insertedAsset.provider);
   db.prepare('DELETE FROM media_assets WHERE id = ?').run(insertedAsset.id);
-  console.log('✅ Test 10 Passed: Heavy documents >= 1 Mo route to Cloudflare R2 while < 1 Mo remain inline.');
+  console.log('✅ Test 10 Passed: Heavy documents >= 1 Mo offload with zero Base64 in DB while < 1 Mo remain inline.');
 
   // 11. Test Rewritten Q&A Routing: Exact Channel Answers, Multi-Turn Context & No Generic Strategy Hijack
   const tiktokEval = evaluateAdvisorMessage({
@@ -816,6 +838,160 @@ async function runHeavyDocumentTests() {
     }
   }
   console.log(`✅ Test 20 Passed: ${v2Matrix.length}/${v2Matrix.length} V2 advisor mastery, quantified coaching & secrecy checks passed.`);
+
+  // 21. Test Dual Storage Controls (Backblaze B2 default + Cloudflare R2 toggle) & Zero-Base64 DB Bloat Purge
+  const initialStorage = getStorageRuntimeSettings();
+  assert.strictEqual(initialStorage.activeProvider, 'backblaze_b2');
+  assert.strictEqual(initialStorage.b2Enabled, true);
+  assert.strictEqual(initialStorage.r2Enabled, false);
+  assert.strictEqual(initialStorage.zeroBase64InSupabase, true);
+
+  const toggledStorage = updateStorageRuntimeSettings({
+    activeProvider: 'cloudflare_r2',
+    r2Enabled: true,
+    b2Enabled: false,
+  });
+  assert.strictEqual(toggledStorage.activeProvider, 'cloudflare_r2');
+  assert.strictEqual(toggledStorage.r2Enabled, true);
+  assert.strictEqual(toggledStorage.b2Enabled, false);
+
+  // Restore Backblaze B2 as active default
+  const restoredStorage = updateStorageRuntimeSettings({
+    activeProvider: 'backblaze_b2',
+    b2Enabled: true,
+    r2Enabled: false,
+    autoFailoverEnabled: true,
+    zeroBase64InSupabase: true,
+  });
+  assert.strictEqual(restoredStorage.activeProvider, 'backblaze_b2');
+
+  const dirtyMediaId = 'test_bloat_media_' + Date.now();
+  db.prepare(
+    `INSERT INTO media_assets (id, owner_user_id, provider, resource_type, public_id, secure_url, thumbnail_url, data_base64, mime_type, size_bytes, created_at)
+     VALUES (?, ?, 'legacy', 'image', ?, ?, ?, ?, 'image/jpeg', 64, ?)`
+  ).run(
+    dirtyMediaId,
+    testUserId,
+    `whatsads/test/${dirtyMediaId}.jpg`,
+    `/api/v1/campaigns/media/asset/${dirtyMediaId}`,
+    `data:image/jpeg;base64,${'A'.repeat(5000)}`,
+    Buffer.from('hello-bloat-media').toString('base64'),
+    new Date().toISOString()
+  );
+
+  const bloatReport = await purgeSupabaseBloatAndVacuum({ vacuumFull: false });
+  assert.ok(bloatReport.sqliteScrubbedRows >= 1, 'Expected dirty legacy base64 row to be scrubbed');
+  const cleanedMedia = db
+    .prepare('SELECT provider, data_base64, thumbnail_url FROM media_assets WHERE id = ?')
+    .get(dirtyMediaId) as { provider: string; data_base64: string | null; thumbnail_url: string | null };
+  assert.strictEqual(cleanedMedia.data_base64, null);
+  assert.ok(!cleanedMedia.thumbnail_url?.startsWith('data:'));
+
+  const fetchedAfterPurge = await fetchFromCloudflareR2(`whatsads/test/${dirtyMediaId}.jpg`, cleanedMedia.provider);
+  assert.ok(fetchedAfterPurge && fetchedAfterPurge.buffer.toString('utf8') === 'hello-bloat-media');
+
+  await deleteFromCloudflareR2(`whatsads/test/${dirtyMediaId}.jpg`, cleanedMedia.provider);
+  db.prepare('DELETE FROM media_assets WHERE id = ?').run(dirtyMediaId);
+  const overviewAfter = getDualStorageOverview();
+  assert.strictEqual(overviewAfter.stats.mediaAssetsWithBase64, 0);
+  console.log('✅ Test 21 Passed: Dual Backblaze B2 / Cloudflare R2 toggles & zero-Base64 DB bloat purge verified.');
+
+  // 22. Test Private Bucket Isolation (Public CDN streaming vs ACL-protected proofs/docs)
+  assert.strictEqual(overviewAfter.settings.bucketPrivateMode, true);
+  assert.strictEqual(resolveStorageKeyVisibility({ public_id: 'whatsads/public/storefronts/u1/logo.webp', resource_type: 'image' }), 'public');
+  assert.strictEqual(resolveStorageKeyVisibility({ public_id: 'whatsads/ads/u1/banner.webp', resource_type: 'image' }), 'public');
+  assert.strictEqual(resolveStorageKeyVisibility({ public_id: 'whatsads/proofs/u1/cap.png', resource_type: 'image' }), 'private');
+  assert.strictEqual(resolveStorageKeyVisibility({ public_id: 'whatsads/docs/u1/id.pdf', resource_type: 'document' }), 'private');
+  assert.strictEqual(normalizeUploadTarget('storefronts').keyPrefix, 'whatsads/public/storefronts');
+  assert.strictEqual(normalizeUploadTarget('storefronts').visibility, 'public');
+  assert.strictEqual(normalizeUploadTarget('ads', 'private').visibility, 'private');
+  assert.strictEqual(normalizeUploadTarget('ads', 'private').keyPrefix, 'whatsads/private');
+
+  const ownerUserId = 'owner_media_' + Date.now();
+  const strangerUserId = 'stranger_media_' + Date.now();
+  const ownerToken = 'tok_owner_' + Date.now();
+  const strangerToken = 'tok_stranger_' + Date.now();
+  const futureIso = new Date(Date.now() + 3600_000).toISOString();
+  const nowStr = new Date().toISOString();
+
+  db.prepare(`INSERT INTO users (id, email, password_hash, role, full_name, status, country_code, created_at, updated_at) VALUES (?, ?, 'hash', 'publisher', 'Owner Test', 'active', 'BJ', ?, ?)`)
+    .run(ownerUserId, `${ownerUserId}@test.local`, nowStr, nowStr);
+  db.prepare(`INSERT INTO users (id, email, password_hash, role, full_name, status, country_code, created_at, updated_at) VALUES (?, ?, 'hash', 'publisher', 'Stranger Test', 'active', 'BJ', ?, ?)`)
+    .run(strangerUserId, `${strangerUserId}@test.local`, nowStr, nowStr);
+  db.prepare(`INSERT INTO sessions (id, user_id, token_hash, device_label, created_at, expires_at) VALUES (?, ?, ?, 'test-device', ?, ?)`)
+    .run('sess_own_' + Date.now(), ownerUserId, hashToken(ownerToken), nowStr, futureIso);
+  db.prepare(`INSERT INTO sessions (id, user_id, token_hash, device_label, created_at, expires_at) VALUES (?, ?, ?, 'test-device', ?, ?)`)
+    .run('sess_str_' + Date.now(), strangerUserId, hashToken(strangerToken), nowStr, futureIso);
+
+  const pubMediaId = 'pub_vitrine_' + Date.now();
+  const privProofId = 'priv_proof_' + Date.now();
+  const pubKey = `whatsads/public/storefronts/${ownerUserId}/${pubMediaId}.png`;
+  const privKey = `whatsads/proofs/${ownerUserId}/${privProofId}.png`;
+  const pubBytes = Buffer.from('PUBLIC_STOREFRONT_BANNER_BYTES');
+  const privBytes = Buffer.from('PRIVATE_WORTH_PROOF_BYTES');
+  writeLocalEphemeralBlob(pubKey, pubBytes);
+  writeLocalEphemeralBlob(privKey, privBytes);
+
+  db.prepare(
+    `INSERT INTO media_assets (id, owner_user_id, provider, resource_type, public_id, secure_url, data_base64, mime_type, size_bytes, created_at)
+     VALUES (?, ?, 'local_ephemeral', 'image', ?, ?, NULL, 'image/png', ?, ?)`
+  ).run(pubMediaId, ownerUserId, pubKey, `/api/v1/media/public/${pubMediaId}`, pubBytes.byteLength, nowStr);
+
+  db.prepare(
+    `INSERT INTO media_assets (id, owner_user_id, provider, resource_type, public_id, secure_url, data_base64, mime_type, size_bytes, created_at)
+     VALUES (?, ?, 'local_ephemeral', 'image', ?, ?, NULL, 'image/png', ?, ?)`
+  ).run(privProofId, ownerUserId, privKey, `/api/v1/campaigns/media/asset/${privProofId}`, privBytes.byteLength, nowStr);
+
+  const mediaApp = express();
+  mediaApp.use('/api/v1/media', publicMediaRouter);
+  mediaApp.use('/api/v1/campaigns', campaignsRouter);
+  const mediaServer = mediaApp.listen(0);
+  const addr = mediaServer.address() as { port: number };
+  const baseHttp = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // Public asset served on BOTH /api/v1/media/public/:id and /api/v1/campaigns/media/asset/:id with CDN headers + ETag 304
+    const pubRes = await fetch(`${baseHttp}/api/v1/media/public/${pubMediaId}`);
+    assert.strictEqual(pubRes.status, 200);
+    assert.ok(pubRes.headers.get('cache-control')?.includes('public'));
+    assert.strictEqual(pubRes.headers.get('cross-origin-resource-policy'), 'cross-origin');
+    const etag = pubRes.headers.get('etag');
+    assert.ok(etag, 'Expected ETag header on public asset');
+    assert.strictEqual(Buffer.from(await pubRes.arrayBuffer()).toString('utf8'), 'PUBLIC_STOREFRONT_BANNER_BYTES');
+
+    const etagRes = await fetch(`${baseHttp}/api/v1/media/public/${pubMediaId}`, {
+      headers: { 'If-None-Match': etag! },
+    });
+    assert.strictEqual(etagRes.status, 304);
+
+    // Private proof MUST be rejected on /api/v1/media/public/:id
+    const privOnPubRes = await fetch(`${baseHttp}/api/v1/media/public/${privProofId}`);
+    assert.strictEqual(privOnPubRes.status, 403);
+
+    // Private proof MUST require valid authentication + ownership/campaign link
+    const privUnauthRes = await fetch(`${baseHttp}/api/v1/campaigns/media/asset/${privProofId}`);
+    assert.strictEqual(privUnauthRes.status, 401);
+
+    const privStrangerRes = await fetch(`${baseHttp}/api/v1/campaigns/media/asset/${privProofId}`, {
+      headers: { Authorization: `Bearer ${strangerToken}` },
+    });
+    assert.strictEqual(privStrangerRes.status, 403);
+
+    const privOwnerRes = await fetch(`${baseHttp}/api/v1/campaigns/media/asset/${privProofId}`, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.strictEqual(privOwnerRes.status, 200);
+    assert.ok(privOwnerRes.headers.get('cache-control')?.includes('no-store'));
+    assert.strictEqual(Buffer.from(await privOwnerRes.arrayBuffer()).toString('utf8'), 'PRIVATE_WORTH_PROOF_BYTES');
+  } finally {
+    await new Promise<void>((resolve) => mediaServer.close(() => resolve()));
+    await deleteFromCloudflareR2(pubKey, 'local_ephemeral');
+    await deleteFromCloudflareR2(privKey, 'local_ephemeral');
+    db.prepare('DELETE FROM media_assets WHERE id IN (?, ?)').run(pubMediaId, privProofId);
+    db.prepare('DELETE FROM sessions WHERE user_id IN (?, ?)').run(ownerUserId, strangerUserId);
+    db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(ownerUserId, strangerUserId);
+  }
+  console.log('✅ Test 22 Passed: Private bucket streaming, public CDN caching (ETag/304/CORP) & strict proof/doc ACL verified.');
   console.log('🎉 ALL ADVISOR AI, PRIVACY, DOCUMENT PARSING, MEMORY & ONBOARDING TESTS PASSED!');
 }
 

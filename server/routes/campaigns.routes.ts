@@ -1,23 +1,25 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
+import QRCode from 'qrcode';
 import { getDb, withTransaction } from '../db/client.ts';
 import {
   authenticateSession,
-  extractSessionTokenFromRequest,
   requireRoles,
   ADMIN_ROLES,
   type AuthRequest,
 } from '../modules/identity/auth.middleware.ts';
-import { hashToken } from '../modules/identity/auth.service.ts';
 import { validateTargeting } from '../modules/targeting/targeting.service.ts';
 import {
-  fetchFromCloudflareR2,
   getCloudflareStorageStatus,
   isAllowedMediaMime,
   signCloudflareUploadUrl,
   uploadBufferToCloudflareR2,
   validateCreativeMediaSpecs,
 } from '../modules/media/cloudflare.service.ts';
+import {
+  normalizeUploadTarget,
+  serveMediaAssetHttpRequest,
+} from '../modules/media/mediaAccess.service.ts';
 import { optimizeMediaBufferBeforeCloudflare } from '../modules/media/mediaOptimizer.service.ts';
 import { runSmartCreativeStudio } from '../modules/creative-studio/studio.service.ts';
 import { generateCampaignForecast, simulateAdvertiserProfitability, simulatePublisherRevenue } from '../modules/forecast/forecast.service.ts';
@@ -58,7 +60,6 @@ import { deleteRemotePostgresRow, schedulePostgresTablesSync } from '../db/sync.
 import {
   ensureDynamicConfigFreshFromSupabase,
   ensureOperationalTablesFreshFromSupabase,
-  fetchSingleMediaAssetFromSupabase,
   invalidatePublicTrustCache,
 } from '../db/supabaseCache.service.ts';
 import { resolvePublicBaseUrl } from '../modules/site/siteConfig.service.ts';
@@ -150,14 +151,17 @@ campaignsRouter.post('/media/sign-upload', authenticateSession, (req: AuthReques
     res.status(400).json({ error: 'Type de fichier média non autorisé.' });
     return;
   }
-  const rawFolder = String(req.body?.folder || 'ads').toLowerCase().trim();
-  const folder = rawFolder === 'proofs' ? 'proofs' : rawFolder === 'ads' ? 'ads' : 'users';
-  const key = `whatsads/${folder}/${req.user!.id}/${randomUUID()}_${safeName}`;
+  const uploadTarget = normalizeUploadTarget(req.body?.folder, req.body?.visibility);
+  const key = `${uploadTarget.keyPrefix}/${req.user!.id}/${randomUUID()}_${safeName}`;
   const signed = signCloudflareUploadUrl({
     key,
     contentType,
   });
-  res.json(signed);
+  res.json({
+    ...signed,
+    folder: uploadTarget.folder,
+    visibility: uploadTarget.visibility,
+  });
 });
 
 campaignsRouter.post('/media/validate', authenticateSession, (req, res) => {
@@ -169,7 +173,7 @@ campaignsRouter.post('/media/validate', authenticateSession, (req, res) => {
 // Direct file upload compressed natively (photos, audios/music, videos) before Cloudflare R2 (or local media_assets fallback)
 campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthRequest, res) => {
   try {
-    const { fileName, mimeType, dataBase64, resourceType, folder, commitMode, retentionDays, sha256Hex, thumbnailDataUrl } = req.body ?? {};
+    const { fileName, mimeType, dataBase64, resourceType, folder, visibility, commitMode, retentionDays, sha256Hex, thumbnailDataUrl } = req.body ?? {};
     if (!dataBase64 || typeof dataBase64 !== 'string') {
       res.status(400).json({ error: 'Fichier média manquant.' });
       return;
@@ -186,8 +190,8 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
       return;
     }
 
-    const rawFolder = String(folder || 'ads').toLowerCase().trim();
-    const safeFolder = rawFolder === 'proofs' ? 'proofs' : rawFolder === 'ads' ? 'ads' : 'users';
+    const uploadTarget = normalizeUploadTarget(folder, visibility);
+    const safeFolder = uploadTarget.folder;
 
     let storageTier: 'committed_30d' | 'ephemeral_24h' | 'permanent' = 'permanent';
     let expiresAt: string | null = null;
@@ -235,7 +239,10 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
         res.status(200).json({
           id: existing.id,
           provider: existing.provider,
-          storedInCloudflare: existing.provider === 'cloudflare_r2',
+          visibility: uploadTarget.visibility,
+          publicStreamUrl: uploadTarget.visibility === 'public' ? `/api/v1/media/public/${existing.id}` : null,
+          storedInCloudflare: existing.provider === 'cloudflare_r2' || existing.provider === 'backblaze_b2',
+          storedInCloud: existing.provider === 'cloudflare_r2' || existing.provider === 'backblaze_b2',
           secureUrl: existing.secure_url,
           resourceType: existing.resource_type,
           mimeType: existing.mime_type,
@@ -264,18 +271,26 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
     const rawSafeName = String(fileName || 'media').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 72) || 'media';
     const baseStem = rawSafeName.replace(/\.[a-zA-Z0-9]{1,6}$/, '') || 'media';
     const finalFileName = `${baseStem}.${optimized.extension}`;
-    const objectKey = `whatsads/${safeFolder}/${req.user!.id}/${assetId}_${finalFileName}`;
+    const objectKey = `${uploadTarget.keyPrefix}/${req.user!.id}/${assetId}_${finalFileName}`;
     const r2Upload = await uploadBufferToCloudflareR2({
       key: objectKey,
       buffer: optimized.buffer,
       contentType: optimized.mimeType,
     });
-    const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
-    const secureUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
-    const persistedBase64 = r2Upload.uploaded ? null : optimized.buffer.toString('base64');
+    const publicStreamUrl = uploadTarget.visibility === 'public' ? `/api/v1/media/public/${assetId}` : null;
+    const fallbackUrl =
+      uploadTarget.folder === 'public' || uploadTarget.folder === 'storefronts'
+        ? publicStreamUrl!
+        : `/api/v1/campaigns/media/asset/${assetId}`;
+    const secureUrl =
+      uploadTarget.visibility === 'public' && r2Upload.uploaded && r2Upload.publicUrl
+        ? r2Upload.publicUrl
+        : fallbackUrl;
     const safeThumbUrl =
-      typeof thumbnailDataUrl === 'string' && thumbnailDataUrl.startsWith('data:image/')
-        ? thumbnailDataUrl.slice(0, 150_000)
+      typeof thumbnailDataUrl === 'string' &&
+      thumbnailDataUrl.startsWith('data:image/') &&
+      thumbnailDataUrl.length <= 4096
+        ? thumbnailDataUrl
         : optimized.resourceType === 'image'
         ? secureUrl
         : null;
@@ -285,14 +300,14 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
         id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
         data_base64, resource_type, mime_type, size_bytes, moderation_status,
         expires_at, storage_tier, sha256_hash, storage_purged, created_at
-      ) VALUES (?, ?, 'cloudflare_r2', ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, 0, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'approved', ?, ?, ?, 0, ?)
     `).run(
       assetId,
       req.user!.id,
+      r2Upload.provider,
       objectKey,
       secureUrl,
       safeThumbUrl,
-      persistedBase64,
       optimized.resourceType,
       optimized.mimeType,
       optimized.compressedBytes,
@@ -306,8 +321,11 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
 
     res.status(201).json({
       id: assetId,
-      provider: 'cloudflare_r2',
+      provider: r2Upload.provider,
+      visibility: uploadTarget.visibility,
+      publicStreamUrl,
       storedInCloudflare: r2Upload.uploaded,
+      storedInCloud: r2Upload.uploaded,
       secureUrl,
       resourceType: optimized.resourceType,
       mimeType: optimized.mimeType,
@@ -337,7 +355,7 @@ function promoteCampaignAssets30DayRetention(campaignId: string, creativeJson: s
     const assetIdMatches = new Set<string>();
 
     const searchBlob = `${creativeJson} ${variantsJson || ''}`;
-    const mediaIdRegex = /\/api\/v1\/campaigns\/media\/asset\/([a-zA-Z0-9_-]{8,64})/g;
+    const mediaIdRegex = /\/api\/v1\/(?:campaigns\/media\/asset|media\/public)\/([a-zA-Z0-9_-]{8,64})/g;
     let m: RegExpExecArray | null;
     while ((m = mediaIdRegex.exec(searchBlob)) !== null) {
       if (m[1]) mediaIdMatches.add(m[1]);
@@ -385,199 +403,12 @@ function promoteCampaignAssets30DayRetention(campaignId: string, creativeJson: s
   }
 }
 
-// Public read stream for persisted media assets (streams from Cloudflare R2 or local fallback)
+// Stream media assets cleanly from PRIVATE Backblaze B2 / Cloudflare R2 buckets:
+// - Public assets (ads, storefronts, avatars, watermarked variants) stream with CDN-cacheable headers
+// - Private assets (proofs, docs, KYC, Studio audio/clean masters) require authenticated owner/admin/linked campaign access
 campaignsRouter.get('/media/asset/:id', async (req, res) => {
   try {
-    const db = getDb();
-    let asset = db
-      .prepare('SELECT data_base64, mime_type, public_id, provider, resource_type FROM media_assets WHERE id = ?')
-      .get(req.params.id) as
-      | { data_base64: string | null; mime_type: string; public_id: string; provider: string; resource_type: string }
-      | undefined;
-
-    if (!asset) {
-      const fetched = await fetchSingleMediaAssetFromSupabase(req.params.id);
-      if (fetched) {
-        asset = db
-          .prepare('SELECT data_base64, mime_type, public_id, provider, resource_type FROM media_assets WHERE id = ?')
-          .get(req.params.id) as
-          | { data_base64: string | null; mime_type: string; public_id: string; provider: string; resource_type: string }
-          | undefined;
-      }
-    }
-
-    if (!asset) {
-      res.status(404).json({ error: 'Média introuvable.' });
-      return;
-    }
-
-    // Check if this media asset was produced by AI Studio:
-    // - Standalone audio is NEVER downloadable or streamable cleanly as an attachment
-    // - Clean image/video master is ONLY served to Admins or Publishers assigned to the approved campaign
-    // - Advertiser / others only receive the watermarked preview until post-publication 1-time download
-    const isStudioPublicId = Boolean(
-      asset.public_id &&
-        (asset.public_id.includes('_ai_studio.') ||
-          asset.public_id.includes('_base.') ||
-          asset.public_id.includes('_status_studio.') ||
-          asset.public_id.includes('_remix_studio.') ||
-          asset.public_id.includes('_voiceover.') ||
-          asset.public_id.includes('_studio_audio.') ||
-          asset.public_id.includes('/studio-temp/'))
-    );
-
-    const studioRow = db
-      .prepare(
-        `SELECT id, user_id, campaign_id, asset_kind, mime_type, storage_purged, preview_data_base64, r2_preview_key, thumbnail_preview_base64
-         FROM ai_studio_assets
-         WHERE unlocked_media_asset_id = ?
-         LIMIT 1`
-      )
-      .get(req.params.id) as
-      | {
-          id: string;
-          user_id: string;
-          campaign_id: string | null;
-          asset_kind: string;
-          mime_type: string;
-          storage_purged: number;
-          preview_data_base64: string | null;
-          r2_preview_key: string | null;
-          thumbnail_preview_base64: string | null;
-        }
-      | undefined;
-
-    const isProtectedStudioAsset = Boolean(studioRow || isStudioPublicId);
-
-    if (isProtectedStudioAsset) {
-      const { token } = extractSessionTokenFromRequest(req);
-      let viewer: { id: string; role: string } | undefined;
-      if (token) {
-        viewer = db
-          .prepare(
-            `SELECT u.id, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.revoked_at IS NULL`
-          )
-          .get(hashToken(token)) as { id: string; role: string } | undefined;
-      }
-
-      const isAdminViewer = Boolean(viewer && ADMIN_ROLES.includes(viewer.role as never));
-      const assetKind = studioRow?.asset_kind || (asset.resource_type === 'audio' ? 'audio' : asset.resource_type === 'video' ? 'video' : 'image');
-
-      if (assetKind === 'audio') {
-        if (req.query.download || req.query.attachment || !viewer || ((!studioRow || viewer.id !== studioRow.user_id) && !isAdminViewer)) {
-          res.status(403).json({
-            error:
-              'Les pistes audio seules ne sont pas téléchargeables. Seule la vidéo finale mixée (vidéo + son) peut être téléchargée après publication.',
-          });
-          return;
-        }
-      } else {
-        let isAuthorizedPublisher = false;
-        if (viewer && viewer.role === 'publisher') {
-          const mediaPattern = `%${req.params.id}%`;
-          const pubRes = db
-            .prepare(
-              `SELECT r.id
-               FROM reservations r
-               JOIN publisher_profiles pp ON pp.id = r.publisher_id
-               JOIN campaigns c ON c.id = r.campaign_id
-               WHERE pp.user_id = ?
-                 AND r.status IN ('accepted', 'published_declared', 'completed')
-                 AND c.moderation_status = 'approved'
-                 AND (c.id = ? OR c.creative_json LIKE ? OR c.variants_json LIKE ?)
-               LIMIT 1`
-            )
-            .get(viewer.id, studioRow?.campaign_id || '', mediaPattern, mediaPattern);
-          isAuthorizedPublisher = Boolean(pubRes);
-        }
-
-        if (!isAdminViewer && !isAuthorizedPublisher) {
-          // Serve ONLY the watermarked preview! Never serve clean master to advertiser or public via this URL.
-          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-          res.setHeader('Pragma', 'no-cache');
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('Content-Disposition', 'inline');
-
-          if (studioRow && !studioRow.storage_purged && studioRow.preview_data_base64) {
-            res.setHeader('Content-Type', studioRow.mime_type || asset.mime_type);
-            res.send(Buffer.from(studioRow.preview_data_base64, 'base64'));
-            return;
-          }
-          if (studioRow && !studioRow.storage_purged && studioRow.r2_preview_key) {
-            const remPrev = await fetchFromCloudflareR2(studioRow.r2_preview_key);
-            if (remPrev) {
-              res.setHeader('Content-Type', studioRow.mime_type || remPrev.contentType || asset.mime_type);
-              res.send(remPrev.buffer);
-              return;
-            }
-          }
-          if (studioRow?.thumbnail_preview_base64) {
-            res.setHeader('Content-Type', 'image/jpeg');
-            res.send(Buffer.from(studioRow.thumbnail_preview_base64, 'base64'));
-            return;
-          }
-          res.status(403).json({
-            error:
-              'Média Studio Créa protégé par filigrane. Téléchargement unique disponible après validation et publication par un éditeur.',
-          });
-          return;
-        }
-      }
-    }
-
-    const safeDownloadName =
-      asset.public_id?.split('/').pop()?.replace(/[^a-zA-Z0-9._-]/g, '_') || `asset-${req.params.id}`;
-
-    let mediaBuf: Buffer | null = null;
-    let resolvedMime = asset.mime_type || 'application/octet-stream';
-
-    if (asset.data_base64) {
-      mediaBuf = Buffer.from(asset.data_base64, 'base64');
-    } else if (asset.provider === 'cloudflare_r2' && asset.public_id) {
-      const remote = await fetchFromCloudflareR2(asset.public_id);
-      if (remote) {
-        mediaBuf = remote.buffer;
-        resolvedMime = asset.mime_type || remote.contentType || 'application/octet-stream';
-      }
-    }
-
-    if (mediaBuf) {
-      res.setHeader('Content-Type', resolvedMime);
-      res.setHeader('Accept-Ranges', 'bytes');
-      if (asset.resource_type === 'document') {
-        res.setHeader('Content-Disposition', `inline; filename="${safeDownloadName}"`);
-      }
-      if (isProtectedStudioAsset) {
-        res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-        res.setHeader('Pragma', 'no-cache');
-      } else {
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      }
-
-      const total = mediaBuf.length;
-      const rangeHeader = req.headers.range;
-      if (rangeHeader && total > 0) {
-        const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
-        if (match) {
-          const start = match[1] ? Math.min(total - 1, Number(match[1])) : 0;
-          const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
-          if (start <= end) {
-            const chunk = mediaBuf.subarray(start, end + 1);
-            res.status(206);
-            res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
-            res.setHeader('Content-Length', String(chunk.length));
-            res.send(chunk);
-            return;
-          }
-        }
-      }
-
-      res.setHeader('Content-Length', String(total));
-      res.send(mediaBuf);
-      return;
-    }
-
-    res.status(404).json({ error: 'Média introuvable.' });
+    await serveMediaAssetHttpRequest({ req, res, mode: 'standard' });
   } catch {
     res.status(500).json({ error: 'Erreur lors de la récupération du média.' });
   }
@@ -1677,7 +1508,18 @@ campaignsRouter.get('/:campaignId/tracking', authenticateSession, async (req: Au
       return;
     }
 
-    const links = db.prepare('SELECT * FROM tracking_links WHERE campaign_id = ?').all(req.params.campaignId);
+    const rawLinks = db
+      .prepare('SELECT id, code, campaign_id, reservation_id, publisher_id, destination_url, utm_params, qr_data_url, created_at FROM tracking_links WHERE campaign_id = ?')
+      .all(req.params.campaignId) as Array<Record<string, unknown>>;
+    const baseUrl = resolvePublicBaseUrl(req);
+    const links = await Promise.all(
+      rawLinks.map(async (lnk) => {
+        if (lnk.qr_data_url) return lnk;
+        const code = String(lnk.code || '');
+        const qrDataUrl = code ? await QRCode.toDataURL(`${baseUrl}/t/${code}`, { width: 256, margin: 1 }).catch(() => null) : null;
+        return { ...lnk, qr_data_url: qrDataUrl };
+      })
+    );
     const events = db
       .prepare('SELECT id, event_type, status, rejection_reason, attribution_model, conversion_value_minor, payout_minor, created_at FROM tracking_events WHERE campaign_id = ? ORDER BY created_at DESC LIMIT 100')
       .all(req.params.campaignId);

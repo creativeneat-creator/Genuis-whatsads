@@ -1,4 +1,8 @@
-import { Router } from 'express';
+import { Router, type Response } from 'express';
+import {
+  ensureDynamicConfigFreshFromSupabase,
+  ensureOperationalTablesFreshFromSupabase,
+} from '../db/supabaseCache.service.ts';
 import {
   authenticateSession,
   requireRoles,
@@ -34,21 +38,31 @@ export const v2CoreRouter = Router();
 /**
  * Public-safe feature flag check for UI isolation (no sensitive data).
  */
-v2CoreRouter.get('/flags', (_req, res) => {
-  res.json({ flags: getFeatureFlags() });
+v2CoreRouter.get('/flags', async (_req, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    res.json({ flags: getFeatureFlags() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement flags.' });
+  }
 });
 
 /**
  * User-scoped Digital Assets Registry (PDF §29) — lets any advertiser/publisher
  * view and register their own websites, social profiles, or business links for SEO tracking.
  */
-v2CoreRouter.get('/my-assets', authenticateSession, (req: AuthRequest, res) => {
-  const assets = listCanonicalAssets({
-    ownerUserId: req.user!.id,
-    includePlatformSelf: false,
-    limit: 100,
-  });
-  res.json({ assets });
+v2CoreRouter.get('/my-assets', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('v2_my_assets', ['canonical_assets'], 10_000);
+    const assets = listCanonicalAssets({
+      ownerUserId: req.user!.id,
+      includePlatformSelf: false,
+      limit: 100,
+    });
+    res.json({ assets });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement de vos actifs.' });
+  }
 });
 
 v2CoreRouter.post('/my-assets', authenticateSession, (req: AuthRequest, res) => {
@@ -93,9 +107,21 @@ v2CoreRouter.get(
   '/overview',
   authenticateSession,
   requireRoles(...ADMIN_ROLES),
-  (req: AuthRequest, res) => {
-    const overview = getEcosystemV2Overview(resolveBaseUrlFromReq(req));
-    res.json(overview);
+  async (req: AuthRequest, res) => {
+    try {
+      await Promise.all([
+        ensureDynamicConfigFreshFromSupabase(),
+        ensureOperationalTablesFreshFromSupabase(
+          'v2_ecosystem_overview',
+          ['canonical_assets', 'asset_integration_events', 'daily_traffic_rollups'],
+          10_000
+        ),
+      ]);
+      const overview = getEcosystemV2Overview(resolveBaseUrlFromReq(req));
+      res.json(overview);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement écosystème V2.' });
+    }
   }
 );
 
@@ -146,6 +172,44 @@ v2CoreRouter.post(
  */
 export const v2BridgeAssetsRouter = Router();
 
+async function respondBridgeAssets(res: Response, baseUrl: string, ownerUserId?: string): Promise<void> {
+  await ensureOperationalTablesFreshFromSupabase(
+    'v2_bridge_assets',
+    ['canonical_assets', 'daily_traffic_rollups'],
+    10_000
+  );
+  ensureSelfPlatformCanonicalAsset(baseUrl);
+  const assets = listCanonicalAssets({
+    ownerUserId,
+    includePlatformSelf: true,
+    limit: 200,
+  });
+  const platformRollup = getRollupTotals({ scopeType: 'platform', days: 30 });
+  const localRollup = getRollupTotals({ scopeType: 'local_store', days: 30 });
+
+  res.json({
+    source_product: 'whatsads',
+    schema_version: '2.0',
+    self_platform_tracked: true,
+    assets: assets.map((a) => ({
+      canonical_site_id: a.canonicalSiteId,
+      asset_kind: a.assetKind,
+      label: a.label,
+      url: a.url,
+      domain: a.domain,
+      country_code: a.countryCode,
+      verification_status: a.verificationStatus,
+      is_self_platform: a.isSelfPlatform,
+      seo_sync_status: a.seoSyncStatus,
+      updated_at: a.updatedAt,
+    })),
+    compact_rollups_30d: {
+      platform: platformRollup,
+      local_commerce: localRollup,
+    },
+  });
+}
+
 v2BridgeAssetsRouter.get('/assets', async (req, res) => {
   try {
     // Allow either valid Bridge OAuth JWT, valid HMAC signature, or authenticated admin session
@@ -180,68 +244,15 @@ v2BridgeAssetsRouter.get('/assets', async (req, res) => {
           return;
         }
         const isAdmin = ADMIN_ROLES.includes(u.role);
-        ensureSelfPlatformCanonicalAsset(resolveBaseUrlFromReq(req));
-        const assets = listCanonicalAssets({
-          ownerUserId: isAdmin ? undefined : u.id,
-          includePlatformSelf: true,
-          limit: 200,
-        });
-        const platformRollup = getRollupTotals({ scopeType: 'platform', days: 30 });
-        const localRollup = getRollupTotals({ scopeType: 'local_store', days: 30 });
-        res.json({
-          source_product: 'whatsads',
-          schema_version: '2.0',
-          self_platform_tracked: true,
-          assets: assets.map((a) => ({
-            canonical_site_id: a.canonicalSiteId,
-            asset_kind: a.assetKind,
-            label: a.label,
-            url: a.url,
-            domain: a.domain,
-            country_code: a.countryCode,
-            verification_status: a.verificationStatus,
-            is_self_platform: a.isSelfPlatform,
-            seo_sync_status: a.seoSyncStatus,
-            updated_at: a.updatedAt,
-          })),
-          compact_rollups_30d: {
-            platform: platformRollup,
-            local_commerce: localRollup,
-          },
+        void respondBridgeAssets(res, resolveBaseUrlFromReq(req), isAdmin ? undefined : u.id).catch((err) => {
+          if (!res.headersSent) {
+            res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur registre d’actifs.' });
+          }
         });
       });
     }
 
-    ensureSelfPlatformCanonicalAsset(resolveBaseUrlFromReq(req));
-    const assets = listCanonicalAssets({
-      ownerUserId,
-      includePlatformSelf: true,
-      limit: 200,
-    });
-    const platformRollup = getRollupTotals({ scopeType: 'platform', days: 30 });
-    const localRollup = getRollupTotals({ scopeType: 'local_store', days: 30 });
-
-    res.json({
-      source_product: 'whatsads',
-      schema_version: '2.0',
-      self_platform_tracked: true,
-      assets: assets.map((a) => ({
-        canonical_site_id: a.canonicalSiteId,
-        asset_kind: a.assetKind,
-        label: a.label,
-        url: a.url,
-        domain: a.domain,
-        country_code: a.countryCode,
-        verification_status: a.verificationStatus,
-        is_self_platform: a.isSelfPlatform,
-        seo_sync_status: a.seoSyncStatus,
-        updated_at: a.updatedAt,
-      })),
-      compact_rollups_30d: {
-        platform: platformRollup,
-        local_commerce: localRollup,
-      },
-    });
+    await respondBridgeAssets(res, resolveBaseUrlFromReq(req), ownerUserId);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur registre d’actifs.' });
   }

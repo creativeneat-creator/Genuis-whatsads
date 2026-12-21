@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { ensureOperationalTablesFreshFromSupabase } from '../db/supabaseCache.service.ts';
 import {
   ADMIN_ROLES,
   authenticateSession,
@@ -21,9 +22,14 @@ function resolveBaseUrl(req: { protocol: string; get: (h: string) => string | un
 
 export const smartLinksRouter = Router();
 
-smartLinksRouter.get('/', authenticateSession, (req: AuthRequest, res) => {
-  const isAdmin = ADMIN_ROLES.includes(req.user!.role) && req.query.scope === 'all';
-  res.json({ links: listUserSmartLinks(req.user!.id, isAdmin) });
+smartLinksRouter.get('/', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('smart_links_list', ['smart_links'], 10_000);
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role) && req.query.scope === 'all';
+    res.json({ links: listUserSmartLinks(req.user!.id, isAdmin) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Smart Links.' });
+  }
 });
 
 smartLinksRouter.post('/', authenticateSession, (req: AuthRequest, res) => {
@@ -51,17 +57,27 @@ smartLinksRouter.post('/', authenticateSession, (req: AuthRequest, res) => {
   }
 });
 
-smartLinksRouter.get('/analytics', authenticateSession, (req: AuthRequest, res) => {
-  const isAdmin = ADMIN_ROLES.includes(req.user!.role) && req.query.scope === 'all';
-  const includeRawIp = req.user!.role !== 'publisher';
-  res.json(getSmartLinkAnalytics(req.user!.id, isAdmin, includeRawIp));
+smartLinksRouter.get('/analytics', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('smart_links_analytics', ['smart_links', 'smart_link_events'], 10_000);
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role) && req.query.scope === 'all';
+    const includeRawIp = req.user!.role !== 'publisher';
+    res.json(getSmartLinkAnalytics(req.user!.id, isAdmin, includeRawIp));
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytics Smart Links.' });
+  }
 });
 
-smartLinksRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
-  res.json({
-    links: listUserSmartLinks(req.user!.id, true),
-    analytics: getSmartLinkAnalytics(req.user!.id, true),
-  });
+smartLinksRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_ROLES), async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('smart_links_admin', ['smart_links', 'smart_link_events'], 10_000);
+    res.json({
+      links: listUserSmartLinks(req.user!.id, true),
+      analytics: getSmartLinkAnalytics(req.user!.id, true),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur overview Smart Links.' });
+  }
 });
 
 smartLinksRouter.delete('/:id', authenticateSession, (req: AuthRequest, res) => {
@@ -76,6 +92,7 @@ smartLinksRouter.delete('/:id', authenticateSession, (req: AuthRequest, res) => 
 
 smartLinksRouter.get('/:id/qr', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('smart_links_list', ['smart_links'], 10_000);
     const isAdmin = ADMIN_ROLES.includes(req.user!.role);
     const data = await generateSmartLinkQr(String(req.params.id), req.user!.id, resolveBaseUrl(req), isAdmin);
     res.json(data);

@@ -156,8 +156,8 @@ export async function createTrackingLink(params: {
 
   db.prepare(`
     INSERT INTO tracking_links (id, code, campaign_id, reservation_id, publisher_id, destination_url, utm_params, qr_data_url, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, code, params.campaignId, params.reservationId ?? null, params.publisherId ?? null, params.destinationUrl, utm, qrDataUrl, now);
+    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+  `).run(id, code, params.campaignId, params.reservationId ?? null, params.publisherId ?? null, params.destinationUrl, utm, now);
 
   return { id, code, shortUrl, impressionPixelUrl, impressionPixelHtml, qrDataUrl, utm };
 }

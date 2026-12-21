@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { ensureOperationalTablesFreshFromSupabase } from '../db/supabaseCache.service.ts';
 import { ADMIN_ROLES, authenticateSession, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { isFeatureEnabled } from '../modules/asset-registry/assetRegistry.service.ts';
 import {
@@ -49,8 +50,9 @@ localCommerceRouter.use((_req, res, next) => {
 // =============================================================================
 // Public Mini-Google Discovery Search (no auth, zero affiliate/private exposure)
 // =============================================================================
-localCommerceRouter.get('/public/search', (req, res) => {
+localCommerceRouter.get('/public/search', async (req, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('local_commerce_public', ['businesses', 'business_products'], 15_000);
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const country = typeof req.query.country === 'string' ? req.query.country : null;
     const city = typeof req.query.city === 'string' ? req.query.city : null;
@@ -133,22 +135,45 @@ localCommerceRouter.post('/public/:slug/order', (req, res) => {
 // =============================================================================
 // Authenticated merchant workspace & publisher local affiliation routes
 // =============================================================================
-localCommerceRouter.get('/affiliate-offers', authenticateSession, (req: AuthRequest, res) => {
-  const country = typeof req.query?.country === 'string' ? req.query.country : req.user?.countryCode;
-  res.json({ offers: getPublicAffiliateStorefronts(country, 30) });
+localCommerceRouter.get('/affiliate-offers', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('local_commerce_offers', ['businesses', 'business_products'], 15_000);
+    const country = typeof req.query?.country === 'string' ? req.query.country : req.user?.countryCode;
+    res.json({ offers: getPublicAffiliateStorefronts(country, 30) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement offres affiliées.' });
+  }
 });
 
-localCommerceRouter.get('/publisher/dashboard', authenticateSession, (req: AuthRequest, res) => {
-  const country = typeof req.query?.country === 'string' ? req.query.country : req.user?.countryCode;
-  res.json(getPublisherAffiliateDashboard(req.user!.id, country));
+localCommerceRouter.get('/publisher/dashboard', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'local_commerce_publisher_dash',
+      ['businesses', 'business_orders', 'daily_traffic_rollups'],
+      15_000
+    );
+    const country = typeof req.query?.country === 'string' ? req.query.country : req.user?.countryCode;
+    res.json(getPublisherAffiliateDashboard(req.user!.id, country));
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement tableau éditeur.' });
+  }
 });
 
-localCommerceRouter.get('/admin/businesses', authenticateSession, (req: AuthRequest, res) => {
+localCommerceRouter.get('/admin/businesses', authenticateSession, async (req: AuthRequest, res) => {
   if (!ADMIN_ROLES.includes(req.user!.role)) {
     res.status(403).json({ error: 'Accès réservé aux administrateurs.' });
     return;
   }
-  res.json({ businesses: listAllBusinessesForAdmin(150) });
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'local_commerce_admin',
+      ['businesses', 'business_products', 'business_orders'],
+      10_000
+    );
+    res.json({ businesses: listAllBusinessesForAdmin(150) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement vitrines admin.' });
+  }
 });
 
 localCommerceRouter.patch('/admin/businesses/:id/affiliate', authenticateSession, (req: AuthRequest, res) => {
@@ -175,12 +200,21 @@ localCommerceRouter.patch('/admin/businesses/:id/affiliate', authenticateSession
   }
 });
 
-localCommerceRouter.get('/my-businesses', authenticateSession, (req: AuthRequest, res) => {
-  const userId = req.user!.id;
-  const clientId = typeof req.query?.clientId === 'string' ? req.query.clientId : null;
-  const businesses = listUserBusinesses(userId, clientId);
-  const studioAssets = listUserStudioAssetsForCommerce(userId);
-  res.json({ businesses, studioAssets });
+localCommerceRouter.get('/my-businesses', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'local_commerce_my',
+      ['businesses', 'business_products', 'ai_studio_assets'],
+      10_000
+    );
+    const userId = req.user!.id;
+    const clientId = typeof req.query?.clientId === 'string' ? req.query.clientId : null;
+    const businesses = listUserBusinesses(userId, clientId);
+    const studioAssets = listUserStudioAssetsForCommerce(userId);
+    res.json({ businesses, studioAssets });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement de vos vitrines.' });
+  }
 });
 
 localCommerceRouter.post('/businesses', authenticateSession, (req: AuthRequest, res) => {
@@ -235,22 +269,31 @@ localCommerceRouter.post('/businesses', authenticateSession, (req: AuthRequest, 
   }
 });
 
-localCommerceRouter.get('/businesses/:id/details', authenticateSession, (req: AuthRequest, res) => {
-  const userId = req.user!.id;
-  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
-  const biz = getBusinessByIdForOwner(String(req.params.id), userId, isAdmin);
-  if (!biz) {
-    res.status(404).json({ error: 'Vitrine introuvable.' });
-    return;
+localCommerceRouter.get('/businesses/:id/details', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `local_commerce_detail_${req.params.id}`,
+      ['businesses', 'business_products', 'business_orders', 'daily_traffic_rollups', 'business_events'],
+      5_000
+    );
+    const userId = req.user!.id;
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const biz = getBusinessByIdForOwner(String(req.params.id), userId, isAdmin);
+    if (!biz) {
+      res.status(404).json({ error: 'Vitrine introuvable.' });
+      return;
+    }
+    res.json({
+      business: biz,
+      products: listBusinessProducts(biz.id),
+      orders: listBusinessOrders(biz.id, userId, isAdmin),
+      stats: getBusinessDashboardStats(biz.id, 30),
+      roas: getBusinessRoasSummary(biz.id),
+      affiliateSummary: getBusinessAffiliateSummary(biz.id),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement détails vitrine.' });
   }
-  res.json({
-    business: biz,
-    products: listBusinessProducts(biz.id),
-    orders: listBusinessOrders(biz.id, userId, isAdmin),
-    stats: getBusinessDashboardStats(biz.id, 30),
-    roas: getBusinessRoasSummary(biz.id),
-    affiliateSummary: getBusinessAffiliateSummary(biz.id),
-  });
 });
 
 localCommerceRouter.delete('/businesses/:id', authenticateSession, (req: AuthRequest, res) => {

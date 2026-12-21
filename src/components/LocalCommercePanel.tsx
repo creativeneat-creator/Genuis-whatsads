@@ -846,7 +846,7 @@ export function LocalCommercePanel({
     setMediaUploading(true);
     setError(null);
     try {
-      const uploaded = await uploadMediaFile(file, 'ads', { commitMode: 'permanent' });
+      const uploaded = await uploadMediaFile(file, 'storefronts', { commitMode: 'permanent' });
       if (target === 'logo') {
         setBizForm((p) => ({ ...p, logoUrl: uploaded.secureUrl }));
       } else if (target === 'cover') {

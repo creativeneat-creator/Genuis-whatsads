@@ -2919,8 +2919,8 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
           | { id: string; provider: string; public_id: string }
           | undefined;
         if (mediaRow) {
-          if (mediaRow.provider === 'cloudflare_r2' && mediaRow.public_id) {
-            r2KeysToDelete.add(mediaRow.public_id);
+          if (mediaRow.public_id) {
+            await deleteFromCloudflareR2(mediaRow.public_id, mediaRow.provider).catch(() => false);
           }
           mediaIdsToDelete.push(mediaRow.id);
         }
@@ -2991,8 +2991,8 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
 
   if (expiredMediaRows.length > 0) {
     for (const mRow of expiredMediaRows) {
-      if (mRow.provider === 'cloudflare_r2' && mRow.public_id) {
-        const deleted = await deleteFromCloudflareR2(mRow.public_id).catch(() => false);
+      if (mRow.public_id) {
+        const deleted = await deleteFromCloudflareR2(mRow.public_id, mRow.provider).catch(() => false);
         if (deleted) purgedR2Objects += 1;
       }
     }

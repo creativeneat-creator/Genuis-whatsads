@@ -54,6 +54,8 @@ import {
   Pin,
   Power,
   Wand2,
+  HardDrive,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { AdminSanctionsPanel } from './AdminSanctionsPanel.tsx';
@@ -117,7 +119,11 @@ interface DatabaseInventoryPayload {
     databaseUrlConfigured: boolean;
     supabaseUrlConfigured: boolean;
     supabaseServiceRoleConfigured: boolean;
+    backblazeConfigured?: boolean;
+    backblazeEnabled?: boolean;
     cloudflareConfigured: boolean;
+    cloudflareEnabled?: boolean;
+    activeStorageProvider?: 'backblaze_b2' | 'cloudflare_r2';
     googleOAuthConfigured: boolean;
     facebookOAuthConfigured: boolean;
     tiktokOAuthConfigured?: boolean;
@@ -126,6 +132,63 @@ interface DatabaseInventoryPayload {
     youtubeApiConfigured?: boolean;
     youtubeOAuthConfigured?: boolean;
   };
+}
+
+interface DualStorageOverviewPayload {
+  settings: {
+    activeProvider: 'backblaze_b2' | 'cloudflare_r2';
+    b2Enabled: boolean;
+    r2Enabled: boolean;
+    autoFailoverEnabled: boolean;
+    zeroBase64InSupabase: boolean;
+    bucketPrivateMode: boolean;
+    updatedAt: string | null;
+  };
+  backblaze: {
+    configured: boolean;
+    enabled: boolean;
+    bucketName: string | null;
+    endpointHost: string | null;
+    region: string | null;
+    publicUrl: string | null;
+    bucketPrivateMode: boolean;
+    provider: 'backblaze_b2';
+  };
+  cloudflare: {
+    configured: boolean;
+    enabled: boolean;
+    bucketName: string | null;
+    accountId: string | null;
+    publicUrl: string | null;
+    bucketPrivateMode: boolean;
+    provider: 'cloudflare_r2';
+  };
+  effectiveUploadProvider: 'backblaze_b2' | 'cloudflare_r2' | 'local_ephemeral';
+  stats: {
+    mediaAssetsTotal: number;
+    mediaAssetsBackblaze: number;
+    mediaAssetsCloudflare: number;
+    mediaAssetsLocalEphemeral: number;
+    mediaAssetsPublicCount: number;
+    mediaAssetsPrivateCount: number;
+    mediaAssetsWithBase64: number;
+    mediaAssetsBytesBackblaze: number;
+    mediaAssetsBytesCloudflare: number;
+    studioAssetsWithBlobs: number;
+    studioAudioWithBlobs: number;
+    trackingLinksWithQrBlob: number;
+  };
+}
+
+interface SupabaseBloatPurgeReportPayload {
+  backfilledMediaCount: number;
+  sqliteScrubbedRows: number;
+  pgScrubbedRows: number;
+  pgConnected: boolean;
+  pgBeforeBytes: number | null;
+  pgAfterBytes: number | null;
+  pgFreedBytes: number | null;
+  vacuumedTables: string[];
 }
 
 export interface PricingRule {
@@ -355,6 +418,14 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [dbInventory, setDbInventory] = useState<DatabaseInventoryPayload | null>(null);
   const [syncingDb, setSyncingDb] = useState(false);
+  const [storageOverview, setStorageOverview] = useState<DualStorageOverviewPayload | null>(null);
+  const [savingStorageConfig, setSavingStorageConfig] = useState(false);
+  const [migratingStorage, setMigratingStorage] = useState(false);
+  const [purgingBloat, setPurgingBloat] = useState(false);
+  const [migrateDeleteSource, setMigrateDeleteSource] = useState(false);
+  const [migrateSwitchActive, setMigrateSwitchActive] = useState(true);
+  const [trimColdLogsDays, setTrimColdLogsDays] = useState('0');
+  const [lastBloatReport, setLastBloatReport] = useState<SupabaseBloatPurgeReportPayload | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -910,6 +981,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
       })
       .catch(() => {});
     apiRequest<DatabaseInventoryPayload>('/api/v1/admin/database-inventory').then(setDbInventory).catch(() => {});
+    apiRequest<DualStorageOverviewPayload>('/api/v1/admin/storage-overview').then(setStorageOverview).catch(() => {});
     apiRequest<{ rules: PricingRule[] }>('/api/v1/admin/pricing-rules')
       .then((res) => {
         const r = res.rules || [];
@@ -2086,6 +2158,158 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
           loadAdmin();
         } catch (e2: unknown) {
           setErr(e2 instanceof Error ? e2.message : 'Impossible de supprimer les comptes de test.');
+        }
+      },
+    });
+  };
+
+  const updateStorageConfig = async (patch: {
+    activeProvider?: 'backblaze_b2' | 'cloudflare_r2';
+    b2Enabled?: boolean;
+    r2Enabled?: boolean;
+    autoFailoverEnabled?: boolean;
+    zeroBase64InSupabase?: boolean;
+    bucketPrivateMode?: boolean;
+  }) => {
+    setSavingStorageConfig(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await apiRequest<{
+        overview: DualStorageOverviewPayload;
+        inventory: DatabaseInventoryPayload;
+      }>('/api/v1/admin/storage-config', {
+        method: 'PUT',
+        body: patch,
+      });
+      setStorageOverview(res.overview);
+      setDbInventory(res.inventory);
+      setMsg(
+        `Configuration stockage mise à jour : fournisseur principal ${
+          res.overview.settings.activeProvider === 'backblaze_b2' ? 'Backblaze B2' : 'Cloudflare R2'
+        }.`
+      );
+    } catch (e2: unknown) {
+      setErr(e2 instanceof Error ? e2.message : 'Erreur mise à jour stockage.');
+    } finally {
+      setSavingStorageConfig(false);
+    }
+  };
+
+  const runStorageMigration = (fromProvider: 'backblaze_b2' | 'cloudflare_r2', toProvider: 'backblaze_b2' | 'cloudflare_r2') => {
+    const fromLabel = fromProvider === 'backblaze_b2' ? 'Backblaze B2' : 'Cloudflare R2';
+    const toLabel = toProvider === 'backblaze_b2' ? 'Backblaze B2' : 'Cloudflare R2';
+    askConfirm({
+      title: `Transférer les médias : ${fromLabel} → ${toLabel}`,
+      message: `Copier tous les médias stockés sur ${fromLabel} vers ${toLabel}${
+        migrateSwitchActive ? ` puis activer ${toLabel} comme stockage principal` : ''
+      }${migrateDeleteSource ? ' et supprimer les copies sources après vérification' : ' (en gardant les sources par sécurité)'} ?`,
+      confirmLabel: `Migrer vers ${toLabel}`,
+      danger: migrateDeleteSource,
+      onConfirm: async () => {
+        setMigratingStorage(true);
+        setErr(null);
+        setMsg(null);
+        try {
+          let totalMigrated = 0;
+          let totalDeleted = 0;
+          let totalFailed = 0;
+          let remaining = 1;
+          let rounds = 0;
+
+          while (remaining > 0 && rounds < 20) {
+            rounds += 1;
+            const res = await apiRequest<{
+              migration: {
+                migratedCount: number;
+                skippedCount: number;
+                failedCount: number;
+                remainingCount: number;
+                deletedFromSourceCount: number;
+                errors: string[];
+              };
+              overview: DualStorageOverviewPayload;
+              inventory: DatabaseInventoryPayload;
+            }>('/api/v1/admin/storage/migrate', {
+              method: 'POST',
+              body: {
+                fromProvider,
+                toProvider,
+                batchSize: 50,
+                deleteSource: migrateDeleteSource,
+                switchActiveOnComplete: migrateSwitchActive,
+              },
+            });
+
+            totalMigrated += res.migration.migratedCount;
+            totalDeleted += res.migration.deletedFromSourceCount;
+            totalFailed += res.migration.failedCount;
+            remaining = res.migration.remainingCount;
+            setStorageOverview(res.overview);
+            setDbInventory(res.inventory);
+
+            if (res.migration.migratedCount === 0 || res.migration.failedCount > 0) {
+              if (res.migration.errors.length > 0) {
+                setErr(`Transfert partiel : ${res.migration.errors[0]}`);
+              }
+              break;
+            }
+          }
+
+          setMsg(
+            `Migration ${fromLabel} → ${toLabel} terminée : ${totalMigrated} objet(s) transféré(s)${
+              totalDeleted > 0 ? `, ${totalDeleted} supprimé(s) sur la source` : ''
+            }, ${remaining} restant(s)${totalFailed > 0 ? `, ${totalFailed} erreur(s)` : ''}.`
+          );
+        } catch (e2: unknown) {
+          setErr(e2 instanceof Error ? e2.message : 'Erreur lors du transfert de stockage.');
+        } finally {
+          setMigratingStorage(false);
+        }
+      },
+    });
+  };
+
+  const runPurgeSupabaseBloat = () => {
+    const days = Number(trimColdLogsDays || 0);
+    askConfirm({
+      title: 'Purger les Base64 & Compacter Supabase (VACUUM FULL)',
+      message: `Cette action décharge les éventuels médias locaux vers le stockage actif, met à NULL toutes les colonnes Base64/QR lourdes, nettoie les sessions expirées${
+        days > 0 ? ` et supprime les logs de télémétrie de plus de ${days} jours` : ''
+      }, puis exécute VACUUM FULL sur Supabase pour libérer l'espace disque des 500 Mo.`,
+      confirmLabel: 'Purger & Compacter maintenant',
+      danger: days > 0,
+      onConfirm: async () => {
+        setPurgingBloat(true);
+        setErr(null);
+        setMsg(null);
+        try {
+          const res = await apiRequest<{
+            report: SupabaseBloatPurgeReportPayload;
+            overview: DualStorageOverviewPayload;
+            inventory: DatabaseInventoryPayload;
+          }>('/api/v1/admin/database/purge-bloat', {
+            method: 'POST',
+            body: {
+              trimColdLogsDays: days,
+              vacuumFull: true,
+            },
+          });
+          setLastBloatReport(res.report);
+          setStorageOverview(res.overview);
+          setDbInventory(res.inventory);
+          const freedMb =
+            res.report.pgFreedBytes !== null
+              ? `${(res.report.pgFreedBytes / (1024 * 1024)).toFixed(2)} Mo libérés sur Supabase`
+              : `${res.report.sqliteScrubbedRows} ligne(s) nettoyée(s) localement`;
+          setMsg(
+            `Purge & compactage terminés (${res.report.backfilledMediaCount} média(s) transféré(s) vers le cloud, ${freedMb}).`
+          );
+          loadAdmin();
+        } catch (e2: unknown) {
+          setErr(e2 instanceof Error ? e2.message : 'Erreur lors de la purge & compactage Supabase.');
+        } finally {
+          setPurgingBloat(false);
         }
       },
     });
@@ -7216,22 +7440,43 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
 
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
             {[
-              { label: 'PostgreSQL / Supabase', ok: dbInventory.integrations.databaseUrlConfigured },
-              { label: 'Supabase URL', ok: dbInventory.integrations.supabaseUrlConfigured },
-              { label: 'Supabase Service Role', ok: dbInventory.integrations.supabaseServiceRoleConfigured },
-              { label: 'Cloudflare Médias (R2)', ok: dbInventory.integrations.cloudflareConfigured },
-              { label: 'Google OAuth', ok: dbInventory.integrations.googleOAuthConfigured },
-              { label: 'Facebook OAuth', ok: dbInventory.integrations.facebookOAuthConfigured },
-              { label: 'TikTok OAuth', ok: Boolean(dbInventory.integrations.tiktokOAuthConfigured) },
-              { label: 'Instagram Graph', ok: Boolean(dbInventory.integrations.instagramOAuthConfigured) },
-              { label: 'Telegram Bot', ok: Boolean(dbInventory.integrations.telegramBotConfigured) },
-              { label: 'YouTube Data API v3', ok: Boolean(dbInventory.integrations.youtubeApiConfigured) },
-              { label: 'YouTube OAuth', ok: Boolean(dbInventory.integrations.youtubeOAuthConfigured) },
+              { label: 'PostgreSQL / Supabase', ok: dbInventory.integrations.databaseUrlConfigured, statusText: dbInventory.integrations.databaseUrlConfigured ? 'Connecté' : 'En attente' },
+              { label: 'Supabase URL', ok: dbInventory.integrations.supabaseUrlConfigured, statusText: dbInventory.integrations.supabaseUrlConfigured ? 'Connecté' : 'En attente' },
+              { label: 'Supabase Service Role', ok: dbInventory.integrations.supabaseServiceRoleConfigured, statusText: dbInventory.integrations.supabaseServiceRoleConfigured ? 'Connecté' : 'En attente' },
+              {
+                label: 'Backblaze B2 Médias',
+                ok: Boolean(dbInventory.integrations.backblazeConfigured && dbInventory.integrations.backblazeEnabled !== false),
+                statusText: dbInventory.integrations.backblazeConfigured
+                  ? dbInventory.integrations.backblazeEnabled === false
+                    ? 'Désactivé'
+                    : dbInventory.integrations.activeStorageProvider === 'backblaze_b2'
+                      ? 'Actif (Principal)'
+                      : 'Prêt (Standby)'
+                  : 'En attente clés',
+              },
+              {
+                label: 'Cloudflare R2 Médias',
+                ok: Boolean(dbInventory.integrations.cloudflareConfigured && dbInventory.integrations.cloudflareEnabled),
+                statusText: dbInventory.integrations.cloudflareConfigured
+                  ? dbInventory.integrations.cloudflareEnabled
+                    ? dbInventory.integrations.activeStorageProvider === 'cloudflare_r2'
+                      ? 'Actif (Principal)'
+                      : 'Activé (Standby)'
+                    : 'Désactivé'
+                  : 'En attente clés',
+              },
+              { label: 'Google OAuth', ok: dbInventory.integrations.googleOAuthConfigured, statusText: dbInventory.integrations.googleOAuthConfigured ? 'Connecté' : 'En attente' },
+              { label: 'Facebook OAuth', ok: dbInventory.integrations.facebookOAuthConfigured, statusText: dbInventory.integrations.facebookOAuthConfigured ? 'Connecté' : 'En attente' },
+              { label: 'TikTok OAuth', ok: Boolean(dbInventory.integrations.tiktokOAuthConfigured), statusText: dbInventory.integrations.tiktokOAuthConfigured ? 'Connecté' : 'En attente' },
+              { label: 'Instagram Graph', ok: Boolean(dbInventory.integrations.instagramOAuthConfigured), statusText: dbInventory.integrations.instagramOAuthConfigured ? 'Connecté' : 'En attente' },
+              { label: 'Telegram Bot', ok: Boolean(dbInventory.integrations.telegramBotConfigured), statusText: dbInventory.integrations.telegramBotConfigured ? 'Connecté' : 'En attente' },
+              { label: 'YouTube Data API v3', ok: Boolean(dbInventory.integrations.youtubeApiConfigured), statusText: dbInventory.integrations.youtubeApiConfigured ? 'Connecté' : 'En attente' },
+              { label: 'YouTube OAuth', ok: Boolean(dbInventory.integrations.youtubeOAuthConfigured), statusText: dbInventory.integrations.youtubeOAuthConfigured ? 'Connecté' : 'En attente' },
             ].map((item) => (
               <div key={item.label} className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1">
                 <div className="text-[11px] text-slate-500">{item.label}</div>
                 <div className={`font-semibold ${item.ok ? 'text-emerald-700' : 'text-amber-700'}`}>
-                  {item.ok ? 'Connecté' : 'En attente'}
+                  {item.statusText}
                 </div>
               </div>
             ))}
@@ -7254,6 +7499,320 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
               </span>
             )}
           </div>
+
+          {storageOverview && (
+            <div className="bg-white border border-slate-200 rounded-3xl p-5 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                    <HardDrive className="w-4 h-4 text-emerald-600" />
+                    Stockage Médias Dual (Backblaze B2 ↔ Cloudflare R2) & Compactage Supabase 500 Mo
+                  </div>
+                  <p className="text-xs text-slate-500 max-w-3xl">
+                    Zéro Base64 stocké dans Supabase PostgreSQL : les médias, rendus IA Studio et documents lourds partent vers Backblaze B2 (10 Go gratuits, 6,95 $/To) ou Cloudflare R2, avec bascule ou transfert complet à la demande.
+                  </p>
+                </div>
+                <span className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold">
+                  Upload actif :{' '}
+                  {storageOverview.effectiveUploadProvider === 'backblaze_b2'
+                    ? 'Backblaze B2'
+                    : storageOverview.effectiveUploadProvider === 'cloudflare_r2'
+                      ? 'Cloudflare R2'
+                      : 'Cache disque local (hors DB)'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
+                <div className="lg:col-span-6 space-y-4">
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                    <div className="font-bold text-slate-900">1. Fournisseur Principal & Activation Individuelle</div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={savingStorageConfig}
+                        onClick={() => void updateStorageConfig({ activeProvider: 'backblaze_b2', b2Enabled: true })}
+                        className={`p-3 rounded-2xl border text-left transition ${
+                          storageOverview.settings.activeProvider === 'backblaze_b2'
+                            ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="font-bold flex items-center justify-between">
+                          <span>Backblaze B2</span>
+                          {storageOverview.settings.activeProvider === 'backblaze_b2' && (
+                            <span className="text-[10px] font-bold text-emerald-700">Principal</span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-1">
+                          {storageOverview.backblaze.configured
+                            ? `Bucket: ${storageOverview.backblaze.bucketName}`
+                            : 'Clés B2_* à renseigner'}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingStorageConfig}
+                        onClick={() => void updateStorageConfig({ activeProvider: 'cloudflare_r2', r2Enabled: true })}
+                        className={`p-3 rounded-2xl border text-left transition ${
+                          storageOverview.settings.activeProvider === 'cloudflare_r2'
+                            ? 'border-emerald-500 bg-emerald-50 text-emerald-950'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="font-bold flex items-center justify-between">
+                          <span>Cloudflare R2</span>
+                          {storageOverview.settings.activeProvider === 'cloudflare_r2' && (
+                            <span className="text-[10px] font-bold text-emerald-700">Principal</span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-1">
+                          {storageOverview.cloudflare.configured
+                            ? `Bucket: ${storageOverview.cloudflare.bucketName}`
+                            : 'Clés R2 à renseigner'}
+                        </div>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={savingStorageConfig}
+                        onClick={() => void updateStorageConfig({ b2Enabled: !storageOverview.settings.b2Enabled })}
+                        className={`flex items-center justify-between px-3 py-2 rounded-xl border font-semibold ${
+                          storageOverview.settings.b2Enabled
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        <span>Backblaze B2</span>
+                        <span>{storageOverview.settings.b2Enabled ? 'Activé' : 'Désactivé'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingStorageConfig}
+                        onClick={() => void updateStorageConfig({ r2Enabled: !storageOverview.settings.r2Enabled })}
+                        className={`flex items-center justify-between px-3 py-2 rounded-xl border font-semibold ${
+                          storageOverview.settings.r2Enabled
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        <span>Cloudflare R2</span>
+                        <span>{storageOverview.settings.r2Enabled ? 'Activé' : 'Désactivé'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingStorageConfig}
+                        onClick={() =>
+                          void updateStorageConfig({ autoFailoverEnabled: !storageOverview.settings.autoFailoverEnabled })
+                        }
+                        className={`flex items-center justify-between px-3 py-2 rounded-xl border font-semibold ${
+                          storageOverview.settings.autoFailoverEnabled
+                            ? 'border-sky-200 bg-sky-50 text-sky-800'
+                            : 'border-slate-200 bg-white text-slate-600'
+                        }`}
+                      >
+                        <span>Failover Auto</span>
+                        <span>{storageOverview.settings.autoFailoverEnabled ? 'ON' : 'OFF'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingStorageConfig}
+                        onClick={() =>
+                          void updateStorageConfig({ zeroBase64InSupabase: !storageOverview.settings.zeroBase64InSupabase })
+                        }
+                        className={`flex items-center justify-between px-3 py-2 rounded-xl border font-semibold ${
+                          storageOverview.settings.zeroBase64InSupabase
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : 'border-amber-200 bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        <span>Zéro Base64 PG</span>
+                        <span>{storageOverview.settings.zeroBase64InSupabase ? 'Strict' : 'Relâché'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={savingStorageConfig}
+                        onClick={() =>
+                          void updateStorageConfig({ bucketPrivateMode: !storageOverview.settings.bucketPrivateMode })
+                        }
+                        className={`col-span-2 flex items-center justify-between px-3 py-2 rounded-xl border font-semibold ${
+                          storageOverview.settings.bucketPrivateMode
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                            : 'border-amber-200 bg-amber-50 text-amber-900'
+                        }`}
+                      >
+                        <span>Bucket Privé (SigV4 + Séparation Public/Privé)</span>
+                        <span>
+                          {storageOverview.settings.bucketPrivateMode
+                            ? `Activé (${storageOverview.stats.mediaAssetsPublicCount} publics / ${storageOverview.stats.mediaAssetsPrivateCount} privés)`
+                            : 'Bucket Public'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-sky-50 border border-sky-200 rounded-2xl p-3.5 text-[11px] text-sky-900 leading-relaxed space-y-1.5">
+                    <div>
+                      <strong>Bucket Privé Backblaze B2 ↔ Public visible sans exposition :</strong> le bucket reste <strong>100 % privé</strong>. Les médias destinés au public (vitrines, bannières Web Ads, créas publiées, avatars) passent par <code className="font-mono">/api/v1/media/public/:id</code> (cache ETag 1 an + Cloudflare CDN), tandis que les captures de preuves et documents (<code className="font-mono">proofs/</code>, <code className="font-mono">docs/</code>, <code className="font-mono">private/</code>) exigent une session authentifiée autorisée.
+                    </div>
+                    <div className="text-sky-800">
+                      Lorsque vous connecterez votre propre domaine sur Cloudflare Free, ajoutez simplement une règle de cache sur <code className="font-mono">/api/v1/media/public/*</code> pour absorber le trafic CDN mondial sans jamais ouvrir le bucket B2 en public.
+                    </div>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-6 space-y-4">
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                    <div className="font-bold text-slate-900">2. Migration des Objets & Audit Poids Base de Données</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500">Backblaze B2</div>
+                        <div className="font-extrabold text-slate-900 text-sm">
+                          {storageOverview.stats.mediaAssetsBackblaze}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {(storageOverview.stats.mediaAssetsBytesBackblaze / (1024 * 1024)).toFixed(2)} Mo
+                        </div>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500">Cloudflare R2</div>
+                        <div className="font-extrabold text-slate-900 text-sm">
+                          {storageOverview.stats.mediaAssetsCloudflare}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {(storageOverview.stats.mediaAssetsBytesCloudflare / (1024 * 1024)).toFixed(2)} Mo
+                        </div>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500">Cache Local</div>
+                        <div className="font-extrabold text-slate-900 text-sm">
+                          {storageOverview.stats.mediaAssetsLocalEphemeral}
+                        </div>
+                        <div className="text-[10px] text-slate-500">Hors DB</div>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500">Blobs Base64/QR</div>
+                        <div
+                          className={`font-extrabold text-sm ${
+                            storageOverview.stats.mediaAssetsWithBase64 +
+                              storageOverview.stats.studioAssetsWithBlobs +
+                              storageOverview.stats.studioAudioWithBlobs +
+                              storageOverview.stats.trackingLinksWithQrBlob >
+                            0
+                              ? 'text-rose-600'
+                              : 'text-emerald-600'
+                          }`}
+                        >
+                          {storageOverview.stats.mediaAssetsWithBase64 +
+                            storageOverview.stats.studioAssetsWithBlobs +
+                            storageOverview.stats.studioAudioWithBlobs +
+                            storageOverview.stats.trackingLinksWithQrBlob}
+                        </div>
+                        <div className="text-[10px] text-slate-500">À purger</div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-700 pt-1">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={migrateSwitchActive}
+                          onChange={(e) => setMigrateSwitchActive(e.target.checked)}
+                          className="rounded border-slate-300 text-emerald-600"
+                        />
+                        Basculer le principal une fois terminé
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={migrateDeleteSource}
+                          onChange={(e) => setMigrateDeleteSource(e.target.checked)}
+                          className="rounded border-slate-300 text-rose-600"
+                        />
+                        Supprimer la source après transfert
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={
+                          migratingStorage ||
+                          !storageOverview.backblaze.configured ||
+                          !storageOverview.cloudflare.configured
+                        }
+                        onClick={() => runStorageMigration('backblaze_b2', 'cloudflare_r2')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white font-bold text-xs"
+                      >
+                        <ArrowRightLeft className={`w-3.5 h-3.5 ${migratingStorage ? 'animate-spin' : ''}`} />
+                        Transférer Backblaze B2 → Cloudflare R2
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={
+                          migratingStorage ||
+                          !storageOverview.backblaze.configured ||
+                          !storageOverview.cloudflare.configured
+                        }
+                        onClick={() => runStorageMigration('cloudflare_r2', 'backblaze_b2')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 hover:bg-white disabled:opacity-45 text-slate-800 font-bold text-xs"
+                      >
+                        <ArrowRightLeft className="w-3.5 h-3.5" />
+                        Cloudflare R2 → Backblaze B2
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-rose-950">3. Libérer le Disque Supabase (500 Mo) — Purge & VACUUM FULL</div>
+                        <div className="text-[11px] text-rose-800">
+                          Efface Base64 historiques, QR enregistrés, sessions expirées et compacte physiquement Postgres.
+                        </div>
+                      </div>
+                      <select
+                        value={trimColdLogsDays}
+                        onChange={(e) => setTrimColdLogsDays(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-white text-xs font-semibold text-slate-800"
+                      >
+                        <option value="0">Conserver tous les logs analytiques</option>
+                        <option value="90">Purger logs analytiques &gt; 90 j</option>
+                        <option value="30">Purger logs analytiques &gt; 30 j</option>
+                      </select>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        disabled={purgingBloat}
+                        onClick={runPurgeSupabaseBloat}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-xs"
+                      >
+                        <Trash2 className={`w-3.5 h-3.5 ${purgingBloat ? 'animate-pulse' : ''}`} />
+                        {purgingBloat ? 'Compactage en cours...' : 'Purger Base64 & Compacter Supabase'}
+                      </button>
+
+                      {lastBloatReport && (
+                        <div className="text-[11px] font-semibold text-rose-950">
+                          {lastBloatReport.pgConnected && lastBloatReport.pgBeforeBytes !== null && lastBloatReport.pgAfterBytes !== null
+                            ? `Supabase : ${(lastBloatReport.pgBeforeBytes / (1024 * 1024)).toFixed(2)} Mo → ${(lastBloatReport.pgAfterBytes / (1024 * 1024)).toFixed(2)} Mo (${lastBloatReport.vacuumedTables.length} tables compactées)`
+                            : `SQLite local : ${lastBloatReport.sqliteScrubbedRows} ligne(s) nettoyée(s)`}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           <SmartFilterBar
             query={dbQuery}

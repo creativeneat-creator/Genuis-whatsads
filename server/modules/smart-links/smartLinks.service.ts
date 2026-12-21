@@ -2,7 +2,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import QRCode from 'qrcode';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
+import {
+  deleteRemotePostgresRow,
+  queueIncrementalPostgresRow,
+  schedulePostgresTablesSync,
+} from '../../db/sync.service.ts';
 import { incrementDailyRollup } from '../asset-registry/assetRegistry.service.ts';
 import { resolveCountryGeo } from '../web-ads/geoCentroids.ts';
 import { extractRequestTelemetry } from '../tracking/telemetry.service.ts';
@@ -399,7 +403,13 @@ export function resolveSmartLinkRedirect(params: {
     });
   }
 
-  schedulePostgresTablesSync(['smart_links', 'smart_link_events'], 1000);
+  const insertedEv = db
+    .prepare('SELECT * FROM smart_link_events WHERE id = ?')
+    .get(eventId) as Record<string, unknown> | undefined;
+  if (insertedEv) {
+    queueIncrementalPostgresRow('smart_link_events', insertedEv);
+  }
+  schedulePostgresTablesSync(['smart_links'], 1000);
   return { targetUrl: finalUrl, link };
 }
 

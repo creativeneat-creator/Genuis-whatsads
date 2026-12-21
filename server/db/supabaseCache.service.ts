@@ -55,6 +55,12 @@ const DYNAMIC_CONFIG_TABLES: readonly DynamicTableSpec[] = [
     versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text`,
     reconcileDeletions: true,
   },
+  {
+    name: 'platform_feature_flags',
+    pk: 'flag_key',
+    versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text`,
+    reconcileDeletions: false,
+  },
 ];
 
 const OPERATIONAL_VERSION_EXPR: Record<string, { pk: string; versionExpr: string; reconcileDeletions?: boolean }> = {
@@ -120,9 +126,12 @@ const OPERATIONAL_VERSION_EXPR: Record<string, { pk: string; versionExpr: string
   referrals: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
   brand_safety_rules: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
   webhook_events: { pk: 'id', versionExpr: `COALESCE(MAX(received_at)::text, '') || '|' || COALESCE(MAX(processed_at)::text, '') || '|' || COUNT(*)::text` },
-  seo_keywords_radar: { pk: 'id', versionExpr: `COALESCE(MAX(last_checked_at)::text, '') || '|' || COUNT(*)::text` },
-  seo_competitors: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(last_crawled_at)::text, '') || '|' || COUNT(*)::text` },
+  seo_keywords_radar: { pk: 'id', versionExpr: `COALESCE(MAX(last_checked_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  seo_competitors: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(last_crawled_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
   seo_daily_audits: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
+  seo_bot_crawl_logs: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
+  seo_google_trends: { pk: 'id', versionExpr: `COALESCE(MAX(detected_at)::text, '') || '|' || COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  genuis_analytics_events: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
   legal_forensic_incidents: { pk: 'id', versionExpr: `COALESCE(MAX(occurred_at)::text, '') || '|' || COALESCE(MAX(judged_at)::text, '') || '|' || COUNT(*)::text` },
   legal_user_dossiers: { pk: 'user_id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
   community_profiles: { pk: 'user_id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
@@ -141,6 +150,34 @@ const OPERATIONAL_VERSION_EXPR: Record<string, { pk: string; versionExpr: string
   ai_studio_audio_tracks: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
   ai_studio_templates: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(remix_count)::text, '0') || '|' || COUNT(*)::text` },
   ai_studio_custom_backdrops: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  oauth_bridge_clients: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  oauth_bridge_codes: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(consumed_at)::text, '') || '|' || COUNT(*)::text` },
+  oauth_bridge_tokens: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(revoked_at)::text, '') || '|' || COUNT(*)::text` },
+  bridge_checkout_intents: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  bridge_webhook_deliveries: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(delivered_at)::text, '') || '|' || COUNT(*)::text` },
+  bridge_autopilot_proposals: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  canonical_assets: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  asset_mappings: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  asset_integration_events: { pk: 'id', versionExpr: `COALESCE(MAX(occurred_at)::text, '') || '|' || COALESCE(MAX(delivered_at)::text, '') || '|' || COUNT(*)::text` },
+  daily_traffic_rollups: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  businesses: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  business_products: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  business_orders: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  business_events: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
+  campaign_creative_links: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  websites: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  web_placements: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  web_campaigns: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  web_deals: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  web_ad_events: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
+  web_revenue_policies: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  web_placement_suggestions: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(decided_at)::text, '') || '|' || COUNT(*)::text` },
+  ad_seo_guard_alerts: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(resolved_at)::text, '') || '|' || COUNT(*)::text` },
+  web_score_contestations: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(resolved_at)::text, '') || '|' || COUNT(*)::text` },
+  sdk_apps: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  sdk_app_events: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
+  smart_links: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
+  smart_link_events: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
 };
 
 const BOOLEAN_COLS_BY_TABLE: Record<string, Set<string>> = {
@@ -189,6 +226,8 @@ const BOOLEAN_COLS_BY_TABLE: Record<string, Set<string>> = {
   ai_studio_audio_tracks: new Set(['is_official', 'active']),
   ai_studio_templates: new Set(['is_community_remix', 'is_admin_curated', 'active']),
   ai_studio_custom_backdrops: new Set(['is_light', 'active']),
+  oauth_bridge_clients: new Set(['active']),
+  platform_feature_flags: new Set(['enabled']),
 };
 
 const CONFIG_TTL_MS = 25_000;
@@ -203,8 +242,116 @@ let lastConfigCheckAt = 0;
 let lastGeoCheckAt = 0;
 let lastMarketplaceCheckAt = 0;
 let lastKnownGeoVersion: string | null = null;
+const DELTA_TS_COL_BY_TABLE: Record<string, string> = {
+  users: 'updated_at',
+  consents: 'recorded_at',
+  oauth_accounts: 'created_at',
+  push_subscriptions: 'updated_at',
+  webauthn_challenges: 'created_at',
+  notification_preferences: 'updated_at',
+  organizations: 'created_at',
+  advertiser_profiles: 'updated_at',
+  publisher_profiles: 'updated_at',
+  reputation_history: 'computed_at',
+  media_assets: 'created_at',
+  campaigns: 'updated_at',
+  campaign_ab_variants: 'updated_at',
+  worth_campaign_profiles: 'updated_at',
+  forecasts: 'created_at',
+  reservations: 'updated_at',
+  worth_policy_versions: 'created_at',
+  worth_media_variants: 'created_at',
+  worth_watermark_registry: 'created_at',
+  worth_device_attestations: 'verified_at',
+  worth_proof_sessions: 'updated_at',
+  worth_proofs: 'submitted_at',
+  worth_proof_analysis: 'analyzed_at',
+  worth_counter_observations: 'observed_at',
+  worth_risk_signals: 'created_at',
+  worth_fraud_relations: 'last_seen_at',
+  worth_evidence_scores: 'computed_at',
+  worth_decisions: 'decided_at',
+  worth_cases: 'updated_at',
+  worth_audit_logs: 'created_at',
+  tiktok_video_associations: 'updated_at',
+  tiktok_metric_snapshots: 'captured_at',
+  tiktok_fraud_signals: 'created_at',
+  tiktok_attribution_events: 'created_at',
+  youtube_action_protections: 'updated_at',
+  tracking_links: 'created_at',
+  wallets: 'updated_at',
+  ledger_transactions: 'created_at',
+  ledger_entries: 'created_at',
+  payouts: 'updated_at',
+  invoices: 'issued_at',
+  agency_invoices: 'created_at',
+  fraud_alerts: 'created_at',
+  support_tickets: 'updated_at',
+  contact_messages: 'created_at',
+  referrals: 'created_at',
+  legal_user_dossiers: 'updated_at',
+  community_profiles: 'updated_at',
+  community_challenges: 'created_at',
+  community_challenge_claims: 'claimed_at',
+  community_rewards: 'created_at',
+  community_reward_redemptions: 'redeemed_at',
+  community_certifications: 'created_at',
+  community_user_certifications: 'issued_at',
+  audit_logs: 'created_at',
+  ga4_comparison_snapshots: 'created_at',
+  ai_studio_wallets: 'updated_at',
+  ai_studio_transactions: 'created_at',
+  ai_studio_jobs: 'created_at',
+  sessions: 'created_at',
+  otp_challenges: 'created_at',
+  notifications: 'created_at',
+  seo_daily_audits: 'created_at',
+  seo_bot_crawl_logs: 'created_at',
+  genuis_analytics_events: 'created_at',
+  oauth_bridge_codes: 'created_at',
+  oauth_bridge_tokens: 'created_at',
+  bridge_checkout_intents: 'updated_at',
+  bridge_webhook_deliveries: 'created_at',
+  bridge_autopilot_proposals: 'updated_at',
+  canonical_assets: 'updated_at',
+  asset_mappings: 'updated_at',
+  asset_integration_events: 'occurred_at',
+  daily_traffic_rollups: 'updated_at',
+  business_orders: 'updated_at',
+  business_events: 'created_at',
+  websites: 'updated_at',
+  web_campaigns: 'updated_at',
+  web_deals: 'updated_at',
+  web_ad_events: 'created_at',
+  web_revenue_policies: 'updated_at',
+  web_placement_suggestions: 'created_at',
+  ad_seo_guard_alerts: 'created_at',
+  web_score_contestations: 'created_at',
+  sdk_apps: 'updated_at',
+  sdk_app_events: 'created_at',
+  smart_link_events: 'created_at',
+};
+
+const CAPPED_COLD_EVENT_TABLES = new Set([
+  'web_ad_events',
+  'smart_link_events',
+  'sdk_app_events',
+  'business_events',
+  'asset_integration_events',
+  'seo_bot_crawl_logs',
+  'genuis_analytics_events',
+]);
+
+function extractCountFromVersion(version: string): number {
+  const parts = String(version || '|0').split('|');
+  const last = Number(parts[parts.length - 1]);
+  return Number.isFinite(last) ? last : 0;
+}
+
 const lastKnownVersions = new Map<string, string>();
 const lastKnownOpVersions = new Map<string, string>();
+const lastKnownOpCount = new Map<string, number>();
+const lastOpSyncAtByTable = new Map<string, number>();
 const opScopeTimestamps = new Map<string, number>();
 let inFlightConfigRefresh: Promise<void> | null = null;
 let inFlightGeoRefresh: Promise<void> | null = null;
@@ -355,6 +502,8 @@ export function invalidateDynamicConfigCache(tables?: string[]): void {
   if (!tables || tables.length === 0) {
     lastKnownVersions.clear();
     lastKnownOpVersions.clear();
+    lastKnownOpCount.clear();
+    lastOpSyncAtByTable.clear();
     opScopeTimestamps.clear();
     lastKnownGeoVersion = null;
     lastGeoCheckAt = 0;
@@ -364,6 +513,8 @@ export function invalidateDynamicConfigCache(tables?: string[]): void {
   } else {
     for (const t of tables) {
       lastKnownOpVersions.delete(t);
+      lastKnownOpCount.delete(t);
+      lastOpSyncAtByTable.delete(t);
       if (t === 'system_settings') {
         invalidateSiteSettingsRamCache();
       }
@@ -623,9 +774,13 @@ export async function recordPushedTablesVersionFromPg(tableNames: string[]): Pro
       );
       const res = await pgQuery<Record<string, string>>(`SELECT ${parts.join(', ')}`);
       const row = res.rows[0] || {};
+      const syncedNow = Date.now();
       for (const t of relevantOp) {
         if (row[t] !== undefined) {
-          lastKnownOpVersions.set(t, String(row[t] || '|0'));
+          const ver = String(row[t] || '|0');
+          lastKnownOpVersions.set(t, ver);
+          lastKnownOpCount.set(t, extractCountFromVersion(ver));
+          lastOpSyncAtByTable.set(t, syncedNow);
         }
       }
     } catch {
@@ -877,36 +1032,74 @@ export async function ensureOperationalTablesFreshFromSupabase(
 
         try {
           let rows: Array<Record<string, unknown>> = [];
+          const remoteCount = extractCountFromVersion(remoteVer);
+          const prevCount = lastKnownOpCount.get(tableName);
+          const prevSyncAt = lastOpSyncAtByTable.get(tableName);
+          const deltaTsCol = DELTA_TS_COL_BY_TABLE[tableName];
+          const useDeltaQuery = Boolean(
+            !isEmpty &&
+              deltaTsCol &&
+              prevVer &&
+              prevCount !== undefined &&
+              remoteCount >= prevCount &&
+              prevSyncAt &&
+              !spec.reconcileDeletions
+          );
+
           if (!isEmpty) {
-            if (tableName === 'media_assets' || tableName === 'ai_studio_assets' || tableName === 'ai_studio_audio_tracks') {
+            let selectClause = '*';
+            if (
+              tableName === 'media_assets' ||
+              tableName === 'ai_studio_assets' ||
+              tableName === 'ai_studio_audio_tracks' ||
+              tableName === 'ai_studio_custom_backdrops' ||
+              tableName === 'tracking_links'
+            ) {
               const db = getDb();
               const localCols = db.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{ name: string }>;
-              const colSql = localCols
+              selectClause = localCols
                 .map((c) => {
                   if (tableName === 'media_assets' && c.name === 'data_base64') {
-                    return `CASE WHEN provider = 'cloudflare_r2' THEN NULL ELSE "data_base64" END AS "data_base64"`;
+                    return `CASE WHEN provider IN ('backblaze_b2', 'cloudflare_r2', 'local_ephemeral') THEN NULL ELSE "data_base64" END AS "data_base64"`;
                   }
                   if (tableName === 'ai_studio_assets' && (c.name === 'preview_data_base64' || c.name === 'clean_data_base64')) {
                     return `NULL AS "${c.name}"`;
                   }
-                  if (tableName === 'ai_studio_audio_tracks' && c.name === 'data_base64') {
+                  if ((tableName === 'ai_studio_audio_tracks' || tableName === 'ai_studio_custom_backdrops') && c.name === 'data_base64') {
                     return `NULL AS "data_base64"`;
+                  }
+                  if (tableName === 'tracking_links' && c.name === 'qr_data_url') {
+                    return `NULL AS "qr_data_url"`;
                   }
                   return `"${c.name}"`;
                 })
                 .join(', ');
-              const res = await pgQuery<Record<string, unknown>>(`SELECT ${colSql} FROM "${tableName}"`);
+            }
+
+            if (useDeltaQuery && deltaTsCol && prevSyncAt) {
+              const sinceIso = new Date(prevSyncAt - 90_000).toISOString();
+              const res = await pgQuery<Record<string, unknown>>(
+                `SELECT ${selectClause} FROM "${tableName}" WHERE "${deltaTsCol}" >= $1`,
+                [sinceIso]
+              );
+              rows = res.rows;
+            } else if (CAPPED_COLD_EVENT_TABLES.has(tableName) && deltaTsCol) {
+              const res = await pgQuery<Record<string, unknown>>(
+                `SELECT ${selectClause} FROM "${tableName}" ORDER BY "${deltaTsCol}" DESC LIMIT 3000`
+              );
               rows = res.rows;
             } else {
-              const res = await pgQuery<Record<string, unknown>>(`SELECT * FROM "${tableName}"`);
+              const res = await pgQuery<Record<string, unknown>>(`SELECT ${selectClause} FROM "${tableName}"`);
               rows = res.rows;
             }
           }
 
-          if (rows.length > 0 || spec.reconcileDeletions) {
-            upsertRemoteRowsIntoSqlite(tableName, spec.pk, rows, Boolean(spec.reconcileDeletions));
+          if (rows.length > 0 || (spec.reconcileDeletions && !useDeltaQuery)) {
+            upsertRemoteRowsIntoSqlite(tableName, spec.pk, rows, Boolean(spec.reconcileDeletions && !useDeltaQuery));
           }
           lastKnownOpVersions.set(tableName, remoteVer);
+          lastKnownOpCount.set(tableName, remoteCount);
+          lastOpSyncAtByTable.set(tableName, Date.now());
           if (tableName === 'publisher_profiles' || tableName === 'publisher_channels') {
             creatorCacheTimestamps.clear();
           }
@@ -942,7 +1135,7 @@ export async function fetchSingleMediaAssetFromSupabase(assetId: string): Promis
     const colSql = localCols
       .map((c) =>
         c.name === 'data_base64'
-          ? `CASE WHEN provider = 'cloudflare_r2' THEN NULL ELSE "data_base64" END AS "data_base64"`
+          ? `CASE WHEN provider IN ('backblaze_b2', 'cloudflare_r2', 'local_ephemeral') THEN NULL ELSE "data_base64" END AS "data_base64"`
           : `"${c.name}"`
       )
       .join(', ');
@@ -1261,7 +1454,7 @@ export async function queryDatabaseInventoryFromSupabase<
     totalRows: number;
     tables: Array<{ name: string; rowCount: number }>;
     recentSyncRuns: unknown[];
-    integrations: Record<string, boolean>;
+    integrations: Record<string, boolean | string>;
   },
 >(localInventory: T): Promise<T> {
   if (!getPgPool()) return localInventory;

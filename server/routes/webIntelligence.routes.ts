@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import { Router, type Response } from 'express';
+import { ensureOperationalTablesFreshFromSupabase } from '../db/supabaseCache.service.ts';
 import {
   ADMIN_ROLES,
   authenticateSession,
@@ -43,13 +44,27 @@ webIntelRouter.use((_req, res, next) => {
 });
 
 // Smart Matching (explainable 0-100 pairings, no private financial/competitor leakage)
-webIntelRouter.get('/matching', authenticateSession, (_req: AuthRequest, res) => {
-  res.json(getSmartMatchingOverview());
+webIntelRouter.get('/matching', authenticateSession, async (_req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'web_intel_matching',
+      ['websites', 'web_placements', 'web_campaigns'],
+      15_000
+    );
+    res.json(getSmartMatchingOverview());
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Smart Matching.' });
+  }
 });
 
 // Adaptive 65-85% Revenue Policy & Shadow Mode
-webIntelRouter.get('/revenue-policy', authenticateSession, requireRoles(...ADMIN_ROLES), (_req: AuthRequest, res) => {
-  res.json({ policy: getActiveOrLatestRevenuePolicy() });
+webIntelRouter.get('/revenue-policy', authenticateSession, requireRoles(...ADMIN_ROLES), async (_req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('web_intel_policy', ['web_revenue_policies'], 10_000);
+    res.json({ policy: getActiveOrLatestRevenuePolicy() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement politique adaptative.' });
+  }
 });
 
 webIntelRouter.post('/revenue-policy/simulate', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
@@ -86,9 +101,18 @@ webIntelRouter.post('/sites/:id/auto-place', authenticateSession, async (req: Au
   }
 });
 
-webIntelRouter.get('/placement-suggestions', authenticateSession, (req: AuthRequest, res) => {
-  const websiteId = typeof req.query.websiteId === 'string' && req.query.websiteId ? req.query.websiteId : undefined;
-  res.json({ suggestions: listPlacementSuggestions(req.user!.id, websiteId) });
+webIntelRouter.get('/placement-suggestions', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'web_intel_suggestions',
+      ['websites', 'web_placements', 'web_placement_suggestions'],
+      10_000
+    );
+    const websiteId = typeof req.query.websiteId === 'string' && req.query.websiteId ? req.query.websiteId : undefined;
+    res.json({ suggestions: listPlacementSuggestions(req.user!.id, websiteId) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement suggestions.' });
+  }
 });
 
 webIntelRouter.post('/placement-suggestions/:id/decide', authenticateSession, (req: AuthRequest, res) => {
@@ -116,11 +140,20 @@ webIntelRouter.post('/budget-guard/scan', authenticateSession, async (req: AuthR
   }
 });
 
-webIntelRouter.get('/budget-guard/alerts', authenticateSession, (req: AuthRequest, res) => {
-  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
-  res.json({
-    alerts: listBudgetGuardAlerts({ advertiserUserId: req.user!.id, isAdmin }),
-  });
+webIntelRouter.get('/budget-guard/alerts', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'web_intel_budget_guard',
+      ['web_campaigns', 'ad_seo_guard_alerts'],
+      10_000
+    );
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    res.json({
+      alerts: listBudgetGuardAlerts({ advertiserUserId: req.user!.id, isAdmin }),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement alertes Budget Guard.' });
+  }
 });
 
 webIntelRouter.post('/budget-guard/alerts/:id/pause', authenticateSession, (req: AuthRequest, res) => {
@@ -134,8 +167,9 @@ webIntelRouter.post('/budget-guard/alerts/:id/pause', authenticateSession, (req:
 });
 
 // Publisher Quality Score Breakdown (8 weighted criteria) & Contestations (PDF §17)
-webIntelRouter.get('/sites/:id/quality-breakdown', authenticateSession, (req: AuthRequest, res) => {
+webIntelRouter.get('/sites/:id/quality-breakdown', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    await ensureOperationalTablesFreshFromSupabase('web_intel_quality', ['websites', 'web_placements'], 10_000);
     const isAdmin = ADMIN_ROLES.includes(req.user!.role);
     const breakdown = getPublisherQualityBreakdown(String(req.params.id), req.user!.id, isAdmin);
     res.json(breakdown);
@@ -158,9 +192,18 @@ webIntelRouter.post('/sites/:id/contest', authenticateSession, (req: AuthRequest
   }
 });
 
-webIntelRouter.get('/contestations', authenticateSession, (req: AuthRequest, res) => {
-  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
-  res.json({ contestations: listScoreContestations({ publisherUserId: req.user!.id, isAdmin }) });
+webIntelRouter.get('/contestations', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'web_intel_contestations',
+      ['websites', 'web_score_contestations'],
+      10_000
+    );
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    res.json({ contestations: listScoreContestations({ publisherUserId: req.user!.id, isAdmin }) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement contestations.' });
+  }
 });
 
 webIntelRouter.patch('/contestations/:id', authenticateSession, requireRoles(...ADMIN_ROLES), (req: AuthRequest, res) => {
@@ -184,7 +227,16 @@ webIntelRouter.patch('/contestations/:id', authenticateSession, requireRoles(...
  */
 export const webBridgeIntelRouter = Router();
 
-webBridgeIntelRouter.get('/intelligence', (req, res) => {
+async function respondBridgeIntelSnapshot(res: Response): Promise<void> {
+  await ensureOperationalTablesFreshFromSupabase(
+    'web_bridge_intel',
+    ['websites', 'web_placements', 'web_campaigns', 'web_deals', 'web_revenue_policies', 'ad_seo_guard_alerts'],
+    15_000
+  );
+  res.json(getCrossProductIntelligenceSnapshot());
+}
+
+webBridgeIntelRouter.get('/intelligence', async (req, res) => {
   try {
     const authHeader = String(req.headers.authorization || '');
     const sigHeader = String(req.headers['x-geniis-signature'] || '');
@@ -211,11 +263,15 @@ webBridgeIntelRouter.get('/intelligence', (req, res) => {
           res.status(401).json({ error: 'Authentification requise.' });
           return;
         }
-        res.json(getCrossProductIntelligenceSnapshot());
+        void respondBridgeIntelSnapshot(res).catch((err) => {
+          if (!res.headersSent) {
+            res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur snapshot intelligence.' });
+          }
+        });
       });
     }
 
-    res.json(getCrossProductIntelligenceSnapshot());
+    await respondBridgeIntelSnapshot(res);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur snapshot intelligence.' });
   }

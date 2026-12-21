@@ -2,7 +2,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import dns from 'node:dns/promises';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
+import {
+  deleteRemotePostgresRow,
+  queueIncrementalPostgresRow,
+  schedulePostgresTablesSync,
+} from '../../db/sync.service.ts';
 import {
   getRollupTotals,
   incrementDailyRollup,
@@ -3031,7 +3035,13 @@ export function recordWebAdEvent(params: {
     });
   }
 
-  schedulePostgresTablesSync(['web_ad_events', 'websites', 'fraud_alerts'], 1500);
+  const insertedEv = db
+    .prepare('SELECT * FROM web_ad_events WHERE id = ?')
+    .get(eventId) as Record<string, unknown> | undefined;
+  if (insertedEv) {
+    queueIncrementalPostgresRow('web_ad_events', insertedEv);
+  }
+  schedulePostgresTablesSync(['websites', 'fraud_alerts'], 1500);
   return { accepted: qualityStatus !== 'blocked', qualityStatus, isBillable, reason: qualityReason || undefined };
 }
 

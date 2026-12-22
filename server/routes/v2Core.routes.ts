@@ -12,18 +12,22 @@ import {
 import {
   dispatchQueuedAssetEventsToGeniis,
   ensureSelfPlatformCanonicalAsset,
+  getCanonicalAssetByIdOrSiteId,
   getEcosystemV2Overview,
   getFeatureFlags,
   listCanonicalAssets,
   normalizeAssetUrl,
-  queueAssetIntegrationEvent,
+  recordInboundSeoEvent,
   registerOrUpdateCanonicalAsset,
   setFeatureFlag,
   getRollupTotals,
 } from '../modules/asset-registry/assetRegistry.service.ts';
 import {
   GENIIS_BRIDGE_CLIENT_ID,
+  resolveGenuisSeoBaseUrl,
+  signGenuisSeoHandshakeToken,
   verifyBridgeJwt,
+  verifyGenuisSeoHandshakeToken,
   verifyInboundGeniisHmacSignature,
 } from '../modules/bridge/geniisBridge.service.ts';
 
@@ -168,6 +172,68 @@ v2CoreRouter.post(
 );
 
 /**
+ * Mint a short-lived signed SSO handshake token to launch Genuis SEO directly on an owned asset.
+ */
+v2CoreRouter.post(
+  '/assets/:canonicalSiteId/genuis-seo-launch',
+  authenticateSession,
+  (req: AuthRequest, res) => {
+    try {
+      const targetId = String(req.params.canonicalSiteId || '').trim();
+      const asset = getCanonicalAssetByIdOrSiteId(targetId);
+      if (!asset) {
+        res.status(404).json({ error: 'Actif numérique introuvable dans le registre canonique.' });
+        return;
+      }
+
+      const u = req.user!;
+      const isAdmin = ADMIN_ROLES.includes(u.role);
+      const isOwner = asset.ownerUserId !== null && asset.ownerUserId === u.id;
+      if (!isOwner && !isAdmin) {
+        res.status(403).json({ error: 'Vous n’avez pas la permission d’accéder à cet actif.' });
+        return;
+      }
+
+      const { token, expiresAt } = signGenuisSeoHandshakeToken({
+        userId: u.id,
+        role: u.role,
+        email: u.email,
+        fullName: u.fullName || u.email,
+        countryCode: u.countryCode || asset.countryCode || 'BJ',
+        canonicalSiteId: asset.canonicalSiteId,
+        assetKind: asset.assetKind,
+        url: asset.url,
+        label: asset.label,
+        domain: asset.domain,
+        ttlSeconds: 300,
+      });
+
+      const genuisBaseUrl = resolveGenuisSeoBaseUrl();
+      const launchUrl = genuisBaseUrl
+        ? `${genuisBaseUrl}/auth/bridge-login?token=${encodeURIComponent(token)}&target_asset=${encodeURIComponent(asset.canonicalSiteId)}`
+        : null;
+
+      res.json({
+        ok: true,
+        configured: Boolean(launchUrl),
+        launchUrl,
+        expiresAt,
+        canonicalSiteId: asset.canonicalSiteId,
+        assetKind: asset.assetKind,
+        label: asset.label,
+        seoSyncStatus: asset.seoSyncStatus,
+        seoSnapshot: asset.seoSnapshot,
+        message: launchUrl
+          ? null
+          : 'La passerelle Genuis SEO est prête côté WhatsAds, mais l’URL de la plateforme (GENUIS_SEO_APP_URL) n’est pas encore renseignée dans l’environnement serveur.',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur génération lien Genuis SEO.' });
+    }
+  }
+);
+
+/**
  * GENIUS/GENIIS SEO Bridge — Canonical Assets Endpoints (NO private financial/wallet/PII data).
  */
 export const v2BridgeAssetsRouter = Router();
@@ -201,6 +267,22 @@ async function respondBridgeAssets(res: Response, baseUrl: string, ownerUserId?:
       verification_status: a.verificationStatus,
       is_self_platform: a.isSelfPlatform,
       seo_sync_status: a.seoSyncStatus,
+      last_synced_at: a.lastSyncedAt,
+      seo_snapshot: a.seoSnapshot,
+      metadata:
+        a.assetKind === 'local_store'
+          ? {
+              slug: typeof a.metadata?.slug === 'string' ? a.metadata.slug : null,
+              city: typeof a.metadata?.city === 'string' ? a.metadata.city : null,
+              category: typeof a.metadata?.category === 'string' ? a.metadata.category : null,
+              status: typeof a.metadata?.status === 'string' ? a.metadata.status : null,
+              whatsapp_phone:
+                typeof a.metadata?.whatsappPhone === 'string' ? a.metadata.whatsappPhone : null,
+            }
+          : {
+              source: typeof a.metadata?.source === 'string' ? a.metadata.source : null,
+              category: typeof a.metadata?.category === 'string' ? a.metadata.category : null,
+            },
       updated_at: a.updatedAt,
     })),
     compact_rollups_30d: {
@@ -212,7 +294,7 @@ async function respondBridgeAssets(res: Response, baseUrl: string, ownerUserId?:
 
 v2BridgeAssetsRouter.get('/assets', async (req, res) => {
   try {
-    // Allow either valid Bridge OAuth JWT, valid HMAC signature, or authenticated admin session
+    // Allow either valid Bridge OAuth JWT, valid strict HMAC signature, or authenticated session
     const authHeader = String(req.headers.authorization || '');
     const sigHeader = String(req.headers['x-geniis-signature'] || '');
     let ownerUserId: string | undefined;
@@ -232,8 +314,13 @@ v2BridgeAssetsRouter.get('/assets', async (req, res) => {
         rawBody: '',
         signatureHeader: sigHeader,
         clientId: GENIIS_BRIDGE_CLIENT_ID,
+        requireSignature: true,
       });
       if (ok) isAuthorized = true;
+      else {
+        res.status(401).json({ error: 'Signature HMAC GENIIS invalide.' });
+        return;
+      }
     }
 
     if (!isAuthorized) {
@@ -260,15 +347,19 @@ v2BridgeAssetsRouter.get('/assets', async (req, res) => {
 
 v2BridgeAssetsRouter.post('/assets/events', (req, res) => {
   try {
-    const rawBody = JSON.stringify(req.body || {});
+    const rawBody =
+      typeof (req as { rawBody?: unknown }).rawBody === 'string'
+        ? String((req as { rawBody?: string }).rawBody)
+        : JSON.stringify(req.body || {});
     const sigHeader = String(req.headers['x-geniis-signature'] || '');
     const ok = verifyInboundGeniisHmacSignature({
       rawBody,
       signatureHeader: sigHeader,
       clientId: GENIIS_BRIDGE_CLIENT_ID,
+      requireSignature: true,
     });
     if (!ok) {
-      res.status(401).json({ error: 'Signature HMAC GENIIS invalide.' });
+      res.status(401).json({ error: 'Signature HMAC GENIIS manquante ou invalide.' });
       return;
     }
 
@@ -279,11 +370,14 @@ v2BridgeAssetsRouter.post('/assets/events', (req, res) => {
       return;
     }
 
-    const id = queueAssetIntegrationEvent({
+    const result = recordInboundSeoEvent({
       eventType: eventType as 'seo.audit.completed' | 'seo.issue.detected' | 'seo.recommendation.created',
-      canonicalAssetId: typeof req.body?.canonical_asset_id === 'string' ? req.body.canonical_asset_id : null,
-      direction: 'inbound',
-      targetProduct: 'whatsads',
+      canonicalAssetIdOrSiteId:
+        typeof req.body?.canonical_site_id === 'string'
+          ? req.body.canonical_site_id
+          : typeof req.body?.canonical_asset_id === 'string'
+            ? req.body.canonical_asset_id
+            : null,
       payload: typeof req.body?.payload === 'object' && req.body.payload ? req.body.payload : {},
       idempotencyKey:
         typeof req.body?.idempotency_key === 'string' && req.body.idempotency_key.trim()
@@ -291,8 +385,49 @@ v2BridgeAssetsRouter.post('/assets/events', (req, res) => {
           : undefined,
     });
 
-    res.json({ ok: true, event_id: id });
+    res.json({
+      ok: true,
+      event_id: result.eventId,
+      canonical_asset_id: result.canonicalAssetId,
+      canonical_site_id: result.canonicalSiteId,
+      seo_sync_status: result.seoSyncStatus,
+      seo_snapshot: result.seoSnapshot,
+    });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur réception événement.' });
+  }
+});
+
+/**
+ * Server-to-server SSO handshake verifier called by Genuis SEO backend (strict HMAC required).
+ */
+v2BridgeAssetsRouter.post('/seo-handshake/verify', (req, res) => {
+  try {
+    const rawBody =
+      typeof (req as { rawBody?: unknown }).rawBody === 'string'
+        ? String((req as { rawBody?: string }).rawBody)
+        : JSON.stringify(req.body || {});
+    const sigHeader = String(req.headers['x-geniis-signature'] || '');
+    const ok = verifyInboundGeniisHmacSignature({
+      rawBody,
+      signatureHeader: sigHeader,
+      clientId: GENIIS_BRIDGE_CLIENT_ID,
+      requireSignature: true,
+    });
+    if (!ok) {
+      res.status(401).json({ valid: false, error: 'Signature HMAC GENIIS manquante ou invalide.' });
+      return;
+    }
+
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const claims = verifyGenuisSeoHandshakeToken(token);
+    if (!claims) {
+      res.status(401).json({ valid: false, error: 'Jeton SSO Genuis SEO invalide ou expiré.' });
+      return;
+    }
+
+    res.json({ valid: true, claims });
+  } catch (err) {
+    res.status(500).json({ valid: false, error: err instanceof Error ? err.message : 'Erreur vérification SSO.' });
   }
 });

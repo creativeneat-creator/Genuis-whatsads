@@ -1,6 +1,10 @@
 import { Router } from 'express';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
+import {
+  isTrackableExternalWebUrl,
+  registerOrUpdateCanonicalAsset,
+} from '../modules/asset-registry/assetRegistry.service.ts';
 import { getDb, withTransaction } from '../db/client.ts';
 import {
   authenticateSession,
@@ -1206,6 +1210,31 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
       destinationUrl: safeDestinationUrl,
       appBaseUrl,
     });
+
+    // Auto-register valid external website destination URL in Canonical Asset Registry for Genuis SEO tracking
+    if (isTrackableExternalWebUrl(safeDestinationUrl, appBaseUrl)) {
+      try {
+        const lpHash = createHash('sha256')
+          .update(`${req.user!.id}|${safeDestinationUrl}`)
+          .digest('hex')
+          .slice(0, 12);
+        registerOrUpdateCanonicalAsset({
+          canonicalSiteId: `wa_lp_soc_${lpHash}`,
+          assetKind: 'landing_page',
+          ownerUserId: req.user!.id,
+          label: String(title || safeDestinationUrl).trim().slice(0, 120),
+          url: safeDestinationUrl,
+          countryCode: req.user!.countryCode || 'BJ',
+          verificationStatus: 'pending',
+          metadata: {
+            source: 'social_campaign',
+            campaignId,
+          },
+        });
+      } catch {
+        // Non-blocking: never prevent campaign creation if SEO registry write fails
+      }
+    }
 
     const rawDraftId = typeof body.draftId === 'string' && body.draftId.trim() ? body.draftId.trim().slice(0, 64) : null;
     const studioIdsToLink = new Set<string>(

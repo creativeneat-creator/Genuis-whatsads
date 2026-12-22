@@ -9,8 +9,10 @@ import {
 import {
   incrementDailyRollup,
   getRollupTotals,
+  getSeoSnapshotsByAssetIds,
   registerOrUpdateCanonicalAsset,
   normalizeAssetUrl,
+  type CanonicalAssetSeoSnapshot,
 } from '../asset-registry/assetRegistry.service.ts';
 import { getAdminSiteSettings } from '../site/siteConfig.service.ts';
 import { settleLocalAffiliateWalletPayout } from '../finance/ledger.service.ts';
@@ -67,6 +69,10 @@ export interface BusinessRecord {
   clientId: string | null;
   slug: string;
   canonicalAssetId: string | null;
+  canonicalSiteId?: string | null;
+  seoSyncStatus?: string | null;
+  lastSyncedAt?: string | null;
+  seoSnapshot?: CanonicalAssetSeoSnapshot | null;
   businessName: string;
   category: string;
   tagline: string;
@@ -378,6 +384,23 @@ function mapOrderRow(r: Record<string, unknown>): BusinessOrderRecord {
   };
 }
 
+function enrichBusinessesWithSeo(businesses: BusinessRecord[]): BusinessRecord[] {
+  const assetIds = businesses.map((b) => b.canonicalAssetId).filter((id): id is string => Boolean(id));
+  if (assetIds.length === 0) return businesses;
+  const snapshots = getSeoSnapshotsByAssetIds(assetIds);
+  return businesses.map((b) => {
+    const seo = b.canonicalAssetId ? snapshots[b.canonicalAssetId] : undefined;
+    if (!seo) return b;
+    return {
+      ...b,
+      canonicalSiteId: seo.canonicalSiteId,
+      seoSyncStatus: seo.seoSyncStatus,
+      lastSyncedAt: seo.lastSyncedAt,
+      seoSnapshot: seo.seoSnapshot,
+    };
+  });
+}
+
 export function listUserBusinesses(userId: string, clientId?: string | null): BusinessRecord[] {
   const db = getDb();
   const rows = clientId && clientId !== 'ALL'
@@ -387,7 +410,7 @@ export function listUserBusinesses(userId: string, clientId?: string | null): Bu
     : (db
         .prepare('SELECT * FROM businesses WHERE owner_user_id = ? ORDER BY updated_at DESC')
         .all(userId) as Array<Record<string, unknown>>);
-  return rows.map(mapBusinessRow);
+  return enrichBusinessesWithSeo(rows.map(mapBusinessRow));
 }
 
 export function getBusinessByIdForOwner(businessId: string, userId: string, isAdmin = false): BusinessRecord | null {
@@ -397,7 +420,8 @@ export function getBusinessByIdForOwner(businessId: string, userId: string, isAd
       ? db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId)
       : db.prepare('SELECT * FROM businesses WHERE id = ? AND owner_user_id = ?').get(businessId, userId)
   ) as Record<string, unknown> | undefined;
-  return row ? mapBusinessRow(row) : null;
+  if (!row) return null;
+  return enrichBusinessesWithSeo([mapBusinessRow(row)])[0] || null;
 }
 
 export function getPublishedBusinessBySlug(slug: string): BusinessRecord | null {
@@ -505,6 +529,7 @@ export function upsertBusiness(params: {
       slug,
       category: String(params.category || 'Commerce général').slice(0, 60),
       city: String(params.city || 'Cotonou').slice(0, 60),
+      whatsappPhone: String(params.whatsappPhone ?? (existing ? existing.whatsapp_phone : '')).trim().slice(0, 32),
       status,
     },
   });

@@ -20,6 +20,23 @@ export type CanonicalAssetKind =
 
 export type RollupScopeType = 'platform' | 'local_store' | 'local_store_aff' | 'web_placement' | 'campaign';
 
+export interface CanonicalAssetSeoSnapshot {
+  overallScore: number | null;
+  pageSpeedScore: number | null;
+  mobileFriendly: boolean | null;
+  indexedPages: number | null;
+  criticalIssues: number;
+  warningIssues: number;
+  issuesCount: number;
+  recommendationsCount: number;
+  topKeywords: string[];
+  lastCrawledAt: string | null;
+  lastEventType: string | null;
+  lastIssueSummary: string | null;
+  genuisDashboardUrl: string | null;
+  updatedAt: string | null;
+}
+
 export interface CanonicalAssetRecord {
   id: string;
   canonicalSiteId: string;
@@ -35,6 +52,7 @@ export interface CanonicalAssetRecord {
   isSelfPlatform: boolean;
   seoSyncStatus: string;
   lastSyncedAt: string | null;
+  seoSnapshot: CanonicalAssetSeoSnapshot | null;
   metadata: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
@@ -133,7 +151,107 @@ export function normalizeAssetUrl(rawUrl: string): string {
   }
 }
 
+const NON_TRACKABLE_DOMAINS = new Set([
+  'wa.me',
+  'api.whatsapp.com',
+  'chat.whatsapp.com',
+  'whatsapp.com',
+  't.me',
+  'telegram.me',
+  'example.com',
+  'exemple-boutique.com',
+  'whatsads.app',
+  'localhost',
+  '127.0.0.1',
+]);
+
+export function sanitizeExternalHttpUrl(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    const isLocalHttp =
+      u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+    if (u.protocol !== 'https:' && (u.protocol !== 'http:' || (!isLocalHttp && u.hostname.length < 3))) {
+      return null;
+    }
+    if (u.username || u.password) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function isTrackableExternalWebUrl(rawUrl: string, ownBaseUrl?: string): boolean {
+  const normalized = normalizeAssetUrl(rawUrl);
+  if (!normalized) return false;
+  try {
+    const u = new URL(normalized);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (!host || !host.includes('.')) return false;
+    if (NON_TRACKABLE_DOMAINS.has(host)) return false;
+    for (const d of NON_TRACKABLE_DOMAINS) {
+      if (host.endsWith(`.${d}`)) return false;
+    }
+    if (u.pathname.startsWith('/vitrine/')) return false;
+    if (ownBaseUrl) {
+      const ownHost = extractDomainFromUrl(ownBaseUrl);
+      if (ownHost && host === ownHost) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clampScore(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function toNonNegInt(value: unknown, fallback = 0): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.round(n));
+}
+
+export function extractSeoSnapshot(metadata: Record<string, unknown>): CanonicalAssetSeoSnapshot | null {
+  const raw = metadata?.seoSnapshot;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const s = raw as Record<string, unknown>;
+  const topKeywords = Array.isArray(s.topKeywords)
+    ? s.topKeywords
+        .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+        .map((k) => k.trim().slice(0, 60))
+        .slice(0, 10)
+    : [];
+  return {
+    overallScore: clampScore(s.overallScore),
+    pageSpeedScore: clampScore(s.pageSpeedScore),
+    mobileFriendly: typeof s.mobileFriendly === 'boolean' ? s.mobileFriendly : null,
+    indexedPages:
+      s.indexedPages === null || s.indexedPages === undefined || s.indexedPages === ''
+        ? null
+        : toNonNegInt(s.indexedPages, 0),
+    criticalIssues: toNonNegInt(s.criticalIssues, 0),
+    warningIssues: toNonNegInt(s.warningIssues, 0),
+    issuesCount: toNonNegInt(s.issuesCount, 0),
+    recommendationsCount: toNonNegInt(s.recommendationsCount, 0),
+    topKeywords,
+    lastCrawledAt: typeof s.lastCrawledAt === 'string' ? s.lastCrawledAt : null,
+    lastEventType: typeof s.lastEventType === 'string' ? s.lastEventType : null,
+    lastIssueSummary: typeof s.lastIssueSummary === 'string' ? s.lastIssueSummary.slice(0, 220) : null,
+    genuisDashboardUrl: sanitizeExternalHttpUrl(s.genuisDashboardUrl),
+    updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null,
+  };
+}
+
 function mapAssetRow(row: Record<string, unknown>): CanonicalAssetRecord {
+  const metadata = safeParseJson(row.metadata_json);
   return {
     id: String(row.id),
     canonicalSiteId: String(row.canonical_site_id),
@@ -149,9 +267,202 @@ function mapAssetRow(row: Record<string, unknown>): CanonicalAssetRecord {
     isSelfPlatform: Number(row.is_self_platform || 0) === 1,
     seoSyncStatus: String(row.seo_sync_status || 'pending'),
     lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : null,
-    metadata: safeParseJson(row.metadata_json),
+    seoSnapshot: extractSeoSnapshot(metadata),
+    metadata,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+  };
+}
+
+export function getCanonicalAssetByIdOrSiteId(idOrSiteId: string): CanonicalAssetRecord | null {
+  const clean = String(idOrSiteId || '').trim();
+  if (!clean) return null;
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM canonical_assets WHERE canonical_site_id = ? OR id = ? LIMIT 1')
+    .get(clean, clean) as Record<string, unknown> | undefined;
+  return row ? mapAssetRow(row) : null;
+}
+
+export function getSeoSnapshotsByAssetIds(assetIds: string[]): Record<
+  string,
+  {
+    canonicalAssetId: string;
+    canonicalSiteId: string;
+    seoSyncStatus: string;
+    lastSyncedAt: string | null;
+    seoSnapshot: CanonicalAssetSeoSnapshot | null;
+  }
+> {
+  const uniqueIds = Array.from(new Set(assetIds.filter((id) => typeof id === 'string' && id.trim().length > 0)));
+  if (uniqueIds.length === 0) return {};
+  const db = getDb();
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+  const rows = db
+    .prepare(`SELECT id, canonical_site_id, seo_sync_status, last_synced_at, metadata_json FROM canonical_assets WHERE id IN (${placeholders})`)
+    .all(...uniqueIds) as Array<Record<string, unknown>>;
+  const map: Record<
+    string,
+    {
+      canonicalAssetId: string;
+      canonicalSiteId: string;
+      seoSyncStatus: string;
+      lastSyncedAt: string | null;
+      seoSnapshot: CanonicalAssetSeoSnapshot | null;
+    }
+  > = {};
+  for (const row of rows) {
+    const id = String(row.id);
+    const meta = safeParseJson(row.metadata_json);
+    map[id] = {
+      canonicalAssetId: id,
+      canonicalSiteId: String(row.canonical_site_id),
+      seoSyncStatus: String(row.seo_sync_status || 'pending'),
+      lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : null,
+      seoSnapshot: extractSeoSnapshot(meta),
+    };
+  }
+  return map;
+}
+
+export function recordInboundSeoEvent(params: {
+  eventType: 'seo.audit.completed' | 'seo.issue.detected' | 'seo.recommendation.created';
+  canonicalAssetIdOrSiteId: string | null;
+  payload: Record<string, unknown>;
+  idempotencyKey?: string;
+}): {
+  eventId: string;
+  canonicalAssetId: string | null;
+  canonicalSiteId: string | null;
+  seoSyncStatus: string | null;
+  seoSnapshot: CanonicalAssetSeoSnapshot | null;
+} {
+  const db = getDb();
+  const ts = nowIso();
+  const payload = params.payload && typeof params.payload === 'object' ? params.payload : {};
+  const candidateId =
+    (typeof params.canonicalAssetIdOrSiteId === 'string' && params.canonicalAssetIdOrSiteId.trim()) ||
+    (typeof payload.canonical_site_id === 'string' && payload.canonical_site_id.trim()) ||
+    (typeof payload.canonical_asset_id === 'string' && payload.canonical_asset_id.trim()) ||
+    '';
+
+  const assetRow = candidateId
+    ? (db
+        .prepare('SELECT * FROM canonical_assets WHERE canonical_site_id = ? OR id = ? LIMIT 1')
+        .get(candidateId, candidateId) as Record<string, unknown> | undefined)
+    : undefined;
+
+  const resolvedAssetId = assetRow ? String(assetRow.id) : null;
+  const eventId = queueAssetIntegrationEvent({
+    eventType: params.eventType,
+    canonicalAssetId: resolvedAssetId,
+    direction: 'inbound',
+    targetProduct: 'whatsads',
+    payload,
+    idempotencyKey: params.idempotencyKey,
+  });
+
+  if (!assetRow) {
+    return {
+      eventId,
+      canonicalAssetId: null,
+      canonicalSiteId: candidateId || null,
+      seoSyncStatus: null,
+      seoSnapshot: null,
+    };
+  }
+
+  const meta = safeParseJson(assetRow.metadata_json);
+  const existingSnapshot = extractSeoSnapshot(meta);
+  const rawKeywords = payload.top_keywords ?? payload.topKeywords;
+  const nextKeywords = Array.isArray(rawKeywords)
+    ? rawKeywords
+        .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+        .map((k) => k.trim().slice(0, 60))
+        .slice(0, 10)
+    : existingSnapshot?.topKeywords || [];
+
+  const nextOverallScore =
+    clampScore(payload.overall_score ?? payload.overallScore ?? payload.seo_score ?? payload.seoScore) ??
+    existingSnapshot?.overallScore ??
+    null;
+  const nextPageSpeed =
+    clampScore(payload.page_speed_score ?? payload.pageSpeedScore) ??
+    existingSnapshot?.pageSpeedScore ??
+    null;
+  const nextMobileFriendly =
+    typeof payload.mobile_friendly === 'boolean'
+      ? payload.mobile_friendly
+      : typeof payload.mobileFriendly === 'boolean'
+        ? payload.mobileFriendly
+        : existingSnapshot?.mobileFriendly ?? null;
+  const nextIndexedPages =
+    payload.indexed_pages !== undefined || payload.indexedPages !== undefined
+      ? toNonNegInt(payload.indexed_pages ?? payload.indexedPages, existingSnapshot?.indexedPages ?? 0)
+      : existingSnapshot?.indexedPages ?? null;
+
+  const nextCriticalIssues =
+    payload.critical_issues !== undefined || payload.criticalIssues !== undefined
+      ? toNonNegInt(payload.critical_issues ?? payload.criticalIssues, 0)
+      : existingSnapshot?.criticalIssues ?? 0;
+  const nextWarningIssues =
+    payload.warning_issues !== undefined || payload.warningIssues !== undefined
+      ? toNonNegInt(payload.warning_issues ?? payload.warningIssues, 0)
+      : existingSnapshot?.warningIssues ?? 0;
+
+  let nextIssuesCount = existingSnapshot?.issuesCount ?? 0;
+  let nextRecsCount = existingSnapshot?.recommendationsCount ?? 0;
+  if (params.eventType === 'seo.audit.completed') {
+    nextIssuesCount = nextCriticalIssues + nextWarningIssues;
+  } else if (params.eventType === 'seo.issue.detected') {
+    nextIssuesCount = Math.max(nextIssuesCount + 1, nextCriticalIssues + nextWarningIssues);
+  } else if (params.eventType === 'seo.recommendation.created') {
+    nextRecsCount = nextRecsCount + 1;
+  }
+
+  const rawIssueSummary = payload.summary ?? payload.message ?? payload.issue ?? payload.title;
+  const nextSnapshot: CanonicalAssetSeoSnapshot = {
+    overallScore: nextOverallScore,
+    pageSpeedScore: nextPageSpeed,
+    mobileFriendly: nextMobileFriendly,
+    indexedPages: nextIndexedPages,
+    criticalIssues: nextCriticalIssues,
+    warningIssues: nextWarningIssues,
+    issuesCount: nextIssuesCount,
+    recommendationsCount: nextRecsCount,
+    topKeywords: nextKeywords,
+    lastCrawledAt:
+      typeof (payload.last_crawled_at ?? payload.lastCrawledAt) === 'string'
+        ? String(payload.last_crawled_at ?? payload.lastCrawledAt).slice(0, 40)
+        : params.eventType === 'seo.audit.completed'
+          ? ts
+          : existingSnapshot?.lastCrawledAt || null,
+    lastEventType: params.eventType,
+    lastIssueSummary:
+      typeof rawIssueSummary === 'string' && rawIssueSummary.trim()
+        ? rawIssueSummary.trim().slice(0, 220)
+        : existingSnapshot?.lastIssueSummary || null,
+    genuisDashboardUrl:
+      sanitizeExternalHttpUrl(payload.genuis_dashboard_url ?? payload.genuisDashboardUrl ?? payload.dashboard_url) ??
+      existingSnapshot?.genuisDashboardUrl ??
+      null,
+    updatedAt: ts,
+  };
+
+  meta.seoSnapshot = nextSnapshot;
+  db.prepare(`
+    UPDATE canonical_assets
+    SET metadata_json = ?, seo_sync_status = 'synced', last_synced_at = ?, updated_at = ?
+    WHERE id = ?
+  `).run(JSON.stringify(meta), ts, ts, String(assetRow.id));
+  schedulePostgresTablesSync(['canonical_assets'], 500);
+
+  return {
+    eventId,
+    canonicalAssetId: String(assetRow.id),
+    canonicalSiteId: String(assetRow.canonical_site_id),
+    seoSyncStatus: 'synced',
+    seoSnapshot: nextSnapshot,
   };
 }
 

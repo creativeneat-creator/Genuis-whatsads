@@ -1,4 +1,5 @@
 import { Router, type Response } from 'express';
+import { getDb } from '../db/client.ts';
 import { ensureOperationalTablesFreshFromSupabase } from '../db/supabaseCache.service.ts';
 import {
   ADMIN_ROLES,
@@ -29,6 +30,16 @@ import {
   simulateAdaptiveRevenuePolicy,
   submitScoreContestation,
 } from '../modules/web-ads/webIntelligence.service.ts';
+import {
+  analyzeLandingPagePreLaunch,
+  buildAiIntelligenceDiagnostics,
+  getAdvertiserComparisonMatrix,
+  getGrowthHubOverview,
+  getTrafficIntelligenceSummary,
+  getUnifiedRevenueIntelligence,
+  recordGrowthHubTaskAction,
+  reportSuspiciousTrafficIncident,
+} from '../modules/growth-intelligence/growthIntelligence.service.ts';
 
 export const webIntelRouter = Router();
 
@@ -109,7 +120,8 @@ webIntelRouter.get('/placement-suggestions', authenticateSession, async (req: Au
       10_000
     );
     const websiteId = typeof req.query.websiteId === 'string' && req.query.websiteId ? req.query.websiteId : undefined;
-    res.json({ suggestions: listPlacementSuggestions(req.user!.id, websiteId) });
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    res.json({ suggestions: listPlacementSuggestions(req.user!.id, websiteId, isAdmin) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement suggestions.' });
   }
@@ -222,6 +234,181 @@ webIntelRouter.patch('/contestations/:id', authenticateSession, requireRoles(...
   }
 });
 
+// =============================================================================
+// Growth Intelligence Suite: Traffic (9 channels), 4-State Revenue, Advertiser
+// Matrix, Pre-Launch Landing Page Intelligence, AI Diagnostics & Growth Hub
+// =============================================================================
+webIntelRouter.get('/traffic-intelligence', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'growth_traffic_intel',
+      ['websites', 'web_campaigns', 'businesses', 'sdk_apps'],
+      15_000
+    );
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const days = req.query.days ? Number(req.query.days) : 30;
+    res.json(
+      getTrafficIntelligenceSummary({
+        userId: req.user!.id,
+        isAdmin,
+        role: req.user!.role,
+        days,
+      })
+    );
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Traffic Intelligence.' });
+  }
+});
+
+webIntelRouter.post('/traffic-intelligence/report', authenticateSession, (req: AuthRequest, res) => {
+  try {
+    const result = reportSuspiciousTrafficIncident({
+      userId: req.user!.id,
+      userEmail: req.user!.email,
+      userName: req.user!.fullName || req.user!.email,
+      userRole: req.user!.role,
+      websiteId: typeof req.body?.websiteId === 'string' ? req.body.websiteId : null,
+      campaignId: typeof req.body?.campaignId === 'string' ? req.body.campaignId : null,
+      description: String(req.body?.description || ''),
+      observedUrl: typeof req.body?.observedUrl === 'string' ? req.body.observedUrl : null,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur signalement trafic.' });
+  }
+});
+
+webIntelRouter.get('/revenue-intelligence', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'growth_revenue_intel',
+      ['websites', 'web_campaigns', 'businesses', 'business_orders'],
+      15_000
+    );
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const days = req.query.days ? Number(req.query.days) : 30;
+    res.json(
+      getUnifiedRevenueIntelligence({
+        userId: req.user!.id,
+        isAdmin,
+        role: req.user!.role,
+        days,
+      })
+    );
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Revenue Intelligence.' });
+  }
+});
+
+webIntelRouter.get('/advertiser-matrix', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'growth_adv_matrix',
+      ['websites', 'web_placements', 'web_campaigns'],
+      15_000
+    );
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const days = req.query.days ? Number(req.query.days) : 30;
+    res.json(
+      getAdvertiserComparisonMatrix({
+        userId: req.user!.id,
+        isAdmin,
+        days,
+      })
+    );
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement comparatif annonceur.' });
+  }
+});
+
+webIntelRouter.post('/landing-page/analyze', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    const b = req.body || {};
+    const report = await analyzeLandingPagePreLaunch({
+      url: String(b.url || ''),
+      adHeadline: typeof b.adHeadline === 'string' ? b.adHeadline : undefined,
+      adBody: typeof b.adBody === 'string' ? b.adBody : undefined,
+      ctaText: typeof b.ctaText === 'string' ? b.ctaText : undefined,
+    });
+    res.json(report);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur analyse landing page.' });
+  }
+});
+
+webIntelRouter.get('/ai-diagnostics', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'growth_ai_diagnostics',
+      ['websites', 'web_placements', 'web_campaigns', 'campaign_ab_variants', 'businesses', 'business_orders'],
+      15_000
+    );
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const days = req.query.days ? Number(req.query.days) : 30;
+    res.json(
+      buildAiIntelligenceDiagnostics({
+        userId: req.user!.id,
+        isAdmin,
+        role: req.user!.role,
+        days,
+      })
+    );
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement diagnostics IA.' });
+  }
+});
+
+webIntelRouter.get('/growth-hub', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'growth_hub_overview',
+      [
+        'canonical_assets',
+        'websites',
+        'web_placements',
+        'web_campaigns',
+        'web_placement_suggestions',
+        'ad_seo_guard_alerts',
+        'businesses',
+        'business_orders',
+        'campaign_ab_variants',
+      ],
+      12_000
+    );
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    res.json(
+      getGrowthHubOverview({
+        userId: req.user!.id,
+        isAdmin,
+        role: req.user!.role,
+      })
+    );
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Genuis Growth Hub.' });
+  }
+});
+
+webIntelRouter.post('/growth-hub/tasks/:taskId', authenticateSession, (req: AuthRequest, res) => {
+  try {
+    const status = req.body?.status === 'dismissed' ? 'dismissed' : req.body?.status === 'done' ? 'done' : null;
+    if (!status) {
+      res.status(400).json({ error: 'Statut invalide (done ou dismissed).' });
+      return;
+    }
+    const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+    const result = recordGrowthHubTaskAction({
+      userId: req.user!.id,
+      isAdmin,
+      taskId: String(req.params.taskId),
+      status,
+      note: typeof req.body?.note === 'string' ? req.body.note : undefined,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour tâche Growth Hub.' });
+  }
+});
+
 /**
  * Cross-Product Intelligence API for GENIUS/GENIIS SEO (NO PII, NO wallet/financial secrets).
  */
@@ -252,8 +439,13 @@ webBridgeIntelRouter.get('/intelligence', async (req, res) => {
         rawBody: '',
         signatureHeader: sigHeader,
         clientId: GENIIS_BRIDGE_CLIENT_ID,
+        requireSignature: true,
       });
       if (ok) isAuthorized = true;
+      else {
+        res.status(401).json({ error: 'Signature HMAC GENIIS invalide.' });
+        return;
+      }
     }
 
     if (!isAuthorized) {
@@ -274,5 +466,73 @@ webBridgeIntelRouter.get('/intelligence', async (req, res) => {
     await respondBridgeIntelSnapshot(res);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur snapshot intelligence.' });
+  }
+});
+
+/**
+ * Shared certified diagnostics feed for Genuis AI Intelligence (fail-closed HMAC or Bridge JWT).
+ */
+webBridgeIntelRouter.get('/intelligence/diagnostics', async (req, res) => {
+  try {
+    const authHeader = String(req.headers.authorization || '');
+    const sigHeader = String(req.headers['x-geniis-signature'] || '');
+    let isAuthorized = false;
+    let scopeUserId = '';
+    let scopeIsAdmin = false;
+    let scopeRole = 'advertiser';
+
+    if (authHeader.startsWith('Bearer ')) {
+      const claims = verifyBridgeJwt(authHeader.slice(7).trim());
+      if (claims?.sub) {
+        isAuthorized = true;
+        scopeUserId = claims.sub;
+        const userRow = getDb()
+          .prepare('SELECT role FROM users WHERE id = ?')
+          .get(claims.sub) as { role?: string } | undefined;
+        if (userRow?.role) {
+          scopeRole = String(userRow.role);
+          scopeIsAdmin = (ADMIN_ROLES as readonly string[]).includes(scopeRole);
+        }
+      }
+    }
+
+    if (!isAuthorized && sigHeader) {
+      const ok = verifyInboundGeniisHmacSignature({
+        rawBody: '',
+        signatureHeader: sigHeader,
+        clientId: GENIIS_BRIDGE_CLIENT_ID,
+        requireSignature: true,
+      });
+      if (ok) {
+        isAuthorized = true;
+        scopeIsAdmin = true;
+        scopeRole = 'admin';
+      } else {
+        res.status(401).json({ error: 'Signature HMAC GENIIS invalide.' });
+        return;
+      }
+    }
+
+    if (!isAuthorized) {
+      res.status(401).json({ error: 'Authentification inter-plateformes requise.' });
+      return;
+    }
+
+    await ensureOperationalTablesFreshFromSupabase(
+      'bridge_ai_diagnostics',
+      ['websites', 'web_placements', 'web_campaigns', 'campaign_ab_variants', 'businesses', 'business_orders'],
+      15_000
+    );
+    const days = req.query.days ? Number(req.query.days) : 30;
+    res.json(
+      buildAiIntelligenceDiagnostics({
+        userId: scopeUserId,
+        isAdmin: scopeIsAdmin,
+        role: scopeRole,
+        days,
+      })
+    );
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur diagnostics IA bridge.' });
   }
 });

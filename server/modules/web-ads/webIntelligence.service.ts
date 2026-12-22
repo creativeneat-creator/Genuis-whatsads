@@ -783,30 +783,55 @@ export async function generatePlacementSuggestionsForSite(
 
 export function listPlacementSuggestions(
   publisherUserId: string,
-  websiteId?: string
+  websiteId?: string,
+  isAdmin: boolean = false
 ): PlacementSuggestionRecord[] {
   const db = getDb();
-  const rows = websiteId
-    ? (db
-        .prepare(`
-          SELECT s.*, w.domain AS site_domain, w.site_name
-          FROM web_placement_suggestions s
-          INNER JOIN websites w ON w.id = s.website_id
-          WHERE s.publisher_user_id = ? AND s.website_id = ?
-          ORDER BY CASE s.status WHEN 'proposed' THEN 0 ELSE 1 END ASC, s.created_at DESC
-          LIMIT 50
-        `)
-        .all(publisherUserId, websiteId) as Array<Record<string, unknown>>)
-    : (db
-        .prepare(`
-          SELECT s.*, w.domain AS site_domain, w.site_name
-          FROM web_placement_suggestions s
-          INNER JOIN websites w ON w.id = s.website_id
-          WHERE s.publisher_user_id = ?
-          ORDER BY CASE s.status WHEN 'proposed' THEN 0 ELSE 1 END ASC, s.created_at DESC
-          LIMIT 60
-        `)
-        .all(publisherUserId) as Array<Record<string, unknown>>);
+  let rows: Array<Record<string, unknown>>;
+  if (isAdmin && websiteId) {
+    rows = db
+      .prepare(`
+        SELECT s.*, w.domain AS site_domain, w.site_name
+        FROM web_placement_suggestions s
+        INNER JOIN websites w ON w.id = s.website_id
+        WHERE s.website_id = ?
+        ORDER BY CASE s.status WHEN 'proposed' THEN 0 ELSE 1 END ASC, s.created_at DESC
+        LIMIT 80
+      `)
+      .all(websiteId) as Array<Record<string, unknown>>;
+  } else if (isAdmin) {
+    rows = db
+      .prepare(`
+        SELECT s.*, w.domain AS site_domain, w.site_name
+        FROM web_placement_suggestions s
+        INNER JOIN websites w ON w.id = s.website_id
+        ORDER BY CASE s.status WHEN 'proposed' THEN 0 ELSE 1 END ASC, s.created_at DESC
+        LIMIT 80
+      `)
+      .all() as Array<Record<string, unknown>>;
+  } else if (websiteId) {
+    rows = db
+      .prepare(`
+        SELECT s.*, w.domain AS site_domain, w.site_name
+        FROM web_placement_suggestions s
+        INNER JOIN websites w ON w.id = s.website_id
+        WHERE s.publisher_user_id = ? AND s.website_id = ?
+        ORDER BY CASE s.status WHEN 'proposed' THEN 0 ELSE 1 END ASC, s.created_at DESC
+        LIMIT 50
+      `)
+      .all(publisherUserId, websiteId) as Array<Record<string, unknown>>;
+  } else {
+    rows = db
+      .prepare(`
+        SELECT s.*, w.domain AS site_domain, w.site_name
+        FROM web_placement_suggestions s
+        INNER JOIN websites w ON w.id = s.website_id
+        WHERE s.publisher_user_id = ?
+        ORDER BY CASE s.status WHEN 'proposed' THEN 0 ELSE 1 END ASC, s.created_at DESC
+        LIMIT 60
+      `)
+      .all(publisherUserId) as Array<Record<string, unknown>>;
+  }
   return rows.map(mapSuggestion);
 }
 

@@ -10,6 +10,7 @@ import { LanguageMultiSelector, LanguageChipsBar } from './LanguageMultiSelector
 import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
 import { LiveAdPreview } from './LiveAdPreview.tsx';
 import { TargetingBuilder } from './TargetingBuilder.tsx';
+import { LandingPageIntelCard } from './LandingPageIntelCard.tsx';
 import {
   StudioProtectedAudio,
   StudioProtectedImage,
@@ -2369,6 +2370,12 @@ export function CampaignBuilder({
                   value={creative.destinationUrl}
                   onChange={(e) => setCreative({ ...creative, destinationUrl: e.target.value })}
                   className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2"
+                />
+                <LandingPageIntelCard
+                  destinationUrl={creative.destinationUrl}
+                  adHeadline={creative.headline}
+                  adBody={creative.bodyText}
+                  ctaText={creative.ctaText}
                 />
               </div>
             </div>

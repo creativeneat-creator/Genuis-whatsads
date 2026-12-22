@@ -9,9 +9,12 @@ import {
 } from '../../db/sync.service.ts';
 import {
   getRollupTotals,
+  getSeoSnapshotsByAssetIds,
   incrementDailyRollup,
+  isTrackableExternalWebUrl,
   normalizeAssetUrl,
   registerOrUpdateCanonicalAsset,
+  type CanonicalAssetSeoSnapshot,
 } from '../asset-registry/assetRegistry.service.ts';
 import { getAdminSiteSettings } from '../site/siteConfig.service.ts';
 import { resolveCountryGeo } from './geoCentroids.ts';
@@ -131,6 +134,10 @@ export interface WebsiteRecord {
   lastBotSanctionAt: string | null;
   sanctionStatus: 'none' | 'warned' | 'payout_frozen' | 'suspended' | 'banned';
   status: 'active' | 'paused' | 'suspended';
+  canonicalSiteId?: string | null;
+  seoSyncStatus?: string | null;
+  lastSyncedAt?: string | null;
+  seoSnapshot?: CanonicalAssetSeoSnapshot | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -589,11 +596,25 @@ function mapCampaign(r: Record<string, unknown>): WebCampaignRecord {
 // =============================================================================
 export function listPublisherWebsites(publisherUserId: string) {
   const db = getDb();
-  const sites = (
+  const rawSites = (
     db
       .prepare('SELECT * FROM websites WHERE publisher_user_id = ? ORDER BY created_at DESC')
       .all(publisherUserId) as Array<Record<string, unknown>>
   ).map(mapWebsite);
+  const seoByAssetId = getSeoSnapshotsByAssetIds(
+    rawSites.map((s) => s.canonicalAssetId).filter((id): id is string => Boolean(id))
+  );
+  const sites = rawSites.map((s) => {
+    const seo = s.canonicalAssetId ? seoByAssetId[s.canonicalAssetId] : undefined;
+    if (!seo) return s;
+    return {
+      ...s,
+      canonicalSiteId: seo.canonicalSiteId,
+      seoSyncStatus: seo.seoSyncStatus,
+      lastSyncedAt: seo.lastSyncedAt,
+      seoSnapshot: seo.seoSnapshot,
+    };
+  });
 
   const placements = (
     db
@@ -1611,6 +1632,31 @@ export function createWebCampaign(params: {
     ts,
     ts
   );
+
+  // Auto-register valid external landing page in Canonical Asset Registry for Genuis SEO tracking
+  if (isTrackableExternalWebUrl(dest)) {
+    try {
+      const lpHash = createHash('sha256')
+        .update(`${params.advertiserUserId}|${dest}`)
+        .digest('hex')
+        .slice(0, 12);
+      registerOrUpdateCanonicalAsset({
+        canonicalSiteId: `wa_lp_web_${lpHash}`,
+        assetKind: 'landing_page',
+        ownerUserId: params.advertiserUserId,
+        label: String(params.title || dest).trim().slice(0, 120),
+        url: dest,
+        countryCode: (params.countryCodes?.[0] || 'BJ').toUpperCase().slice(0, 2),
+        verificationStatus: 'pending',
+        metadata: {
+          source: 'web_campaign',
+          webCampaignId: id,
+        },
+      });
+    } catch {
+      // Non-blocking: never prevent web campaign creation if SEO registry write fails
+    }
+  }
 
   // If targeting a Direct Deal or Sponsorship placement, register active web_deals reservation
   if (params.targetPlacementId && (dealKind === 'direct_deal' || dealKind === 'sponsorship')) {

@@ -803,9 +803,12 @@ export function verifyInboundGeniisHmacSignature(params: {
   rawBody: string;
   signatureHeader: string | undefined;
   clientId?: string;
+  requireSignature?: boolean;
 }): boolean {
   const sigHeader = String(params.signatureHeader || '').trim();
-  if (!sigHeader) return true; // Optional header unless provided
+  if (!sigHeader) {
+    return params.requireSignature ? false : true;
+  }
 
   const hexProvided = sigHeader.toLowerCase().startsWith('sha256=')
     ? sigHeader.slice(7).trim()
@@ -822,6 +825,121 @@ export function verifyInboundGeniisHmacSignature(params: {
   const a = Buffer.from(hexProvided.toLowerCase(), 'utf8');
   const b = Buffer.from(expected.toLowerCase(), 'utf8');
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export interface GenuisSeoHandshakeClaims {
+  iss: 'whatsads';
+  aud: 'genuis_seo';
+  type: 'genuis_seo_handshake';
+  jti: string;
+  sub: string;
+  role: string;
+  email: string;
+  fullName: string;
+  countryCode: string;
+  canonicalSiteId: string;
+  assetKind: string;
+  url: string;
+  label: string;
+  domain: string;
+  iat: number;
+  exp: number;
+}
+
+export function resolveGenuisSeoBaseUrl(): string | null {
+  const raw = String(process.env.GENUIS_SEO_APP_URL || process.env.GENIIS_SEO_APP_URL || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocalHttp) {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function signGenuisSeoHandshakeToken(payload: {
+  userId: string;
+  role: string;
+  email: string;
+  fullName: string;
+  countryCode?: string;
+  canonicalSiteId: string;
+  assetKind: string;
+  url: string;
+  label: string;
+  domain: string;
+  ttlSeconds?: number;
+}): { token: string; claims: GenuisSeoHandshakeClaims; expiresAt: string } {
+  const iat = Math.floor(Date.now() / 1000);
+  const ttl = Math.max(60, Math.min(600, Math.round(Number(payload.ttlSeconds || 300))));
+  const exp = iat + ttl;
+  const claims: GenuisSeoHandshakeClaims = {
+    iss: 'whatsads',
+    aud: 'genuis_seo',
+    type: 'genuis_seo_handshake',
+    jti: randomUUID(),
+    sub: payload.userId,
+    role: payload.role,
+    email: payload.email,
+    fullName: payload.fullName.slice(0, 120),
+    countryCode: (payload.countryCode || 'BJ').toUpperCase().slice(0, 2),
+    canonicalSiteId: payload.canonicalSiteId,
+    assetKind: payload.assetKind,
+    url: payload.url,
+    label: payload.label.slice(0, 140),
+    domain: payload.domain.slice(0, 120),
+    iat,
+    exp,
+  };
+  const headerB64 = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payloadB64 = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const sig = createHmac('sha256', getBridgeJwtSigningKey()).update(signingInput).digest('base64url');
+  return {
+    token: `${signingInput}.${sig}`,
+    claims,
+    expiresAt: new Date(exp * 1000).toISOString(),
+  };
+}
+
+export function verifyGenuisSeoHandshakeToken(token: string): GenuisSeoHandshakeClaims | null {
+  try {
+    const clean = String(token || '').trim();
+    const parts = clean.split('.');
+    if (parts.length !== 3) return null;
+    const [headerB64, payloadB64, sigB64] = parts;
+    const signingInput = `${headerB64}.${payloadB64}`;
+    const expectedSig = createHmac('sha256', getBridgeJwtSigningKey()).update(signingInput).digest();
+    const actualSig = Buffer.from(sigB64, 'base64url');
+    if (expectedSig.length !== actualSig.length || !timingSafeEqual(expectedSig, actualSig)) {
+      return null;
+    }
+    const claims = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as GenuisSeoHandshakeClaims;
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      claims.iss !== 'whatsads' ||
+      claims.aud !== 'genuis_seo' ||
+      claims.type !== 'genuis_seo_handshake' ||
+      !claims.sub ||
+      !claims.canonicalSiteId ||
+      !claims.exp ||
+      claims.exp <= now
+    ) {
+      return null;
+    }
+    return claims;
+  } catch {
+    return null;
+  }
 }
 
 export function signOutboundWhatsAdsWebhook(rawBody: string, clientId = GENIIS_BRIDGE_CLIENT_ID): string {

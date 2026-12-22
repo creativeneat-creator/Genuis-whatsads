@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Globe2, Plus, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import {
+  GenuisSeoActionWidget,
+  type CanonicalAssetSeoSnapshot,
+} from './GenuisSeoActionWidget.tsx';
 
 interface DigitalAsset {
   id: string;
@@ -11,6 +15,7 @@ interface DigitalAsset {
   domain: string;
   verificationStatus: string;
   seoSyncStatus: string;
+  seoSnapshot?: CanonicalAssetSeoSnapshot | null;
 }
 
 const KIND_LABELS: Record<string, string> = {
@@ -134,13 +139,13 @@ export function MyDigitalAssetsCard() {
                 <th className="py-1.5 pr-2">Libellé</th>
                 <th className="py-1.5 pr-2">URL</th>
                 <th className="py-1.5 pr-2">ID canonique</th>
-                <th className="py-1.5">Sync SEO</th>
+                <th className="py-1.5">Genuis SEO</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {assets.map((a) => (
                 <tr key={a.id}>
-                  <td className="py-2 pr-2 font-semibold">{KIND_LABELS[a.assetKind] || a.assetKind}</td>
+                  <td className="py-2 pr-2 font-semibold whitespace-nowrap">{KIND_LABELS[a.assetKind] || a.assetKind}</td>
                   <td className="py-2 pr-2">{a.label}</td>
                   <td className="py-2 pr-2 text-emerald-700 dark:text-emerald-400 truncate max-w-[200px]">
                     <a href={a.url} target="_blank" rel="noreferrer" className="hover:underline">
@@ -148,16 +153,25 @@ export function MyDigitalAssetsCard() {
                     </a>
                   </td>
                   <td className="py-2 pr-2 font-mono text-[10px] text-slate-500">{a.canonicalSiteId}</td>
-                  <td className="py-2">
-                    <span
-                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
-                        a.seoSyncStatus === 'synced'
-                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                      }`}
-                    >
-                      {a.seoSyncStatus}
-                    </span>
+                  <td className="py-2 min-w-[240px]">
+                    <GenuisSeoActionWidget
+                      canonicalSiteId={a.canonicalSiteId}
+                      assetKind={
+                        (['local_store', 'website', 'landing_page', 'domain', 'platform', 'social_profile'].includes(a.assetKind)
+                          ? a.assetKind
+                          : 'website') as
+                          | 'local_store'
+                          | 'website'
+                          | 'landing_page'
+                          | 'domain'
+                          | 'platform'
+                          | 'social_profile'
+                      }
+                      label={a.label}
+                      seoSyncStatus={a.seoSyncStatus}
+                      seoSnapshot={a.seoSnapshot}
+                      compact
+                    />
                   </td>
                 </tr>
               ))}

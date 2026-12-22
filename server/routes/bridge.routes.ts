@@ -1169,15 +1169,20 @@ bridgeRouter.post(
         typeof req.headers['x-geniis-signature'] === 'string'
           ? req.headers['x-geniis-signature']
           : undefined;
+      const requireHmac = process.env.GENIIS_REQUIRE_HMAC_ON_BEARER === 'true';
       if (
-        sigHeader &&
         !verifyInboundGeniisHmacSignature({
           rawBody,
           signatureHeader: sigHeader,
           clientId: bridgeUser.clientId,
+          requireSignature: requireHmac,
         })
       ) {
-        res.status(401).json({ error: 'Signature HMAC X-Geniis-Signature invalide.' });
+        res.status(401).json({
+          error: requireHmac && !sigHeader
+            ? 'Signature HMAC X-Geniis-Signature requise.'
+            : 'Signature HMAC X-Geniis-Signature invalide.',
+        });
         return;
       }
 
@@ -2150,15 +2155,20 @@ bridgeRouter.post(
         typeof req.headers['x-geniis-signature'] === 'string'
           ? req.headers['x-geniis-signature']
           : undefined;
+      const requireHmac = process.env.GENIIS_REQUIRE_HMAC_ON_BEARER === 'true';
       if (
-        sigHeader &&
         !verifyInboundGeniisHmacSignature({
           rawBody,
           signatureHeader: sigHeader,
           clientId: bridgeUser.clientId,
+          requireSignature: requireHmac,
         })
       ) {
-        res.status(401).json({ error: 'Signature HMAC X-Geniis-Signature invalide.' });
+        res.status(401).json({
+          error: requireHmac && !sigHeader
+            ? 'Signature HMAC X-Geniis-Signature requise.'
+            : 'Signature HMAC X-Geniis-Signature invalide.',
+        });
         return;
       }
 

@@ -15,6 +15,11 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { AdminLocalCommercePanel } from './AdminLocalCommercePanel.tsx';
+import { GenuisGrowthHub } from './GenuisGrowthHub.tsx';
+import {
+  GenuisSeoScoreBadge,
+  type CanonicalAssetSeoSnapshot,
+} from './GenuisSeoActionWidget.tsx';
 
 interface FeatureFlag {
   flagKey: string;
@@ -35,6 +40,7 @@ interface CanonicalAsset {
   isSelfPlatform: boolean;
   seoSyncStatus: string;
   lastSyncedAt: string | null;
+  seoSnapshot?: CanonicalAssetSeoSnapshot | null;
 }
 
 interface V2Overview {
@@ -509,15 +515,18 @@ export function AdminEcosystemV2Panel() {
                     </a>
                   </td>
                   <td className="py-2.5">
-                    <span
-                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
-                        a.seoSyncStatus === 'synced'
-                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                      }`}
-                    >
-                      {a.seoSyncStatus}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                          a.seoSyncStatus === 'synced'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                        }`}
+                      >
+                        {a.seoSyncStatus}
+                      </span>
+                      <GenuisSeoScoreBadge seoSyncStatus={a.seoSyncStatus} seoSnapshot={a.seoSnapshot} />
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -725,6 +734,8 @@ export function AdminEcosystemV2Panel() {
           </div>
         </div>
       )}
+
+      <GenuisGrowthHub title="Genuis Growth Hub (Vue Globale Plateforme)" />
 
       <AdminLocalCommercePanel />
     </div>

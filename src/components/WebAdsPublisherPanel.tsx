@@ -22,6 +22,12 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { MyDigitalAssetsCard } from './MyDigitalAssetsCard.tsx';
+import { SmartPlacementSimulator } from './SmartPlacementSimulator.tsx';
+import { GenuisGrowthHub } from './GenuisGrowthHub.tsx';
+import {
+  GenuisSeoActionWidget,
+  type CanonicalAssetSeoSnapshot,
+} from './GenuisSeoActionWidget.tsx';
 import { WebTrafficMapAndStats, type WebAnalyticsPayload } from './WebTrafficMapAndStats.tsx';
 import { IntegrationScriptsHub } from './IntegrationScriptsHub.tsx';
 import { AppGrowthSdkPanel } from './AppGrowthSdkPanel.tsx';
@@ -73,6 +79,11 @@ interface Website {
   qualityScore: number;
   revenueShareBps: number;
   status: 'active' | 'paused' | 'suspended';
+  canonicalAssetId?: string | null;
+  canonicalSiteId?: string | null;
+  seoSyncStatus?: string | null;
+  lastSyncedAt?: string | null;
+  seoSnapshot?: CanonicalAssetSeoSnapshot | null;
 }
 
 interface Placement {
@@ -287,6 +298,7 @@ export function WebAdsPublisherPanel({
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [suggestions, setSuggestions] = useState<PlacementSuggestion[]>([]);
+  const [decidingSuggestionId, setDecidingSuggestionId] = useState<string | null>(null);
   const [autoPlacingSiteId, setAutoPlacingSiteId] = useState<string | null>(null);
   const [deals, setDeals] = useState<PublisherDeal[]>([]);
   const [analyzingSiteId, setAnalyzingSiteId] = useState<string | null>(null);
@@ -663,6 +675,7 @@ export function WebAdsPublisherPanel({
   };
 
   const handleDecideSuggestion = async (id: string, decision: 'accepted' | 'rejected') => {
+    setDecidingSuggestionId(id);
     setErr(null);
     setMsg(null);
     try {
@@ -678,6 +691,8 @@ export function WebAdsPublisherPanel({
       await load();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : 'Erreur décision.');
+    } finally {
+      setDecidingSuggestionId(null);
     }
   };
 
@@ -1328,6 +1343,15 @@ export function WebAdsPublisherPanel({
                       </div>
                     </div>
                   </div>
+
+                  <GenuisSeoActionWidget
+                    canonicalSiteId={s.canonicalSiteId || `wa_web_${s.id.slice(0, 12)}`}
+                    assetKind="website"
+                    label={s.siteName || s.domain}
+                    seoSyncStatus={s.seoSyncStatus}
+                    seoSnapshot={s.seoSnapshot}
+                    compact
+                  />
 
                   <div className="text-[10px] font-mono bg-slate-50 dark:bg-slate-800 p-2 rounded-lg break-all">
                     {s.verificationMethod === 'dns'
@@ -2029,50 +2053,23 @@ export function WebAdsPublisherPanel({
           {previewLoading && <div className="text-xs text-slate-500">Chargement de l’aperçu…</div>}
 
           {suggestions.some((sg) => sg.status === 'proposed') && (
-            <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 space-y-2.5">
-              <div className="text-xs font-extrabold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-indigo-600" />
-                Propositions d’Auto-Placement (validation requise — jamais auto-publiées)
-              </div>
-              {suggestions
-                .filter((sg) => sg.status === 'proposed')
-                .map((sg) => (
-                  <div
-                    key={sg.id}
-                    className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold">
-                        {sg.suggestedName}{' '}
-                        <span className="font-mono text-[10px] text-slate-500">
-                          ({sg.suggestedFormat} · {sg.width}×{sg.height})
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">{sg.rationale}</div>
-                      <div className="text-[10px] text-slate-400 mt-1">
-                        Zone : {sg.domZone} · Risque UX : {sg.uxRiskLevel}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleDecideSuggestion(sg.id, 'accepted')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3 h-3" />
-                        Accepter
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDecideSuggestion(sg.id, 'rejected')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] font-bold cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                        Refuser
-                      </button>
-                    </div>
-                  </div>
-                ))}
+            <div className="space-y-3">
+              {Array.from(
+                new Set(suggestions.filter((sg) => sg.status === 'proposed').map((sg) => sg.websiteId))
+              ).map((siteId) => {
+                const siteSuggestions = suggestions.filter((sg) => sg.websiteId === siteId);
+                const domain =
+                  sites.find((st) => st.id === siteId)?.domain || 'votre-site.com';
+                return (
+                  <SmartPlacementSimulator
+                    key={siteId}
+                    siteDomain={domain}
+                    suggestions={siteSuggestions}
+                    decidingId={decidingSuggestionId}
+                    onDecide={(id, dec) => void handleDecideSuggestion(id, dec)}
+                  />
+                );
+              })}
             </div>
           )}
         </div>
@@ -2209,6 +2206,9 @@ export function WebAdsPublisherPanel({
           </form>
         </div>
       )}
+
+      {/* Genuis Growth Hub — Transversal Intelligence */}
+      <GenuisGrowthHub title="Genuis Growth Hub (Éditeur)" />
 
       {/* User Digital Assets Registry */}
       <MyDigitalAssetsCard />

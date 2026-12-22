@@ -39,6 +39,10 @@ import {
   LocalStorefrontProductCardPreview,
   type ProductOptionGroup,
 } from './LocalStorefrontLivePreview.tsx';
+import {
+  GenuisSeoActionWidget,
+  type CanonicalAssetSeoSnapshot,
+} from './GenuisSeoActionWidget.tsx';
 
 interface AgencyClientOption {
   id: string;
@@ -50,6 +54,10 @@ interface Business {
   clientId?: string | null;
   slug: string;
   canonicalAssetId: string | null;
+  canonicalSiteId?: string | null;
+  seoSyncStatus?: string | null;
+  lastSyncedAt?: string | null;
+  seoSnapshot?: CanonicalAssetSeoSnapshot | null;
   businessName: string;
   category: string;
   tagline: string;
@@ -1208,6 +1216,15 @@ export function LocalCommercePanel({
               </button>
             )}
           </div>
+
+          {/* Genuis SEO & Search Console growth card */}
+          <GenuisSeoActionWidget
+            canonicalSiteId={selectedBiz.canonicalSiteId || `wa_store_${selectedBiz.id.slice(0, 12)}`}
+            assetKind="local_store"
+            label={selectedBiz.businessName}
+            seoSyncStatus={selectedBiz.seoSyncStatus}
+            seoSnapshot={selectedBiz.seoSnapshot}
+          />
 
           {/* Closed-Loop ROAS Breakdown */}
           {roas && (

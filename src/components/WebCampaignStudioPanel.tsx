@@ -23,6 +23,7 @@ import {
 import { apiRequest } from '../lib/api.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
 import { MyDigitalAssetsCard } from './MyDigitalAssetsCard.tsx';
+import { GenuisGrowthHub } from './GenuisGrowthHub.tsx';
 import { WebTrafficMapAndStats, type WebAnalyticsPayload } from './WebTrafficMapAndStats.tsx';
 import {
   StudioProtectedAudio,
@@ -1499,6 +1500,8 @@ export function WebCampaignStudioPanel({
           />
         </div>
       )}
+
+      <GenuisGrowthHub title="Genuis Growth Hub (Annonceur)" />
 
       <MyDigitalAssetsCard />
 

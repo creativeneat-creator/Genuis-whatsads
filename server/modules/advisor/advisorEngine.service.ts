@@ -22,6 +22,7 @@ import {
   type AdvisorUserMemory,
 } from './advisorMemory.service.ts';
 import { searchPublicLocalCommerce } from '../local-commerce/localCommerce.service.ts';
+import { buildAiIntelligenceDiagnostics } from '../growth-intelligence/growthIntelligence.service.ts';
 
 export interface AdvisorQuickAction {
   label: string;
@@ -4543,6 +4544,45 @@ export async function evaluateAdvisorMessageIntelligent(input: {
     userId: input.userId,
     userMemory: loadedMem.memory,
   });
+
+  // Step 3b: Enrich authenticated analytical questions with certified Growth Intelligence diagnostics
+  if (isAuthUser && input.userId) {
+    const qNorm = (frenchInput || rawMsg)
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const diagIntentMap: Array<{ id: string; re: RegExp }> = [
+      { id: 'impressions_vs_revenue', re: /impressions.*(revenus|progress|augment|baiss)/i },
+      { id: 'revenue_drop', re: /(pourquoi.*revenus|revenus.*(baiss|evolu|diminu|chut))/i },
+      { id: 'top_placements', re: /(quel.*emplacement|meilleur.*emplacement|placement.*performant)/i },
+      { id: 'top_publishers', re: /(quel.*editeur|meilleur.*editeur|editeur.*conversion)/i },
+      { id: 'optimize_campaigns', re: /(quelle.*campagne.*optimis|campagne.*sous.?perform|ameliorer.*campagne)/i },
+      { id: 'best_creative', re: /(quelle.*creation|meilleure.*creation|meilleure.*variante|test a\/b)/i },
+      { id: 'best_formats', re: /(quel.*format.*adapt|format.*mon site|meilleur.*format)/i },
+      { id: 'improve_conversion', re: /(ameliorer.*taux.*conversion|comment.*convertir|optimiser.*conversion)/i },
+    ];
+    const matchedIntent = diagIntentMap.find((m) => m.re.test(qNorm));
+    if (matchedIntent) {
+      try {
+        const diag = buildAiIntelligenceDiagnostics({
+          userId: input.userId,
+          isAdmin: (ADMIN_ROLES as readonly string[]).includes(input.userRole),
+          role: input.userRole,
+          days: 30,
+        });
+        const ans = diag.answers.find((a) => a.id === matchedIntent.id);
+        if (ans) {
+          det.reply = `**${ans.question}**\n\n${ans.answer}\n\n_Source : diagnostics certifiés Growth Intelligence sur vos 30 derniers jours._`;
+          det.matchedTopic = `growth_intel_${matchedIntent.id}`;
+          det.contextualBadges = Array.from(
+            new Set([...(det.contextualBadges || []), 'Données réelles 30j', 'Growth Intelligence'])
+          ).slice(0, 4);
+        }
+      } catch {
+        // Keep base deterministic Advisor response if diagnostics lookup fails
+      }
+    }
+  }
 
   // Step 4: Persist cross-session memory automatically (storing detected language)
   const updatedMemory = extractAndMergeAdvisorMemory(loadedMem.memory, {

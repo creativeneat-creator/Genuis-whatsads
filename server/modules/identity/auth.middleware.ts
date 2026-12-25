@@ -64,7 +64,7 @@ export function extractSessionTokenFromRequest(req: {
   return { token: null, source: null };
 }
 
-function isSameOriginCookieMutation(req: Request): boolean {
+export function isSameOriginCookieMutation(req: Request): boolean {
   if (req.headers['x-requested-with'] === 'WhatsAds-SPA') {
     return true;
   }

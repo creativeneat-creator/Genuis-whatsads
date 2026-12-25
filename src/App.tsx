@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Building2,
@@ -73,6 +73,7 @@ import type { AppNotificationItem } from './components/NotificationCenter.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ExplorerSpotlight } from './components/ExplorerSpotlight.tsx';
+import { WorkspaceErrorBoundary } from './components/WorkspaceErrorBoundary.tsx';
 import { playHumanHandoffChime } from './lib/advisorAudioChime.ts';
 import type {
   AiStudioCampaignContext,
@@ -131,9 +132,35 @@ const PublicClientReportView = lazy(() =>
 const CertificateVerificationView = lazy(() =>
   import('./components/CertificateVerificationView.tsx').then((m) => ({ default: m.CertificateVerificationView }))
 );
-const AIStudioWorkspace = lazy(() =>
-  import('./components/AIStudioWorkspace.tsx').then((m) => ({ default: m.AIStudioWorkspace }))
-);
+function createAIStudioLazy(retryNonce: number) {
+  return lazy(async () => {
+    try {
+      const m =
+        retryNonce > 0 && import.meta.env.DEV
+          ? ((await import(/* @vite-ignore */ `/src/components/AIStudioWorkspace.tsx?retry=${retryNonce}_${Date.now()}`)) as typeof import('./components/AIStudioWorkspace.tsx'))
+          : await import('./components/AIStudioWorkspace.tsx');
+      return { default: m.AIStudioWorkspace };
+    } catch (firstErr) {
+      if (!import.meta.env.DEV) {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const m = await import('./components/AIStudioWorkspace.tsx');
+        return { default: m.AIStudioWorkspace };
+      }
+      const delays = [1200, 2000, 2500, 3000];
+      for (const delay of delays) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        try {
+          const retryUrl = `/src/components/AIStudioWorkspace.tsx?retry=${Date.now()}`;
+          const m = (await import(/* @vite-ignore */ retryUrl)) as typeof import('./components/AIStudioWorkspace.tsx');
+          return { default: m.AIStudioWorkspace };
+        } catch {
+          // Keep retrying while dev server finishes booting
+        }
+      }
+      throw firstErr;
+    }
+  });
+}
 const BridgeAuthorizeView = lazy(() =>
   import('./components/BridgeAuthorizeView.tsx').then((m) => ({ default: m.BridgeAuthorizeView }))
 );
@@ -456,6 +483,8 @@ export default function App() {
     return false;
   });
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [aiStudioRetryNonce, setAiStudioRetryNonce] = useState(0);
+  const AIStudioWorkspace = useMemo(() => createAIStudioLazy(aiStudioRetryNonce), [aiStudioRetryNonce]);
   const [agencyClientsNonce, setAgencyClientsNonce] = useState(0);
   const [agencyTabIntent, setAgencyTabIntent] = useState<
     'clients' | 'overview' | 'local_commerce' | 'spectators' | 'invoices' | 'profile' | 'tips' | undefined
@@ -1220,71 +1249,77 @@ export default function App() {
 
   if (bridgeAuthorizeRoute) {
     return (
-      <Suspense fallback={LazyRouteFallback}>
-        <BridgeAuthorizeView
-          language={language}
-          onLanguageChange={handleLanguageChange}
-          onAuthenticated={(signedUser) => {
-            setUser(signedUser);
-          }}
-          onExitToHome={() => {
-            try {
-              window.history.replaceState({}, '', '/');
-            } catch {}
-            setBridgeAuthorizeRoute(false);
-            setView('public');
-          }}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="l’autorisation Bridge" resetKey="bridge_authorize">
+        <Suspense fallback={LazyRouteFallback}>
+          <BridgeAuthorizeView
+            language={language}
+            onLanguageChange={handleLanguageChange}
+            onAuthenticated={(signedUser) => {
+              setUser(signedUser);
+            }}
+            onExitToHome={() => {
+              try {
+                window.history.replaceState({}, '', '/');
+              } catch {}
+              setBridgeAuthorizeRoute(false);
+              setView('public');
+            }}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
   if (bridgeCheckoutIntentId) {
     return (
-      <Suspense fallback={LazyRouteFallback}>
-        <BridgeCheckoutView
-          intentId={bridgeCheckoutIntentId}
-          language={language}
-          onLanguageChange={handleLanguageChange}
-          onAuthenticated={(signedUser) => {
-            setUser(signedUser);
-          }}
-          onOpenDashboard={() => {
-            try {
-              window.history.replaceState({}, '', '/');
-            } catch {}
-            setBridgeCheckoutIntentId(null);
-            setView(user ? 'workspace' : 'public');
-          }}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="le paiement Bridge" resetKey={`bridge_checkout:${bridgeCheckoutIntentId}`}>
+        <Suspense fallback={LazyRouteFallback}>
+          <BridgeCheckoutView
+            intentId={bridgeCheckoutIntentId}
+            language={language}
+            onLanguageChange={handleLanguageChange}
+            onAuthenticated={(signedUser) => {
+              setUser(signedUser);
+            }}
+            onOpenDashboard={() => {
+              try {
+                window.history.replaceState({}, '', '/');
+              } catch {}
+              setBridgeCheckoutIntentId(null);
+              setView(user ? 'workspace' : 'public');
+            }}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
   if (bridgeStorefrontRoute.isRoute) {
     return (
-      <Suspense fallback={LazyRouteFallback}>
-        <BridgeStorefrontView
-          intentId={bridgeStorefrontRoute.intentId}
-          language={language}
-          onLanguageChange={handleLanguageChange}
-          onAuthenticated={(signedUser) => {
-            setUser(signedUser);
-          }}
-          onOpenDashboard={() => {
-            try {
-              window.history.replaceState({}, '', '/');
-            } catch {}
-            setBridgeStorefrontRoute({ isRoute: false, intentId: '' });
-            if (user) {
-              setActiveTab('local_commerce');
-              setView('workspace');
-            } else {
-              setView('public');
-            }
-          }}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="la boutique Bridge" resetKey={`bridge_storefront:${bridgeStorefrontRoute.intentId}`}>
+        <Suspense fallback={LazyRouteFallback}>
+          <BridgeStorefrontView
+            intentId={bridgeStorefrontRoute.intentId}
+            language={language}
+            onLanguageChange={handleLanguageChange}
+            onAuthenticated={(signedUser) => {
+              setUser(signedUser);
+            }}
+            onOpenDashboard={() => {
+              try {
+                window.history.replaceState({}, '', '/');
+              } catch {}
+              setBridgeStorefrontRoute({ isRoute: false, intentId: '' });
+              if (user) {
+                setActiveTab('local_commerce');
+                setView('workspace');
+              } else {
+                setView('public');
+              }
+            }}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
@@ -1300,154 +1335,166 @@ export default function App() {
     };
 
     return (
-      <Suspense fallback={LazyRouteFallback}>
-        <PublicCreatorShowcasePage
-          slug={creatorSlug}
-          onExitToHome={clearCreatorRoute}
-          onLaunchCampaign={() => {
-            clearCreatorRoute();
-            if (user) {
-              setShowLandingPageWhileLoggedIn(false);
-              setActiveTab('builder');
-              setHighlightCampaignBuilder(true);
-            } else {
-              setAuthIntent({ mode: 'register', role: 'advertiser' });
-              setView('auth');
-            }
-          }}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="la vitrine créateur" resetKey={`creator:${creatorSlug}`}>
+        <Suspense fallback={LazyRouteFallback}>
+          <PublicCreatorShowcasePage
+            slug={creatorSlug}
+            onExitToHome={clearCreatorRoute}
+            onLaunchCampaign={() => {
+              clearCreatorRoute();
+              if (user) {
+                setShowLandingPageWhileLoggedIn(false);
+                setActiveTab('builder');
+                setHighlightCampaignBuilder(true);
+              } else {
+                setAuthIntent({ mode: 'register', role: 'advertiser' });
+                setView('auth');
+              }
+            }}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
   if (certificateCode) {
     return (
-      <Suspense fallback={LazyRouteFallback}>
-        <CertificateVerificationView
-          certificateCode={certificateCode}
-          onExitToHome={() => {
-            try {
-              const u = new URL(window.location.href);
-              u.searchParams.delete('cert');
-              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-            } catch {}
-            setCertificateCode(null);
-          }}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="la vérification de certificat" resetKey={`cert:${certificateCode}`}>
+        <Suspense fallback={LazyRouteFallback}>
+          <CertificateVerificationView
+            certificateCode={certificateCode}
+            onExitToHome={() => {
+              try {
+                const u = new URL(window.location.href);
+                u.searchParams.delete('cert');
+                window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+              } catch {}
+              setCertificateCode(null);
+            }}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
   if (clientReportToken) {
     return (
-      <Suspense fallback={LazyRouteFallback}>
-        <PublicClientReportView
-          shareToken={clientReportToken}
-          onExitToHome={() => {
-            try {
-              const u = new URL(window.location.href);
-              u.searchParams.delete('clientReport');
-              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-            } catch {}
-            setClientReportToken(null);
-          }}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="le rapport client" resetKey={`client_report:${clientReportToken}`}>
+        <Suspense fallback={LazyRouteFallback}>
+          <PublicClientReportView
+            shareToken={clientReportToken}
+            onExitToHome={() => {
+              try {
+                const u = new URL(window.location.href);
+                u.searchParams.delete('clientReport');
+                window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+              } catch {}
+              setClientReportToken(null);
+            }}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
   if (view === 'about') {
     return (
-      <Suspense fallback={LazyRouteFallback}>
-        <AboutPage
-          language={language}
-          isAutoLanguage={isAutoLanguage}
-          onLanguageChange={handleLanguageChange}
-          onBack={closeAboutPage}
-          onOpenAuth={(mode, role) => {
-            try {
-              const u = new URL(window.location.href);
-              u.searchParams.delete('page');
-              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-            } catch {}
-            setShowLandingPageWhileLoggedIn(false);
-            setAuthIntent({ mode, role });
-            setView('auth');
-          }}
-          onOpenLegal={(doc, roleSection) => openLegalPage(doc, roleSection, 'about')}
-          onOpenContact={(prefillQuestion) => openContactPage('about', prefillQuestion || '')}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="la page À propos" resetKey="about">
+        <Suspense fallback={LazyRouteFallback}>
+          <AboutPage
+            language={language}
+            isAutoLanguage={isAutoLanguage}
+            onLanguageChange={handleLanguageChange}
+            onBack={closeAboutPage}
+            onOpenAuth={(mode, role) => {
+              try {
+                const u = new URL(window.location.href);
+                u.searchParams.delete('page');
+                window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+              } catch {}
+              setShowLandingPageWhileLoggedIn(false);
+              setAuthIntent({ mode, role });
+              setView('auth');
+            }}
+            onOpenLegal={(doc, roleSection) => openLegalPage(doc, roleSection, 'about')}
+            onOpenContact={(prefillQuestion) => openContactPage('about', prefillQuestion || '')}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
   if (view === 'contact') {
     return (
-      <Suspense fallback={LazyRouteFallback}>
-        <ContactPage
-          language={language}
-          isAutoLanguage={isAutoLanguage}
-          onLanguageChange={handleLanguageChange}
-          onBack={closeContactPage}
-          onOpenAuth={(mode, role) => {
-            try {
-              const u = new URL(window.location.href);
-              u.searchParams.delete('page');
-              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-            } catch {}
-            setShowLandingPageWhileLoggedIn(false);
-            setAuthIntent({ mode, role });
-            setView('auth');
-          }}
-          onOpenLegal={(doc, roleSection) => openLegalPage(doc, roleSection, 'contact')}
-          onOpenAbout={() => openAboutPage('contact')}
-          initialQuestion={contactPrefillQuestion}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="la page Contact" resetKey="contact">
+        <Suspense fallback={LazyRouteFallback}>
+          <ContactPage
+            language={language}
+            isAutoLanguage={isAutoLanguage}
+            onLanguageChange={handleLanguageChange}
+            onBack={closeContactPage}
+            onOpenAuth={(mode, role) => {
+              try {
+                const u = new URL(window.location.href);
+                u.searchParams.delete('page');
+                window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+              } catch {}
+              setShowLandingPageWhileLoggedIn(false);
+              setAuthIntent({ mode, role });
+              setView('auth');
+            }}
+            onOpenLegal={(doc, roleSection) => openLegalPage(doc, roleSection, 'contact')}
+            onOpenAbout={() => openAboutPage('contact')}
+            initialQuestion={contactPrefillQuestion}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
   if (view === 'legal') {
     return (
-      <Suspense fallback={LazyRouteFallback}>
-        <LegalPages
-          activeDoc={legalDoc}
-          initialRoleSection={legalRoleSection}
-          language={language}
-          isAutoLanguage={isAutoLanguage}
-          onLanguageChange={handleLanguageChange}
-          onSwitchDoc={(nextDoc) => {
-            setLegalDoc(nextDoc);
-            try {
-              const u = new URL(window.location.href);
-              u.searchParams.set('page', nextDoc);
-              window.history.replaceState({}, '', u.pathname + u.search);
-            } catch {}
-          }}
-          onBack={closeLegalPage}
-          backLabel={
-            legalReturnView === 'auth'
-              ? 'Retour à l’authentification'
-              : legalReturnView === 'contact'
-              ? 'Retour au Contact'
-              : legalReturnView === 'about'
-              ? 'Retour à À propos'
-              : 'Retour à l’accueil'
-          }
-          onOpenAuth={(mode, role) => {
-            try {
-              const u = new URL(window.location.href);
-              u.searchParams.delete('page');
-              window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
-            } catch {}
-            setShowLandingPageWhileLoggedIn(false);
-            setAuthIntent({ mode, role });
-            setView('auth');
-          }}
-          onOpenContact={() => openContactPage('legal')}
-          onOpenAbout={() => openAboutPage('legal')}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="les pages légales" resetKey={`legal:${legalDoc}`}>
+        <Suspense fallback={LazyRouteFallback}>
+          <LegalPages
+            activeDoc={legalDoc}
+            initialRoleSection={legalRoleSection}
+            language={language}
+            isAutoLanguage={isAutoLanguage}
+            onLanguageChange={handleLanguageChange}
+            onSwitchDoc={(nextDoc) => {
+              setLegalDoc(nextDoc);
+              try {
+                const u = new URL(window.location.href);
+                u.searchParams.set('page', nextDoc);
+                window.history.replaceState({}, '', u.pathname + u.search);
+              } catch {}
+            }}
+            onBack={closeLegalPage}
+            backLabel={
+              legalReturnView === 'auth'
+                ? 'Retour à l’authentification'
+                : legalReturnView === 'contact'
+                ? 'Retour au Contact'
+                : legalReturnView === 'about'
+                ? 'Retour à À propos'
+                : 'Retour à l’accueil'
+            }
+            onOpenAuth={(mode, role) => {
+              try {
+                const u = new URL(window.location.href);
+                u.searchParams.delete('page');
+                window.history.replaceState({}, '', u.pathname + (u.search ? u.search : ''));
+              } catch {}
+              setShowLandingPageWhileLoggedIn(false);
+              setAuthIntent({ mode, role });
+              setView('auth');
+            }}
+            onOpenContact={() => openContactPage('legal')}
+            onOpenAbout={() => openAboutPage('legal')}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
@@ -1590,45 +1637,49 @@ export default function App() {
     <>
       {content}
       {showOnboardingGuide && (
+        <WorkspaceErrorBoundary label="le guide de démarrage" resetKey={`onboarding:${showOnboardingGuide}`}>
+          <Suspense fallback={null}>
+            <OnboardingGuideModal
+              isOpen={showOnboardingGuide}
+              role={user?.role || authIntent.role || 'advertiser'}
+              userId={user?.id}
+              userName={user?.fullName}
+              onClose={() => setShowOnboardingGuide(false)}
+              onCompleted={() =>
+                setUser((prev) => (prev ? { ...prev, hasSeenOnboarding: true } : prev))
+              }
+            />
+          </Suspense>
+        </WorkspaceErrorBoundary>
+      )}
+      <WorkspaceErrorBoundary label="le Conseiller" resetKey={`advisor:${user?.id || 'guest'}`} silent>
         <Suspense fallback={null}>
-          <OnboardingGuideModal
-            isOpen={showOnboardingGuide}
-            role={user?.role || authIntent.role || 'advertiser'}
+          <AdvisorChatWidget
+            userRole={user?.role || 'visitor'}
+            userName={user?.fullName || 'Partenaire'}
             userId={user?.id}
-            userName={user?.fullName}
-            onClose={() => setShowOnboardingGuide(false)}
-            onCompleted={() =>
-              setUser((prev) => (prev ? { ...prev, hasSeenOnboarding: true } : prev))
+            language={language}
+            onOpenGuide={() => setShowOnboardingGuide(true)}
+            onNavigateAction={handleAdvisorNavigateAction}
+            isOpen={advisorOpen}
+            onOpenChange={setAdvisorOpen}
+            onUnreadChange={setAdvisorUnread}
+            hideMobileFloating={
+              Boolean(user) &&
+              !showLandingPageWhileLoggedIn &&
+              view === 'workspace' &&
+              (Boolean(user?.emailVerified || user?.phoneVerified) ||
+                Boolean(
+                  user?.role &&
+                    (user.role.includes('admin') ||
+                      ['moderator', 'support', 'analyst', 'compliance_officer', 'financier', 'superviseur'].includes(
+                        user.role
+                      ))
+                ))
             }
           />
         </Suspense>
-      )}
-      <Suspense fallback={null}>
-        <AdvisorChatWidget
-          userRole={user?.role || 'visitor'}
-          userName={user?.fullName || 'Partenaire'}
-          userId={user?.id}
-          language={language}
-          onOpenGuide={() => setShowOnboardingGuide(true)}
-          onNavigateAction={handleAdvisorNavigateAction}
-          isOpen={advisorOpen}
-          onOpenChange={setAdvisorOpen}
-          onUnreadChange={setAdvisorUnread}
-          hideMobileFloating={
-            Boolean(user) &&
-            !showLandingPageWhileLoggedIn &&
-            view === 'workspace' &&
-            (Boolean(user?.emailVerified || user?.phoneVerified) ||
-              Boolean(
-                user?.role &&
-                  (user.role.includes('admin') ||
-                    ['moderator', 'support', 'analyst', 'compliance_officer', 'financier', 'superviseur'].includes(
-                      user.role
-                    ))
-              ))
-          }
-        />
-      </Suspense>
+      </WorkspaceErrorBoundary>
       {Boolean(user) && !showLandingPageWhileLoggedIn && view === 'workspace' && (
         <ExplorerSpotlight
           open={explorerSpotlightOpen}
@@ -1722,25 +1773,27 @@ export default function App() {
 
   if (view === 'auth' || !user) {
     return renderWithGlobalOverlays(
-      <Suspense fallback={LazyRouteFallback}>
-        <AuthPortal
-          language={language}
-          isAutoLanguage={isAutoLanguage}
-          onLanguageChange={handleLanguageChange}
-          initialMode={authIntent.mode}
-          initialRole={authIntent.role}
-          onAuthenticated={handleAuthenticated}
-          onBackPublic={() => setView('public')}
-          onOpenLegal={(doc, roleSection, currentMode) => {
-            setAuthIntent((prev) => ({
-              mode: currentMode ?? prev.mode,
-              role: roleSection && roleSection !== 'all' ? roleSection : prev.role,
-            }));
-            openLegalPage(doc, roleSection, 'auth');
-          }}
-          onOpenContact={() => openContactPage('auth')}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="l’authentification" resetKey={`auth:${authIntent.mode}:${authIntent.role}`}>
+        <Suspense fallback={LazyRouteFallback}>
+          <AuthPortal
+            language={language}
+            isAutoLanguage={isAutoLanguage}
+            onLanguageChange={handleLanguageChange}
+            initialMode={authIntent.mode}
+            initialRole={authIntent.role}
+            onAuthenticated={handleAuthenticated}
+            onBackPublic={() => setView('public')}
+            onOpenLegal={(doc, roleSection, currentMode) => {
+              setAuthIntent((prev) => ({
+                mode: currentMode ?? prev.mode,
+                role: roleSection && roleSection !== 'all' ? roleSection : prev.role,
+              }));
+              openLegalPage(doc, roleSection, 'auth');
+            }}
+            onOpenContact={() => openContactPage('auth')}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
@@ -1753,49 +1806,53 @@ export default function App() {
   // Mandatory Primary Channel Verification Gate (Email OR Mobile SMS 5-min OTP)
   if (!user.emailVerified && !user.phoneVerified && !isAdmin) {
     return renderWithGlobalOverlays(
-      <Suspense fallback={LazyRouteFallback}>
-        <EmailVerificationGate
-          user={user}
-          onVerified={(res) =>
-            setUser((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    emailVerified: Boolean(res?.emailVerified ?? prev.emailVerified),
-                    phoneVerified: Boolean(res?.phoneVerified ?? prev.phoneVerified),
-                  }
-                : prev
-            )
-          }
-          onLogout={performLogout}
-          language={language}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="la vérification du compte" resetKey={`verify:${user.id}`}>
+        <Suspense fallback={LazyRouteFallback}>
+          <EmailVerificationGate
+            user={user}
+            onVerified={(res) =>
+              setUser((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      emailVerified: Boolean(res?.emailVerified ?? prev.emailVerified),
+                      phoneVerified: Boolean(res?.phoneVerified ?? prev.phoneVerified),
+                    }
+                  : prev
+              )
+            }
+            onLogout={performLogout}
+            language={language}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
   if (user.role === 'publisher') {
     return renderWithGlobalOverlays(
-      <Suspense fallback={LazyRouteFallback}>
-        <PublisherWorkspace
-          user={user}
-          language={language}
-          isAutoLanguage={isAutoLanguage}
-          onLanguageChange={handleLanguageChange}
-          notifications={notifications}
-          onMarkNotificationRead={markNotificationRead}
-          onMarkAllNotificationsRead={markAllNotificationsRead}
-          onRefreshNotifications={loadNotifications}
-          onLogout={performLogout}
-          onReturnToHome={() => setShowLandingPageWhileLoggedIn(true)}
-          onUserUpdated={setUser}
-          liveTrackingEvent={liveTrackingEvent}
-          onOpenAdvisor={() => setAdvisorOpen(true)}
-          advisorUnread={advisorUnread}
-          requestedTab={publisherTabIntent}
-          requestedTabNonce={publisherTabNonce}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary label="l’espace éditeur" resetKey={`publisher:${publisherTabIntent || 'home'}:${publisherTabNonce}`}>
+        <Suspense fallback={LazyRouteFallback}>
+          <PublisherWorkspace
+            user={user}
+            language={language}
+            isAutoLanguage={isAutoLanguage}
+            onLanguageChange={handleLanguageChange}
+            notifications={notifications}
+            onMarkNotificationRead={markNotificationRead}
+            onMarkAllNotificationsRead={markAllNotificationsRead}
+            onRefreshNotifications={loadNotifications}
+            onLogout={performLogout}
+            onReturnToHome={() => setShowLandingPageWhileLoggedIn(true)}
+            onUserUpdated={setUser}
+            liveTrackingEvent={liveTrackingEvent}
+            onOpenAdvisor={() => setAdvisorOpen(true)}
+            advisorUnread={advisorUnread}
+            requestedTab={publisherTabIntent}
+            requestedTabNonce={publisherTabNonce}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
   }
 
@@ -2257,7 +2314,12 @@ export default function App() {
 
         {/* Viewport Body */}
         <main className="flex-1 px-4 sm:px-6 pt-4 pb-24 md:py-6 max-w-7xl w-full mx-auto">
-          <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Chargement du module…</div>}>
+          <WorkspaceErrorBoundary
+            resetKey={`${activeTab}:${aiStudioRetryNonce}`}
+            label={activeTab === 'ai_studio' ? 'Studio Créa' : 'ce module'}
+            onRetry={activeTab === 'ai_studio' ? () => setAiStudioRetryNonce((n) => n + 1) : undefined}
+          >
+            <Suspense fallback={<div className="py-16 text-center text-xs text-slate-500">Chargement du module…</div>}>
             {activeTab === 'overview' && (
               <AdvertiserWorkspace
                 requestedTab={
@@ -2436,7 +2498,8 @@ export default function App() {
                 initialDomainScope={mapPreset.domainScope}
               />
             )}
-          </Suspense>
+            </Suspense>
+          </WorkspaceErrorBoundary>
           {activeTab === 'marketplace' && (
             <MarketplaceView
               canCreateCampaign={user.role === 'advertiser' || user.role === 'agency' || isAdmin}
@@ -2990,35 +3053,39 @@ export default function App() {
       )}
 
       {showNotifs && (
-        <Suspense fallback={null}>
-          <NotificationCenter
-            isOpen={showNotifs}
-            onClose={() => setShowNotifs(false)}
-            notifications={notifications}
-            onMarkRead={markNotificationRead}
-            onMarkAllRead={markAllNotificationsRead}
-            onRefresh={loadNotifications}
-            onNavigate={handleNotificationNavigate}
-            userRole={user.role}
-          />
-        </Suspense>
+        <WorkspaceErrorBoundary label="le centre de notifications" resetKey={`notifs:${showNotifs}`} silent>
+          <Suspense fallback={null}>
+            <NotificationCenter
+              isOpen={showNotifs}
+              onClose={() => setShowNotifs(false)}
+              notifications={notifications}
+              onMarkRead={markNotificationRead}
+              onMarkAllRead={markAllNotificationsRead}
+              onRefresh={loadNotifications}
+              onNavigate={handleNotificationNavigate}
+              userRole={user.role}
+            />
+          </Suspense>
+        </WorkspaceErrorBoundary>
       )}
 
       {showPhoneCertModal && (
-        <Suspense fallback={null}>
-          <PhoneCertificationModal
-            isOpen={showPhoneCertModal}
-            defaultCountryCode={user.countryCode}
-            defaultPhone={user.phone || ''}
-            reasonMessage={phoneCertReason}
-            onClose={() => setShowPhoneCertModal(false)}
-            onCertified={(phone) => {
-              setShowPhoneCertModal(false);
-              setUser((prev) => (prev ? { ...prev, phone, phoneVerified: true } : prev));
-              setSecMsg(`Numéro mobile certifié avec succès : ${phone}.`);
-            }}
-          />
-        </Suspense>
+        <WorkspaceErrorBoundary label="la certification mobile" resetKey={`phonecert:${showPhoneCertModal}`} silent>
+          <Suspense fallback={null}>
+            <PhoneCertificationModal
+              isOpen={showPhoneCertModal}
+              defaultCountryCode={user.countryCode}
+              defaultPhone={user.phone || ''}
+              reasonMessage={phoneCertReason}
+              onClose={() => setShowPhoneCertModal(false)}
+              onCertified={(phone) => {
+                setShowPhoneCertModal(false);
+                setUser((prev) => (prev ? { ...prev, phone, phoneVerified: true } : prev));
+                setSecMsg(`Numéro mobile certifié avec succès : ${phone}.`);
+              }}
+            />
+          </Suspense>
+        </WorkspaceErrorBoundary>
       )}
 
       <ConfirmModal

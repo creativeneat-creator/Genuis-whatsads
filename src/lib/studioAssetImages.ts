@@ -7,12 +7,13 @@
  * an ultra-high-fidelity SVG studio stage data-URI is rendered transparently.
  */
 
-// Vite dynamically matches only existing files in src/assets/images at build time.
-// If a file is absent, it is safely omitted from the map without throwing build errors.
-const bundledImages: Record<string, string> = import.meta.glob(
+// Vite exposes the exact list of existing files in src/assets/images as object keys at build time
+// without issuing eager ?import ES module requests for every image when Studio Créa opens.
+const availableImageAssets = import.meta.glob(
   '../assets/images/*.{jpg,jpeg,png,webp,svg}',
-  { eager: true, import: 'default' }
+  { eager: false }
 );
+const availableImageKeys = new Set(Object.keys(availableImageAssets));
 
 interface StudioFallbackConfig {
   label: string;
@@ -272,7 +273,7 @@ const FALLBACK_CONFIGS: Record<string, StudioFallbackConfig> = {
   linen: {
     label: 'Lin Naturel & Bambou',
     topColor: '#f3efe8',
-    midColor: '#e5decfa',
+    midColor: '#e5decf',
     bottomColor: '#d0c9ba',
     accentColor: '#15803d',
     podiumColor: '#d6cebd',
@@ -297,14 +298,14 @@ const FALLBACK_CONFIGS: Record<string, StudioFallbackConfig> = {
 export function resolveStudioImage(filename: string, fallbackKey: keyof typeof FALLBACK_CONFIGS): string {
   // Check exact key
   const directKey = `../assets/images/${filename}`;
-  if (bundledImages[directKey]) {
-    return bundledImages[directKey];
+  if (availableImageKeys.has(directKey)) {
+    return `/src/assets/images/${filename}`;
   }
 
-  // Check matching basename across bundledImages
-  for (const [key, value] of Object.entries(bundledImages)) {
+  // Check matching basename across availableImageKeys
+  for (const key of availableImageKeys) {
     if (key.endsWith('/' + filename) || key === filename) {
-      return value;
+      return `/src/assets/images/${filename}`;
     }
   }
 

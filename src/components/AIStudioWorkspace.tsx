@@ -94,6 +94,8 @@ import {
   computeGatewayMinimumMinor,
 } from './ai-studio/StudioPurchaseModal.tsx';
 import { StudioTextAndMotionControls } from './ai-studio/StudioTextAndMotionControls.tsx';
+import { StudioBlueprintDirector } from './ai-studio/StudioBlueprintDirector.tsx';
+import { StudioMultiClipStoryboardPanel } from './ai-studio/StudioMultiClipStoryboardPanel.tsx';
 import {
   backdropLuxuryMarble,
   backdropGourmetDining,
@@ -5566,6 +5568,97 @@ export function AIStudioWorkspace({
                   </div>
                 )}
               </div>
+
+              {/* Réalisateur IA (Blueprint JSON — aperçu instantané 0 Mo serveur) */}
+              <StudioBlueprintDirector
+                sourceDurationSec={editorMeta?.durationSec}
+                aspectRatio={editorRatio}
+                brandName={brandName}
+                headline={headline}
+                subtitle={subtitle}
+                badgeText={badgeText}
+                priceTag={priceTag}
+                ctaLabel={ctaLabel}
+                onApplyBlueprint={(bp, recommendedAudioTrackId) => {
+                  setEditorRatio(bp.format.aspectRatio);
+                  setEditorFilter(bp.visual.colorFilter);
+                  setEditorSpeed(bp.timeline.speed);
+                  setEditorMotionConfig(bp.visual.motion);
+                  setEditorOrigVol(bp.audio.originalVolume);
+                  setEditorMusVol(bp.audio.musicVolume);
+                  setEditorAutoDuck(bp.audio.autoDucking);
+                  if (bp.copy.badgeText) setBadgeText(bp.copy.badgeText);
+                  if (bp.copy.headline) setHeadline(bp.copy.headline);
+                  if (bp.copy.ctaLabel) setCtaLabel(bp.copy.ctaLabel);
+                  if (recommendedAudioTrackId) setSelectedAudioTrackId(recommendedAudioTrackId);
+                  if (editorMeta && bp.timeline.segments.length > 0) {
+                    const maxDur = Math.max(0.5, editorMeta.durationSec);
+                    const safeSegs = bp.timeline.segments
+                      .map((s) => ({
+                        startSec: Math.max(0, Math.min(maxDur - 0.3, s.startSec)),
+                        endSec: Math.max(0.3, Math.min(maxDur, s.endSec)),
+                      }))
+                      .filter((s) => s.endSec - s.startSec >= 0.3);
+                    if (safeSegs.length > 0) setEditorSegments(safeSegs);
+                  }
+                }}
+              />
+
+              {/* Storyboard Multi-Clips & Sous-titres Karaoké (FFmpeg + overlays SVG) */}
+              <StudioMultiClipStoryboardPanel
+                aspectRatio={editorRatio}
+                colorFilter={editorFilter}
+                accentColor={accentColor}
+                selectedAudioTrackId={selectedAudioTrackId}
+                musicVolume={editorMusVol}
+                brandName={brandName}
+                headline={headline}
+                subtitle={subtitle}
+                badgeText={badgeText}
+                priceTag={formattedCreativePrice || priceTag}
+                ctaLabel={ctaLabel}
+                activeCampaignId={activeCampaignId}
+                activeDraftId={activeDraftId}
+                ensureDraftId={async () => {
+                  if (hasCampaignBinding || isAdminUser) return activeDraftId || null;
+                  return await createSilentQuickDraft();
+                }}
+                onRenderedVideo={async (video, meta) => {
+                  const createdVideoAsset: StudioAssetItem = {
+                    id: video.id,
+                    campaignId: video.campaignId,
+                    draftId: video.draftId,
+                    assetKind: 'video',
+                    title: video.title,
+                    mode: 'video_editor',
+                    aspectRatio: video.aspectRatio,
+                    mimeType: 'video/mp4',
+                    width: video.width,
+                    height: video.height,
+                    durationSec: video.durationSec,
+                    sizeBytes: video.sizeBytes,
+                    status: 'preview_locked',
+                    unlockCostCredits: video.creditsSpent ?? 0,
+                    previewUrl: video.previewUrl,
+                    thumbnailPreviewDataUrl: video.thumbnailPreviewDataUrl || null,
+                    expiresAt: video.expiresAt || null,
+                    storagePurged: false,
+                    unlockedMediaAssetId: video.mediaAssetId,
+                    unlockedUrl: video.secureUrl,
+                    createdAt: new Date().toISOString(),
+                  };
+                  setActiveAsset(createdVideoAsset);
+                  setStageViewMode('server');
+                  setHasPendingVisualChanges(false);
+                  setPreviewRefreshKey((k) => k + 1);
+                  setSuccessMsg(
+                    `Storyboard (${meta.clipCount} clip${meta.clipCount > 1 ? 's' : ''} · ${video.durationSec}s${
+                      meta.captionCount > 0 ? ` · ${meta.captionCount} sous-titres` : ''
+                    }) sécurisé ! Cliquez sur « Valider dans mon brouillon & Payer / Lancer » pour publier.`
+                  );
+                  await loadStudioState();
+                }}
+              />
 
               {/* Timeline Segments & Cuts */}
               {editorMeta && (

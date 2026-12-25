@@ -1,9 +1,11 @@
 import { Router, type Request, type Response } from 'express';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../db/client.ts';
 import {
   authenticateSession,
   extractSessionTokenFromRequest,
+  isSameOriginCookieMutation,
+  parseCookieHeader,
   requireRoles,
   type AuthRequest,
 } from '../modules/identity/auth.middleware.ts';
@@ -130,18 +132,78 @@ async function enrichMessagesWithAdminTranslation(
   );
 }
 
+const VISITOR_PROOF_COOKIE = 'whatsads_visitor_proof';
+const VISITOR_PROOF_SECRET =
+  process.env.SESSION_SECRET?.trim() || randomBytes(32).toString('hex');
+
+function signVisitorId(visitorId: string): string {
+  return createHmac('sha256', VISITOR_PROOF_SECRET).update(visitorId).digest('hex');
+}
+
+function hasValidVisitorProof(req: Request, visitorId: string): boolean {
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const raw = cookies[VISITOR_PROOF_COOKIE];
+  if (!raw) return false;
+  const sep = raw.indexOf('.');
+  if (sep <= 0) return false;
+  const cookieVid = raw.slice(0, sep);
+  const cookieSig = raw.slice(sep + 1);
+  if (cookieVid !== visitorId) return false;
+  const expected = signVisitorId(visitorId);
+  const a = Buffer.from(cookieSig, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function setVisitorProofCookie(req: Request, res: Response, visitorId: string): void {
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').includes('https') ||
+    (!host.includes('localhost') && !host.includes('127.0.0.1'));
+  const value = encodeURIComponent(`${visitorId}.${signVisitorId(visitorId)}`);
+  const parts = [
+    `${VISITOR_PROOF_COOKIE}=${value}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${60 * 60 * 24 * 30}`,
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
 /**
  * Resolves either an authenticated WhatsAds user (from Bearer/cookie session)
- * or a persistent guest visitor tracked via X-WhatsAds-Visitor-Id.
+ * or a persistent guest visitor tracked via HMAC-verified cookie / X-WhatsAds-Visitor-Id.
  */
-async function resolveUserOrVisitor(req: Request): Promise<{
+async function resolveUserOrVisitor(
+  req: Request,
+  res?: Response
+): Promise<{
   userId: string;
   isVisitor: boolean;
   role: string;
   fullName: string;
+  csrfRejected?: boolean;
 }> {
-  const { token: rawToken } = extractSessionTokenFromRequest(req);
+  const { token: rawToken, source } = extractSessionTokenFromRequest(req);
   if (rawToken) {
+    if (
+      source === 'cookie' &&
+      ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase()) &&
+      !isSameOriginCookieMutation(req)
+    ) {
+      return {
+        userId: '',
+        isVisitor: false,
+        role: 'visitor',
+        fullName: '',
+        csrfRejected: true,
+      };
+    }
     try {
       const tokenHash = hashToken(rawToken);
       await ensureUserSessionFreshFromSupabase(tokenHash);
@@ -178,10 +240,48 @@ async function resolveUserOrVisitor(req: Request): Promise<{
   }
 
   const visitorHeader = String(req.headers['x-whatsads-visitor-id'] || '').trim();
-  const visitorId =
-    visitorHeader && /^[a-zA-Z0-9_-]{8,64}$/.test(visitorHeader)
-      ? visitorHeader
-      : 'visitor_' + randomUUID().slice(0, 12);
+  const validHeader = visitorHeader && /^[a-zA-Z0-9_-]{8,64}$/.test(visitorHeader) ? visitorHeader : '';
+  let visitorId = '';
+
+  if (validHeader) {
+    if (hasValidVisitorProof(req, validHeader)) {
+      visitorId = validHeader;
+    } else {
+      // Prevent spoofing an already-existing visitor's conversation without matching HMAC cookie
+      try {
+        const existing = getDb()
+          .prepare(
+            "SELECT id FROM contact_messages WHERE email = ? AND topic = 'advisor_visitor_chat' LIMIT 1"
+          )
+          .get(`${validHeader}@visitor.whatsads.local`);
+        if (!existing) {
+          visitorId = validHeader;
+        }
+      } catch {
+        visitorId = '';
+      }
+    }
+  }
+
+  if (!visitorId) {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const rawCookie = cookies[VISITOR_PROOF_COOKIE];
+    if (rawCookie) {
+      const sep = rawCookie.indexOf('.');
+      const cookieVid = sep > 0 ? rawCookie.slice(0, sep) : '';
+      if (cookieVid && /^[a-zA-Z0-9_-]{8,64}$/.test(cookieVid) && hasValidVisitorProof(req, cookieVid)) {
+        visitorId = cookieVid;
+      }
+    }
+  }
+
+  if (!visitorId) {
+    visitorId = 'visitor_' + randomUUID().slice(0, 12);
+  }
+
+  if (res) {
+    setVisitorProofCookie(req, res, visitorId);
+  }
 
   return {
     userId: visitorId,
@@ -270,7 +370,11 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
     const detectedUserLang =
       msgDetection.confidence >= 0.6 ? normalizeLangCode(msgDetection.lang) : siteLanguage;
 
-    const { userId, isVisitor, role, fullName } = await resolveUserOrVisitor(req);
+    const { userId, isVisitor, role, fullName, csrfRejected } = await resolveUserOrVisitor(req, res);
+    if (csrfRejected) {
+      res.status(403).json({ error: 'Vérification d’origine requise pour cette action.' });
+      return;
+    }
     await Promise.all([
       ensureDynamicConfigFreshFromSupabase(),
       ensureOperationalTablesFreshFromSupabase(
@@ -610,7 +714,7 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
 // 2. Get current active conversation for signed-in user or guest visitor
 advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { userId, isVisitor, role, fullName } = await resolveUserOrVisitor(req);
+    const { userId, isVisitor, role, fullName } = await resolveUserOrVisitor(req, res);
     await Promise.all([
       ensureDynamicConfigFreshFromSupabase(),
       ensureOperationalTablesFreshFromSupabase(
@@ -692,7 +796,11 @@ advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<vo
 // 2b. Reset / Clear persistent cross-session Advisor memory on user request
 advisorRouter.delete('/memory', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { userId, isVisitor } = await resolveUserOrVisitor(req);
+    const { userId, isVisitor, csrfRejected } = await resolveUserOrVisitor(req, res);
+    if (csrfRejected) {
+      res.status(403).json({ error: 'Vérification d’origine requise pour cette action.' });
+      return;
+    }
     const db = getDb();
     if (isVisitor) {
       const visitorEmail = `${userId}@visitor.whatsads.local`;

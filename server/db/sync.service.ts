@@ -6,7 +6,10 @@ import { getDb, withTransaction } from './client.ts';
 import {
   formatFriendlyPgError,
   getPgPool,
+  getPgStatusSnapshot,
   getPostgresDatabaseUrl,
+  isPgCircuitBreakerError,
+  isPgCircuitOpen,
   pgQuery,
   withPgClientRetry,
 } from './postgres.ts';
@@ -542,8 +545,13 @@ export function getDatabaseInventory() {
   const b2Status = getBackblazeStorageStatus();
   const r2Status = getCloudflareR2StorageStatus();
 
+  const pgStatus = getPgStatusSnapshot();
   const integrations = {
-    databaseUrlConfigured: Boolean(process.env.DATABASE_URL?.trim()),
+    databaseUrlConfigured: pgStatus.configured,
+    databaseCircuitOpen: pgStatus.circuitOpen,
+    databasePausedUntil: pgStatus.pausedUntil,
+    databaseQuotaWarning: pgStatus.quotaOrDiskWarning,
+    databaseLastError: pgStatus.lastError,
     supabaseUrlConfigured: Boolean(process.env.SUPABASE_URL?.trim()),
     supabaseServiceRoleConfigured: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()),
     backblazeConfigured: b2Status.configured,
@@ -941,9 +949,14 @@ function scheduleBootRestoreRetry(): void {
   if (bootRetryTimer || initialPostgresRestoreCompleted || !getPostgresDatabaseUrl()) return;
   if (bootRetryAttempts >= 20) return;
   bootRetryAttempts += 1;
+  const delayMs = isPgCircuitOpen() ? 65_000 : 15_000;
   bootRetryTimer = setTimeout(() => {
     bootRetryTimer = null;
     if (initialPostgresRestoreCompleted || !getPostgresDatabaseUrl()) return;
+    if (isPgCircuitOpen()) {
+      scheduleBootRestoreRetry();
+      return;
+    }
     void restoreDatabaseFromPostgresIfNeeded().then((res) => {
       if (res.connectionError) {
         scheduleBootRestoreRetry();
@@ -951,7 +964,7 @@ function scheduleBootRestoreRetry(): void {
         console.log(`[WhatsAds DB] Récupération différée réussie : ${res.reason}`);
       }
     });
-  }, 15_000);
+  }, delayMs);
   if (typeof bootRetryTimer.unref === 'function') {
     bootRetryTimer.unref();
   }
@@ -1283,6 +1296,17 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
     initialPostgresRestoreCompleted = true;
     return { restored: false, tablesRestored: 0, recordsRestored: 0, reason: 'DATABASE_URL non configurée.' };
   }
+  if (isPgCircuitOpen()) {
+    initialPostgresRestoreCompleted = false;
+    scheduleBootRestoreRetry();
+    return {
+      restored: false,
+      tablesRestored: 0,
+      recordsRestored: 0,
+      reason: 'Connexion Supabase temporairement en pause — cache local actif.',
+      connectionError: true,
+    };
+  }
 
   const db = getDb();
   const startedAt = new Date().toISOString();
@@ -1484,7 +1508,9 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
     return result;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Erreur restauration PostgreSQL.';
-    console.warn('Startup PostgreSQL restore skipped:', msg);
+    if (!isPgCircuitBreakerError(err)) {
+      console.warn('Startup PostgreSQL restore skipped:', msg);
+    }
     initialPostgresRestoreCompleted = false;
     scheduleBootRestoreRetry();
     return { restored: false, tablesRestored: 0, recordsRestored: 0, reason: msg, connectionError: true };
@@ -2758,6 +2784,16 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
         .prepare(`UPDATE tracking_links SET qr_data_url = NULL WHERE qr_data_url IS NOT NULL`)
         .run().changes
     );
+    sqliteScrubbedRows += Number(
+      database
+        .prepare(`UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE COALESCE(storage_purged, 0) = 1 AND thumbnail_preview_base64 IS NOT NULL`)
+        .run().changes
+    );
+    sqliteScrubbedRows += Number(
+      database
+        .prepare(`DELETE FROM webhook_events WHERE signature_valid = 0 AND received_at < ?`)
+        .run(new Date(Date.now() - 7 * 86_400_000).toISOString()).changes
+    );
     sqliteScrubbedRows += Number(database.prepare(`DELETE FROM sessions WHERE expires_at < ?`).run(dayAgoIso).changes);
     sqliteScrubbedRows += Number(database.prepare(`DELETE FROM otp_challenges WHERE expires_at < ?`).run(dayAgoIso).changes);
     sqliteScrubbedRows += Number(database.prepare(`DELETE FROM webauthn_challenges WHERE expires_at < ?`).run(dayAgoEpoch).changes);
@@ -2782,6 +2818,19 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
       ]) {
         sqliteScrubbedRows += Number(database.prepare(`DELETE FROM "${tbl}" WHERE created_at < ?`).run(trimCutoffIso).changes);
       }
+      sqliteScrubbedRows += Number(
+        database.prepare(`DELETE FROM webhook_events WHERE received_at < ?`).run(trimCutoffIso).changes
+      );
+      sqliteScrubbedRows += Number(
+        database
+          .prepare(
+            `DELETE FROM legal_forensic_incidents
+             WHERE incident_category = 'signature_tamper'
+               AND legal_status = 'recorded'
+               AND created_at < ?`
+          )
+          .run(trimCutoffIso).changes
+      );
     }
   });
 
@@ -2844,6 +2893,16 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
       );
       pgScrubbedRows += r6.rowCount || 0;
 
+      const r6b = await activeClient.query(
+        `UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE COALESCE(storage_purged, FALSE) = TRUE AND thumbnail_preview_base64 IS NOT NULL`
+      );
+      pgScrubbedRows += r6b.rowCount || 0;
+
+      const r6c = await activeClient.query(
+        `DELETE FROM webhook_events WHERE signature_valid = FALSE AND received_at < NOW() - INTERVAL '7 days'`
+      );
+      pgScrubbedRows += r6c.rowCount || 0;
+
       const r7 = await activeClient.query(`DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '1 day'`);
       pgScrubbedRows += r7.rowCount || 0;
 
@@ -2878,6 +2937,16 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
           const rCold = await activeClient.query(`DELETE FROM "${tbl}" WHERE created_at < $1`, [trimCutoffIso]);
           pgScrubbedRows += rCold.rowCount || 0;
         }
+        const rWh = await activeClient.query(`DELETE FROM webhook_events WHERE received_at < $1`, [trimCutoffIso]);
+        pgScrubbedRows += rWh.rowCount || 0;
+        const rForensic = await activeClient.query(
+          `DELETE FROM legal_forensic_incidents
+           WHERE incident_category = 'signature_tamper'
+             AND legal_status = 'recorded'
+             AND created_at < $1`,
+          [trimCutoffIso]
+        );
+        pgScrubbedRows += rForensic.rowCount || 0;
       }
 
       await activeClient.query('COMMIT');
@@ -2902,7 +2971,14 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
     'ai_cache_logs',
   ];
   if (options?.trimColdLogsDays && options.trimColdLogsDays > 0) {
-    vacuumTargets.push('genuis_analytics_events', 'seo_bot_crawl_logs', 'web_ad_events', 'business_events');
+    vacuumTargets.push(
+      'genuis_analytics_events',
+      'seo_bot_crawl_logs',
+      'web_ad_events',
+      'business_events',
+      'webhook_events',
+      'legal_forensic_incidents'
+    );
   }
 
   const doVacuumFull = options?.vacuumFull !== false;
@@ -2951,5 +3027,76 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
     vacuumedTables,
   };
 }
+
+/**
+ * Lightweight, non-locking periodic retention job that removes expired sessions/challenges,
+ * stale caches, invalid webhook logs (>7d), purged Studio thumbnails, and cold telemetry (>30d)
+ * without taking exclusive VACUUM FULL locks. Safe to run automatically on a timer.
+ */
+export async function runAutomatedRetentionMaintenance(): Promise<{ sqliteDeleted: number; pgDeleted: number }> {
+  const db = getDb();
+  const dayAgoIso = new Date(Date.now() - 86_400_000).toISOString();
+  const dayAgoEpoch = Math.floor(Date.now() / 1000) - 86_400;
+  const weekAgoIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const cacheCutoffIso = new Date(Date.now() - 14 * 86_400_000).toISOString();
+  const coldCutoffIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
+
+  let sqliteDeleted = 0;
+  withTransaction((database) => {
+    sqliteDeleted += Number(
+      database
+        .prepare(`UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE COALESCE(storage_purged, 0) = 1 AND thumbnail_preview_base64 IS NOT NULL`)
+        .run().changes
+    );
+    sqliteDeleted += Number(database.prepare(`DELETE FROM sessions WHERE expires_at < ?`).run(dayAgoIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM otp_challenges WHERE expires_at < ?`).run(dayAgoIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM webauthn_challenges WHERE expires_at < ?`).run(dayAgoEpoch).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM translation_cache WHERE updated_at < ?`).run(cacheCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM ai_cache_logs WHERE created_at < ?`).run(cacheCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM webhook_events WHERE signature_valid = 0 AND received_at < ?`).run(weekAgoIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM webhook_events WHERE received_at < ?`).run(coldCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM seo_bot_crawl_logs WHERE created_at < ?`).run(cacheCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM genuis_analytics_events WHERE created_at < ?`).run(coldCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM legal_forensic_incidents WHERE incident_category = 'signature_tamper' AND legal_status = 'recorded' AND created_at < ?`).run(coldCutoffIso).changes);
+    sqliteDeleted += Number(
+      database
+        .prepare(`DELETE FROM data_sync_runs WHERE id NOT IN (SELECT id FROM data_sync_runs ORDER BY started_at DESC LIMIT 30)`)
+        .run().changes
+    );
+  });
+
+  if (sqliteDeleted > 0) {
+    checkpointLocalDatabaseWal();
+  }
+
+  let pgDeleted = 0;
+  const pool = getPgPool();
+  if (!pool) return { sqliteDeleted, pgDeleted };
+
+  try {
+    const r = await Promise.allSettled([
+      pgQuery(`UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE COALESCE(storage_purged, FALSE) = TRUE AND thumbnail_preview_base64 IS NOT NULL`),
+      pgQuery(`DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '1 day'`),
+      pgQuery(`DELETE FROM otp_challenges WHERE expires_at < NOW() - INTERVAL '1 day'`),
+      pgQuery(`DELETE FROM webauthn_challenges WHERE expires_at < $1`, [dayAgoEpoch]),
+      pgQuery(`DELETE FROM translation_cache WHERE updated_at < NOW() - INTERVAL '14 days'`),
+      pgQuery(`DELETE FROM ai_cache_logs WHERE created_at < NOW() - INTERVAL '14 days'`),
+      pgQuery(`DELETE FROM webhook_events WHERE signature_valid = FALSE AND received_at < NOW() - INTERVAL '7 days'`),
+      pgQuery(`DELETE FROM webhook_events WHERE received_at < NOW() - INTERVAL '30 days'`),
+      pgQuery(`DELETE FROM seo_bot_crawl_logs WHERE created_at < NOW() - INTERVAL '14 days'`),
+      pgQuery(`DELETE FROM genuis_analytics_events WHERE created_at < NOW() - INTERVAL '30 days'`),
+      pgQuery(`DELETE FROM legal_forensic_incidents WHERE incident_category = 'signature_tamper' AND legal_status = 'recorded' AND created_at < NOW() - INTERVAL '30 days'`),
+      pgQuery(`DELETE FROM data_sync_runs WHERE id NOT IN (SELECT id FROM data_sync_runs ORDER BY started_at DESC LIMIT 30)`),
+    ]);
+    for (const item of r) {
+      if (item.status === 'fulfilled') pgDeleted += item.value.rowCount || 0;
+    }
+  } catch {
+    // Non-fatal if Supabase is paused or over quota
+  }
+
+  return { sqliteDeleted, pgDeleted };
+}
+
 
 

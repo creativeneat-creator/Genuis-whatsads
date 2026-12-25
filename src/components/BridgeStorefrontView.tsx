@@ -731,8 +731,15 @@ export function BridgeStorefrontView({
       return;
     }
     if (effectiveReturnUrl) {
-      window.location.href = effectiveReturnUrl;
-      return;
+      try {
+        const parsed = new URL(effectiveReturnUrl, window.location.origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          window.location.href = parsed.toString();
+          return;
+        }
+      } catch {
+        // Fallback safely to dashboard below
+      }
     }
     onOpenDashboard();
   };

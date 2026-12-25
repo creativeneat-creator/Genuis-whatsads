@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { getDb, withTransaction } from '../db/client.ts';
 import { schedulePostgresTablesSync } from '../db/sync.service.ts';
@@ -650,7 +650,10 @@ bridgeRouter.post('/token', async (req, res) => {
   }
 
   const envClientSecret = (process.env.GENIIS_OAUTH_CLIENT_SECRET || '').trim();
-  const secretMatchesEnv = envClientSecret.length > 0 && envClientSecret === clientSecret;
+  const envBuf = Buffer.from(envClientSecret, 'utf8');
+  const providedBuf = Buffer.from(clientSecret, 'utf8');
+  const secretMatchesEnv =
+    envBuf.length > 0 && envBuf.length === providedBuf.length && timingSafeEqual(envBuf, providedBuf);
   const secretMatchesDb = verifyBridgeClientSecret(clientSecret, client.clientSecretHash);
   if (!secretMatchesEnv && !secretMatchesDb) {
     res.status(401).json({ error: 'invalid_client', error_description: 'client_secret invalide.' });
@@ -863,7 +866,7 @@ bridgeRouter.post('/revoke', async (req, res) => {
   if (resUpdate.changes > 0) {
     schedulePostgresTablesSync(['oauth_bridge_tokens'], 250);
   }
-  res.json({ revoked: true, affectedTokens: resUpdate.changes });
+  res.json({ revoked: true });
 });
 
 // ---------------------------------------------------------------------------

@@ -252,7 +252,26 @@ export function initWhatsAdsPwa(): void {
     }
   });
 
+  if (typeof window !== 'undefined' && 'caches' in window) {
+    void window.caches.delete('whatsads-images-media-cache').catch(() => false);
+  }
+
   if ('serviceWorker' in navigator) {
+    if (import.meta.env.DEV) {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => {
+          for (const reg of regs) {
+            const url = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+            if (url.includes('dev-sw') || url.includes('sw.js')) {
+              void reg.unregister().catch(() => false);
+            }
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
     navigator.serviceWorker.addEventListener('message', (event) => {
       const data = event.data as {
         type?: string;

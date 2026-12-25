@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { getDb, withTransaction } from './client.ts';
-import { getPgPool, pgQuery } from './postgres.ts';
+import { getPgPool, isPgCircuitBreakerError, isPgCircuitOpen, pgQuery } from './postgres.ts';
 import { verifyLedgerIntegrity } from '../modules/finance/ledger.service.ts';
 import { invalidateSiteSettingsRamCache } from '../modules/site/siteConfig.service.ts';
 
@@ -630,7 +630,7 @@ function upsertRemoteRowsIntoSqlite(
 }
 
 async function probeRemoteDynamicVersions(): Promise<Record<string, string> | null> {
-  if (!getPgPool()) return null;
+  if (!getPgPool() || isPgCircuitOpen()) return null;
 
   try {
     const selectParts = DYNAMIC_CONFIG_TABLES.map(
@@ -646,7 +646,7 @@ async function probeRemoteDynamicVersions(): Promise<Record<string, string> | nu
     return out;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err || '');
-    if (!msg.includes('does not exist') && !msg.includes('42P01')) {
+    if (!msg.includes('does not exist') && !msg.includes('42P01') && !isPgCircuitBreakerError(err)) {
       console.warn('[WhatsAds Supabase Cache] Version probe warning:', msg);
     }
     return null;
@@ -691,7 +691,7 @@ export async function refreshDynamicTablesFromSupabaseNow(tableNames: string[]):
  * match Supabase using a tiny (~150 byte) version-gated probe with 25s RAM cache.
  */
 export async function ensureDynamicConfigFreshFromSupabase(force = false): Promise<void> {
-  if (!getPgPool()) return;
+  if (!getPgPool() || isPgCircuitOpen()) return;
 
   const now = Date.now();
   if (!force && now - lastConfigCheckAt < CONFIG_TTL_MS && lastKnownVersions.size === DYNAMIC_CONFIG_TABLES.length) {
@@ -752,7 +752,7 @@ export async function ensureDynamicConfigFreshFromSupabase(force = false): Promi
 }
 
 export async function recordPushedTablesVersionFromPg(tableNames: string[]): Promise<void> {
-  if (!getPgPool() || tableNames.length === 0) return;
+  if (!getPgPool() || isPgCircuitOpen() || tableNames.length === 0) return;
   const relevantConfig = DYNAMIC_CONFIG_TABLES.filter((s) => tableNames.includes(s.name));
   if (relevantConfig.length > 0) {
     const versions = await probeRemoteDynamicVersions();
@@ -865,7 +865,7 @@ export async function ensureMarketplaceFreshFromSupabase(force = false): Promise
  * Zero PG egress for active cached sessions within 15s; 1 small JOIN query on cache miss.
  */
 export async function ensureUserSessionFreshFromSupabase(tokenHash: string): Promise<void> {
-  if (!getPgPool() || !tokenHash) return;
+  if (!getPgPool() || isPgCircuitOpen() || !tokenHash) return;
   const now = Date.now();
   const cached = sessionFreshCache.get(tokenHash);
   if (cached && now - cached.cachedAt < SESSION_CACHE_TTL_MS) {
@@ -895,10 +895,12 @@ export async function ensureUserSessionFreshFromSupabase(tokenHash: string): Pro
       sessionFreshCache.set(tokenHash, { userId, cachedAt: Date.now() });
     }
   } catch (err) {
-    console.warn(
-      '[WhatsAds Supabase Cache] Session lookup warning:',
-      err instanceof Error ? err.message : err
-    );
+    if (!isPgCircuitBreakerError(err)) {
+      console.warn(
+        '[WhatsAds Supabase Cache] Session lookup warning:',
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 }
 
@@ -911,7 +913,7 @@ export async function ensureUserByIdentifierFreshFromSupabase(identifier: {
   phone?: string;
   id?: string;
 }): Promise<void> {
-  if (!getPgPool()) return;
+  if (!getPgPool() || isPgCircuitOpen()) return;
   const cleanEmail = identifier.email?.trim().toLowerCase() || '';
   const cleanPhone = identifier.phone?.trim() || '';
   const cleanId = identifier.id?.trim() || '';
@@ -978,10 +980,12 @@ export async function ensureUserByIdentifierFreshFromSupabase(identifier: {
     }
     userIdentifierLookupCache.set(lookupKey, now);
   } catch (err) {
-    console.warn(
-      '[WhatsAds Supabase Cache] User identifier refresh skipped:',
-      err instanceof Error ? err.message : err
-    );
+    if (!isPgCircuitBreakerError(err)) {
+      console.warn(
+        '[WhatsAds Supabase Cache] User identifier refresh skipped:',
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 }
 
@@ -994,7 +998,7 @@ export async function ensureOperationalTablesFreshFromSupabase(
   tableNames: string[],
   ttlMs = 15_000
 ): Promise<void> {
-  if (!getPgPool() || tableNames.length === 0) return;
+  if (!getPgPool() || isPgCircuitOpen() || tableNames.length === 0) return;
 
   const validTables = tableNames.filter((t) => Boolean(OPERATIONAL_VERSION_EXPR[t]));
   if (validTables.length === 0) return;
@@ -1114,7 +1118,7 @@ export async function ensureOperationalTablesFreshFromSupabase(
       opScopeTimestamps.set(scopeKey, Date.now());
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || '');
-      if (!msg.includes('does not exist') && !msg.includes('42P01')) {
+      if (!msg.includes('does not exist') && !msg.includes('42P01') && !isPgCircuitBreakerError(err)) {
         console.warn(`[WhatsAds Supabase Cache] Operational probe (${scopeKey}) skipped:`, msg);
       }
       opScopeTimestamps.set(scopeKey, Date.now());
@@ -1128,7 +1132,7 @@ export async function ensureOperationalTablesFreshFromSupabase(
 }
 
 export async function fetchSingleMediaAssetFromSupabase(assetId: string): Promise<boolean> {
-  if (!getPgPool() || !assetId) return false;
+  if (!getPgPool() || isPgCircuitOpen() || !assetId) return false;
   try {
     const db = getDb();
     const localCols = db.prepare('PRAGMA table_info("media_assets")').all() as Array<{ name: string }>;
@@ -1155,7 +1159,7 @@ export async function fetchSingleMediaAssetFromSupabase(assetId: string): Promis
  * so new or updated creator storefronts work immediately across Cloud Run instances without pulling full tables.
  */
 export async function refreshPublicCreatorFromSupabaseIfNeeded(slugOrId: string): Promise<void> {
-  if (!getPgPool()) return;
+  if (!getPgPool() || isPgCircuitOpen()) return;
   const clean = String(slugOrId || '').trim().toLowerCase();
   if (!clean) return;
 
@@ -1203,10 +1207,12 @@ export async function refreshPublicCreatorFromSupabaseIfNeeded(slugOrId: string)
     }
     creatorCacheTimestamps.set(clean, now);
   } catch (err) {
-    console.warn(
-      `[WhatsAds Supabase Cache] Creator refresh skipped (${clean}):`,
-      err instanceof Error ? err.message : err
-    );
+    if (!isPgCircuitBreakerError(err)) {
+      console.warn(
+        `[WhatsAds Supabase Cache] Creator refresh skipped (${clean}):`,
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 }
 
@@ -1392,7 +1398,9 @@ export async function queryGenuisAnalyticsFromSupabase(
       contactMessages: contactRes.rows,
     };
   } catch (err) {
-    console.warn('[WhatsAds Supabase Cache] Genuis analytics PG fallback:', err instanceof Error ? err.message : err);
+    if (!isPgCircuitBreakerError(err)) {
+      console.warn('[WhatsAds Supabase Cache] Genuis analytics PG fallback:', err instanceof Error ? err.message : err);
+    }
     return null;
   }
 }
@@ -1454,7 +1462,7 @@ export async function queryDatabaseInventoryFromSupabase<
     totalRows: number;
     tables: Array<{ name: string; rowCount: number }>;
     recentSyncRuns: unknown[];
-    integrations: Record<string, boolean | string>;
+    integrations: Record<string, boolean | string | null>;
   },
 >(localInventory: T): Promise<T> {
   if (!getPgPool()) return localInventory;

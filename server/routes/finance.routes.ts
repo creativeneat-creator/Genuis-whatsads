@@ -150,7 +150,13 @@ financeRouter.get('/wallet', authenticateSession, async (req: AuthRequest, res) 
     const country = db.prepare('SELECT currency FROM countries_compliance WHERE country_code = ?').get(req.user!.countryCode) as
       | { currency: string }
       | undefined;
-    const currency = country?.currency ?? 'XOF';
+    const requestedCurrencyRaw =
+      typeof req.query.currency === 'string' ? req.query.currency.trim().toUpperCase() : '';
+    const allowedCurrencies = new Set(['XOF', 'XAF', 'GNF', 'NGN', 'GHS', 'KES', 'MAD', 'TND', 'EUR', 'USD', 'GBP', 'CAD', 'ZAR']);
+    const currency =
+      requestedCurrencyRaw && allowedCurrencies.has(requestedCurrencyRaw)
+        ? requestedCurrencyRaw
+        : (country?.currency ?? 'XOF');
     const walletId = ensureUserWallet(ownerType, req.user!.id, currency);
 
     const wallet = db.prepare('SELECT * FROM wallets WHERE id = ?').get(walletId);
@@ -338,6 +344,21 @@ financeRouter.get('/payouts/:id/feexpay-status', authenticateSession, async (req
   }
 });
 
+const invalidFeexPayLogThrottle = new Map<string, number>();
+
+function shouldLogInvalidFeexPayWebhook(ip: string): boolean {
+  const nowMs = Date.now();
+  const last = invalidFeexPayLogThrottle.get(ip) || 0;
+  if (nowMs - last < 60_000) return false;
+  if (invalidFeexPayLogThrottle.size > 1000) {
+    for (const [k, ts] of invalidFeexPayLogThrottle.entries()) {
+      if (nowMs - ts >= 60_000) invalidFeexPayLogThrottle.delete(k);
+    }
+  }
+  invalidFeexPayLogThrottle.set(ip, nowMs);
+  return true;
+}
+
 // Signed FeexPay Webhook endpoint (handles BOTH advertiser deposits & outbound publisher payouts)
 financeRouter.post('/webhooks/feexpay', async (req, res) => {
   await ensureDynamicConfigFreshFromSupabase().catch(() => {});
@@ -358,24 +379,35 @@ financeRouter.post('/webhooks/feexpay', async (req, res) => {
       ? 'payout_update'
       : 'payment_update';
 
+  if (!sigValid) {
+    if (shouldLogInvalidFeexPayWebhook(req.ip || 'unknown')) {
+      const compactRejectedPayload = JSON.stringify({
+        rejected: true,
+        reason: 'invalid_signature',
+        bytes: rawBody.length,
+        event: normalizedEventType,
+      });
+      db.prepare(`
+        INSERT INTO webhook_events (id, provider, event_type, external_id, signature_valid, payload_json, processed_status, received_at)
+        VALUES (?, 'feexpay', ?, ?, 0, ?, 'rejected', ?)
+      `).run(webhookId, normalizedEventType, externalRefOrId || null, compactRejectedPayload, now);
+      schedulePostgresTablesSync(['webhook_events'], 500);
+    }
+    res.status(401).json({ error: 'Signature webhook FeexPay invalide ou secret non configuré.' });
+    return;
+  }
+
+  const storedPayload = rawBody.slice(0, 16_384);
   db.prepare(`
     INSERT INTO webhook_events (id, provider, event_type, external_id, signature_valid, payload_json, processed_status, received_at)
-    VALUES (?, 'feexpay', ?, ?, ?, ?, ?, ?)
+    VALUES (?, 'feexpay', ?, ?, 1, ?, 'received', ?)
   `).run(
     webhookId,
     normalizedEventType,
     externalRefOrId || null,
-    sigValid ? 1 : 0,
-    rawBody,
-    sigValid ? 'received' : 'rejected',
+    storedPayload,
     now
   );
-
-  if (!sigValid) {
-    schedulePostgresTablesSync(['webhook_events'], 200);
-    res.status(401).json({ error: 'Signature webhook FeexPay invalide ou secret non configuré.' });
-    return;
-  }
 
   const st = String(body.status || '').toUpperCase();
   const eventLower = String(body.event || '').toLowerCase();

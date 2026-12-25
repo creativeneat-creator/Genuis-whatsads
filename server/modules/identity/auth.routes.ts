@@ -164,9 +164,13 @@ authRouter.post('/bootstrap-admin', async (req, res) => {
   const { email, fullName, password, passcode } = req.body ?? {};
   const envPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
 
-  if (envPasscode && passcode !== envPasscode) {
-    res.status(403).json({ error: 'Code secret d’initialisation administrateur invalide.' });
-    return;
+  if (envPasscode) {
+    const provided = Buffer.from(typeof passcode === 'string' ? passcode : '', 'utf8');
+    const expected = Buffer.from(envPasscode, 'utf8');
+    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+      res.status(403).json({ error: 'Code secret d’initialisation administrateur invalide.' });
+      return;
+    }
   }
 
   if (!email || !password || typeof password !== 'string' || password.length < 8) {
@@ -175,13 +179,6 @@ authRouter.post('/bootstrap-admin', async (req, res) => {
   }
 
   await ensureOperationalTablesFreshFromSupabase('auth_bootstrap', ['users'], 0);
-  const db = getDb();
-  const existingAdmin = db.prepare("SELECT id FROM users WHERE role = 'super_admin' LIMIT 1").get();
-  if (existingAdmin && !envPasscode) {
-    res.status(409).json({ error: 'Le compte Super Administrateur initial a déjà été configuré.' });
-    return;
-  }
-
   const now = new Date().toISOString();
   const userId = randomUUID();
   const passwordHash = hashPassword(password);
@@ -191,6 +188,13 @@ authRouter.post('/bootstrap-admin', async (req, res) => {
 
   try {
     withTransaction((database) => {
+      const existingAdmin = database.prepare("SELECT id FROM users WHERE role = 'super_admin' LIMIT 1").get();
+      if (existingAdmin) {
+        const conflictErr = new Error('ADMIN_ALREADY_CLAIMED');
+        conflictErr.name = 'AdminAlreadyClaimedError';
+        throw conflictErr;
+      }
+
       database
         .prepare(`
           INSERT INTO users (id, email, password_hash, role, full_name, country_code, preferred_language, email_verified, kyc_status, status, created_at, updated_at)
@@ -235,6 +239,10 @@ authRouter.post('/bootstrap-admin', async (req, res) => {
       },
     });
   } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AdminAlreadyClaimedError') {
+      res.status(409).json({ error: 'Le compte Super Administrateur initial a déjà été configuré.' });
+      return;
+    }
     const message = err instanceof Error && err.message.includes('UNIQUE') ? 'Cet email existe déjà.' : 'Impossible de créer le compte administrateur.';
     res.status(400).json({ error: message });
   }
@@ -2471,6 +2479,14 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
     ]);
     invalidatePublicTrustCache();
     setSessionCookie(req, res, rawToken);
+    const safeInlineJson = (value: unknown) =>
+      JSON.stringify(value)
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/&/g, '\\u0026')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+
     if (sessionUser.mfaEnabled) {
       res.send(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;text-align:center;">
         <p style="color:#0f172a;font-weight:600;">Validation MFA requise dans l’onglet principal...</p>
@@ -2478,7 +2494,7 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
           if (window.opener) {
             window.opener.postMessage({
               type: 'WHATSADS_OAUTH_MFA_REQUIRED',
-              token: ${JSON.stringify(rawToken)}
+              token: ${safeInlineJson(rawToken)}
             }, window.location.origin);
             window.close();
           } else {
@@ -2495,8 +2511,8 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
         if (window.opener) {
           window.opener.postMessage({
             type: 'WHATSADS_OAUTH_SUCCESS',
-            token: ${JSON.stringify(rawToken)},
-            user: ${JSON.stringify(sessionUser)}
+            token: ${safeInlineJson(rawToken)},
+            user: ${safeInlineJson(sessionUser)}
           }, window.location.origin);
           window.close();
         } else {

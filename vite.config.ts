@@ -147,13 +147,25 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: ({ request, url }) =>
-                request.destination === 'image' ||
-                url.pathname.startsWith('/assets/') ||
-                url.pathname.startsWith('/src/assets/'),
+              urlPattern: ({ request, url }) => {
+                if (
+                  request.destination === 'script' ||
+                  url.searchParams.has('import') ||
+                  url.searchParams.has('url') ||
+                  url.searchParams.has('raw') ||
+                  url.searchParams.has('inline')
+                ) {
+                  return false;
+                }
+                return (
+                  request.destination === 'image' ||
+                  url.pathname.startsWith('/assets/') ||
+                  url.pathname.startsWith('/src/assets/')
+                );
+              },
               handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'whatsads-images-media-cache',
+                cacheName: 'whatsads-images-media-cache-v2',
                 expiration: {
                   maxEntries: 160,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
@@ -171,9 +183,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
-          navigateFallback: 'index.html',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

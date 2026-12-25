@@ -2813,7 +2813,12 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
           listEl.appendChild(row);
         });
         var delivTxt=fulfillmentMode==='pickup'?'Retrait gratuit':(delivFee>0?(delivFee.toLocaleString('fr-FR')+' '+biz.currency):(freeReached?'Offerte (seuil atteint)':'Offerte / selon zone'));
-        document.getElementById('cart-totals').innerHTML='<div>Sous-total : <strong>'+subtotal.toLocaleString('fr-FR')+' '+biz.currency+'</strong></div><div>Livraison : <strong>'+delivTxt+'</strong></div><div style="font-size:15px;margin-top:4px;color:var(--brand)">Total estimé : <strong>'+total.toLocaleString('fr-FR')+' '+biz.currency+'</strong></div>';
+        var totalsEl=document.getElementById('cart-totals');
+        totalsEl.textContent='';
+        var subRow=document.createElement('div');subRow.appendChild(document.createTextNode('Sous-total : '));var subStrong=document.createElement('strong');subStrong.textContent=subtotal.toLocaleString('fr-FR')+' '+biz.currency;subRow.appendChild(subStrong);
+        var delRow=document.createElement('div');delRow.appendChild(document.createTextNode('Livraison : '));var delStrong=document.createElement('strong');delStrong.textContent=delivTxt;delRow.appendChild(delStrong);
+        var totRow=document.createElement('div');totRow.style.fontSize='15px';totRow.style.marginTop='4px';totRow.style.color='var(--brand)';totRow.appendChild(document.createTextNode('Total estimé : '));var totStrong=document.createElement('strong');totStrong.textContent=total.toLocaleString('fr-FR')+' '+biz.currency;totRow.appendChild(totStrong);
+        totalsEl.appendChild(subRow);totalsEl.appendChild(delRow);totalsEl.appendChild(totRow);
       }
 
       document.querySelectorAll('.btn-add-cart').forEach(function(b){

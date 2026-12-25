@@ -203,3 +203,11 @@ self.addEventListener('message', function (event) {
     );
   }
 });
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .delete('whatsads-images-media-cache')
+      .catch(() => false)
+  );
+});

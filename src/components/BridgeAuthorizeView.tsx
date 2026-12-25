@@ -109,7 +109,11 @@ export function BridgeAuthorizeView({
           body: { ...params, decision },
         }
       );
-      window.location.assign(res.redirectTo);
+      const parsed = new URL(res.redirectTo, window.location.origin);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('URL de redirection invalide.');
+      }
+      window.location.assign(parsed.toString());
     } catch (err) {
       setError(toFrenchErrorMessage(err));
       setSubmitting(null);

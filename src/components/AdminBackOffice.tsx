@@ -117,6 +117,10 @@ interface DatabaseInventoryPayload {
   }>;
   integrations: {
     databaseUrlConfigured: boolean;
+    databaseCircuitOpen?: boolean;
+    databasePausedUntil?: string | null;
+    databaseQuotaWarning?: boolean;
+    databaseLastError?: string | null;
     supabaseUrlConfigured: boolean;
     supabaseServiceRoleConfigured: boolean;
     backblazeConfigured?: boolean;
@@ -7440,7 +7444,17 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
 
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
             {[
-              { label: 'PostgreSQL / Supabase', ok: dbInventory.integrations.databaseUrlConfigured, statusText: dbInventory.integrations.databaseUrlConfigured ? 'Connecté' : 'En attente' },
+              {
+                label: 'PostgreSQL / Supabase',
+                ok: dbInventory.integrations.databaseUrlConfigured && !dbInventory.integrations.databaseCircuitOpen,
+                statusText: !dbInventory.integrations.databaseUrlConfigured
+                  ? 'En attente'
+                  : dbInventory.integrations.databaseQuotaWarning
+                    ? 'Quota disque plein'
+                    : dbInventory.integrations.databaseCircuitOpen
+                      ? 'En pause (cache local)'
+                      : 'Connecté',
+              },
               { label: 'Supabase URL', ok: dbInventory.integrations.supabaseUrlConfigured, statusText: dbInventory.integrations.supabaseUrlConfigured ? 'Connecté' : 'En attente' },
               { label: 'Supabase Service Role', ok: dbInventory.integrations.supabaseServiceRoleConfigured, statusText: dbInventory.integrations.supabaseServiceRoleConfigured ? 'Connecté' : 'En attente' },
               {
@@ -7484,18 +7498,32 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
 
           <div
             className={`rounded-2xl border p-4 text-xs leading-relaxed ${
-              dbInventory.integrations.databaseUrlConfigured
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : 'bg-amber-50 border-amber-200 text-amber-900'
+              !dbInventory.integrations.databaseUrlConfigured
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : dbInventory.integrations.databaseCircuitOpen || dbInventory.integrations.databaseQuotaWarning
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
             }`}
           >
-            {dbInventory.integrations.databaseUrlConfigured ? (
+            {!dbInventory.integrations.databaseUrlConfigured ? (
               <span>
-                <strong>Persistance permanente active (PostgreSQL / Supabase) :</strong> chaque création de campagne, dépôt, clic ou paiement est synchronisé automatiquement vers votre base externe et restauré automatiquement au démarrage si le conteneur redémarre à vide.
+                <strong>Stockage local temporaire actif :</strong> la variable <code className="font-mono">DATABASE_URL</code> n’est pas encore renseignée dans les secrets AI Studio. Les données restent enregistrées sur le disque du serveur en cours, mais sont réinitialisées lorsque AI Studio reconstruit ou recycle le conteneur. Renseignez une URL PostgreSQL / Supabase dans <strong>Settings → Secrets</strong> pour conserver 100 % des opérations définitivement.
+              </span>
+            ) : dbInventory.integrations.databaseQuotaWarning || dbInventory.integrations.databaseCircuitOpen ? (
+              <span>
+                <strong>
+                  {dbInventory.integrations.databaseQuotaWarning
+                    ? 'Synchronisation Supabase suspendue (quota disque atteint) :'
+                    : 'Synchronisation Supabase temporairement en pause :'}
+                </strong>{' '}
+                l’application fonctionne sur le cache local SQLite pour éviter toute coupure.{' '}
+                {dbInventory.integrations.databaseLastError
+                  ? `Détail : ${dbInventory.integrations.databaseLastError}`
+                  : 'Vérifiez que votre projet Supabase dispose encore d’espace disque et que le mot de passe DATABASE_URL est valide.'}
               </span>
             ) : (
               <span>
-                <strong>Stockage local temporaire actif :</strong> la variable <code className="font-mono">DATABASE_URL</code> n’est pas encore renseignée dans les secrets AI Studio. Les données restent enregistrées sur le disque du serveur en cours, mais sont réinitialisées lorsque AI Studio reconstruit ou recycle le conteneur. Renseignez une URL PostgreSQL / Supabase dans <strong>Settings → Secrets</strong> pour conserver 100 % des opérations définitivement.
+                <strong>Persistance permanente active (PostgreSQL / Supabase) :</strong> chaque création de campagne, dépôt, clic ou paiement est synchronisé automatiquement vers votre base externe et restauré automatiquement au démarrage si le conteneur redémarre à vide.
               </span>
             )}
           </div>

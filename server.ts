@@ -21,6 +21,7 @@ import {
   deleteRemoteAutomatedTestArtifacts,
   flushPostgresSyncNow,
   restoreDatabaseFromPostgresIfNeeded,
+  runAutomatedRetentionMaintenance,
   schedulePostgresTablesSync,
   syncDatabaseToPostgres,
   syncReferenceAggregates,
@@ -33,6 +34,12 @@ import {
   refreshPublicCreatorFromSupabaseIfNeeded,
 } from './server/db/supabaseCache.service.ts';
 import { getDb, repairDatabaseIfMalformed } from './server/db/client.ts';
+import { getPgStatusSnapshot } from './server/db/postgres.ts';
+import {
+  getBackblazeStorageStatus,
+  getCloudflareR2StorageStatus,
+  getStorageRuntimeSettings,
+} from './server/modules/media/objectStorage.service.ts';
 import { extractSessionTokenFromRequest, parseCookieHeader } from './server/modules/identity/auth.middleware.ts';
 import { hashToken } from './server/modules/identity/auth.service.ts';
 import { registerUserSocket, unregisterUserSocket } from './server/modules/notifications/notifications.service.ts';
@@ -120,11 +127,41 @@ async function initializePersistenceAndSeeds() {
   let restoreConnectionError = false;
   let restoredFromRemote = false;
   if (process.env.DATABASE_URL?.trim()) {
-    const restoreRes = await restoreDatabaseFromPostgresIfNeeded();
+    const restorePromise = restoreDatabaseFromPostgresIfNeeded();
+    const restoreRes = await Promise.race([
+      restorePromise,
+      new Promise<{
+        restored: boolean;
+        tablesRestored: number;
+        recordsRestored: number;
+        reason: string;
+        connectionError: boolean;
+        timedOut?: boolean;
+      }>((resolve) =>
+        setTimeout(
+          () =>
+            resolve({
+              restored: false,
+              tablesRestored: 0,
+              recordsRestored: 0,
+              reason: 'Démarrage rapide sur le cache local pendant la vérification Supabase.',
+              connectionError: true,
+              timedOut: true,
+            }),
+          1_200
+        )
+      ),
+    ]);
     restoreConnectionError = Boolean(restoreRes.connectionError);
     restoredFromRemote = Boolean(restoreRes.restored);
     if (restoreRes.restored) {
       console.log(`[WhatsAds DB] ${restoreRes.reason}`);
+    } else if ('timedOut' in restoreRes && restoreRes.timedOut) {
+      void restorePromise.then((lateRes) => {
+        if (lateRes.restored) {
+          console.log(`[WhatsAds DB] ${lateRes.reason}`);
+        }
+      }).catch(() => {});
     }
   }
   seedReferenceData();
@@ -234,6 +271,13 @@ async function initializePersistenceAndSeeds() {
       schedulePostgresTablesSync(['seo_daily_audits', 'seo_keywords_radar', 'seo_competitors'], 1000);
     } catch {}
   }, 24 * 60 * 60 * 1000).unref();
+  // Lightweight automated retention maintenance (never runs blocking VACUUM FULL)
+  setTimeout(() => {
+    void runAutomatedRetentionMaintenance().catch(() => {});
+  }, 90 * 1000).unref();
+  setInterval(() => {
+    void runAutomatedRetentionMaintenance().catch(() => {});
+  }, 6 * 60 * 60 * 1000).unref();
 }
 
 const app = express();
@@ -256,6 +300,15 @@ app.use((req, res, next) => {
 
 // Automatic WebP content negotiation + cache headers for /src/assets/images/*
 app.get('/src/assets/images/:filename', (req, res, next) => {
+  // Never intercept Vite ES module transform requests (?import, ?url, ?raw, ?inline)
+  if (
+    req.headers['sec-fetch-dest'] === 'script' ||
+    (req.query &&
+      ('import' in req.query || 'url' in req.query || 'raw' in req.query || 'inline' in req.query))
+  ) {
+    next();
+    return;
+  }
   const filename = String(req.params.filename || '').trim();
   if (!/^[a-zA-Z0-9._-]+$/.test(filename)) {
     res.status(400).end();
@@ -275,7 +328,7 @@ app.get('/src/assets/images/:filename', (req, res, next) => {
     const webpName = filename.replace(/\.(png|jpe?g)$/i, '.webp');
     const webpPath = resolveAssetFile(webpName);
     if (webpPath) {
-      res.setHeader('Vary', 'Accept');
+      res.setHeader('Vary', 'Accept, Sec-Fetch-Dest');
       res.setHeader('Content-Type', 'image/webp');
       res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
       res.sendFile(webpPath);
@@ -284,7 +337,7 @@ app.get('/src/assets/images/:filename', (req, res, next) => {
   }
   const fallbackPath = resolveAssetFile(filename);
   if (fallbackPath) {
-    res.setHeader('Vary', 'Accept');
+    res.setHeader('Vary', 'Accept, Sec-Fetch-Dest');
     res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
     res.sendFile(fallbackPath);
     return;
@@ -373,6 +426,7 @@ app.use('/api/v1/media', publicMediaRouter);
 app.use('/api/v1/campaigns', campaignsRouter);
 app.use('/api/v1/publishers', publishersRouter);
 app.use('/api/v1/finance/withdraw', rateLimit(10, 60_000));
+app.use('/api/v1/finance/webhooks/feexpay', rateLimit(30, 60_000));
 app.use('/api/v1/finance', financeRouter);
 app.use('/api/v1/tracking', rateLimit(120, 60_000), trackingAndDocsRouter);
 app.use('/api/v1/worth', rateLimit(60, 60_000), worthRouter);
@@ -415,14 +469,32 @@ app.use('/api/v1', workspaceRouter);
 
 // Health endpoint
 app.get('/api/v1/health', (_req, res) => {
+  const pgStatus = getPgStatusSnapshot();
+  const storageSettings = getStorageRuntimeSettings();
+  const r2Status = getCloudflareR2StorageStatus();
+  const b2Status = getBackblazeStorageStatus();
+  const activeMediaProvider =
+    storageSettings.activeProvider === 'backblaze_b2' && b2Status.configured
+      ? 'backblaze_b2'
+      : r2Status.configured
+      ? 'cloudflare_r2'
+      : b2Status.configured
+      ? 'backblaze_b2'
+      : 'local_ephemeral';
+
   res.json({
-    status: 'ok',
+    status: pgStatus.circuitOpen ? 'degraded_local_cache' : 'ok',
     version: '1.0.0',
     firebase: false,
-    cloudflare: true,
-    mediaProvider: 'cloudflare_r2',
+    cloudflare: r2Status.configured,
+    backblaze: b2Status.configured,
+    mediaProvider: activeMediaProvider,
     trackingModule: 'Tracking WhatsAds',
-    persistentDatabaseConfigured: Boolean(process.env.DATABASE_URL?.trim()),
+    persistentDatabaseConfigured: pgStatus.configured,
+    persistentDatabaseConnected: pgStatus.configured && !pgStatus.circuitOpen,
+    persistentDatabaseCircuitOpen: pgStatus.circuitOpen,
+    persistentDatabaseQuotaWarning: pgStatus.quotaOrDiskWarning,
+    persistentDatabasePausedUntil: pgStatus.pausedUntil,
     cartoTilesConfigured: Boolean((process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || '').trim()),
   });
 });
@@ -1299,6 +1371,21 @@ async function startServer() {
   };
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/dev-sw.js', (_req, res) => {
+      res
+        .status(200)
+        .setHeader('Content-Type', 'text/javascript; charset=utf-8')
+        .setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+        .send(
+          `self.addEventListener('install', () => { self.skipWaiting(); });\n` +
+            `self.addEventListener('activate', (event) => {\n` +
+            `  event.waitUntil((async () => {\n` +
+            `    try { await caches.delete('whatsads-images-media-cache'); } catch {}\n` +
+            `    try { await self.registration.unregister(); } catch {}\n` +
+            `  })());\n` +
+            `});\n`
+        );
+    });
     app.use('/assets', express.static(path.resolve(process.cwd(), 'public/assets'), { maxAge: '7d' }));
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

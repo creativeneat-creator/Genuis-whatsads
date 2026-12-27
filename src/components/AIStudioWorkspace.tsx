@@ -2784,7 +2784,7 @@ export function AIStudioWorkspace({
       setPreviewRefreshKey((k) => k + 1);
       setSuccessMsg(
         resolvedMode === 'video_pure_ai'
-          ? `Vidéo IA Pure Wan 2.1 (+ « ${video.audioTitle} » mixé) prête avec aperçu filigrané !`
+          ? `Vidéo IA (+ « ${video.audioTitle} » mixé) prête avec aperçu filigrané !`
           : resolvedMode === 'video_storyboard'
           ? `Vidéo Storyboard Multi-Scènes (+ « ${video.audioTitle} ») générée !`
           : `Vidéo 2.5D (+ « ${video.audioTitle} » mixé) générée avec aperçu filigrané !`
@@ -2840,7 +2840,7 @@ export function AIStudioWorkspace({
     setVideoJobProgress(8);
     setVideoJobStage(
       effectiveVideoMode === 'pure_ai'
-        ? 'Préparation et envoi vers Wan 2.1 IA...'
+        ? 'Préparation et envoi vers le générateur vidéo IA...'
         : effectiveVideoMode === 'storyboard'
         ? 'Préparation des 3 scènes Storyboard...'
         : 'Préparation de l’animation caméra 2.5D HD...'
@@ -2958,7 +2958,7 @@ export function AIStudioWorkspace({
         setVideoJobStage(
           res.stageLabel ||
             (effectiveVideoMode === 'pure_ai'
-              ? 'Initialisation du moteur Wan 2.1...'
+              ? 'Initialisation du moteur vidéo IA...'
               : effectiveVideoMode === 'storyboard'
               ? 'Préparation du Storyboard 3 scènes...'
               : 'Rendu Vidéo 2.5D HD en cours...')
@@ -3147,7 +3147,7 @@ export function AIStudioWorkspace({
     });
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.sourceId) {
-      throw new Error(json?.error || 'Impossible de préparer la vidéo pour le traitement FFmpeg.');
+      throw new Error(json?.error || 'Impossible de préparer la vidéo pour le traitement.');
     }
     setEditorSourceId(json.sourceId);
     return String(json.sourceId);
@@ -3381,7 +3381,7 @@ export function AIStudioWorkspace({
   const startMicRecording = async () => {
     setErrorMsg(null);
     if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setErrorMsg('Enregistrement micro non supporté par ce navigateur. Utilisez la voix IA Gemini TTS.');
+      setErrorMsg('Enregistrement micro non supporté par ce navigateur. Utilisez la voix off IA.');
       return;
     }
     try {
@@ -4067,7 +4067,7 @@ export function AIStudioWorkspace({
             </button>
           )}
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Moteur Interne Zéro-Perte &amp; IA FLUX au choix · Visuels HD multi-canaux (WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram, Web), catalogues QR, audio &amp; vidéos
+            Outils intégrés &amp; décor IA créatif au choix · Visuels HD multi-canaux (WhatsApp, TikTok, Instagram, Facebook, YouTube, Telegram, Web), catalogues QR, audio &amp; vidéos
           </p>
         </div>
 
@@ -4572,7 +4572,7 @@ export function AIStudioWorkspace({
                   Studio Vidéo Commerciale
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Choisissez le moteur adapté à votre budget : Animation 2.5D, Storyboard 3 angles ou Vidéo IA Pure Wan 2.1.
+                  Choisissez le mode adapté à votre budget : Animation 2.5D, Storyboard 3 angles ou Vidéo IA générative.
                 </p>
               </div>
 
@@ -4628,12 +4628,12 @@ export function AIStudioWorkspace({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1 text-[11px] font-extrabold">
-                      <span>Vidéo IA Wan 2.1</span>
+                      <span>Vidéo IA générative</span>
                       <span className="font-mono text-[10px] text-amber-700">
                         {isAdminUser ? 'Admin' : `${dynamicPureAiCost} cr.`}
                       </span>
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">Séquence 100% générée par Wan 2.1</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">Séquence 100 % générée par IA</div>
                   </button>
                 )}
               </div>
@@ -4644,7 +4644,7 @@ export function AIStudioWorkspace({
                   <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-amber-950 dark:text-amber-200">
-                        Résolution &amp; Tarif Wan 2.1
+                        Résolution &amp; Tarif Vidéo IA
                       </span>
                       <span className="text-[10px] font-mono text-amber-800 font-bold">{wanResolution.toUpperCase()}</span>
                     </div>
@@ -4849,7 +4849,7 @@ export function AIStudioWorkspace({
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
                       {videoSourceMode === 'image_or_asset' && videoMode === 'pure_ai'
-                        ? 'Prompt d’animation Wan 2.1 (Image → Vidéo)'
+                        ? 'Description de l’animation (Image → Vidéo)'
                         : 'Prompt Vidéo Commerciale'}
                     </label>
                     <div className="flex items-center gap-1.5">
@@ -4943,11 +4943,11 @@ export function AIStudioWorkspace({
               {videoMode === 'pure_ai' ? (
                 <div className="grid grid-cols-3 gap-2.5 items-end">
                   <div className="col-span-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
-                    Mouvement caméra piloté par le prompt Wan 2.1. <span className="text-slate-500">360p = éco mobile · 8s–15s = boucle fluide depuis la séquence de base.</span>
+                    Mouvement caméra piloté par votre description. <span className="text-slate-500">360p = éco mobile · 8s–15s = boucle fluide depuis la séquence de base.</span>
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Durée Wan 2.1
+                      Durée Vidéo IA
                     </label>
                     <select
                       value={clampedWanDuration}
@@ -5449,14 +5449,14 @@ export function AIStudioWorkspace({
                   <Film className="w-4 h-4" />
                   {composingVideo
                     ? activeVideoJobId
-                      ? `Wan 2.1 IA en cours (${videoJobProgress}%)...`
+                      ? `Vidéo IA en cours (${videoJobProgress}%)...`
                       : videoMode === 'storyboard'
                       ? 'Montage Storyboard 3 scènes...'
                       : 'Rendu Vidéo 2.5D HD en cours...'
                     : activeFeatureDisabled
                     ? 'Mode désactivé par l’administrateur'
                     : videoMode === 'pure_ai'
-                    ? `Générer Vidéo IA Wan 2.1 (${wanResolution}, ${clampedWanDuration}s) · ${isAdminUser ? 'Admin' : `${totalVideoCreditsRequired} cr.`}`
+                    ? `Générer Vidéo IA (${wanResolution}, ${clampedWanDuration}s) · ${isAdminUser ? 'Admin' : `${totalVideoCreditsRequired} cr.`}`
                     : videoMode === 'storyboard'
                     ? `Générer Storyboard 3 angles · ${isAdminUser ? 'Admin' : totalVideoCreditsRequired === 0 ? 'Inclus' : `${totalVideoCreditsRequired} cr.${visualUnlockCostForVideo > 0 ? ` (${visualUnlockCostForVideo}+${activeVideoCost})` : ''}`}`
                     : `Générer Vidéo 2.5D HD · ${isAdminUser ? 'Admin' : totalVideoCreditsRequired === 0 ? 'Inclus' : `${totalVideoCreditsRequired} cr.${visualUnlockCostForVideo > 0 ? ` (${visualUnlockCostForVideo}+${activeVideoCost})` : ''}`}`}
@@ -5464,7 +5464,7 @@ export function AIStudioWorkspace({
                 {!isAdminUser && (w?.freeTrialRemaining ?? 0) > 0 && (
                   <p className="text-[10px] text-slate-600 dark:text-slate-400 px-1 leading-snug">
                     {videoMode === 'pure_ai'
-                      ? `L’essai gratuit ne couvre pas Wan 2.1 IA (requiert ${totalVideoCreditsRequired} crédit(s)).`
+                      ? `L’essai gratuit ne couvre pas la Vidéo IA générative (requiert ${totalVideoCreditsRequired} crédit(s)).`
                       : totalVideoCreditsRequired <= 1
                       ? 'Éligible à votre essai gratuit disponible (1 crédit max).'
                       : `Coût total ${totalVideoCreditsRequired} cr. (${visualUnlockCostForVideo} cr. visuel + ${activeVideoCost} cr. montage) : l’essai gratuit couvre au maximum 1 crédit.`}
@@ -6230,7 +6230,7 @@ export function AIStudioWorkspace({
               >
                 <Scissors className="w-4 h-4" />
                 {editorRendering
-                  ? 'Encodage FFmpeg & Filigrane Sécurisé en cours...'
+                  ? 'Traitement vidéo & Filigrane Sécurisé en cours...'
                   : videoEditorDisabled
                   ? 'Mode désactivé par l’administrateur'
                   : `Lancer le Montage & Sécuriser pour la Campagne · ${formatCostPill(
@@ -6733,7 +6733,7 @@ export function AIStudioWorkspace({
                             : 'text-slate-600 dark:text-slate-300'
                         }`}
                       >
-                        <span>Utiliser l&apos;IA (FLUX)</span>
+                        <span>Utiliser le décor IA créatif</span>
                         <span className="text-[9px] font-mono opacity-80">
                           {isLocalZeroCostRouting
                             ? 'Mode 100% Local'
@@ -6748,19 +6748,19 @@ export function AIStudioWorkspace({
                     <p className="text-[10px] text-slate-500 dark:text-slate-400">
                       {productRenderEngine === 'internal'
                         ? productSubMode === 'enhance'
-                          ? 'Retouche HD locale (netteté, contraste, éclairage) sans altérer un pixel ni appel API externe.'
+                          ? 'Retouche HD interne (netteté, contraste, éclairage) sans altérer votre produit.'
                           : productSubMode === 'bg_replace'
-                          ? 'Détourage ONNX local haute précision et incrustation sur nos décors studio HD embarqués.'
-                          : 'Shoot publicitaire studio local avec détourage, ombrage porté et décor HD embarqué.'
+                          ? 'Détourage automatique haute précision et incrustation sur nos décors studio HD embarqués.'
+                          : 'Shoot publicitaire studio interne avec détourage, ombrage porté et décor HD embarqué.'
                         : productSubMode === 'enhance'
-                        ? 'Sublimation créative, rééclairage studio et intégration artistique par FLUX tout en préservant le produit.'
+                        ? 'Sublimation créative, rééclairage studio et intégration artistique par IA tout en préservant le produit.'
                         : productSubMode === 'bg_replace'
-                        ? 'Suppression de l’arrière-plan et ré-intégration photoréaliste dans un décor sur-mesure généré par FLUX.'
-                        : 'Shoot publicitaire photoréaliste généré par FLUX avec ombres, reflets et décor sur-mesure autour du produit.'}
+                        ? 'Suppression de l’arrière-plan et ré-intégration photoréaliste dans un décor sur-mesure généré par IA.'
+                        : 'Shoot publicitaire photoréaliste généré par IA avec ombres, reflets et décor sur-mesure autour du produit.'}
                     </p>
                     {productAiBlockedByAdmin && !isLocalZeroCostRouting && (
                       <div className="text-[10px] text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
-                        L’option IA (FLUX) pour ce mode de retouche est actuellement désactivée par l’administrateur. Le moteur interne local reste disponible.
+                        L’option Décor IA créatif pour ce mode de retouche est actuellement désactivée par l’administrateur. Le moteur interne reste disponible.
                       </div>
                     )}
                   </div>
@@ -6805,7 +6805,7 @@ export function AIStudioWorkspace({
                           : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      <span>Utiliser l&apos;IA (FLUX)</span>
+                      <span>Utiliser l&apos;IA créative</span>
                       <span className="text-[9px] font-mono opacity-80">
                         {isLocalZeroCostRouting
                           ? 'Mode 100% Local'
@@ -6816,7 +6816,7 @@ export function AIStudioWorkspace({
                   <p className="text-[10px] text-slate-500 dark:text-slate-400">
                     {mannequinEngine === 'internal'
                       ? 'Détourage 100% fidèle + mise en scène studio instantanée (tarif local défini par l’admin).'
-                      : 'Génération photoréaliste avec mannequin sur-mesure via FLUX tout en conservant le produit.'}
+                      : 'Génération photoréaliste avec mannequin sur-mesure par IA tout en conservant le produit.'}
                   </p>
                 </div>
               )}
@@ -6904,7 +6904,7 @@ export function AIStudioWorkspace({
                     activeTab === 'product' && productSubMode === 'enhance' ? (
                       <div className="text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg px-2.5 py-1.5">
                         {productRenderEngine === 'ai'
-                          ? 'Retouche créative IA (FLUX) active : rééclairage, sublimation et décor générés par IA tout en préservant l’identité du produit.'
+                          ? 'Retouche créative IA active : rééclairage, sublimation et décor générés par IA tout en préservant l’identité du produit.'
                           : 'Retouche HD locale active : la photo originale complète est conservée et sublimée sans détourage.'}
                       </div>
                     ) : (

@@ -106,19 +106,11 @@ function resolveLocalBlobPath(rawKey: string): string | null {
   return resolved;
 }
 
-export function writeLocalEphemeralBlob(key: string, buffer: Buffer): boolean {
-  try {
-    const filePath = resolveLocalBlobPath(key);
-    if (!filePath || buffer.byteLength === 0) return false;
-    const parent = path.dirname(filePath);
-    if (!fs.existsSync(parent)) {
-      fs.mkdirSync(parent, { recursive: true });
-    }
-    fs.writeFileSync(filePath, buffer);
-    return true;
-  } catch {
-    return false;
-  }
+export function writeLocalEphemeralBlob(key: string, _buffer: Buffer): boolean {
+  console.warn(
+    `[WhatsAds Storage] Stockage local strictement désactivé — écriture refusée pour ${key}. Backblaze B2 requis.`
+  );
+  return false;
 }
 
 export function readLocalEphemeralBlob(key: string): Buffer | null {
@@ -307,7 +299,7 @@ export function getStorageRuntimeSettings(): StorageRuntimeSettings {
     activeProvider: 'backblaze_b2',
     b2Enabled: true,
     r2Enabled: false,
-    autoFailoverEnabled: true,
+    autoFailoverEnabled: false,
     zeroBase64InSupabase: true,
     bucketPrivateMode: defaultBucketPrivate,
     updatedAt: null,
@@ -346,7 +338,7 @@ export function getStorageRuntimeSettings(): StorageRuntimeSettings {
       activeProvider,
       b2Enabled: parseBool(STORAGE_SETTING_KEYS.B2_ENABLED, true),
       r2Enabled: parseBool(STORAGE_SETTING_KEYS.R2_ENABLED, false),
-      autoFailoverEnabled: parseBool(STORAGE_SETTING_KEYS.AUTO_FAILOVER, true),
+      autoFailoverEnabled: parseBool(STORAGE_SETTING_KEYS.AUTO_FAILOVER, false),
       zeroBase64InSupabase: parseBool(STORAGE_SETTING_KEYS.ZERO_BASE64_SUPABASE, true),
       bucketPrivateMode: parseBool(STORAGE_SETTING_KEYS.BUCKET_PRIVATE_MODE, defaultBucketPrivate),
       updatedAt: latestUpdated,
@@ -754,6 +746,7 @@ export async function uploadBufferToActiveStorage(params: {
     }
   }
 
+  let lastErr: unknown = null;
   for (const provider of candidates) {
     const creds = getProviderCredentials(provider);
     if (!creds) continue;
@@ -766,21 +759,22 @@ export async function uploadBufferToActiveStorage(params: {
         publicUrl: putRes.publicUrl,
       };
     } catch (err) {
+      lastErr = err;
       console.warn(
-        `[WhatsAds Storage] Upload warning on ${provider} for ${params.key}:`,
+        `[WhatsAds Storage] Upload failed on ${provider} for ${params.key}:`,
         err instanceof Error ? err.message : err
       );
     }
   }
 
-  // Fallback safely to ephemeral local disk blob cache (zero base64 inside SQLite/Supabase)
-  writeLocalEphemeralBlob(params.key, params.buffer);
-  return {
-    uploaded: false,
-    provider: 'local_ephemeral',
-    key: params.key,
-    publicUrl: null,
-  };
+  // Zero local disk / zero SQLite fallback: fail explicitly when Backblaze B2 is unavailable
+  const detail =
+    candidates.length === 0
+      ? 'Variables Backblaze B2 manquantes ou stockage désactivé (B2_ENDPOINT / B2_REGION, B2_BUCKET_NAME, B2_KEY_ID, B2_APPLICATION_KEY).'
+      : lastErr instanceof Error
+        ? lastErr.message
+        : 'Échec de l’envoi vers Backblaze B2.';
+  throw new Error(`Stockage Backblaze B2 indisponible (aucun enregistrement local autorisé) : ${detail}`);
 }
 
 export async function fetchFromObjectStorage(

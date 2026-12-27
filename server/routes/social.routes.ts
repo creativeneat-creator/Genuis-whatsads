@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { safeInlineJson } from '../utils/safeHtml.ts';
 import { getDb } from '../db/client.ts';
 import { deleteRemotePostgresRow, schedulePostgresTablesSync } from '../db/sync.service.ts';
 import { ensureDynamicConfigFreshFromSupabase, ensureOperationalTablesFreshFromSupabase } from '../db/supabaseCache.service.ts';
@@ -60,7 +61,8 @@ socialRouter.get('/instagram/status', authenticateSession, async (req: AuthReque
       accounts,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut Instagram.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur statut Instagram.' });
   }
 });
 
@@ -77,7 +79,7 @@ socialRouter.get('/instagram/oauth/url', authenticateSession, async (req: AuthRe
     }
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur URL OAuth Instagram.' });
+    res.status(500).json({ error: 'Erreur URL OAuth Instagram.' });
   }
 });
 
@@ -88,7 +90,7 @@ socialRouter.get(['/instagram/oauth/callback', '/instagram/oauth/callback/'], as
       <p style="color:#be123c;font-weight:600;">${safeMsg}</p>
       <script>
         if (window.opener) {
-          window.opener.postMessage({ type: 'WHATSADS_INSTAGRAM_OAUTH_ERROR', error: ${JSON.stringify(message)} }, '*');
+          window.opener.postMessage({ type: 'WHATSADS_INSTAGRAM_OAUTH_ERROR', error: ${safeInlineJson(message)} }, window.location.origin);
           setTimeout(() => window.close(), 1500);
         }
       </script>
@@ -125,12 +127,12 @@ socialRouter.get(['/instagram/oauth/callback', '/instagram/oauth/callback/'], as
       <p style="color:#059669;font-weight:600;">Compte Instagram connecté à WhatsAds avec succès.</p>
       <script>
         if (window.opener) {
-          window.opener.postMessage({ type: 'WHATSADS_INSTAGRAM_OAUTH_SUCCESS', account: ${JSON.stringify({
+          window.opener.postMessage({ type: 'WHATSADS_INSTAGRAM_OAUTH_SUCCESS', account: ${safeInlineJson({
             id: saved.id,
             igAccountId: saved.igAccountId,
             igUsername: saved.igUsername,
             followersCount: exchanged.followersCount,
-          })} }, '*');
+          })} }, window.location.origin);
           setTimeout(() => window.close(), 400);
         }
       </script>
@@ -161,7 +163,8 @@ socialRouter.delete('/instagram/accounts/:id', authenticateSession, async (req: 
     await deleteRemotePostgresRow('oauth_accounts', existing.id);
     res.json({ disconnected: true, id: existing.id });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur déconnexion Instagram.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur déconnexion Instagram.' });
   }
 });
 
@@ -177,7 +180,8 @@ socialRouter.get('/telegram/status', authenticateSession, async (_req: AuthReque
       botUsername: creds.botUsername || null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut Telegram.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur statut Telegram.' });
   }
 });
 

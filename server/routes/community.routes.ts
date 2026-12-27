@@ -55,7 +55,8 @@ communityRouter.get('/leaderboard', authenticateSession, async (req: AuthRequest
     const limit = req.query.limit ? Number(req.query.limit) : 20;
     res.json({ leaderboard: getCommunityLeaderboard({ countryCode, channelType, limit }) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement classement.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement classement.' });
   }
 });
 
@@ -65,7 +66,8 @@ communityRouter.get('/referrals', authenticateSession, async (req: AuthRequest, 
     await ensureOperationalTablesFreshFromSupabase('community_referrals', ['referrals', 'users'], 15_000);
     res.json(getUserReferralSummary(req.user!.id));
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement parrainages.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement parrainages.' });
   }
 });
 
@@ -129,7 +131,8 @@ communityRouter.get('/public/certificates/:code', async (req, res) => {
     }
     sendJsonWithEtag(req, res, cert);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vérification certificat.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur vérification certificat.' });
   }
 });
 
@@ -152,7 +155,8 @@ communityRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMI
     );
     res.json(getAdminCommunityOverview());
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vue admin Community.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur vue admin Community.' });
   }
 });
 

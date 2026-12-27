@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, CreditCard, Edit3, ShieldCheck, Wallet } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api.ts';
-import { formatDateTime, formatMoney } from '../lib/formatters.ts';
+import { formatDateTime, formatMoney, getCurrencyMinimumThresholds } from '../lib/formatters.ts';
 import type { AdvertiserPaymentMethod, PayoutMethodType, PayoutPreference, UserRole } from '../types/whatsads.ts';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
 import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
@@ -73,6 +73,13 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
   const [paymentMethods, setPaymentMethods] = useState<AdvertiserPaymentMethod[]>([]);
   const [selectedPaymentMethodId, setSelectedPaymentMethodId] = useState<string>('');
   const [payoutPreference, setPayoutPreference] = useState<PayoutPreference | null>(null);
+  const [withdrawalPolicy, setWithdrawalPolicy] = useState<{
+    effectiveMinMinor: number;
+    payoutFeeBps: number;
+    fastTrackMaxMinor: number;
+    pioneerEligible: boolean;
+    currency: string;
+  } | null>(null);
 
   const [depositAmount, setDepositAmount] = useState(50000);
   const [depositProvider, setDepositProvider] = useState<'feexpay' | 'walletconnect_onchain'>('feexpay');
@@ -109,6 +116,7 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
       payments: typeof payments;
       payouts: typeof payouts;
       payoutPreference?: PayoutPreference | null;
+      withdrawalPolicy?: typeof withdrawalPolicy;
     }>('/api/v1/finance/wallet')
       .then((res) => {
         setWallet(res.wallet);
@@ -116,6 +124,12 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
         setPayments(res.payments || []);
         setPayouts(res.payouts || []);
         setPayoutPreference(res.payoutPreference || null);
+        if (res.withdrawalPolicy) {
+          setWithdrawalPolicy(res.withdrawalPolicy);
+          setWithdrawAmount((prev) =>
+            prev < res.withdrawalPolicy!.effectiveMinMinor ? res.withdrawalPolicy!.effectiveMinMinor : prev
+          );
+        }
         if (res.payoutPreference) {
           setWithdrawMethodType((res.payoutPreference.methodType as PayoutMethodType) || 'mobile_money');
           setWithdrawProvider(res.payoutPreference.provider || 'MTN Mobile Money');
@@ -251,6 +265,11 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
   };
 
   const cur = wallet?.currency || 'XOF';
+  const minThresholds = getCurrencyMinimumThresholds(cur);
+  const effectiveMinWithdrawMinor = withdrawalPolicy?.effectiveMinMinor ?? minThresholds.defaultMinWithdrawalMinor;
+  const effectiveWithdrawFeeLabel = withdrawalPolicy
+    ? `${(withdrawalPolicy.payoutFeeBps / 100).toFixed(1).replace(/\.0$/, '').replace('.', ',')}%`
+    : '1,5%';
   const classifyLedgerDomain = (entry: { tx_type: string; description: string }): 'web_ads' | 'social' => {
     const hay = `${entry.tx_type || ''} ${entry.description || ''}`.toLowerCase();
     if (/(web_ad|web_ads|web_campaign|web_deal|site web|whatsads\.js|direct deal|vcpm|smart ?link)/.test(hay)) {
@@ -410,7 +429,7 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
               <label className="block text-xs font-medium text-slate-700 mb-1">Montant ({cur})</label>
               <input
                 type="number"
-                min={selectedPaymentMethod?.min_amount_minor || 100}
+                min={selectedPaymentMethod?.min_amount_minor || minThresholds.minCampaignBudgetMinor}
                 value={depositAmount}
                 onChange={(e) => setDepositAmount(Number(e.target.value))}
                 className="w-full text-sm font-mono border border-slate-300 rounded-lg px-3 py-2"
@@ -462,13 +481,13 @@ export function WalletLedgerPanel({ userRole, countryCode }: WalletLedgerPanelPr
           <form onSubmit={handleWithdraw} className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <h3 className="text-sm font-bold text-slate-900">Demander un retrait éditeur</h3>
             <p className="text-xs text-slate-500">
-              Frais réseau 1,5% · Double validation admin automatique sur montants élevés · Seul un litige ciblé bloque le montant contesté.
+              Frais réseau {effectiveWithdrawFeeLabel} · Seuil min : {formatMoney(effectiveMinWithdrawMinor, cur)} · Double validation admin automatique sur montants élevés.
             </p>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Montant brut à retirer ({cur})</label>
               <input
                 type="number"
-                min={500}
+                min={effectiveMinWithdrawMinor}
                 value={withdrawAmount}
                 onChange={(e) => setWithdrawAmount(Number(e.target.value))}
                 className="w-full text-sm font-mono border border-slate-300 rounded-lg px-3 py-2"

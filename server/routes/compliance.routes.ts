@@ -5,6 +5,7 @@ import {
   ensureDynamicConfigFreshFromSupabase,
   ensureOperationalTablesFreshFromSupabase,
   invalidateDynamicConfigCache,
+  invalidateSessionCache,
 } from '../db/supabaseCache.service.ts';
 import { authenticateSession, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import {
@@ -29,7 +30,8 @@ complianceRouter.get('/sanction-rules', authenticateSession, async (_req, res) =
     await ensureDynamicConfigFreshFromSupabase();
     res.json({ rules: getSanctionRules() });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture règles de sanction.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture règles de sanction.' });
   }
 });
 
@@ -68,7 +70,8 @@ complianceRouter.post('/approve-terms', authenticateSession, async (req: AuthReq
     schedulePostgresTablesSync(['consents'], 200);
     res.status(201).json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur approbation conditions.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur approbation conditions.' });
   }
 });
 
@@ -82,7 +85,8 @@ complianceRouter.get('/violations-queue', authenticateSession, requireRoles(...A
     );
     res.json({ queue: getDetectedViolationsQueue() });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur file infractions.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur file infractions.' });
   }
 });
 
@@ -95,11 +99,16 @@ complianceRouter.post('/sanctions/auto-sweep', authenticateSession, requireRoles
       ['worth_cases', 'worth_proofs', 'worth_proof_analysis', 'publisher_profiles', 'campaigns', 'users'],
       10_000
     );
+    const queueBefore = getDetectedViolationsQueue();
     const result = runAutoSanctionAuditSweep(req.user!.id);
-    schedulePostgresTablesSync(['worth_cases', 'publisher_profiles', 'reputation_history', 'users', 'notifications'], 200);
+    for (const item of queueBefore) {
+      if (item.publisherUserId) invalidateSessionCache(undefined, item.publisherUserId);
+    }
+    schedulePostgresTablesSync(['worth_cases', 'publisher_profiles', 'reputation_history', 'users', 'notifications', 'audit_logs'], 200);
     res.json({ success: true, ...result });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur audit automatique.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur audit automatique.' });
   }
 });
 
@@ -127,7 +136,8 @@ complianceRouter.post('/sanctions/apply', authenticateSession, requireRoles(...A
     automatic: Boolean(automatic),
   });
 
-  schedulePostgresTablesSync(['publisher_profiles', 'reputation_history', 'users', 'notifications'], 200);
+  invalidateSessionCache(undefined, publisherUserId);
+  schedulePostgresTablesSync(['publisher_profiles', 'reputation_history', 'users', 'notifications', 'audit_logs'], 200);
   res.json(result);
 });
 
@@ -145,7 +155,8 @@ complianceRouter.post('/sanctions/revoke', authenticateSession, requireRoles(...
     adminUserId: req.user!.id,
   });
 
-  schedulePostgresTablesSync(['publisher_profiles', 'reputation_history', 'users', 'notifications'], 200);
+  invalidateSessionCache(undefined, publisherUserId);
+  schedulePostgresTablesSync(['publisher_profiles', 'reputation_history', 'users', 'notifications', 'audit_logs'], 200);
   res.json(result);
 });
 
@@ -156,7 +167,8 @@ complianceRouter.get('/sanctions/history', authenticateSession, requireRoles(...
     const limit = Math.min(Number(req.query?.limit || 50), 100);
     res.json({ history: getSanctionsHistory(limit) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur historique sanctions.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur historique sanctions.' });
   }
 });
 
@@ -167,7 +179,8 @@ complianceRouter.get('/sanctioned-websites', authenticateSession, requireRoles(.
     const limit = Math.min(Number(req.query?.limit || 100), 200);
     res.json({ websites: getSanctionedWebsitesQueue(limit) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture sites Web sanctionnés.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture sites Web sanctionnés.' });
   }
 });
 
@@ -178,7 +191,8 @@ complianceRouter.get('/witness-agreements', authenticateSession, requireRoles(..
     const limit = Math.min(Number(req.query?.limit || 50), 100);
     res.json({ agreements: getWitnessAgreementsList(limit) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur liste certificats.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur liste certificats.' });
   }
 });
 
@@ -200,7 +214,8 @@ complianceRouter.get('/witness-document/:id', authenticateSession, async (req: A
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(doc.witnessHtml);
   } catch (err: unknown) {
-    res.status(500).send(err instanceof Error ? err.message : 'Erreur lecture certificat.');
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).send('Erreur lecture certificat.');
   }
 });
 

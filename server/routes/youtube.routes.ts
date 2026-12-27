@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { safeInlineJson } from '../utils/safeHtml.ts';
 import { randomUUID } from 'node:crypto';
 import { getDb, withTransaction } from '../db/client.ts';
 import { authenticateSession, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
@@ -288,7 +289,8 @@ youtubeRouter.get('/reservations/:reservationId/status', authenticateSession, as
 
     res.json({ protections });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut protections YouTube.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur statut protections YouTube.' });
   }
 });
 
@@ -570,7 +572,8 @@ youtubeRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_
       campaigns: youtubeCampaigns,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vue admin YouTube.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur vue admin YouTube.' });
   }
 });
 
@@ -594,7 +597,8 @@ youtubeRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_RO
       },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur config admin YouTube.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur config admin YouTube.' });
   }
 });
 
@@ -614,7 +618,8 @@ youtubeRouter.post(
       }
       res.json(result);
     } catch (err: unknown) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Erreur test API YouTube.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ ok: false, error: 'Erreur test API YouTube.' });
     }
   }
 );
@@ -663,7 +668,8 @@ youtubeRouter.get('/oauth/status', authenticateSession, async (req: AuthRequest,
       accounts,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut OAuth YouTube.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur statut OAuth YouTube.' });
   }
 });
 
@@ -680,7 +686,8 @@ youtubeRouter.get('/oauth/url', authenticateSession, async (req: AuthRequest, re
     }
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur URL OAuth YouTube.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur URL OAuth YouTube.' });
   }
 });
 
@@ -691,7 +698,7 @@ youtubeRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
       <p style="color:#be123c;font-weight:600;">${safeMsg}</p>
       <script>
         if (window.opener) {
-          window.opener.postMessage({ type: 'WHATSADS_YOUTUBE_OAUTH_ERROR', error: ${JSON.stringify(message)} }, '*');
+          window.opener.postMessage({ type: 'WHATSADS_YOUTUBE_OAUTH_ERROR', error: ${safeInlineJson(message)} }, window.location.origin);
           setTimeout(() => window.close(), 1500);
         }
       </script>
@@ -731,12 +738,12 @@ youtubeRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
       <p style="color:#059669;font-weight:600;">Chaîne YouTube connectée à WhatsAds avec succès.</p>
       <script>
         if (window.opener) {
-          window.opener.postMessage({ type: 'WHATSADS_YOUTUBE_OAUTH_SUCCESS', account: ${JSON.stringify({
+          window.opener.postMessage({ type: 'WHATSADS_YOUTUBE_OAUTH_SUCCESS', account: ${safeInlineJson({
             id: saved.id,
             channelId: saved.channelId,
             channelLabel: saved.channelLabel,
             subscriberCount: exchanged.subscriberCount,
-          })} }, '*');
+          })} }, window.location.origin);
           setTimeout(() => window.close(), 400);
         }
       </script>
@@ -767,7 +774,8 @@ youtubeRouter.delete('/accounts/:id', authenticateSession, async (req: AuthReque
     await deleteRemotePostgresRow('oauth_accounts', existing.id);
     res.json({ disconnected: true, id: existing.id });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur déconnexion YouTube.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur déconnexion YouTube.' });
   }
 });
 

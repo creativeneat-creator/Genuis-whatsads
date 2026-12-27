@@ -182,7 +182,8 @@ workspaceRouter.get('/reference/countries', async (req, res) => {
       })),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture pays.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture pays.' });
   }
 });
 
@@ -296,7 +297,8 @@ workspaceRouter.get('/reference/country-availability', async (req, res) => {
       dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture pays.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture pays.' });
   }
 });
 
@@ -308,7 +310,8 @@ workspaceRouter.get('/reference/language-availability', async (req, res) => {
       dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture langues.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture langues.' });
   }
 });
 
@@ -322,7 +325,8 @@ workspaceRouter.get('/reference/geo', async (req, res) => {
       : db.prepare('SELECT * FROM geo_locations ORDER BY country_code, level, name').all();
     sendJsonWithEtag(req, res, { locations: rows });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture géographie.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture géographie.' });
   }
 });
 
@@ -347,7 +351,8 @@ workspaceRouter.get('/reference/platform-summary', async (req, res) => {
       dataPolicy: 'REAL_DATABASE_COUNTS_ONLY',
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture résumé.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture résumé.' });
   }
 });
 
@@ -580,7 +585,8 @@ workspaceRouter.get('/reference/simulator-benchmarks', async (req, res) => {
     dataPolicy: 'REAL_ADMIN_PRICING_AND_NETWORK_STATS',
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur simulateur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur simulateur.' });
   }
 });
 
@@ -593,7 +599,8 @@ workspaceRouter.get('/reference/youtube-config', async (req, res) => {
       protectionRules: getYouTubeProtectionRules(),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur configuration YouTube.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur configuration YouTube.' });
   }
 });
 
@@ -621,7 +628,8 @@ workspaceRouter.get('/reference/channel-status', async (req, res) => {
       },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut canaux.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur statut canaux.' });
   }
 });
 
@@ -677,7 +685,8 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
     .prepare(`
       SELECT c.id, c.title, c.client_id, COALESCE(ac.name, c.client_name) as client_name,
              c.objective, c.billing_model, c.channel_type, c.country_code,
-             c.budget_total_minor, c.budget_spent_minor, c.currency, c.status, c.duration_days, c.created_at,
+             c.budget_total_minor, c.budget_spent_minor, c.currency, c.status,
+             c.moderation_status, c.moderation_note, c.creative_json, c.duration_days, c.created_at,
              (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'click' AND te.status = 'validated') as valid_clicks,
              (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'lead' AND te.status = 'validated') as valid_leads,
              (SELECT COUNT(*) FROM tracking_events te WHERE te.campaign_id = c.id AND te.event_type = 'conversion' AND te.status = 'validated') as valid_conversions,
@@ -874,7 +883,8 @@ workspaceRouter.get('/agency/overview', authenticateSession, requireRoles('agenc
     },
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement espace agence.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement espace agence.' });
   }
 });
 
@@ -1108,7 +1118,8 @@ workspaceRouter.get('/agency/clients', authenticateSession, requireRoles('agency
     `).all(req.user!.id);
     res.json({ clients: rows });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture clients agence.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture clients agence.' });
   }
 });
 
@@ -1477,6 +1488,89 @@ workspaceRouter.get('/public/client-report/:shareToken', async (req, res) => {
       .sort((a, b) => b.count - a.count)
       .slice(0, 8);
 
+  // Client-scoped Express Checkout sales, receipts & stock status (masked buyer contacts)
+  const clientBizRows = db
+    .prepare('SELECT id FROM businesses WHERE client_id = ?')
+    .all(String(client.id)) as Array<{ id: string }>;
+  const clientBizIds = clientBizRows.map((b) => String(b.id));
+  let expressConfirmedOrders = 0;
+  let expressPendingOrders = 0;
+  let expressConfirmedRevenueMinor = 0;
+  let expressOutOfStockCount = 0;
+  let expressWaitlistCount = 0;
+  let expressRecentOrders: Array<{
+    verificationCode: string;
+    productTitle: string;
+    quantity: number;
+    amountMinor: number;
+    currency: string;
+    status: string;
+    receiptUrl: string;
+    createdAt: string;
+  }> = [];
+
+  if (clientBizIds.length > 0 || socialCampaignIds.length > 0) {
+    const bizCond = clientBizIds.length > 0 ? `o.business_id IN (${clientBizIds.map(() => '?').join(',')})` : '0 = 1';
+    const campCond = socialCampaignIds.length > 0 ? `o.source_campaign_id IN (${socialCampaignIds.map(() => '?').join(',')})` : '0 = 1';
+    const ordRows = db
+      .prepare(`
+        SELECT o.verification_code, o.quantity, o.declared_amount_minor, o.currency, o.status, o.created_at,
+               COALESCE(p.title, 'Produit') AS product_title
+        FROM business_orders o
+        LEFT JOIN business_products p ON p.id = o.product_id
+        WHERE ${bizCond} OR ${campCond}
+        ORDER BY o.created_at DESC
+        LIMIT 50
+      `)
+      .all(...clientBizIds, ...socialCampaignIds) as Array<Record<string, unknown>>;
+
+    for (const r of ordRows) {
+      const st = String(r.status || '');
+      if (st === 'confirmed_sale') {
+        expressConfirmedOrders += 1;
+        expressConfirmedRevenueMinor += Number(r.declared_amount_minor || 0);
+      } else if (st !== 'cancelled') {
+        expressPendingOrders += 1;
+      }
+    }
+    expressRecentOrders = ordRows.slice(0, 12).map((r) => {
+      const vc = String(r.verification_code || '');
+      return {
+        verificationCode: vc,
+        productTitle: String(r.product_title || 'Produit'),
+        quantity: Math.max(1, Number(r.quantity || 1)),
+        amountMinor: Math.max(0, Number(r.declared_amount_minor || 0)),
+        currency: String(r.currency || client.currency || 'XOF'),
+        status: String(r.status || 'whatsapp_initiated'),
+        receiptUrl: /^WA-[A-Z0-9]{4,10}$/.test(vc.toUpperCase()) ? `/c/${vc.toUpperCase()}` : '',
+        createdAt: String(r.created_at || ''),
+      };
+    });
+
+    if (clientBizIds.length > 0) {
+      const prodRows = db
+        .prepare(`
+          SELECT track_stock, stock_qty, express_config_json
+          FROM business_products
+          WHERE business_id IN (${clientBizIds.map(() => '?').join(',')})
+        `)
+        .all(...clientBizIds) as Array<Record<string, unknown>>;
+      for (const p of prodRows) {
+        if (Number(p.track_stock || 0) === 1 && p.stock_qty != null && Number(p.stock_qty) <= 0) {
+          expressOutOfStockCount += 1;
+        }
+        try {
+          const parsed = JSON.parse(String(p.express_config_json || '{}'));
+          if (parsed && Array.isArray(parsed.restockWaitlist)) {
+            expressWaitlistCount += parsed.restockWaitlist.length;
+          }
+        } catch {
+          // ignore malformed config
+        }
+      }
+    }
+  }
+
   sendJsonWithEtag(req, res, {
     client: {
       name: String(client.name),
@@ -1502,6 +1596,15 @@ workspaceRouter.get('/public/client-report/:shareToken', async (req, res) => {
       estimatedViews: campaigns.reduce((s, c) => s + Number(c.estimated_views || 0), 0),
       blockedEvents: blockedEventsCount,
     },
+    expressCommerce: {
+      confirmedOrders: expressConfirmedOrders,
+      pendingOrders: expressPendingOrders,
+      confirmedRevenueMinor: expressConfirmedRevenueMinor,
+      outOfStockCount: expressOutOfStockCount,
+      waitlistCount: expressWaitlistCount,
+      currency: String(client.currency || 'XOF'),
+      recentOrders: expressRecentOrders,
+    },
     campaigns,
     geoAndTech: {
       byCountry: toTop(byCountry),
@@ -1514,7 +1617,8 @@ workspaceRouter.get('/public/client-report/:shareToken', async (req, res) => {
     generatedAt: new Date().toISOString(),
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement rapport client.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement rapport client.' });
   }
 });
 
@@ -1575,7 +1679,8 @@ workspaceRouter.get('/notifications', authenticateSession, async (req: AuthReque
     const unreadCount = items.filter((i) => !i.read_at).length;
     res.json({ notifications: items, unreadCount, preferences });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture notifications.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture notifications.' });
   }
 });
 
@@ -1671,7 +1776,8 @@ workspaceRouter.get('/support/tickets', authenticateSession, async (req: AuthReq
       : db.prepare('SELECT * FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC').all(req.user!.id);
     res.json({ tickets: rows });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture tickets.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture tickets.' });
   }
 });
 
@@ -1868,7 +1974,8 @@ workspaceRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMI
     bi: { byCountry: biByCountry, byChannel: biByChannel },
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement admin.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement admin.' });
   }
 });
 
@@ -2062,7 +2169,16 @@ workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_
   const settings = req.body ?? {};
   const db = getDb();
   const now = new Date().toISOString();
-  const blockedInternalKeys = new Set(['pii_encryption_seed', 'oauth_state_secret', 'vapid_private_key']);
+  const blockedInternalKeys = new Set([
+    'pii_encryption_seed',
+    'oauth_state_secret',
+    'vapid_private_key',
+    'vapid_public_key',
+    'tracking_postback_secret',
+    'geo_challenge_hmac_secret',
+    'otp_hmac_pepper',
+    'seo_indexnow_key',
+  ]);
   const isSecretKey = (k: string): boolean =>
     /(secret|token|password|pass|api_key|private_key)/i.test(k);
 
@@ -2117,7 +2233,8 @@ workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_
   await syncTablesToPostgresNow(['system_settings', 'pricing_rules', 'countries_compliance']);
   res.json({ updated: true, fxRates: getAdminFxRates(), geoTruthTelemetry: getAdminGeoTruthTelemetry() });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour paramètres.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur mise à jour paramètres.' });
   }
 });
 
@@ -2157,7 +2274,8 @@ workspaceRouter.get('/admin/emergency-controls', authenticateSession, requireRol
     },
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur contrôles d’urgence.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur contrôles d’urgence.' });
   }
 });
 
@@ -2209,7 +2327,8 @@ workspaceRouter.put('/admin/emergency-controls', authenticateSession, requireRol
   await syncTablesToPostgresNow(['system_settings']);
   res.json({ updated: true, controls: applied });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour contrôles.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur mise à jour contrôles.' });
   }
 });
 
@@ -2246,7 +2365,8 @@ workspaceRouter.get('/admin/roles-capabilities', authenticateSession, requireRol
 
   res.json({ roles: result });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture rôles.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture rôles.' });
   }
 });
 
@@ -2287,7 +2407,8 @@ workspaceRouter.put('/admin/roles-capabilities/:role', authenticateSession, requ
 
   res.json({ updated: true, role, capabilities });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour rôle.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur mise à jour rôle.' });
   }
 });
 
@@ -2311,7 +2432,8 @@ workspaceRouter.get('/auth/preferred-currency', authenticateSession, async (req:
   }
   res.json({ currency });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture devise.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture devise.' });
   }
 });
 
@@ -2668,7 +2790,11 @@ workspaceRouter.get('/admin/users/:id/dossier', authenticateSession, requireRole
 
   const auditLogs = db.prepare('SELECT * FROM audit_logs WHERE actor_user_id = ? OR target_id = ? ORDER BY created_at DESC LIMIT 20').all(userId, userId);
   const fraudAlerts = db.prepare('SELECT * FROM fraud_alerts WHERE user_id = ? ORDER BY created_at DESC LIMIT 10').all(userId);
-  const payouts = db.prepare('SELECT * FROM payouts WHERE user_id = ? ORDER BY created_at DESC LIMIT 20').all(userId);
+  const payouts = (
+    db.prepare('SELECT * FROM payouts WHERE user_id = ? ORDER BY created_at DESC LIMIT 20').all(userId) as Array<
+      Record<string, unknown>
+    >
+  ).map(({ provider_payload_json: _hidden, ...rest }) => rest);
   const payoutPreference = getUserPayoutPreference(userId);
   const tierMap = getPublisherTierMap();
   const enrichedPublisherProfile = publisherProfile
@@ -2703,7 +2829,8 @@ workspaceRouter.get('/admin/users/:id/dossier', authenticateSession, requireRole
     fraudAlerts,
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement dossier utilisateur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement dossier utilisateur.' });
   }
 });
 
@@ -2746,7 +2873,8 @@ workspaceRouter.get('/admin/database-inventory', authenticateSession, requireRol
   try {
     res.json(await queryDatabaseInventoryFromSupabase(getDatabaseInventory()));
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur inventaire base de données.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur inventaire base de données.' });
   }
 });
 
@@ -2767,11 +2895,12 @@ workspaceRouter.post('/admin/database-sync', authenticateSession, requireRoles('
       inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lors de la synchronisation base de données.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lors de la synchronisation base de données.' });
   }
 });
 
-// Admin Download Complete 41-Table PostgreSQL/Supabase SQL Schema
+// Admin Download Complete 127-Table PostgreSQL/Supabase SQL Schema
 workspaceRouter.get('/admin/postgresql-schema', authenticateSession, requireRoles(...ADMIN_ROLES), (_req, res) => {
   const schemaPath = path.resolve(process.cwd(), 'server/db/postgresql.schema.sql');
   const sql = fs.readFileSync(schemaPath, 'utf8');
@@ -2796,7 +2925,8 @@ workspaceRouter.delete('/admin/test-accounts', authenticateSession, requireRoles
     });
     res.json({ purged: true, ...result, inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur purge comptes de test.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur purge comptes de test.' });
   }
 });
 
@@ -2817,7 +2947,8 @@ workspaceRouter.delete('/admin/test-artifacts', authenticateSession, requireRole
     });
     res.json({ purged: true, ...result, inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur purge résidus de test.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur purge résidus de test.' });
   }
 });
 
@@ -2827,7 +2958,8 @@ workspaceRouter.get('/admin/storage-overview', authenticateSession, requireRoles
     await ensureDynamicConfigFreshFromSupabase();
     res.json(getDualStorageOverview());
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture configuration stockage.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture configuration stockage.' });
   }
 });
 
@@ -2966,7 +3098,8 @@ workspaceRouter.post('/admin/database/purge-bloat', authenticateSession, require
       inventory: await queryDatabaseInventoryFromSupabase(getDatabaseInventory()),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur purge & compactage Supabase.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur purge & compactage Supabase.' });
   }
 });
 
@@ -2978,7 +3111,8 @@ workspaceRouter.get('/admin/pricing-rules', authenticateSession, requireRoles(..
     const rules = db.prepare('SELECT * FROM pricing_rules ORDER BY country_code ASC, is_agency_rate DESC, channel_type ASC, billing_model ASC').all();
     res.json({ rules });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture règles tarifaires.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture règles tarifaires.' });
   }
 });
 
@@ -3052,7 +3186,8 @@ workspaceRouter.post('/admin/pricing-rules', authenticateSession, requireCapabil
     await syncTablesToPostgresNow(['pricing_rules']);
     res.status(201).json({ id, created: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur création règle tarifaire.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur création règle tarifaire.' });
   }
 });
 
@@ -3149,7 +3284,8 @@ workspaceRouter.delete('/admin/pricing-rules/:id', authenticateSession, requireC
     });
     res.json({ deleted: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression règle tarifaire.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression règle tarifaire.' });
   }
 });
 
@@ -3159,7 +3295,8 @@ workspaceRouter.get('/admin/currency-policies', authenticateSession, requireRole
     const { policies, list } = getCurrencyPricingPolicies();
     res.json({ policies, list });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement politiques de devises.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement politiques de devises.' });
   }
 });
 
@@ -3200,7 +3337,8 @@ workspaceRouter.put(
       await syncTablesToPostgresNow(['system_settings', 'pricing_rules', 'countries_compliance']);
       res.json({ policy: updated });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour politique de devise.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur mise à jour politique de devise.' });
     }
   }
 );
@@ -3796,7 +3934,8 @@ workspaceRouter.get('/admin/analytics/time-series', authenticateSession, require
       days,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytique.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur analytique.' });
   }
 });
 
@@ -3846,7 +3985,8 @@ workspaceRouter.get('/advertiser/profile', authenticateSession, requireRoles('ad
       organization: org || null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement profil annonceur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement profil annonceur.' });
   }
 });
 
@@ -4201,7 +4341,8 @@ workspaceRouter.get('/tips', authenticateSession, async (req: AuthRequest, res) 
 
     res.json({ tips, pinnedTip, isPriorityPinned, priorityRemainingSeconds });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement astuces.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement astuces.' });
   }
 });
 
@@ -4212,7 +4353,8 @@ workspaceRouter.get('/admin/tips', authenticateSession, requireRoles('super_admi
     const tips = db.prepare('SELECT * FROM tips_and_tricks ORDER BY active DESC, created_at DESC').all();
     res.json({ tips });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement astuces admin.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement astuces admin.' });
   }
 });
 
@@ -4466,7 +4608,8 @@ workspaceRouter.get('/admin/publishers-contacts', authenticateSession, requireRo
     );
     res.json(getAdminPublishersContacts());
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement répertoire éditeurs.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement répertoire éditeurs.' });
   }
 });
 
@@ -4488,7 +4631,8 @@ workspaceRouter.get('/reference/app-links', async (req, res) => {
     }
     sendJsonWithEtag(req, res, links);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur liens application.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur liens application.' });
   }
 });
 
@@ -4502,7 +4646,8 @@ workspaceRouter.get('/admin/payment-methods', authenticateSession, requireRoles(
       .all() as Array<Record<string, unknown>>;
     res.json({ paymentMethods: rows.map(parsePaymentMethodRow) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement modes de paiement.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement modes de paiement.' });
   }
 });
 
@@ -4685,7 +4830,8 @@ workspaceRouter.delete('/admin/payment-methods/:id', authenticateSession, requir
     });
     res.json({ deleted: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression mode de paiement.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression mode de paiement.' });
   }
 });
 
@@ -4772,7 +4918,8 @@ workspaceRouter.get('/admin/publisher-tiers', authenticateSession, requireRoles(
 
     res.json({ tiers, applications });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement paliers éditeurs.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement paliers éditeurs.' });
   }
 });
 
@@ -5013,7 +5160,8 @@ workspaceRouter.get('/public/site-config', async (req, res) => {
       },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement configuration publique.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement configuration publique.' });
   }
 });
 
@@ -5048,7 +5196,8 @@ workspaceRouter.post('/public/translate', async (req, res) => {
       translatedCount: result.translatedCount,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur traduction.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur traduction.' });
   }
 });
 
@@ -5063,7 +5212,8 @@ workspaceRouter.get('/public/legal-content', async (req, res) => {
     await ensureDynamicConfigFreshFromSupabase();
     sendJsonWithEtag(req, res, { content: getDynamicLegalContent() });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement contenu légal.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement contenu légal.' });
   }
 });
 
@@ -5371,7 +5521,8 @@ workspaceRouter.get('/admin/site-settings', authenticateSession, requireRoles('s
     await ensureDynamicConfigFreshFromSupabase();
     res.json({ settings: getAdminSiteSettings() });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement paramètres site.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement paramètres site.' });
   }
 });
 
@@ -5402,7 +5553,8 @@ workspaceRouter.put('/admin/site-settings', authenticateSession, requireRoles('s
     await syncTablesToPostgresNow(['system_settings', 'seo_daily_audits']);
     res.json({ updated: true, settings: updated });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur sauvegarde paramètres site.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur sauvegarde paramètres site.' });
   }
 });
 
@@ -5415,7 +5567,8 @@ workspaceRouter.get(
       await ensureDynamicConfigFreshFromSupabase();
       res.json({ content: getDynamicLegalContent() });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement contenu légal.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement contenu légal.' });
     }
   }
 );
@@ -5445,7 +5598,8 @@ workspaceRouter.put(
       await syncTablesToPostgresNow(['system_settings']);
       res.json({ updated: true, content: updated });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur sauvegarde contenu légal.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur sauvegarde contenu légal.' });
     }
   }
 );
@@ -5717,7 +5871,8 @@ workspaceRouter.get(
       geniisTraffic,
     });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement analytique.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement analytique.' });
     }
   }
 );
@@ -5736,7 +5891,8 @@ workspaceRouter.get(
       );
       res.json(buildGeniisTrafficAnalyticsReport(days));
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement trafic Geniis.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement trafic Geniis.' });
     }
   }
 );
@@ -5864,7 +6020,8 @@ workspaceRouter.get('/admin/faqs', authenticateSession, requireRoles('super_admi
     await ensureDynamicConfigFreshFromSupabase();
     res.json({ faqs: getAdminFaqItems() });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement FAQ.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement FAQ.' });
   }
 });
 
@@ -5924,7 +6081,8 @@ workspaceRouter.delete('/admin/faqs/:id', authenticateSession, requireRoles('sup
     });
     res.json({ deleted: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression question FAQ.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression question FAQ.' });
   }
 });
 
@@ -6068,7 +6226,8 @@ workspaceRouter.get('/admin/seo/war-room', authenticateSession, requireRoles('su
       googleTrends: listGoogleTrends(),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement SEO War Room.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement SEO War Room.' });
   }
 });
 
@@ -6089,7 +6248,8 @@ workspaceRouter.get(
       const result = buildWarRoomVisitorIntelligence({ days, segment, search, includeAdmins });
       res.json(result);
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement intelligence visiteurs.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement intelligence visiteurs.' });
     }
   }
 );
@@ -6223,7 +6383,8 @@ workspaceRouter.get(
       await ensureDynamicConfigFreshFromSupabase();
       res.json({ config: getGscAdminConfig() });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement configuration GSC.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement configuration GSC.' });
     }
   }
 );
@@ -6603,7 +6764,8 @@ workspaceRouter.post(
       schedulePostgresTablesSync(['seo_google_trends'], 250);
       res.json(result);
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur synchronisation Google Trends.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur synchronisation Google Trends.' });
     }
   }
 );
@@ -6696,7 +6858,8 @@ workspaceRouter.get(
       });
       res.json(overview);
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement dossiers juridiques.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement dossiers juridiques.' });
     }
   }
 );

@@ -43,8 +43,16 @@ export const TEMPORARY_TEST_ACCOUNTS: TemporaryTestAccountInfo[] = [
   },
 ];
 
+function areTestAccountsAllowedByEnv(): boolean {
+  if (process.env.DISABLE_TEST_ACCOUNTS === 'true') return false;
+  if (process.env.NODE_ENV === 'production' && process.env.ENABLE_TEST_ACCOUNTS !== 'true') {
+    return false;
+  }
+  return true;
+}
+
 export function seedTemporaryTestAccounts(): void {
-  if (process.env.DISABLE_TEST_ACCOUNTS === 'true') return;
+  if (!areTestAccountsAllowedByEnv()) return;
 
   const db = getDb();
   const purgedFlag = db
@@ -269,7 +277,7 @@ export const CANONICAL_TEST_ACCOUNT_IDS = [
 ] as const;
 
 export function getActiveTemporaryTestAccounts(): TemporaryTestAccountInfo[] {
-  if (process.env.DISABLE_TEST_ACCOUNTS === 'true') return [];
+  if (!areTestAccountsAllowedByEnv()) return [];
   const db = getDb();
   const purgedFlag = db
     .prepare("SELECT value FROM system_settings WHERE key = 'temporary_test_accounts_purged'")

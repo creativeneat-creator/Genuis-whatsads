@@ -148,7 +148,7 @@ export function MyDigitalAssetsCard() {
                   <td className="py-2 pr-2 font-semibold whitespace-nowrap">{KIND_LABELS[a.assetKind] || a.assetKind}</td>
                   <td className="py-2 pr-2">{a.label}</td>
                   <td className="py-2 pr-2 text-emerald-700 dark:text-emerald-400 truncate max-w-[200px]">
-                    <a href={a.url} target="_blank" rel="noreferrer" className="hover:underline">
+                    <a href={a.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
                       {a.url}
                     </a>
                   </td>

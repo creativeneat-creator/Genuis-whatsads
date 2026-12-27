@@ -1,15 +1,32 @@
 /**
- * Prints HTML content cleanly to PDF using a hidden iframe so it works inside
- * sandboxed/iFrame environments without triggering window.open popup blockers.
+ * Escapes untrusted dynamic strings before embedding them in generated HTML documents.
+ */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Prints HTML content cleanly to PDF using a hidden sandboxed iframe so it works inside
+ * embedded/iFrame environments without triggering window.open popup blockers or script execution.
  */
 export function exportHtmlToPdf(htmlOrTitle: string, bodyHtml?: string): void {
+  const safeTitle = escapeHtml(htmlOrTitle);
+  const cspMeta =
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src https: http: data: blob:;" />';
+
   const htmlContent =
     bodyHtml !== undefined
       ? `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>${htmlOrTitle}</title>
+    ${cspMeta}
+    <title>${safeTitle}</title>
     <style>
       body { font-family: system-ui, -apple-system, sans-serif; padding: 24px; color: #0f172a; font-size: 12px; }
       h1 { color: #059669; font-size: 18px; margin-bottom: 12px; }
@@ -20,13 +37,16 @@ export function exportHtmlToPdf(htmlOrTitle: string, bodyHtml?: string): void {
     </style>
   </head>
   <body>
-    <h1>${htmlOrTitle}</h1>
+    <h1>${safeTitle}</h1>
     ${bodyHtml}
   </body>
 </html>`
-      : htmlOrTitle;
+      : htmlOrTitle.includes('<head>')
+        ? htmlOrTitle.replace('<head>', `<head>\n    ${cspMeta}`)
+        : htmlOrTitle;
 
   const iframe = document.createElement('iframe');
+  iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
   iframe.style.bottom = '0';

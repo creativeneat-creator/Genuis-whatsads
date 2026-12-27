@@ -179,6 +179,19 @@ export function BridgeCheckoutView({
     status: string;
     targetOrigin: string;
   }) => {
+    let origin = '';
+    try {
+      const candidate = (payload.targetOrigin || '').trim();
+      if (candidate) {
+        const parsed = new URL(candidate);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          origin = parsed.origin;
+        }
+      }
+    } catch {
+      origin = '';
+    }
+    if (!origin) return;
     const msg = {
       type: 'WHATSADS_CAMPAIGN_SUBMITTED',
       campaignId: payload.campaignId,
@@ -187,14 +200,18 @@ export function BridgeCheckoutView({
     };
     try {
       if (window.opener && !window.opener.closed) {
-        window.opener.postMessage(msg, payload.targetOrigin);
+        window.opener.postMessage(msg, origin);
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[BridgeCheckout] opener postMessage failed:', err);
+    }
     try {
       if (window.parent && window.parent !== window) {
-        window.parent.postMessage(msg, payload.targetOrigin);
+        window.parent.postMessage(msg, origin);
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[BridgeCheckout] parent postMessage failed:', err);
+    }
   };
 
   const handleConfirmSecuritySubmit = async (authPayload: FinancialAuthPayload) => {

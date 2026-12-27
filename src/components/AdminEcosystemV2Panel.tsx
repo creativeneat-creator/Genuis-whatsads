@@ -510,7 +510,7 @@ export function AdminEcosystemV2Panel() {
                   </td>
                   <td className="py-2.5 pr-3 font-semibold">{a.label}</td>
                   <td className="py-2.5 pr-3 text-emerald-700 dark:text-emerald-400 truncate max-w-[260px]">
-                    <a href={a.url} target="_blank" rel="noreferrer" className="hover:underline">
+                    <a href={a.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
                       {a.url}
                     </a>
                   </td>

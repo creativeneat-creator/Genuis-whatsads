@@ -85,6 +85,7 @@ export async function exchangeTikTokAuthCode(code: string): Promise<TikTokTokenR
 
   const resp = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
     method: 'POST',
+    signal: AbortSignal.timeout(12_000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       client_key: creds.clientKey,
@@ -123,6 +124,7 @@ export async function refreshTikTokAccessToken(refreshToken: string): Promise<Ti
 
   const resp = await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
     method: 'POST',
+    signal: AbortSignal.timeout(12_000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       client_key: creds.clientKey,
@@ -158,6 +160,7 @@ export async function revokeTikTokToken(accessToken: string): Promise<void> {
   try {
     await fetch('https://open.tiktokapis.com/v2/oauth/revoke/', {
       method: 'POST',
+      signal: AbortSignal.timeout(12_000),
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         client_key: creds.clientKey,
@@ -199,6 +202,7 @@ export async function fetchTikTokUserInfo(accessToken: string, scopesGranted: st
 
   const resp = await fetch(`https://open.tiktokapis.com/v2/user/info/?fields=${encodeURIComponent(fields.join(','))}`, {
     method: 'GET',
+    signal: AbortSignal.timeout(12_000),
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 
@@ -240,6 +244,7 @@ export async function fetchTikTokVideoList(accessToken: string, scopesGranted: s
   const fields = 'id,title,cover_image_url,share_url,view_count,like_count,comment_count,share_count,create_time';
   const resp = await fetch(`https://open.tiktokapis.com/v2/video/list/?fields=${encodeURIComponent(fields)}`, {
     method: 'POST',
+    signal: AbortSignal.timeout(12_000),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
@@ -277,6 +282,7 @@ export async function queryTikTokVideosByIds(
   const fields = 'id,title,cover_image_url,share_url,view_count,like_count,comment_count,share_count,create_time';
   const resp = await fetch(`https://open.tiktokapis.com/v2/video/query/?fields=${encodeURIComponent(fields)}`, {
     method: 'POST',
+    signal: AbortSignal.timeout(12_000),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',

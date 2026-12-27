@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { safeInlineJson } from '../utils/safeHtml.ts';
 import { getDb } from '../db/client.ts';
 import { deleteRemotePostgresRow, schedulePostgresTablesSync } from '../db/sync.service.ts';
 import { ensureDynamicConfigFreshFromSupabase, ensureOperationalTablesFreshFromSupabase } from '../db/supabaseCache.service.ts';
@@ -62,7 +63,8 @@ tiktokRouter.get('/oauth/status', authenticateSession, async (req: AuthRequest, 
       accounts,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut OAuth TikTok.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur statut OAuth TikTok.' });
   }
 });
 
@@ -99,7 +101,8 @@ tiktokRouter.get('/oauth/url', authenticateSession, async (req: AuthRequest, res
     }
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur URL OAuth TikTok.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur URL OAuth TikTok.' });
   }
 });
 
@@ -111,7 +114,7 @@ tiktokRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
       <p style="color:#be123c;font-weight:600;">${safeMsg}</p>
       <script>
         if (window.opener) {
-          window.opener.postMessage({ type: 'WHATSADS_TIKTOK_OAUTH_ERROR', error: ${JSON.stringify(message)} }, '*');
+          window.opener.postMessage({ type: 'WHATSADS_TIKTOK_OAUTH_ERROR', error: ${safeInlineJson(message)} }, window.location.origin);
           setTimeout(() => window.close(), 1500);
         }
       </script>
@@ -157,7 +160,7 @@ tiktokRouter.get(['/oauth/callback', '/oauth/callback/'], async (req, res) => {
       <p style="color:#059669;font-weight:600;">Compte TikTok connecté à WhatsAds avec succès.</p>
       <script>
         if (window.opener) {
-          window.opener.postMessage({ type: 'WHATSADS_TIKTOK_OAUTH_SUCCESS', account: ${JSON.stringify(sanitizedAccount)} }, '*');
+          window.opener.postMessage({ type: 'WHATSADS_TIKTOK_OAUTH_SUCCESS', account: ${safeInlineJson(sanitizedAccount)} }, window.location.origin);
           setTimeout(() => window.close(), 400);
         }
       </script>
@@ -338,7 +341,8 @@ tiktokRouter.get('/reservations/:reservationId/workspace', authenticateSession, 
     },
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur workspace TikTok.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur workspace TikTok.' });
   }
 });
 
@@ -561,7 +565,8 @@ tiktokRouter.get('/campaigns/:id/summary', authenticateSession, async (req: Auth
     },
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur synthèse TikTok.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur synthèse TikTok.' });
   }
 });
 

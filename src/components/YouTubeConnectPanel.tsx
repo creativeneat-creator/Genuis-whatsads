@@ -70,24 +70,25 @@ export function YouTubeConnectPanel({
     void loadStatus();
   }, [loadStatus]);
 
+  const [oauthFallbackUrl, setOauthFallbackUrl] = useState<string | null>(null);
+
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const origin = event.origin || '';
-      const trusted =
-        origin === window.location.origin ||
-        origin.endsWith('.run.app') ||
-        origin.includes('localhost');
+      const trusted = Boolean(origin) && origin === window.location.origin;
       if (!trusted) return;
 
       if (event.data?.type === 'WHATSADS_YOUTUBE_OAUTH_SUCCESS') {
         const acc = event.data?.account as { channelLabel?: string } | undefined;
         setErrorMsg(null);
+        setOauthFallbackUrl(null);
         setStatusMsg(
           `Chaîne YouTube ${acc?.channelLabel ? `« ${acc.channelLabel} »` : ''} connectée avec succès à WhatsAds.`
         );
         void loadStatus();
         onUpdated?.();
       } else if (event.data?.type === 'WHATSADS_YOUTUBE_OAUTH_ERROR') {
+        setOauthFallbackUrl(null);
         setErrorMsg(String(event.data?.error || 'Autorisation YouTube annulée ou refusée.'));
       }
     };
@@ -98,6 +99,7 @@ export function YouTubeConnectPanel({
   const handleConnect = async () => {
     setConnecting(true);
     setErrorMsg(null);
+    setOauthFallbackUrl(null);
     setStatusMsg(null);
     try {
       const res = await apiRequest<{ configured: boolean; url?: string; error?: string }>(
@@ -109,7 +111,8 @@ export function YouTubeConnectPanel({
       }
       const popup = window.open(res.url, 'whatsads_youtube_oauth', 'width=620,height=740');
       if (!popup) {
-        setErrorMsg('Fenêtre popup bloquée par votre navigateur. Autorisez les popups pour connecter YouTube.');
+        setOauthFallbackUrl(res.url);
+        setErrorMsg('Fenêtre bloquée par votre navigateur. Cliquez ci-dessous pour autoriser YouTube dans un nouvel onglet.');
       }
     } catch (e: unknown) {
       setErrorMsg(e instanceof Error ? e.message : 'Impossible d’ouvrir la connexion YouTube.');
@@ -181,8 +184,18 @@ export function YouTubeConnectPanel({
       )}
 
       {errorMsg && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-900 dark:text-rose-200">
-          {errorMsg}
+        <div className="rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-900 dark:text-rose-200 space-y-2">
+          <div>{errorMsg}</div>
+          {oauthFallbackUrl && (
+            <a
+              href={oauthFallbackUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold"
+            >
+              Ouvrir dans un nouvel onglet
+            </a>
+          )}
         </div>
       )}
 

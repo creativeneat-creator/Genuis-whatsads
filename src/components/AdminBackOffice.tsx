@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   CheckCircle,
   ShieldCheck,
@@ -58,11 +58,21 @@ import {
   ArrowRightLeft,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import { AdminSanctionsPanel } from './AdminSanctionsPanel.tsx';
-import { AdminLegalForensicsPanel } from './AdminLegalForensicsPanel.tsx';
-import { AdminFinancialManagementPanel } from './AdminFinancialManagementPanel.tsx';
-import { AdminPayoutRequestsPanel } from './AdminPayoutRequestsPanel.tsx';
-import { AdminAiStudioPanel } from './AdminAiStudioPanel.tsx';
+const AdminSanctionsPanel = lazy(() =>
+  import('./AdminSanctionsPanel.tsx').then((m) => ({ default: m.AdminSanctionsPanel }))
+);
+const AdminLegalForensicsPanel = lazy(() =>
+  import('./AdminLegalForensicsPanel.tsx').then((m) => ({ default: m.AdminLegalForensicsPanel }))
+);
+const AdminFinancialManagementPanel = lazy(() =>
+  import('./AdminFinancialManagementPanel.tsx').then((m) => ({ default: m.AdminFinancialManagementPanel }))
+);
+const AdminPayoutRequestsPanel = lazy(() =>
+  import('./AdminPayoutRequestsPanel.tsx').then((m) => ({ default: m.AdminPayoutRequestsPanel }))
+);
+const AdminAiStudioPanel = lazy(() =>
+  import('./AdminAiStudioPanel.tsx').then((m) => ({ default: m.AdminAiStudioPanel }))
+);
 import { AdminGeniisBridgeCard } from './AdminGeniisBridgeCard.tsx';
 import { formatDateTime, formatMoney, formatCurrencyAmount, formatSmartMoney } from '../lib/formatters.ts';
 import { refreshSiteConfig } from '../lib/siteConfig.ts';
@@ -83,9 +93,15 @@ import { UserInspectorModal } from './UserInspectorModal.tsx';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
 import { SmartFilterBar, matchesSmartQuery } from './SmartFilterBar.tsx';
 import { PublisherTierBadge, getInitials } from './PublisherMarketplaceCard.tsx';
-import { AdminSiteSettingsPanel } from './AdminSiteSettingsPanel.tsx';
-import { AdminEcosystemV2Panel } from './AdminEcosystemV2Panel.tsx';
-import { AdminWebCenterPanel } from './AdminWebCenterPanel.tsx';
+const AdminSiteSettingsPanel = lazy(() =>
+  import('./AdminSiteSettingsPanel.tsx').then((m) => ({ default: m.AdminSiteSettingsPanel }))
+);
+const AdminEcosystemV2Panel = lazy(() =>
+  import('./AdminEcosystemV2Panel.tsx').then((m) => ({ default: m.AdminEcosystemV2Panel }))
+);
+const AdminWebCenterPanel = lazy(() =>
+  import('./AdminWebCenterPanel.tsx').then((m) => ({ default: m.AdminWebCenterPanel }))
+);
 import type { TipItem } from './TipsPanel.tsx';
 import {
   TIP_CATEGORIES,
@@ -2591,18 +2607,22 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
 
       {/* TAB 1: GESTION FINANCIÈRE & CHIFFRE D'AFFAIRES */}
       {tab === 'finance' && (
-        <AdminFinancialManagementPanel
-          onMessage={setMsg}
-          onError={setErr}
-        />
+        <Suspense fallback={<div className="p-6 text-xs text-slate-500">Chargement de la gestion financière...</div>}>
+          <AdminFinancialManagementPanel
+            onMessage={setMsg}
+            onError={setErr}
+          />
+        </Suspense>
       )}
 
       {/* TAB 1B: DEMANDES DE PAIEMENT ÉDITEURS (PAYOUTS) */}
       {tab === 'payout_requests' && (
-        <AdminPayoutRequestsPanel
-          onMessage={setMsg}
-          onError={setErr}
-        />
+        <Suspense fallback={<div className="p-6 text-xs text-slate-500">Chargement des demandes de retrait...</div>}>
+          <AdminPayoutRequestsPanel
+            onMessage={setMsg}
+            onError={setErr}
+          />
+        </Suspense>
       )}
 
       {/* TAB: MODES DE PAIEMENT ANNONCEURS */}
@@ -5883,16 +5903,26 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
 
       {/* TAB: REGLAGES SITE, CONTACT, SEO, ANALYTICS, SMTP & OTP + DIRECT WAR ROOM */}
       {(tab === 'site_settings' || tab === 'seo_war_room') && (
-        <AdminSiteSettingsPanel
-          initialSubTab={tab === 'seo_war_room' ? 'war_room' : 'identity'}
-          onMessage={setMsg}
-          onError={setErr}
-        />
+        <Suspense fallback={<div className="p-6 text-xs text-slate-500">Chargement des réglages...</div>}>
+          <AdminSiteSettingsPanel
+            initialSubTab={tab === 'seo_war_room' ? 'war_room' : 'identity'}
+            onMessage={setMsg}
+            onError={setErr}
+          />
+        </Suspense>
       )}
 
       {/* TAB: ECOSYSTEME V2 (REGISTRE CANONIQUE, FEATURE FLAGS, LOW-EGRESS & RMND) */}
-      {tab === 'ecosystem_v2' && <AdminEcosystemV2Panel />}
-      {tab === 'web_center' && <AdminWebCenterPanel />}
+      {tab === 'ecosystem_v2' && (
+        <Suspense fallback={<div className="p-6 text-xs text-slate-500">Chargement de l&apos;écosystème V2...</div>}>
+          <AdminEcosystemV2Panel />
+        </Suspense>
+      )}
+      {tab === 'web_center' && (
+        <Suspense fallback={<div className="p-6 text-xs text-slate-500">Chargement du Web Center...</div>}>
+          <AdminWebCenterPanel />
+        </Suspense>
+      )}
 
       {/* TAB: ROLES & CAPACITES DEFINISSABLES (Financier, Superviseur, Modérateur...) */}
       {tab === 'roles' && (
@@ -7382,13 +7412,25 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
       {tab === 'community' && <AdminCommunityPanel onMessage={setMsg} onError={setErr} />}
 
       {/* TAB: COMPLIANCE & SANCTIONS */}
-      {tab === 'compliance' && <AdminSanctionsPanel onMessage={setMsg} onError={setErr} />}
+      {tab === 'compliance' && (
+        <Suspense fallback={<div className="p-6 text-xs text-slate-500">Chargement conformité &amp; sanctions...</div>}>
+          <AdminSanctionsPanel onMessage={setMsg} onError={setErr} />
+        </Suspense>
+      )}
 
       {/* TAB: LEGAL FORENSICS & INCIDENT DOSSIERS */}
-      {tab === 'legal_forensics' && <AdminLegalForensicsPanel onMessage={setMsg} onError={setErr} />}
+      {tab === 'legal_forensics' && (
+        <Suspense fallback={<div className="p-6 text-xs text-slate-500">Chargement du dossier juridique...</div>}>
+          <AdminLegalForensicsPanel onMessage={setMsg} onError={setErr} />
+        </Suspense>
+      )}
 
       {/* TAB: AI PRODUCT STUDIO CONFIGURATION */}
-      {tab === 'ai_studio' && <AdminAiStudioPanel onMessage={setMsg} onError={setErr} />}
+      {tab === 'ai_studio' && (
+        <Suspense fallback={<div className="p-6 text-xs text-slate-500">Chargement du Studio Créa...</div>}>
+          <AdminAiStudioPanel onMessage={setMsg} onError={setErr} />
+        </Suspense>
+      )}
 
       {/* TAB 7: DATABASE & SYNC */}
       {tab === 'database' && dbInventory && (

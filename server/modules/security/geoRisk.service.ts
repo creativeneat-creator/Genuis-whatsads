@@ -2,6 +2,8 @@ import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Request } from 'express';
 import { getDb } from '../../db/client.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
 
 export interface GeoCoherenceResult {
   triggerChallenge: boolean;
@@ -61,6 +63,8 @@ function getGeoChallengeSecret(): string {
     db.prepare(
       `INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('geo_challenge_hmac_secret', ?, ?)`
     ).run(generated, new Date().toISOString());
+    invalidateDynamicConfigCache(['system_settings']);
+    schedulePostgresTablesSync(['system_settings'], 250);
     cachedGeoSecret = generated;
     return cachedGeoSecret;
   } catch {

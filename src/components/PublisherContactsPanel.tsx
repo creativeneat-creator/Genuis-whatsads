@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
-import { exportHtmlToPdf } from '../lib/pdfExport.ts';
+import { escapeHtml, exportHtmlToPdf } from '../lib/pdfExport.ts';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
 import { SmartFilterBar, matchesSmartQuery } from './SmartFilterBar.tsx';
 
@@ -336,20 +336,20 @@ export function PublisherContactsPanel({ onOpenSyncModal }: { onOpenSyncModal?: 
           .map(
             (c) => `
             <tr>
-              <td><strong>${c.campaignTitle}</strong><br/><span style="color:#64748b;font-size:11px">${c.billingModel} · ${c.status}</span></td>
-              <td>${c.clicks}</td>
-              <td>${c.leads}</td>
-              <td>${c.conversions}</td>
-              <td>${c.ctrEstimatePct}%</td>
-              <td><strong>${formatMoney(c.earningsGeneratedMinor, c.currency)}</strong></td>
+              <td><strong>${escapeHtml(c.campaignTitle)}</strong><br/><span style="color:#64748b;font-size:11px">${escapeHtml(c.billingModel)} · ${escapeHtml(c.status)}</span></td>
+              <td>${Number(c.clicks)}</td>
+              <td>${Number(c.leads)}</td>
+              <td>${Number(c.conversions)}</td>
+              <td>${escapeHtml(c.ctrEstimatePct)}%</td>
+              <td><strong>${escapeHtml(formatMoney(c.earningsGeneratedMinor, c.currency))}</strong></td>
             </tr>`
           )
           .join('');
         exportHtmlToPdf(
           `Rapport Contacts & Actions — ${data.profile.publicName}`,
           `
-          <p><strong>Contacts Globaux :</strong> ${data.summary.totalContactsGlobal} · <strong>Contacts WhatsApp :</strong> ${data.summary.whatsappContactsCount} (${data.summary.activeWhatsappRatioPct}%)</p>
-          <p><strong>Actions Validées :</strong> ${data.summary.validatedClicks} clics · ${data.summary.validatedLeads} contacts · ${data.summary.validatedConversions} ventes</p>
+          <p><strong>Contacts Globaux :</strong> ${Number(data.summary.totalContactsGlobal)} · <strong>Contacts WhatsApp :</strong> ${Number(data.summary.whatsappContactsCount)} (${Number(data.summary.activeWhatsappRatioPct)}%)</p>
+          <p><strong>Actions Validées :</strong> ${Number(data.summary.validatedClicks)} clics · ${Number(data.summary.validatedLeads)} contacts · ${Number(data.summary.validatedConversions)} ventes</p>
           <h2>Performance par annonce approuvée</h2>
           <table>
             <thead><tr><th>Annonce</th><th>Clics</th><th>Contacts</th><th>Ventes</th><th>Taux de clics</th><th>Gains générés</th></tr></thead>

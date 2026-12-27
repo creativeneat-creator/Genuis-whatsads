@@ -15,6 +15,7 @@ import {
 import { validateTargeting } from '../modules/targeting/targeting.service.ts';
 import {
   getCloudflareStorageStatus,
+  isAllowedDocumentMime,
   isAllowedMediaMime,
   signCloudflareUploadUrl,
   uploadBufferToCloudflareR2,
@@ -44,7 +45,12 @@ import {
   normalizeCurrencyCode,
 } from '../modules/finance/currencyPricing.service.ts';
 import { getAntiVpnSettings } from '../modules/security/geoRisk.service.ts';
-import { createTrackingLink, evaluateCampaignAbVariants, recordTrackingEvent } from '../modules/tracking/tracking.service.ts';
+import {
+  createTrackingLink,
+  evaluateCampaignAbVariants,
+  getOrCreateTrackingPostbackSecret,
+  recordTrackingEvent,
+} from '../modules/tracking/tracking.service.ts';
 import { matchPublishersForCampaign } from '../modules/reputation/reputation.service.ts';
 import { broadcastToUsers, sendNotification } from '../modules/notifications/notifications.service.ts';
 import { recordWeeklyActivityStreak, rewardReferralIfQualified } from '../modules/community/community.service.ts';
@@ -73,6 +79,10 @@ import {
   grantCampaignStudioCashbackIfEligible,
 } from '../modules/ai-studio/studioConfigAndBilling.service.ts';
 import type { CreativeData, TargetingGroup } from '../../src/types/whatsads.ts';
+import {
+  sanitizeExpressCheckoutConfig,
+  syncCampaignExpressProduct,
+} from '../modules/local-commerce/expressCheckout.service.ts';
 import { SENSITIVE_KEYWORD_PATTERNS } from '../../shared/webAdsTaxonomy.ts';
 
 function canManageCampaign(
@@ -103,7 +113,8 @@ campaignsRouter.get('/drafts', authenticateSession, async (req: AuthRequest, res
       .all(req.user!.id);
     res.json({ drafts: rows.map((r: Record<string, unknown>) => ({ ...r, payload: JSON.parse(String(r.payload_json)) })) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture brouillons.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur lecture brouillons.' });
   }
 });
 
@@ -137,7 +148,8 @@ campaignsRouter.delete('/drafts/:draftId', authenticateSession, async (req: Auth
     await deleteRemotePostgresRow('campaign_drafts', req.params.draftId);
     res.json({ deleted: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression brouillon.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression brouillon.' });
   }
 });
 
@@ -182,9 +194,12 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
       res.status(400).json({ error: 'Fichier média manquant.' });
       return;
     }
+    const uploadTarget = normalizeUploadTarget(folder, visibility);
+    const safeFolder = uploadTarget.folder;
+    const isDocFolder = safeFolder === 'docs' || safeFolder === 'private' || uploadTarget.visibility === 'private';
     const safeMime = String(mimeType || 'image/jpeg').toLowerCase().split(';')[0].trim().slice(0, 100);
-    if (!isAllowedMediaMime(safeMime)) {
-      res.status(400).json({ error: 'Format de fichier non autorisé (utilisez JPG, PNG, WebP, GIF, MP4, WebM, MOV ou audio MP3/AAC/M4A/WAV/OGG).' });
+    if (!isAllowedMediaMime(safeMime) && !(isDocFolder && isAllowedDocumentMime(safeMime))) {
+      res.status(400).json({ error: 'Format de fichier non autorisé (utilisez JPG, PNG, WebP, GIF, MP4, WebM, MOV, audio MP3/AAC/M4A/WAV/OGG ou PDF/document pour un dossier privé).' });
       return;
     }
     const cleanBase64 = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
@@ -193,9 +208,6 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
       res.status(400).json({ error: 'Fichier invalide ou supérieur à 90 Mo avant compression serveur.' });
       return;
     }
-
-    const uploadTarget = normalizeUploadTarget(folder, visibility);
-    const safeFolder = uploadTarget.folder;
 
     let storageTier: 'committed_30d' | 'ephemeral_24h' | 'permanent' = 'permanent';
     let expiresAt: string | null = null;
@@ -276,24 +288,36 @@ campaignsRouter.post('/media/upload', authenticateSession, async (req: AuthReque
     const baseStem = rawSafeName.replace(/\.[a-zA-Z0-9]{1,6}$/, '') || 'media';
     const finalFileName = `${baseStem}.${optimized.extension}`;
     const objectKey = `${uploadTarget.keyPrefix}/${req.user!.id}/${assetId}_${finalFileName}`;
-    const r2Upload = await uploadBufferToCloudflareR2({
-      key: objectKey,
-      buffer: optimized.buffer,
-      contentType: optimized.mimeType,
-    });
-    const publicStreamUrl = uploadTarget.visibility === 'public' ? `/api/v1/media/public/${assetId}` : null;
+    let r2Upload: Awaited<ReturnType<typeof uploadBufferToCloudflareR2>>;
+    try {
+      r2Upload = await uploadBufferToCloudflareR2({
+        key: objectKey,
+        buffer: optimized.buffer,
+        contentType: optimized.mimeType,
+      });
+    } catch (storageErr: unknown) {
+      res.status(503).json({
+        error: storageErr instanceof Error ? storageErr.message : 'Stockage Backblaze B2 indisponible.',
+        code: 'STORAGE_UNAVAILABLE',
+      });
+      return;
+    }
+    const effectiveVisibility = optimized.resourceType === 'document' ? 'private' : uploadTarget.visibility;
+    const publicStreamUrl = effectiveVisibility === 'public' ? `/api/v1/media/public/${assetId}` : null;
     const fallbackUrl =
-      uploadTarget.folder === 'public' || uploadTarget.folder === 'storefronts'
+      effectiveVisibility === 'public' && (uploadTarget.folder === 'public' || uploadTarget.folder === 'storefronts')
         ? publicStreamUrl!
         : `/api/v1/campaigns/media/asset/${assetId}`;
     const secureUrl =
-      uploadTarget.visibility === 'public' && r2Upload.uploaded && r2Upload.publicUrl
+      effectiveVisibility === 'public' && r2Upload.uploaded && r2Upload.publicUrl
         ? r2Upload.publicUrl
         : fallbackUrl;
     const safeThumbUrl =
-      typeof thumbnailDataUrl === 'string' &&
-      thumbnailDataUrl.startsWith('data:image/') &&
-      thumbnailDataUrl.length <= 4096
+      optimized.resourceType === 'document'
+        ? null
+        : typeof thumbnailDataUrl === 'string' &&
+          thumbnailDataUrl.startsWith('data:image/') &&
+          thumbnailDataUrl.length <= 4096
         ? thumbnailDataUrl
         : optimized.resourceType === 'image'
         ? secureUrl
@@ -448,7 +472,8 @@ campaignsRouter.post('/targeting/validate', authenticateSession, async (req, res
     const result = validateTargeting(String(countryCode || 'BJ'), targeting as TargetingGroup);
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur validation ciblage.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur validation ciblage.' });
   }
 });
 
@@ -497,7 +522,8 @@ campaignsRouter.post('/forecast', authenticateSession, async (req: AuthRequest, 
     schedulePostgresTablesSync(['forecasts'], 250);
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur calcul prévisionnel.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur calcul prévisionnel.' });
   }
 });
 
@@ -554,7 +580,8 @@ campaignsRouter.post('/simulate/advertiser', async (req, res) => {
     });
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur simulateur annonceur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur simulateur annonceur.' });
   }
 });
 
@@ -700,7 +727,8 @@ campaignsRouter.get('/', authenticateSession, async (req: AuthRequest, res) => {
       })),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement campagnes.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement campagnes.' });
   }
 });
 
@@ -742,6 +770,12 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
         ? userPrimaryCurrency
         : requestedCurrency;
     const creative = (body.creative || {}) as CreativeData;
+    const sanitizedExpress = creative?.expressCheckout
+      ? sanitizeExpressCheckoutConfig(creative.expressCheckout, currency)
+      : undefined;
+    if (sanitizedExpress) {
+      creative.expressCheckout = sanitizedExpress;
+    }
     if (creative && targetCountries.length > 0) {
       (creative as unknown as Record<string, unknown>).targetCountries = targetCountries;
     }
@@ -926,7 +960,29 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
       pattern: string;
       reason: string;
     }>;
-    const combinedText = `${title} ${creative?.headline || ''} ${creative?.bodyText || ''} ${creative?.destinationUrl || ''}`.toLowerCase();
+    const rawExpressForSafety = (creative?.expressCheckout ?? null) as {
+      title?: string;
+      description?: string;
+      externalBuyUrl?: string;
+      warrantyNote?: string;
+      deliveryNote?: string;
+      upsellItems?: Array<{ title?: string; name?: string }>;
+    } | null;
+    const expressSafetyText = rawExpressForSafety
+      ? [
+          rawExpressForSafety.title,
+          rawExpressForSafety.description,
+          rawExpressForSafety.externalBuyUrl,
+          rawExpressForSafety.warrantyNote,
+          rawExpressForSafety.deliveryNote,
+          ...(Array.isArray(rawExpressForSafety.upsellItems)
+            ? rawExpressForSafety.upsellItems.map((u) => `${u?.title || ''} ${u?.name || ''}`)
+            : []),
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    const combinedText = `${title} ${creative?.headline || ''} ${creative?.bodyText || ''} ${creative?.destinationUrl || ''} ${expressSafetyText}`.toLowerCase();
     for (const rule of safetyRules) {
       if (combinedText.includes(rule.pattern.toLowerCase())) {
         res.status(400).json({ error: `Brand Safety Center : contenu bloqué (${rule.reason})` });
@@ -952,6 +1008,19 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
       : requiresManualModeration
         ? 'pending_review'
         : 'approved';
+
+    const requestedOrganizationId = body.organizationId ? String(body.organizationId).trim() : null;
+    let resolvedOrganizationId: string | null = null;
+    if (requestedOrganizationId) {
+      const orgMember = db
+        .prepare("SELECT organization_id FROM organization_members WHERE organization_id = ? AND user_id = ? AND status = 'active'")
+        .get(requestedOrganizationId, req.user!.id) as { organization_id: string } | undefined;
+      if (!orgMember && !isAdminActor) {
+        res.status(403).json({ error: 'Accès refusé à cette organisation.' });
+        return;
+      }
+      resolvedOrganizationId = requestedOrganizationId;
+    }
 
     const requestedClientId = body.clientId ? String(body.clientId).trim() : null;
     let resolvedClientId: string | null = null;
@@ -1087,7 +1156,7 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
         .run(
           campaignId,
           req.user!.id,
-          body.organizationId ? String(body.organizationId) : null,
+          resolvedOrganizationId,
           resolvedClientId,
           resolvedClientName,
           title,
@@ -1194,14 +1263,63 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
     const appBaseUrl = resolvePublicBaseUrl(req);
 
     let safeDestinationUrl = 'https://whatsads.app';
-    if (creative?.destinationUrl) {
+    const rawDestUrl = typeof creative?.destinationUrl === 'string' ? creative.destinationUrl.trim() : '';
+    let hasRealDestinationUrl = false;
+    if (rawDestUrl) {
       try {
-        const parsedDest = new URL(String(creative.destinationUrl));
-        if (parsedDest.protocol === 'http:' || parsedDest.protocol === 'https:') {
+        const parsedDest = new URL(rawDestUrl);
+        const hostLower = parsedDest.hostname.toLowerCase().replace(/^www\./, '');
+        const isPlaceholderHost = hostLower === 'exemple-boutique.com' || hostLower === 'example.com';
+        if ((parsedDest.protocol === 'http:' || parsedDest.protocol === 'https:') && !isPlaceholderHost) {
           safeDestinationUrl = parsedDest.toString();
+          hasRealDestinationUrl = true;
         }
       } catch {
-        safeDestinationUrl = 'https://whatsads.app';
+        hasRealDestinationUrl = false;
+      }
+    }
+    if (!hasRealDestinationUrl && sanitizedExpress?.enabled) {
+      if (sanitizedExpress.externalBuyUrl) {
+        try {
+          const parsedBuy = new URL(sanitizedExpress.externalBuyUrl);
+          if (parsedBuy.protocol === 'http:' || parsedBuy.protocol === 'https:') {
+            safeDestinationUrl = parsedBuy.toString();
+          }
+        } catch {
+          // keep fallback
+        }
+      } else if (sanitizedExpress.whatsappNumber) {
+        const digits = sanitizedExpress.whatsappNumber.replace(/[^\d]/g, '');
+        if (digits.length >= 6) safeDestinationUrl = `https://wa.me/${digits}`;
+      }
+    }
+
+    // Sync Express Product into business_products so orders, stock & restock alerts work seamlessly
+    if (sanitizedExpress?.enabled && sanitizedExpress.mode !== 'external_link') {
+      try {
+        const synced = syncCampaignExpressProduct({
+          campaignId,
+          advertiserUserId: req.user!.id,
+          express: sanitizedExpress,
+          brandName: typeof creative.brandName === 'string' ? creative.brandName : resolvedClientName || undefined,
+          fallbackTitle: title,
+          fallbackImageUrl: typeof creative.mediaUrl === 'string' ? creative.mediaUrl : undefined,
+          currency,
+          countryCode,
+          clientId: resolvedClientId,
+          organizationId: resolvedOrganizationId,
+        });
+        sanitizedExpress.linkedBusinessId = synced.businessId;
+        sanitizedExpress.linkedProductId = synced.productId;
+        creative.expressCheckout = sanitizedExpress;
+        const markLocal = sanitizedExpress.syncToStorefront !== false ? 1 : body.isLocalBusiness ? 1 : 0;
+        db.prepare('UPDATE campaigns SET creative_json = ?, is_local_business = ? WHERE id = ?').run(
+          JSON.stringify(creative),
+          markLocal,
+          campaignId
+        );
+      } catch (syncErr) {
+        console.error('[WhatsAds Express] Erreur synchronisation produit:', syncErr instanceof Error ? syncErr.message : syncErr);
       }
     }
 
@@ -1435,6 +1553,9 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
         'community_profiles',
         'referrals',
         'worth_proof_sessions',
+        ...(sanitizedExpress?.enabled && sanitizedExpress.mode !== 'external_link'
+          ? ['businesses', 'business_products']
+          : []),
       ],
       200
     );
@@ -1449,6 +1570,414 @@ campaignsRouter.post('/', authenticateSession, requireRoles('advertiser', 'agenc
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Erreur lors de la création de la campagne.';
+    res.status(400).json({ error: msg });
+  }
+});
+
+// Read single campaign details (owner, agency owner, or admin)
+campaignsRouter.get('/:campaignId', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase('campaign_detail', ['campaigns', 'campaign_ab_variants'], 10_000);
+    const db = getDb();
+    const row = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(req.params.campaignId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+    if (
+      !canManageCampaign(db, req.user!, {
+        advertiser_user_id: String(row.advertiser_user_id || ''),
+        client_id: row.client_id ? String(row.client_id) : null,
+      })
+    ) {
+      res.status(403).json({ error: 'Accès refusé à cette campagne.' });
+      return;
+    }
+    res.json({
+      campaign: {
+        ...row,
+        targeting: JSON.parse(String(row.targeting_json || '{}')),
+        creative: JSON.parse(String(row.creative_json || '{}')),
+        variants: JSON.parse(String(row.variants_json || '[]')),
+      },
+    });
+  } catch (err: unknown) {
+    console.error('[WhatsAds API 500]', err);
+    res.status(500).json({ error: 'Erreur lecture campagne.' });
+  }
+});
+
+// Edit & optionally launch an existing saved draft campaign (status === 'draft')
+campaignsRouter.put('/:campaignId', authenticateSession, requireRoles('advertiser', 'agency', 'super_admin', 'ops_admin'), async (req: AuthRequest, res) => {
+  try {
+    await ensureDynamicConfigFreshFromSupabase();
+    await ensureOperationalTablesFreshFromSupabase(
+      'campaign_draft_update',
+      ['campaigns', 'agency_clients', 'wallets', 'publisher_profiles', 'publisher_channels', 'brand_safety_rules'],
+      5_000
+    );
+    const db = getDb();
+    const existingCamp = db
+      .prepare('SELECT * FROM campaigns WHERE id = ?')
+      .get(req.params.campaignId) as Record<string, unknown> | undefined;
+    if (!existingCamp) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+    if (
+      !canManageCampaign(db, req.user!, {
+        advertiser_user_id: String(existingCamp.advertiser_user_id || ''),
+        client_id: existingCamp.client_id ? String(existingCamp.client_id) : null,
+      })
+    ) {
+      res.status(403).json({ error: 'Accès refusé à cette campagne.' });
+      return;
+    }
+    if (String(existingCamp.status) !== 'draft') {
+      res.status(409).json({
+        error: 'Seuls les brouillons enregistrés peuvent être modifiés via ce formulaire. Utilisez l’éditeur produit express ou les actions de statut.',
+      });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const title = String(body.title ?? existingCamp.title ?? '').trim();
+    if (!title || title.length < 3) {
+      res.status(400).json({ error: 'Titre de campagne requis (min. 3 caractères).' });
+      return;
+    }
+    const mode = (body.mode ?? existingCamp.mode) === 'advanced' ? 'advanced' : 'express';
+    const objective = String(body.objective ?? existingCamp.objective ?? 'traffic');
+    const billingModel = String(body.billingModel ?? existingCamp.billing_model ?? 'CPC');
+    const channelType = String(body.channelType ?? existingCamp.channel_type ?? 'whatsapp_status');
+
+    const rawTargetList: unknown[] =
+      Array.isArray(body.targetCountries) && body.targetCountries.length > 0
+        ? body.targetCountries
+        : [body.countryCode ?? existingCamp.country_code ?? 'BJ'];
+    const cleanedTargetCountries: string[] = Array.from(
+      new Set<string>(
+        rawTargetList
+          .map((c: unknown) => String(c || '').trim().toUpperCase().slice(0, 2))
+          .filter((c: string) => /^[A-Z]{2}$/.test(c))
+      )
+    );
+    const targetCountries = cleanedTargetCountries.length > 0 ? cleanedTargetCountries : ['BJ'];
+    const countryCode = targetCountries[0];
+
+    const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
+    const skipPayment = isAdminActor && Boolean(body.skipPayment ?? Number(existingCamp.is_admin_sponsored || 0) === 1);
+    const requestedCurrency = normalizeCurrencyCode(String(body.currency ?? existingCamp.currency ?? 'XOF'));
+    const antiVpnCfg = getAntiVpnSettings();
+    const userPrimaryCurrency = getUserPrimaryCurrency(String(existingCamp.advertiser_user_id), requestedCurrency);
+    const currency =
+      !isAdminActor && antiVpnCfg.enabled && antiVpnCfg.strictBillingLock
+        ? userPrimaryCurrency
+        : requestedCurrency;
+
+    const creative = (body.creative ?? JSON.parse(String(existingCamp.creative_json || '{}'))) as CreativeData;
+    const sanitizedExpress = creative?.expressCheckout
+      ? sanitizeExpressCheckoutConfig(creative.expressCheckout, currency)
+      : undefined;
+    if (sanitizedExpress) {
+      creative.expressCheckout = sanitizedExpress;
+    }
+    if (creative && targetCountries.length > 0) {
+      (creative as unknown as Record<string, unknown>).targetCountries = targetCountries;
+    }
+
+    const isYouTubeChannel = channelType === 'youtube';
+    const youtubePack = isYouTubeChannel ? normalizeYouTubePackId(body.youtubePack ?? creative.youtubePack) : null;
+    const youtubeTargetViews = isYouTubeChannel ? Math.max(0, Math.round(Number(body.youtubeTargetViews ?? creative.youtubeTargetViews ?? 0))) : 0;
+    const youtubeTargetSubscribers = isYouTubeChannel ? Math.max(0, Math.round(Number(body.youtubeTargetSubscribers ?? creative.youtubeTargetSubscribers ?? 0))) : 0;
+    const youtubeTargetLikes = isYouTubeChannel ? Math.max(0, Math.round(Number(body.youtubeTargetLikes ?? creative.youtubeTargetLikes ?? 0))) : 0;
+    const youtubeTargetComments = isYouTubeChannel ? Math.max(0, Math.round(Number(body.youtubeTargetComments ?? creative.youtubeTargetComments ?? 0))) : 0;
+    const youtubeBreakdown = isYouTubeChannel
+      ? calculateYouTubeProrataBreakdown({
+          packId: youtubePack,
+          targetViews: youtubeTargetViews,
+          targetSubscribers: youtubeTargetSubscribers,
+          targetLikes: youtubeTargetLikes,
+          targetComments: youtubeTargetComments,
+          currency,
+          billingModel,
+        })
+      : null;
+
+    const rawBudget = Number(body.budgetTotalMinor ?? existingCamp.budget_total_minor ?? (skipPayment ? 0 : youtubeBreakdown?.totalBudgetMinor || 0));
+    const budgetTotalMinor =
+      isYouTubeChannel && !skipPayment && youtubeBreakdown && youtubeBreakdown.totalBudgetMinor > 0
+        ? youtubeBreakdown.totalBudgetMinor
+        : Math.round(rawBudget);
+    const rawUnitPrice = Number(body.unitPriceMinor ?? existingCamp.unit_price_minor ?? (skipPayment ? 0 : 25));
+    const unitPriceMinor =
+      isYouTubeChannel && !skipPayment && youtubeBreakdown && youtubeBreakdown.effectiveUnitPriceMinor > 0
+        ? youtubeBreakdown.effectiveUnitPriceMinor
+        : Number.isFinite(rawUnitPrice)
+        ? Math.max(0, Math.round(rawUnitPrice * 100) / 100)
+        : 0;
+
+    if (!Number.isInteger(budgetTotalMinor) || (!skipPayment && budgetTotalMinor <= 0) || (skipPayment && budgetTotalMinor < 0)) {
+      res.status(400).json({ error: 'Budget total invalide (entier positif en unités mineures).' });
+      return;
+    }
+
+    const targeting = (body.targeting ?? JSON.parse(String(existingCamp.targeting_json || '{"id":"root","logic":"AND","conditions":[]}'))) as TargetingGroup;
+    const launchNow = Boolean(body.launchNow);
+    const durationDays = Math.max(1, Math.min(365, Math.round(Number(body.durationDays ?? existingCamp.duration_days ?? 3))));
+
+    const targetCheck = validateTargeting(countryCode, targeting);
+    if (!targetCheck.valid) {
+      res.status(400).json({ error: targetCheck.errors.join(' '), details: targetCheck });
+      return;
+    }
+
+    const safetyRules = db.prepare('SELECT rule_type, pattern, reason FROM brand_safety_rules WHERE active = 1').all() as Array<{
+      rule_type: string;
+      pattern: string;
+      reason: string;
+    }>;
+    const combinedText = `${title} ${creative?.headline || ''} ${creative?.bodyText || ''} ${creative?.destinationUrl || ''}`.toLowerCase();
+    for (const rule of safetyRules) {
+      if (combinedText.includes(rule.pattern.toLowerCase())) {
+        res.status(400).json({ error: `Brand Safety Center : contenu bloqué (${rule.reason})` });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const startDate = body.startDate ? String(body.startDate) : launchNow ? now : String(existingCamp.start_date || now);
+    const computedEndDate =
+      body.endDate || new Date(new Date(startDate).getTime() + durationDays * 24 * 3600 * 1000).toISOString();
+    const matchedSensitivePattern = SENSITIVE_KEYWORD_PATTERNS.find((pat) => pat.regex.test(combinedText));
+    const creativeFlags = creative as unknown as { isAdult?: boolean; sensitive?: boolean };
+    const requiresManualModeration =
+      !isAdminActor &&
+      (Boolean(body.requiresReview) ||
+        Boolean(matchedSensitivePattern) ||
+        Boolean(creativeFlags?.isAdult || creativeFlags?.sensitive));
+    const status = !launchNow ? 'draft' : requiresManualModeration ? 'paused' : 'active';
+    const moderationStatus = !launchNow ? 'pending_review' : requiresManualModeration ? 'pending_review' : 'approved';
+
+    const requestedClientId =
+      body.clientId !== undefined
+        ? body.clientId
+          ? String(body.clientId).trim()
+          : null
+        : existingCamp.client_id
+        ? String(existingCamp.client_id)
+        : null;
+    let resolvedClientName: string | null =
+      body.clientName !== undefined
+        ? body.clientName
+          ? String(body.clientName).trim()
+          : null
+        : existingCamp.client_name
+        ? String(existingCamp.client_name)
+        : null;
+
+    if (requestedClientId) {
+      const clientRow = db
+        .prepare('SELECT id, name, company_name, owner_user_id, budget_cap_minor, currency FROM agency_clients WHERE id = ?')
+        .get(requestedClientId) as
+        | { id: string; name: string; company_name: string | null; owner_user_id: string; budget_cap_minor: number; currency: string }
+        | undefined;
+      if (!clientRow || (!isAdminActor && clientRow.owner_user_id !== req.user!.id)) {
+        res.status(403).json({ error: 'Client agence introuvable ou accès refusé.' });
+        return;
+      }
+      if (!resolvedClientName) {
+        resolvedClientName = clientRow.company_name ? `${clientRow.name} (${clientRow.company_name})` : clientRow.name;
+      }
+      if (launchNow && Number(clientRow.budget_cap_minor || 0) > 0) {
+        const monthPrefix = now.slice(0, 7);
+        const socialMonthRows = db
+          .prepare(`
+            SELECT budget_total_minor, currency
+            FROM campaigns
+            WHERE client_id = ? AND id != ? AND substr(created_at, 1, 7) = ? AND status IN ('active', 'completed', 'paused', 'stopping')
+          `)
+          .all(clientRow.id, String(existingCamp.id), monthPrefix) as Array<{ budget_total_minor: number; currency: string }>;
+        const clientCurr = clientRow.currency || currency;
+        const allocatedMinor = socialMonthRows.reduce(
+          (sum, r) => sum + convertCurrencyMinor(Number(r.budget_total_minor || 0), String(r.currency || clientCurr), clientCurr),
+          0
+        );
+        const requestedMinorInClientCurr = convertCurrencyMinor(budgetTotalMinor, currency, clientCurr);
+        if (allocatedMinor + requestedMinorInClientCurr > Number(clientRow.budget_cap_minor)) {
+          res.status(400).json({
+            error: `Plafond mensuel dépassé pour le client ${clientRow.name}.`,
+          });
+          return;
+        }
+      }
+    }
+
+    const splitCfg = computeEffectiveCommissionBps(billingModel);
+    const campaignId = String(existingCamp.id);
+    const ownerId = String(existingCamp.advertiser_user_id);
+
+    if (launchNow && !skipPayment) {
+      const advWallet = db
+        .prepare("SELECT available_minor FROM wallets WHERE owner_type = 'advertiser' AND owner_id = ? AND currency = ?")
+        .get(ownerId, currency) as { available_minor?: number } | undefined;
+      const currentAvailable = Number(advWallet?.available_minor || 0);
+      if (currentAvailable < budgetTotalMinor) {
+        res.status(402).json({
+          error: `Solde insuffisant pour réserver et lancer la campagne (actuel : ${currentAvailable} ${currency}, requis : ${budgetTotalMinor} ${currency}).`,
+          code: 'INSUFFICIENT_WALLET_BALANCE',
+          requiredAmountMinor: budgetTotalMinor,
+          availableMinor: currentAvailable,
+          currency,
+        });
+        return;
+      }
+    }
+
+    withTransaction((database) => {
+      if (launchNow && !skipPayment) {
+        reserveCampaignBudget({
+          advertiserUserId: ownerId,
+          campaignId,
+          currency,
+          amountMinor: budgetTotalMinor,
+        });
+      }
+
+      const updateRes = database
+        .prepare(`
+          UPDATE campaigns
+          SET client_id = ?, client_name = ?, title = ?, mode = ?, objective = ?, billing_model = ?,
+              channel_type = ?, currency = ?, budget_total_minor = ?, unit_price_minor = ?, commission_bps = ?,
+              country_code = ?, targeting_json = ?, targeting_summary = ?, creative_json = ?,
+              is_local_business = ?, is_live_campaign = ?, is_admin_sponsored = ?, is_flash_brief = ?,
+              youtube_pack = ?, youtube_target_views = ?, youtube_target_subscribers = ?, youtube_target_likes = ?,
+              youtube_target_comments = ?, youtube_pricing_breakdown_json = ?,
+              moderation_status = ?, status = ?, duration_days = ?, start_date = ?, end_date = ?, updated_at = ?
+          WHERE id = ? AND status = 'draft'
+        `)
+        .run(
+          requestedClientId,
+          resolvedClientName,
+          title,
+          mode,
+          objective,
+          billingModel,
+          channelType,
+          currency,
+          budgetTotalMinor,
+          Math.max(0, unitPriceMinor),
+          splitCfg.commissionBps,
+          countryCode,
+          JSON.stringify(targeting),
+          targetCheck.naturalLanguageSummary,
+          JSON.stringify(creative || {}),
+          body.isLocalBusiness ? 1 : 0,
+          body.isLiveCampaign ? 1 : 0,
+          skipPayment ? 1 : 0,
+          body.isFlashBrief ? 1 : 0,
+          youtubePack,
+          youtubeTargetViews,
+          youtubeTargetSubscribers,
+          youtubeTargetLikes,
+          youtubeTargetComments,
+          youtubeBreakdown ? JSON.stringify(youtubeBreakdown) : null,
+          moderationStatus,
+          status,
+          durationDays,
+          startDate,
+          computedEndDate,
+          now,
+          campaignId
+        );
+
+      if (updateRes.changes === 0) {
+        const conflict = new Error('Ce brouillon a déjà été modifié ou lancé.');
+        conflict.name = 'DraftAlreadyActivatedError';
+        throw conflict;
+      }
+    });
+
+    const appBaseUrl = resolvePublicBaseUrl(req);
+    let safeDestinationUrl = typeof creative?.destinationUrl === 'string' && /^https?:\/\//i.test(creative.destinationUrl)
+      ? creative.destinationUrl.trim()
+      : 'https://whatsads.app';
+
+    if (sanitizedExpress?.enabled && sanitizedExpress.mode !== 'external_link') {
+      try {
+        const synced = syncCampaignExpressProduct({
+          campaignId,
+          advertiserUserId: ownerId,
+          express: sanitizedExpress,
+          brandName: typeof creative.brandName === 'string' ? creative.brandName : resolvedClientName || undefined,
+          fallbackTitle: title,
+          fallbackImageUrl: typeof creative.mediaUrl === 'string' ? creative.mediaUrl : undefined,
+          currency,
+          countryCode,
+          clientId: requestedClientId,
+          organizationId: existingCamp.organization_id ? String(existingCamp.organization_id) : null,
+        });
+        sanitizedExpress.linkedBusinessId = synced.businessId;
+        sanitizedExpress.linkedProductId = synced.productId;
+        creative.expressCheckout = sanitizedExpress;
+        db.prepare('UPDATE campaigns SET creative_json = ? WHERE id = ?').run(JSON.stringify(creative), campaignId);
+      } catch (syncErr) {
+        console.error('[WhatsAds Express] Erreur synchronisation produit (PUT brouillon):', syncErr instanceof Error ? syncErr.message : syncErr);
+      }
+    }
+
+    let trackLink = db
+      .prepare('SELECT id, code, destination_url FROM tracking_links WHERE campaign_id = ? LIMIT 1')
+      .get(campaignId) as { id: string; code: string; destination_url: string } | undefined;
+    if (!trackLink) {
+      const createdLink = await createTrackingLink({
+        campaignId,
+        destinationUrl: safeDestinationUrl,
+        appBaseUrl,
+      });
+      trackLink = { id: createdLink.id, code: createdLink.code, destination_url: safeDestinationUrl };
+    } else if (safeDestinationUrl !== 'https://whatsads.app') {
+      db.prepare('UPDATE tracking_links SET destination_url = ? WHERE campaign_id = ?').run(safeDestinationUrl, campaignId);
+    }
+
+    if (launchNow && !skipPayment) {
+      try {
+        grantCampaignStudioCashbackIfEligible({
+          userId: ownerId,
+          campaignId,
+          budgetTotalMinor,
+          currency,
+        });
+      } catch {}
+    }
+    if (launchNow) {
+      promoteCampaignAssets30DayRetention(campaignId, JSON.stringify(creative || {}), String(existingCamp.variants_json || '[]'));
+    }
+
+    schedulePostgresTablesSync(
+      ['campaigns', 'tracking_links', 'wallets', 'ledger_transactions', 'ledger_entries', 'businesses', 'business_products'],
+      200
+    );
+    invalidatePublicTrustCache();
+
+    res.json({
+      campaignId,
+      status,
+      trackingLink: {
+        id: trackLink.id,
+        code: trackLink.code,
+        shortUrl: `${appBaseUrl}/t/${trackLink.code}`,
+      },
+      targetingSummary: targetCheck.naturalLanguageSummary,
+    });
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'DraftAlreadyActivatedError') {
+      res.status(409).json({ error: err.message });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : 'Erreur lors de la mise à jour du brouillon.';
     res.status(400).json({ error: msg });
   }
 });
@@ -1516,7 +2045,8 @@ campaignsRouter.get('/:campaignId/forecast-reality', authenticateSession, async 
       },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement prévisionnel vs réel.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement prévisionnel vs réel.' });
   }
 });
 
@@ -1554,7 +2084,8 @@ campaignsRouter.get('/:campaignId/tracking', authenticateSession, async (req: Au
       .all(req.params.campaignId);
     res.json({ links, events });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur tracking campagne.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur tracking campagne.' });
   }
 });
 
@@ -1577,7 +2108,8 @@ campaignsRouter.get('/:campaignId/escrow-status', authenticateSession, async (re
     }
     res.json(breakdown);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur séquestre campagne.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur séquestre campagne.' });
   }
 });
 
@@ -1624,13 +2156,14 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
   }
   const db = getDb();
   const camp = db
-    .prepare('SELECT id, advertiser_user_id, client_id, status as current_status, channel_type, billing_model, currency, commission_bps, budget_total_minor, budget_spent_minor, is_admin_sponsored FROM campaigns WHERE id = ?')
+    .prepare('SELECT id, advertiser_user_id, client_id, status as current_status, moderation_status, channel_type, billing_model, currency, commission_bps, budget_total_minor, budget_spent_minor, is_admin_sponsored FROM campaigns WHERE id = ?')
     .get(req.params.campaignId) as
     | {
         id: string;
         advertiser_user_id: string;
         client_id?: string | null;
         current_status: string;
+        moderation_status?: string | null;
         channel_type: string;
         billing_model: string;
         currency: string;
@@ -1680,6 +2213,12 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
   }
 
   if (status === 'active' && !isAdminActor) {
+    if (camp.moderation_status && camp.moderation_status !== 'approved') {
+      res.status(403).json({
+        error: 'Cette campagne doit d’abord être validée par la modération avant de pouvoir être activée.',
+      });
+      return;
+    }
     const ksCamp = db.prepare("SELECT value FROM system_settings WHERE key = 'killswitch_campaigns_launch'").get() as { value: string } | undefined;
     if (ksCamp?.value === 'true') {
       res.status(503).json({ error: 'La réactivation des campagnes est temporairement suspendue par l’administration.' });
@@ -1826,10 +2365,101 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
   }
 
   const now = new Date().toISOString();
-  db.prepare('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?').run(status, now, camp.id);
+  const isActivatingDraft = status === 'active' && camp.current_status === 'draft';
+  const isPaidDraftActivation =
+    isActivatingDraft &&
+    Number(camp.is_admin_sponsored || 0) !== 1 &&
+    Number(camp.budget_total_minor || 0) > 0;
+
+  if (isActivatingDraft && camp.client_id && Number(camp.is_admin_sponsored || 0) !== 1) {
+    const clientRow = db
+      .prepare('SELECT id, name, budget_cap_minor, currency FROM agency_clients WHERE id = ?')
+      .get(camp.client_id) as
+      | { id: string; name: string; budget_cap_minor: number; currency: string }
+      | undefined;
+    if (clientRow && Number(clientRow.budget_cap_minor || 0) > 0) {
+      const monthPrefix = now.slice(0, 7);
+      const socialMonthRows = db
+        .prepare(`
+          SELECT budget_total_minor, currency
+          FROM campaigns
+          WHERE client_id = ? AND id != ? AND substr(created_at, 1, 7) = ? AND status IN ('active', 'completed', 'paused', 'stopping')
+        `)
+        .all(clientRow.id, camp.id, monthPrefix) as Array<{ budget_total_minor: number; currency: string }>;
+      const webMonthRows = db
+        .prepare(`
+          SELECT wc.budget_total_minor, wc.currency
+          FROM web_campaigns wc
+          LEFT JOIN campaigns c ON c.id = wc.campaign_id
+          WHERE COALESCE(wc.client_id, c.client_id) = ? AND substr(wc.created_at, 1, 7) = ? AND wc.status IN ('active', 'completed', 'paused')
+        `)
+        .all(clientRow.id, monthPrefix) as Array<{ budget_total_minor: number; currency: string }>;
+      const clientCurr = clientRow.currency || camp.currency || 'XOF';
+      const allocatedMinor = [...socialMonthRows, ...webMonthRows].reduce(
+        (sum, r) => sum + convertCurrencyMinor(Number(r.budget_total_minor || 0), String(r.currency || clientCurr), clientCurr),
+        0
+      );
+      const requestedMinorInClientCurr = convertCurrencyMinor(Number(camp.budget_total_minor || 0), camp.currency || 'XOF', clientCurr);
+      if (allocatedMinor + requestedMinorInClientCurr > Number(clientRow.budget_cap_minor)) {
+        res.status(400).json({
+          error: `Plafond mensuel dépassé pour le client ${clientRow.name} (${allocatedMinor.toLocaleString()} + ${requestedMinorInClientCurr.toLocaleString()} > ${Number(clientRow.budget_cap_minor).toLocaleString()} ${clientCurr}).`,
+        });
+        return;
+      }
+    }
+  }
+
+  if (isPaidDraftActivation) {
+    const campCurr = camp.currency || 'XOF';
+    const advWallet = db
+      .prepare("SELECT available_minor FROM wallets WHERE owner_type = 'advertiser' AND owner_id = ? AND currency = ?")
+      .get(camp.advertiser_user_id, campCurr) as { available_minor?: number } | undefined;
+    const currentAvailable = Number(advWallet?.available_minor || 0);
+    if (currentAvailable < Number(camp.budget_total_minor || 0)) {
+      res.status(402).json({
+        error: `Solde insuffisant pour réserver et lancer la campagne (actuel : ${currentAvailable} ${campCurr}, requis : ${camp.budget_total_minor} ${campCurr}).`,
+        code: 'INSUFFICIENT_WALLET_BALANCE',
+        requiredAmountMinor: Number(camp.budget_total_minor || 0),
+        availableMinor: currentAvailable,
+        currency: campCurr,
+      });
+      return;
+    }
+  }
+
+  try {
+    withTransaction((database) => {
+      if (isPaidDraftActivation) {
+        const existingEscrow = getCampaignEscrowBreakdown(camp.id);
+        if (!existingEscrow || !existingEscrow.hasEscrowReservation) {
+          reserveCampaignBudget({
+            advertiserUserId: camp.advertiser_user_id,
+            campaignId: camp.id,
+            currency: camp.currency || 'XOF',
+            amountMinor: Number(camp.budget_total_minor || 0),
+          });
+        }
+      }
+      const updateRes = isActivatingDraft
+        ? database.prepare("UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ? AND status = 'draft'").run(status, now, camp.id)
+        : database.prepare('UPDATE campaigns SET status = ?, updated_at = ? WHERE id = ?').run(status, now, camp.id);
+      if (isActivatingDraft && Number(updateRes.changes || 0) === 0) {
+        throw new Error('DRAFT_ALREADY_ACTIVATED');
+      }
+    });
+  } catch (txErr: unknown) {
+    if (txErr instanceof Error && txErr.message === 'DRAFT_ALREADY_ACTIVATED') {
+      res.status(409).json({ error: 'Ce brouillon a déjà été activé.' });
+      return;
+    }
+    res.status(402).json({
+      error: txErr instanceof Error ? txErr.message : 'Impossible de réserver le budget de la campagne.',
+    });
+    return;
+  }
+
   if (
-    status === 'active' &&
-    camp.current_status === 'draft' &&
+    isActivatingDraft &&
     Number(camp.is_admin_sponsored || 0) !== 1
   ) {
     grantCampaignStudioCashbackIfEligible({
@@ -1857,7 +2487,8 @@ campaignsRouter.patch('/:campaignId/status', authenticateSession, async (req: Au
   }
   res.json({ updated: true, status });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur mise à jour statut campagne.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur mise à jour statut campagne.' });
   }
 });
 
@@ -1907,7 +2538,8 @@ campaignsRouter.get('/retargeting-audiences', authenticateSession, async (req: A
       })),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur audiences retargeting.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur audiences retargeting.' });
   }
 });
 
@@ -1939,7 +2571,8 @@ campaignsRouter.get('/:campaignId/ab-variants', authenticateSession, async (req:
       variants,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement variantes A/B.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement variantes A/B.' });
   }
 });
 
@@ -1983,9 +2616,8 @@ campaignsRouter.get('/:campaignId/capi-kit', authenticateSession, async (req: Au
       .get(camp.id) as { code: string; destination_url: string } | undefined;
 
     const appBaseUrl = resolvePublicBaseUrl(req);
-    const trackingCode = link?.code || 'demo';
+    const trackingCode = link?.code || `camp_${camp.id.slice(0, 8)}`;
     const endpoint = `${appBaseUrl}/api/v1/tracking/postback`;
-    const secret = process.env.TRACKING_POSTBACK_SECRET?.trim() || 'whatsads_capi_hmac_secret';
 
     const samplePayload = JSON.stringify({
       trackingCode,
@@ -1995,7 +2627,7 @@ campaignsRouter.get('/:campaignId/capi-kit', authenticateSession, async (req: Au
       attributionModel: 'last_click',
       source: 'whatsapp_catalog',
     });
-    const sampleSignature = createHmac('sha256', secret).update(samplePayload).digest('hex');
+    const sampleSignature = '<hmac_sha256_hex_computed_with_your_secret>';
 
     res.json({
       campaignId: camp.id,
@@ -2012,7 +2644,8 @@ campaignsRouter.get('/:campaignId/capi-kit', authenticateSession, async (req: Au
       },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur kit CAPI.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur kit CAPI.' });
   }
 });
 
@@ -2101,7 +2734,8 @@ campaignsRouter.get('/:campaignId/tiktok-ugc', authenticateSession, async (req: 
       creators: rows,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur TikTok UGC.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur TikTok UGC.' });
   }
 });
 
@@ -2385,7 +3019,141 @@ campaignsRouter.get('/:campaignId/studio-media', authenticateSession, async (req
       assets: downloadableAssets,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement coffre médias.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement coffre médias.' });
+  }
+});
+
+// Read Express Checkout product config for live post-launch editing (advertiser & agency)
+campaignsRouter.get('/:id/express-product', authenticateSession, (req: AuthRequest, res) => {
+  try {
+    const db = getDb();
+    const camp = db
+      .prepare('SELECT id, advertiser_user_id, client_id, organization_id, title, currency, country_code, creative_json FROM campaigns WHERE id = ?')
+      .get(String(req.params.id)) as
+      | {
+          id: string;
+          advertiser_user_id: string;
+          client_id?: string | null;
+          organization_id?: string | null;
+          title: string;
+          currency: string;
+          country_code: string;
+          creative_json: string;
+        }
+      | undefined;
+    if (!camp) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+    if (!canManageCampaign(db, req.user!, camp)) {
+      res.status(403).json({ error: 'Accès refusé.' });
+      return;
+    }
+    res.json({
+      campaignId: camp.id,
+      title: camp.title,
+      currency: camp.currency || 'XOF',
+      creativeJson: camp.creative_json || '{}',
+      clientId: camp.client_id || null,
+    });
+  } catch {
+    res.status(500).json({ error: 'Impossible de charger le produit express.' });
+  }
+});
+
+// Live update Express Checkout product config (stock, price, autoDisableStockOnZero, bundles, payments) without recreating campaign
+campaignsRouter.patch('/:id/express-product', authenticateSession, (req: AuthRequest, res) => {
+  try {
+    const db = getDb();
+    const camp = db
+      .prepare('SELECT id, advertiser_user_id, client_id, organization_id, title, currency, country_code, creative_json FROM campaigns WHERE id = ?')
+      .get(String(req.params.id)) as
+      | {
+          id: string;
+          advertiser_user_id: string;
+          client_id?: string | null;
+          organization_id?: string | null;
+          title: string;
+          currency: string;
+          country_code: string;
+          creative_json: string;
+        }
+      | undefined;
+    if (!camp) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+    if (!canManageCampaign(db, req.user!, camp)) {
+      res.status(403).json({ error: 'Accès refusé.' });
+      return;
+    }
+
+    let creative: CreativeData;
+    try {
+      creative = JSON.parse(camp.creative_json || '{}') as CreativeData;
+    } catch {
+      creative = {} as CreativeData;
+    }
+
+    const sanitized = sanitizeExpressCheckoutConfig(req.body?.expressCheckout ?? req.body, camp.currency || 'XOF');
+    if (!sanitized) {
+      res.status(400).json({ error: 'Informations produit invalides.' });
+      return;
+    }
+
+    if (sanitized.enabled && sanitized.mode !== 'external_link') {
+      const synced = syncCampaignExpressProduct({
+        campaignId: camp.id,
+        advertiserUserId: camp.advertiser_user_id,
+        express: sanitized,
+        brandName: typeof creative.brandName === 'string' ? creative.brandName : undefined,
+        fallbackTitle: camp.title,
+        fallbackImageUrl: typeof creative.mediaUrl === 'string' ? creative.mediaUrl : undefined,
+        currency: camp.currency || 'XOF',
+        countryCode: camp.country_code || 'BJ',
+        clientId: camp.client_id || null,
+        organizationId: camp.organization_id || null,
+      });
+      sanitized.linkedBusinessId = synced.businessId;
+      sanitized.linkedProductId = synced.productId;
+    }
+
+    creative.expressCheckout = sanitized;
+    const now = new Date().toISOString();
+    db.prepare('UPDATE campaigns SET creative_json = ?, updated_at = ? WHERE id = ?').run(
+      JSON.stringify(creative),
+      now,
+      camp.id
+    );
+
+    // Keep tracking_links.destination_url aligned when Express destination changes
+    let nextDestUrl: string | null = null;
+    if (sanitized.enabled) {
+      if (sanitized.externalBuyUrl) {
+        try {
+          const parsedBuy = new URL(sanitized.externalBuyUrl);
+          if (parsedBuy.protocol === 'http:' || parsedBuy.protocol === 'https:') {
+            nextDestUrl = parsedBuy.toString();
+          }
+        } catch {
+          nextDestUrl = null;
+        }
+      } else if (sanitized.whatsappNumber) {
+        const digits = sanitized.whatsappNumber.replace(/[^\d]/g, '');
+        if (digits.length >= 6) nextDestUrl = `https://wa.me/${digits}`;
+      }
+    }
+    const tablesToSync = ['campaigns', 'businesses', 'business_products'];
+    if (nextDestUrl) {
+      db.prepare('UPDATE tracking_links SET destination_url = ? WHERE campaign_id = ?').run(nextDestUrl, camp.id);
+      tablesToSync.push('tracking_links');
+    }
+    schedulePostgresTablesSync(tablesToSync, 500);
+
+    res.json({ ok: true, expressCheckout: sanitized });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Mise à jour produit express impossible.' });
   }
 });
 

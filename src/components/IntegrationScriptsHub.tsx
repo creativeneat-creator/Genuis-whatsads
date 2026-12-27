@@ -33,7 +33,7 @@ const TABS: Array<{ id: PlatformTab; label: string; group: string }> = [
 export function IntegrationScriptsHub({ placementKey = '', appKey = '', baseUrl }: Props) {
   const [tab, setTab] = useState<PlatformTab>('html');
   const [copied, setCopied] = useState(false);
-  const origin = (baseUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://whatsads.onrender.com')).replace(/\/+$/, '');
+  const origin = (baseUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://whatsads.app')).replace(/\/+$/, '');
   const activePlacementKey = placementKey.trim() || 'CREEZ_UN_EMPLACEMENT_DANS_GERER';
   const activeAppKey = appKey.trim() || 'CREEZ_UNE_APP_DANS_APP_SDK';
 

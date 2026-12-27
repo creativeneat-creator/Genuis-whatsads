@@ -216,7 +216,12 @@ export function ensureGeniisBridgeClientSeeded(): void {
     .get(GENIIS_BRIDGE_CLIENT_ID) as OAuthBridgeClientRow | undefined;
 
   const envUris = resolveEnvGeniisRedirectUris();
-  const initialUris = Array.from(new Set([...envUris, ...GENIIS_ALLOWED_REDIRECT_URIS]));
+  const initialUris = Array.from(
+    new Set([
+      ...envUris,
+      ...(process.env.NODE_ENV === 'production' ? [] : GENIIS_ALLOWED_REDIRECT_URIS),
+    ])
+  );
   const allowedScopesJson = JSON.stringify([...BRIDGE_SUPPORTED_SCOPES]);
 
   if (!existing) {
@@ -316,7 +321,7 @@ export function updateGeniisBridgeRedirectUris(rawInputs: unknown): string[] {
   for (const c of candidates) {
     const valid = normalizeBridgeRedirectUri(c);
     if (!valid) {
-      throw new Error(`Redirect URI invalide : "${c}". Utilisez une URL HTTPS complète (ex. https://geniis.onrender.com/auth/whatsads/callback).`);
+      throw new Error(`Redirect URI invalide : "${c}". Utilisez une URL HTTPS complète (ex. https://app.geniis.io/auth/whatsads/callback).`);
     }
     if (!normalized.includes(valid)) {
       normalized.push(valid);
@@ -363,7 +368,7 @@ export function getGeniisAllowedOrigins(): string[] {
     } catch {}
   }
 
-  if (origins.size === 0) {
+  if (origins.size === 0 && process.env.NODE_ENV !== 'production') {
     for (const def of GENIIS_ALLOWED_ORIGINS) {
       origins.add(def);
     }
@@ -804,6 +809,9 @@ export function verifyInboundGeniisHmacSignature(params: {
   signatureHeader: string | undefined;
   clientId?: string;
   requireSignature?: boolean;
+  method?: string;
+  path?: string;
+  timestampHeader?: string;
 }): boolean {
   const sigHeader = String(params.signatureHeader || '').trim();
   if (!sigHeader) {
@@ -817,10 +825,37 @@ export function verifyInboundGeniisHmacSignature(params: {
     return false;
   }
 
+  const cleanTs = String(params.timestampHeader || '').trim();
+  const methodUpper = String(params.method || '').trim().toUpperCase();
+  const cleanPath = String(params.path || '').trim();
+  const isEmptyBodyGet = methodUpper === 'GET' || (!params.rawBody && Boolean(methodUpper && cleanPath));
+
+  if (isEmptyBodyGet && (!cleanTs || !methodUpper || !cleanPath)) {
+    return false;
+  }
+
+  if (cleanTs) {
+    const numTs = Number(cleanTs);
+    const tsMs = Number.isFinite(numTs)
+      ? numTs < 1e12
+        ? numTs * 1000
+        : numTs
+      : Date.parse(cleanTs);
+    if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 300_000) {
+      return false;
+    }
+  }
+
+  const canonicalPayload = isEmptyBodyGet
+    ? `${cleanTs}:${methodUpper}:${cleanPath}`
+    : cleanTs
+      ? `${cleanTs}:${params.rawBody}`
+      : params.rawBody;
+
   const secret =
     (process.env.GENIIS_WEBHOOK_SECRET || '').trim() ||
     resolveWebhookSigningSecret(params.clientId || GENIIS_BRIDGE_CLIENT_ID);
-  const expected = createHmac('sha256', secret).update(params.rawBody, 'utf8').digest('hex');
+  const expected = createHmac('sha256', secret).update(canonicalPayload, 'utf8').digest('hex');
 
   const a = Buffer.from(hexProvided.toLowerCase(), 'utf8');
   const b = Buffer.from(expected.toLowerCase(), 'utf8');

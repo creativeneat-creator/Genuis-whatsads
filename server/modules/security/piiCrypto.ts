@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
 
 let cachedKeyBuffer: Buffer | null = null;
 
@@ -26,6 +28,8 @@ function getPiiKeyBuffer(): Buffer {
         db.prepare(
           `INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('pii_encryption_seed', ?, ?)`
         ).run(secretSeed, new Date().toISOString());
+        invalidateDynamicConfigCache(['system_settings']);
+        schedulePostgresTablesSync(['system_settings'], 250);
       }
     } catch {
       secretSeed = randomBytes(32).toString('hex');

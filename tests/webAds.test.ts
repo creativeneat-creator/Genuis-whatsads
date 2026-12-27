@@ -633,6 +633,21 @@ console.log('✅ 14. Legal Forensics Web sync, Sanctioned Websites Queue, and Co
 // 15. Local Commerce Hub: Agency clientId, Affiliation Locale, ROAS [WA-XXXX], Fallback Web & Advisor sync
 const lcOwnerId = createTestUser('agency', 'lc_owner');
 const lcClientId = `client-${suffix}`;
+assert.throws(
+  () =>
+    upsertBusiness({
+      ownerUserId: lcOwnerId,
+      clientId: lcClientId,
+      businessName: `Boutique Non Autorisee ${suffix}`,
+      city: 'Cotonou',
+      countryCode: 'BJ',
+      whatsappPhone: '+22997000001',
+    }),
+  /Client agence introuvable/
+);
+db.prepare(
+  'INSERT INTO agency_clients (id, owner_user_id, name, company_name, country_code, city, currency, share_token, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+).run(lcClientId, lcOwnerId, 'Client Test LC', `Client Test LC ${suffix}`, 'BJ', 'Cotonou', 'XOF', `share-${suffix}`, 'active', now, now);
 const biz = upsertBusiness({
   ownerUserId: lcOwnerId,
   clientId: lcClientId,

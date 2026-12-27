@@ -1,6 +1,6 @@
 import { randomUUID, randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
-import { getDb } from '../../db/client.ts';
+import { getDb, withTransaction } from '../../db/client.ts';
 import {
   deleteRemotePostgresRow,
   queueIncrementalPostgresRow,
@@ -16,6 +16,17 @@ import {
 } from '../asset-registry/assetRegistry.service.ts';
 import { getAdminSiteSettings } from '../site/siteConfig.service.ts';
 import { settleLocalAffiliateWalletPayout } from '../finance/ledger.service.ts';
+import { handleExpressStockDecrementOnOrderConfirmed } from './expressCheckout.service.ts';
+import { sanitizeSafeHttpUrl } from '../../../shared/expressCheckout.ts';
+
+function sanitizeLocalOrPublicMediaUrl(raw: unknown): string {
+  const s = String(raw || '').trim().slice(0, 500);
+  if (!s) return '';
+  if (s.startsWith('/api/v1/') || s.startsWith('/assets/') || s.startsWith('/src/assets/')) {
+    return s;
+  }
+  return normalizeAssetUrl(s) || '';
+}
 
 export type AffiliatePayoutMode = 'manual' | 'auto_wallet';
 export type AffiliatePayoutStatus = 'none' | 'pending_manual' | 'paid_manual' | 'paid_wallet';
@@ -126,6 +137,12 @@ export interface BusinessProductRecord {
   isFeatured: boolean;
   available: boolean;
   sortOrder: number;
+  trackStock?: boolean;
+  stockQty?: number | null;
+  autoDisableStockOnZero?: boolean;
+  externalBuyUrl?: string;
+  restockWaitlistCount?: number;
+  restockWaitlist?: Array<{ contact: string; channel: string; variantLabel: string; createdAt: string }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -153,6 +170,13 @@ export interface BusinessOrderRecord {
   selectedOptions: Record<string, unknown>;
   status: 'whatsapp_initiated' | 'quote_requested' | 'confirmed_sale' | 'cancelled';
   verifiedByOwnerAt: string | null;
+  fulfillmentMode?: string | null;
+  paymentMethod?: string | null;
+  shippingCountry?: string | null;
+  shippingCity?: string | null;
+  shippingPostalCode?: string | null;
+  shippingAddress?: string | null;
+  receiptUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -324,6 +348,28 @@ function mapBusinessRow(r: Record<string, unknown>): BusinessRecord {
 }
 
 function mapProductRow(r: Record<string, unknown>): BusinessProductRecord {
+  let expressBlob: Record<string, unknown> = {};
+  if (r.express_config_json && typeof r.express_config_json === 'string') {
+    try {
+      const parsed = JSON.parse(r.express_config_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        expressBlob = parsed as Record<string, unknown>;
+      }
+    } catch {
+      expressBlob = {};
+    }
+  }
+  const rawWaitlist = Array.isArray(expressBlob.restockWaitlist) ? expressBlob.restockWaitlist : [];
+  const restockWaitlist = rawWaitlist
+    .filter((w): w is Record<string, unknown> => Boolean(w && typeof w === 'object'))
+    .map((w) => ({
+      contact: String(w.contact || ''),
+      channel: String(w.channel || 'whatsapp'),
+      variantLabel: String(w.variantLabel || ''),
+      createdAt: String(w.createdAt || ''),
+    }))
+    .filter((w) => w.contact.length > 0);
+
   return {
     id: String(r.id),
     businessId: String(r.business_id),
@@ -346,18 +392,25 @@ function mapProductRow(r: Record<string, unknown>): BusinessProductRecord {
     isFeatured: Number(r.is_featured || 0) === 1,
     available: Number(r.available ?? 1) === 1,
     sortOrder: Number(r.sort_order || 0),
+    trackStock: Number(r.track_stock || 0) === 1,
+    stockQty: r.stock_qty != null ? Math.max(0, Math.round(Number(r.stock_qty))) : null,
+    autoDisableStockOnZero: Number(r.auto_disable_stock_on_zero || 0) === 1,
+    externalBuyUrl: String(r.external_buy_url || ''),
+    restockWaitlistCount: restockWaitlist.length,
+    restockWaitlist,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
 }
 
 function mapOrderRow(r: Record<string, unknown>): BusinessOrderRecord {
+  const verificationCode = String(r.verification_code);
   return {
     id: String(r.id),
     businessId: String(r.business_id),
     productId: r.product_id ? String(r.product_id) : null,
     productTitle: r.product_title ? String(r.product_title) : null,
-    verificationCode: String(r.verification_code),
+    verificationCode,
     customerName: String(r.customer_name || ''),
     customerPhone: String(r.customer_phone || ''),
     note: String(r.note || ''),
@@ -379,6 +432,15 @@ function mapOrderRow(r: Record<string, unknown>): BusinessOrderRecord {
       ? String(r.status)
       : 'whatsapp_initiated') as BusinessOrderRecord['status'],
     verifiedByOwnerAt: r.verified_by_owner_at ? String(r.verified_by_owner_at) : null,
+    fulfillmentMode: r.fulfillment_mode ? String(r.fulfillment_mode) : null,
+    paymentMethod: r.payment_method ? String(r.payment_method) : null,
+    shippingCountry: r.shipping_country ? String(r.shipping_country) : null,
+    shippingCity: r.shipping_city ? String(r.shipping_city) : null,
+    shippingPostalCode: r.shipping_postal_code ? String(r.shipping_postal_code) : null,
+    shippingAddress: r.shipping_address ? String(r.shipping_address) : null,
+    receiptUrl: /^WA-[A-Z0-9]{4,10}$/.test(verificationCode.toUpperCase())
+      ? `/c/${verificationCode.toUpperCase()}`
+      : undefined,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   };
@@ -480,8 +542,9 @@ export function upsertBusiness(params: {
   const baseUrl = (
     params.publicBaseUrl ||
     process.env.APP_URL ||
+    process.env.PUBLIC_APP_URL ||
     getAdminSiteSettings().seoCanonicalUrl ||
-    'https://whatsads.onrender.com'
+    'https://whatsads.app'
   ).replace(/\/+$/, '');
 
   const existing = params.id
@@ -508,8 +571,8 @@ export function upsertBusiness(params: {
         : 'published';
 
   const safeWebsite = params.websiteUrl ? normalizeAssetUrl(params.websiteUrl) : existing ? String(existing.website_url || '') : '';
-  const safeLogo = String(params.logoUrl ?? (existing ? existing.logo_url : '')).trim().slice(0, 500);
-  const safeCover = String(params.coverImageUrl ?? (existing ? existing.cover_image_url : '')).trim().slice(0, 500);
+  const safeLogo = params.logoUrl !== undefined ? sanitizeLocalOrPublicMediaUrl(params.logoUrl) : existing ? sanitizeLocalOrPublicMediaUrl(existing.logo_url) : '';
+  const safeCover = params.coverImageUrl !== undefined ? sanitizeLocalOrPublicMediaUrl(params.coverImageUrl) : existing ? sanitizeLocalOrPublicMediaUrl(existing.cover_image_url) : '';
 
   const bizId = existing ? String(existing.id) : randomUUID();
 
@@ -556,6 +619,15 @@ export function upsertBusiness(params: {
       : existing && existing.client_id
         ? String(existing.client_id)
         : null;
+
+  if (cleanClientId) {
+    const ownedClient = db
+      .prepare('SELECT id FROM agency_clients WHERE id = ? AND owner_user_id = ?')
+      .get(cleanClientId, params.ownerUserId) as { id?: string } | undefined;
+    if (!ownedClient?.id) {
+      throw new Error('Client agence introuvable ou accès refusé.');
+    }
+  }
 
   const cleanAffiliatePayoutMode: AffiliatePayoutMode =
     params.affiliatePayoutMode === 'auto_wallet' || params.affiliatePayoutMode === 'manual'
@@ -755,7 +827,7 @@ export function upsertBusiness(params: {
           : null,
         bizCurrency,
         'Catalogue',
-        String(item.imageUrl || '').trim().slice(0, 500),
+        sanitizeLocalOrPublicMediaUrl(item.imageUrl),
         item.studioAssetId ? String(item.studioAssetId) : null,
         cleanAffBps,
         JSON.stringify(cleanOptions),
@@ -880,6 +952,10 @@ export function updateBusinessProduct(params: {
   available?: boolean;
   options?: ProductOptionGroup[];
   deliveryNote?: string;
+  trackStock?: boolean;
+  stockQty?: number | null;
+  autoDisableStockOnZero?: boolean;
+  externalBuyUrl?: string;
 }): BusinessProductRecord {
   const db = getDb();
   const existing = (
@@ -939,12 +1015,34 @@ export function updateBusinessProduct(params: {
     params.options !== undefined ? JSON.stringify(sanitizeProductOptions(params.options)) : String(existing.options_json || '[]');
   const deliveryNote =
     params.deliveryNote !== undefined ? String(params.deliveryNote || '').trim().slice(0, 120) : String(existing.delivery_note || '');
+  const trackStock =
+    params.trackStock !== undefined ? (params.trackStock ? 1 : 0) : Number(existing.track_stock || 0);
+  const stockQty =
+    params.stockQty !== undefined
+      ? params.stockQty != null && Number.isFinite(Number(params.stockQty))
+        ? Math.max(0, Math.round(Number(params.stockQty)))
+        : null
+      : existing.stock_qty != null
+        ? Math.max(0, Math.round(Number(existing.stock_qty)))
+        : null;
+  const autoDisableStockOnZero =
+    params.autoDisableStockOnZero !== undefined
+      ? params.autoDisableStockOnZero
+        ? 1
+        : 0
+      : Number(existing.auto_disable_stock_on_zero || 0);
+  const externalBuyUrl =
+    params.externalBuyUrl !== undefined
+      ? sanitizeSafeHttpUrl(String(params.externalBuyUrl || '').trim().slice(0, 500))
+      : sanitizeSafeHttpUrl(String(existing.external_buy_url || ''));
 
   db.prepare(`
     UPDATE business_products
     SET item_type = ?, title = ?, description = ?, price_minor = ?, compare_price_minor = ?,
         image_url = ?, studio_asset_id = ?, affiliate_commission_bps = ?,
-        is_featured = ?, available = ?, options_json = ?, delivery_note = ?, updated_at = ?
+        is_featured = ?, available = ?, options_json = ?, delivery_note = ?,
+        track_stock = ?, stock_qty = ?, auto_disable_stock_on_zero = ?, external_buy_url = ?,
+        updated_at = ?
     WHERE id = ? AND (? = 1 OR owner_user_id = ?)
   `).run(
     itemType,
@@ -959,6 +1057,10 @@ export function updateBusinessProduct(params: {
     available,
     optionsJson,
     deliveryNote,
+    trackStock,
+    stockQty,
+    autoDisableStockOnZero,
+    externalBuyUrl,
     ts,
     params.productId,
     params.isAdmin ? 1 : 0,
@@ -1169,6 +1271,16 @@ export function createBusinessOrderOrLead(params: {
       if (!pRow) continue;
       const prod = mapProductRow(pRow);
       const qty = Math.min(99, Math.max(1, Math.round(Number(rawItem.quantity || 1))));
+      const trackStock = Number(pRow.track_stock || 0) === 1;
+      const stockQty = pRow.stock_qty != null ? Math.max(0, Math.round(Number(pRow.stock_qty))) : null;
+      if (trackStock && stockQty !== null) {
+        if (stockQty <= 0) {
+          throw new Error(`Le produit « ${prod.title} » est actuellement en rupture de stock.`);
+        }
+        if (qty > stockQty) {
+          throw new Error(`Stock insuffisant pour « ${prod.title} » (${stockQty} disponible(s)).`);
+        }
+      }
       const sub = prod.priceMinor * qty;
       const effBps =
         biz.affiliateEnabled && cleanAffRef
@@ -1192,6 +1304,16 @@ export function createBusinessOrderOrLead(params: {
     if (pRow) {
       const prod = mapProductRow(pRow);
       const qty = Math.min(99, Math.max(1, Math.round(Number(params.quantity || 1))));
+      const trackStock = Number(pRow.track_stock || 0) === 1;
+      const stockQty = pRow.stock_qty != null ? Math.max(0, Math.round(Number(pRow.stock_qty))) : null;
+      if (trackStock && stockQty !== null) {
+        if (stockQty <= 0) {
+          throw new Error(`Le produit « ${prod.title} » est actuellement en rupture de stock.`);
+        }
+        if (qty > stockQty) {
+          throw new Error(`Stock insuffisant pour « ${prod.title} » (${stockQty} disponible(s)).`);
+        }
+      }
       const sub = prod.priceMinor * qty;
       const effBps =
         biz.affiliateEnabled && cleanAffRef
@@ -1492,61 +1614,79 @@ export function updateBusinessOrderStatus(params: {
   let paidTxId: string | null = row.affiliate_payout_tx_id ? String(row.affiliate_payout_tx_id) : null;
   let payoutWarning: string | null = null;
 
-  if (params.status === 'cancelled' && prevPayoutStatus !== 'paid_wallet') {
-    nextPayoutStatus = 'none';
-  } else if (params.status === 'confirmed_sale' && nextAffComm > 0 && affRef && prevPayoutStatus !== 'paid_wallet' && prevPayoutStatus !== 'paid_manual') {
-    const mode: AffiliatePayoutMode = String(row.affiliate_payout_mode || 'manual') === 'auto_wallet' ? 'auto_wallet' : 'manual';
-    if (mode === 'auto_wallet') {
-      const pub = resolvePublisherByAffiliateRef(affRef);
-      if (!pub) {
-        nextPayoutStatus = 'pending_manual';
-        payoutWarning = `Code partenaire ${affRef} non rattaché à un compte éditeur actif : commission passée en validation manuelle.`;
-      } else {
-        try {
-          const tx = settleLocalAffiliateWalletPayout({
-            ownerUserId: String(row.owner_user_id),
-            publisherUserId: pub.id,
-            currency: String(row.currency || 'XOF'),
-            amountMinor: nextAffComm,
-            orderId: params.orderId,
-            verificationCode: String(row.verification_code || ''),
-            affiliateRef: affRef,
-            createdBy: params.ownerUserId,
-          });
-          nextPayoutStatus = 'paid_wallet';
-          paidAt = ts;
-          paidBy = params.ownerUserId;
-          paidTxId = tx.transactionId;
-        } catch (err) {
-          nextPayoutStatus = 'pending_manual';
-          payoutWarning = `Paiement auto portefeuille impossible (${err instanceof Error ? err.message : 'solde insuffisant'}). Commission conservée en attente de paiement manuel.`;
-        }
-      }
-    } else {
-      nextPayoutStatus = 'pending_manual';
-    }
-  }
+  withTransaction((database) => {
+    const freshOrder = database
+      .prepare('SELECT status, affiliate_payout_status FROM business_orders WHERE id = ?')
+      .get(params.orderId) as { status?: string; affiliate_payout_status?: string } | undefined;
+    const curOrderStatus = String(freshOrder?.status || prevStatus);
+    const curPayoutStatus = String(freshOrder?.affiliate_payout_status || prevPayoutStatus) as AffiliatePayoutStatus;
 
-  db.prepare(`
-    UPDATE business_orders
-    SET status = ?, declared_amount_minor = ?, affiliate_commission_minor = ?,
-        affiliate_payout_status = ?, affiliate_paid_at = ?, affiliate_paid_by = ?, affiliate_payout_tx_id = ?,
-        verified_by_owner_at = CASE WHEN ? = 'confirmed_sale' THEN ? ELSE verified_by_owner_at END,
-        updated_at = ?
-    WHERE id = ?
-  `).run(
-    params.status,
-    nextAmount,
-    nextAffComm,
-    nextPayoutStatus,
-    paidAt,
-    paidBy,
-    paidTxId,
-    params.status,
-    ts,
-    ts,
-    params.orderId
-  );
+    if (params.status === 'cancelled' && curPayoutStatus !== 'paid_wallet') {
+      nextPayoutStatus = 'none';
+    } else if (
+      params.status === 'confirmed_sale' &&
+      nextAffComm > 0 &&
+      affRef &&
+      curPayoutStatus !== 'paid_wallet' &&
+      curPayoutStatus !== 'paid_manual'
+    ) {
+      const mode: AffiliatePayoutMode = String(row.affiliate_payout_mode || 'manual') === 'auto_wallet' ? 'auto_wallet' : 'manual';
+      if (mode === 'auto_wallet') {
+        const pub = resolvePublisherByAffiliateRef(affRef);
+        if (!pub) {
+          nextPayoutStatus = 'pending_manual';
+          payoutWarning = `Code partenaire ${affRef} non rattaché à un compte éditeur actif : commission passée en validation manuelle.`;
+        } else {
+          try {
+            const tx = settleLocalAffiliateWalletPayout({
+              ownerUserId: String(row.owner_user_id),
+              publisherUserId: pub.id,
+              currency: String(row.currency || 'XOF'),
+              amountMinor: nextAffComm,
+              orderId: params.orderId,
+              verificationCode: String(row.verification_code || ''),
+              affiliateRef: affRef,
+              createdBy: params.ownerUserId,
+            });
+            nextPayoutStatus = 'paid_wallet';
+            paidAt = ts;
+            paidBy = params.ownerUserId;
+            paidTxId = tx.transactionId;
+          } catch (err) {
+            nextPayoutStatus = 'pending_manual';
+            payoutWarning = `Paiement auto portefeuille impossible (${err instanceof Error ? err.message : 'solde insuffisant'}). Commission conservée en attente de paiement manuel.`;
+          }
+        }
+      } else {
+        nextPayoutStatus = 'pending_manual';
+      }
+    }
+
+    database.prepare(`
+      UPDATE business_orders
+      SET status = ?, declared_amount_minor = ?, affiliate_commission_minor = ?,
+          affiliate_payout_status = ?, affiliate_paid_at = ?, affiliate_paid_by = ?, affiliate_payout_tx_id = ?,
+          verified_by_owner_at = CASE WHEN ? = 'confirmed_sale' THEN ? ELSE verified_by_owner_at END,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      params.status,
+      nextAmount,
+      nextAffComm,
+      nextPayoutStatus,
+      paidAt,
+      paidBy,
+      paidTxId,
+      params.status,
+      ts,
+      ts,
+      params.orderId
+    );
+
+    if (params.status === 'confirmed_sale' && curOrderStatus !== 'confirmed_sale') {
+      handleExpressStockDecrementOnOrderConfirmed(params.orderId);
+    }
+  });
 
   if (params.status === 'confirmed_sale' && prevStatus !== 'confirmed_sale') {
     recordBusinessEvent({
@@ -1563,8 +1703,8 @@ export function updateBusinessOrderStatus(params: {
 
   schedulePostgresTablesSync(
     nextPayoutStatus === 'paid_wallet'
-      ? ['business_orders', 'wallets', 'ledger_transactions', 'ledger_entries']
-      : ['business_orders'],
+      ? ['business_orders', 'wallets', 'ledger_transactions', 'ledger_entries', 'business_products']
+      : ['business_orders', 'business_products'],
     600
   );
   const updated = db
@@ -1603,10 +1743,6 @@ export function settleBusinessOrderAffiliatePayout(params: {
   if (commMinor <= 0) {
     throw new Error('Aucune commission à régler sur cette commande.');
   }
-  const curStatus = String(row.affiliate_payout_status || 'none');
-  if (curStatus === 'paid_manual' || curStatus === 'paid_wallet') {
-    throw new Error('Cette commission a déjà été réglée.');
-  }
   const affRef = String(row.affiliate_ref || '').trim().toUpperCase();
   if (!affRef) throw new Error('Aucun code partenaire associé.');
 
@@ -1614,34 +1750,48 @@ export function settleBusinessOrderAffiliatePayout(params: {
   let nextStatus: AffiliatePayoutStatus = 'paid_manual';
   let txId: string | null = null;
 
-  if (params.mode === 'wallet') {
-    const pub = resolvePublisherByAffiliateRef(affRef);
-    if (!pub) {
-      throw new Error(`Code partenaire ${affRef} introuvable parmi les éditeurs inscrits.`);
+  withTransaction((database) => {
+    const fresh = database
+      .prepare('SELECT affiliate_payout_status FROM business_orders WHERE id = ?')
+      .get(params.orderId) as { affiliate_payout_status?: string } | undefined;
+    const curStatus = String(fresh?.affiliate_payout_status || 'none');
+    if (curStatus === 'paid_manual' || curStatus === 'paid_wallet') {
+      throw new Error('Cette commission a déjà été réglée.');
     }
-    const tx = settleLocalAffiliateWalletPayout({
-      ownerUserId: String(row.owner_user_id),
-      publisherUserId: pub.id,
-      currency: String(row.currency || 'XOF'),
-      amountMinor: commMinor,
-      orderId: params.orderId,
-      verificationCode: String(row.verification_code || ''),
-      affiliateRef: affRef,
-      createdBy: params.actorUserId,
-    });
-    nextStatus = 'paid_wallet';
-    txId = tx.transactionId;
-  }
 
-  db.prepare(`
-    UPDATE business_orders
-    SET affiliate_payout_status = ?, affiliate_paid_at = ?, affiliate_paid_by = ?,
-        affiliate_payout_tx_id = ?, updated_at = ?
-    WHERE id = ?
-  `).run(nextStatus, ts, params.actorUserId, txId, ts, params.orderId);
+    if (params.mode === 'wallet') {
+      const pub = resolvePublisherByAffiliateRef(affRef);
+      if (!pub) {
+        throw new Error(`Code partenaire ${affRef} introuvable parmi les éditeurs inscrits.`);
+      }
+      const tx = settleLocalAffiliateWalletPayout({
+        ownerUserId: String(row.owner_user_id),
+        publisherUserId: pub.id,
+        currency: String(row.currency || 'XOF'),
+        amountMinor: commMinor,
+        orderId: params.orderId,
+        verificationCode: String(row.verification_code || ''),
+        affiliateRef: affRef,
+        createdBy: params.actorUserId,
+      });
+      nextStatus = 'paid_wallet';
+      txId = tx.transactionId;
+    }
+
+    const updateRes = database.prepare(`
+      UPDATE business_orders
+      SET affiliate_payout_status = ?, affiliate_paid_at = ?, affiliate_paid_by = ?,
+          affiliate_payout_tx_id = ?, updated_at = ?
+      WHERE id = ? AND COALESCE(affiliate_payout_status, 'none') NOT IN ('paid_manual', 'paid_wallet')
+    `).run(nextStatus, ts, params.actorUserId, txId, ts, params.orderId);
+
+    if (updateRes.changes === 0) {
+      throw new Error('Cette commission a déjà été réglée.');
+    }
+  });
 
   schedulePostgresTablesSync(
-    nextStatus === 'paid_wallet'
+    params.mode === 'wallet'
       ? ['business_orders', 'wallets', 'ledger_transactions', 'ledger_entries']
       : ['business_orders'],
     600
@@ -2552,7 +2702,7 @@ export function renderLocalStorefrontHtml(baseUrl: string, slug: string): string
       <div style="font-size:13px;color:#065f46">
         <strong>Commande enregistrée</strong> · Code : <span id="order-confirm-code" style="font-family:monospace;font-weight:800"></span>
       </div>
-      <a id="order-wa-fallback" href="#" target="_blank" rel="noopener" class="btn btn-primary" style="padding:8px 14px;font-size:12.5px">Ouvrir WhatsApp maintenant</a>
+      <a id="order-wa-fallback" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="padding:8px 14px;font-size:12.5px">Ouvrir WhatsApp maintenant</a>
     </div>
 
     ${directHtml}
@@ -3781,18 +3931,22 @@ export function renderLocalExplorerHtml(params: {
       var catSel=document.getElementById('exp-cat');
       var timer=null;
       function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+      function safeUrl(u){var s=String(u||'').trim();if(!s)return '#';if(s.charAt(0)==='/'&&s.charAt(1)!=='/')return s;if(/^https?:\/\//i.test(s))return s;return '#';}
       function fmtPrice(n,cur){return Number(n||0)>0?Number(n).toLocaleString('fr-FR')+' '+esc(cur||'XOF'):'Sur devis';}
       function renderProdCard(p){
-        var img=p.imageUrl?'<img src="'+esc(p.imageUrl)+'" alt="'+esc(p.title)+'" loading="lazy" />':'<div class="pph">'+esc(String(p.title||'P').slice(0,1).toUpperCase())+'</div>';
+        var imgSrc=safeUrl(p.imageUrl);
+        var img=(p.imageUrl&&imgSrc!=='#')?'<img src="'+esc(imgSrc)+'" alt="'+esc(p.title)+'" loading="lazy" />':'<div class="pph">'+esc(String(p.title||'P').slice(0,1).toUpperCase())+'</div>';
         var promo=p.hasPromo?'<span class="badge-promo">PROMO</span>':'';
         var old=p.hasPromo&&p.comparePriceMinor?' <span class="pold">'+Number(p.comparePriceMinor).toLocaleString('fr-FR')+'</span>':'';
-        return '<a class="pcard" href="'+esc(p.url)+'"><div class="pimg">'+img+promo+'</div><div class="pbody"><div class="ptitle">'+esc(p.title)+'</div><div class="pmeta">'+esc(p.businessName)+(p.city?' · '+esc(p.city):'')+'</div><div class="pprice">'+fmtPrice(p.priceMinor,p.currency)+old+'</div><div class="pcta">Commander sur WhatsApp →</div></div></a>';
+        return '<a class="pcard" href="'+esc(safeUrl(p.url))+'"><div class="pimg">'+img+promo+'</div><div class="pbody"><div class="ptitle">'+esc(p.title)+'</div><div class="pmeta">'+esc(p.businessName)+(p.city?' · '+esc(p.city):'')+'</div><div class="pprice">'+fmtPrice(p.priceMinor,p.currency)+old+'</div><div class="pcta">Commander sur WhatsApp →</div></div></a>';
       }
       function renderBizCard(b){
-        var logo=b.logoUrl||b.coverImageUrl?'<img class="blogo" src="'+esc(b.logoUrl||b.coverImageUrl)+'" alt="'+esc(b.businessName)+'" loading="lazy" />':'<div class="blogo bph">'+esc(String(b.businessName||'V').slice(0,1).toUpperCase())+'</div>';
-        var badge=b.confirmedOrdersCount>0?'<span class="bbadge">✓ '+b.confirmedOrdersCount+'</span>':'';
-        var pills=(b.allowsDelivery?'<span class="bpill">Livraison</span>':'')+(b.allowsPickup?'<span class="bpill">Retrait</span>':'')+(b.hasPromo?'<span class="bpill promo">En promo</span>':'')+(b.productCount>0?'<span class="bpill">'+b.productCount+' offre(s)</span>':'');
-        return '<a class="bcard" href="'+esc(b.url)+'"><div class="btop">'+logo+'<div style="min-width:0;flex:1"><div class="bname">'+esc(b.businessName)+'</div><div class="bsub">'+esc(b.category)+(b.city?' · '+esc(b.city):'')+' ('+esc(b.countryCode)+')</div></div>'+badge+'</div>'+(b.tagline?'<p class="btag">'+esc(b.tagline)+'</p>':'')+'<div class="bpills">'+pills+'</div></a>';
+        var rawLogo=b.logoUrl||b.coverImageUrl;
+        var logoSrc=safeUrl(rawLogo);
+        var logo=(rawLogo&&logoSrc!=='#')?'<img class="blogo" src="'+esc(logoSrc)+'" alt="'+esc(b.businessName)+'" loading="lazy" />':'<div class="blogo bph">'+esc(String(b.businessName||'V').slice(0,1).toUpperCase())+'</div>';
+        var badge=b.confirmedOrdersCount>0?'<span class="bbadge">✓ '+Number(b.confirmedOrdersCount)+'</span>':'';
+        var pills=(b.allowsDelivery?'<span class="bpill">Livraison</span>':'')+(b.allowsPickup?'<span class="bpill">Retrait</span>':'')+(b.hasPromo?'<span class="bpill promo">En promo</span>':'')+(b.productCount>0?'<span class="bpill">'+Number(b.productCount)+' offre(s)</span>':'');
+        return '<a class="bcard" href="'+esc(safeUrl(b.url))+'"><div class="btop">'+logo+'<div style="min-width:0;flex:1"><div class="bname">'+esc(b.businessName)+'</div><div class="bsub">'+esc(b.category)+(b.city?' · '+esc(b.city):'')+' ('+esc(b.countryCode)+')</div></div>'+badge+'</div>'+(b.tagline?'<p class="btag">'+esc(b.tagline)+'</p>':'')+'<div class="bpills">'+pills+'</div></a>';
       }
       function renderAll(d){
         document.getElementById('sec-products').style.display=d.products.length>0?'block':'none';

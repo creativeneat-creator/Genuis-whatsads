@@ -64,7 +64,8 @@ webIntelRouter.get('/matching', authenticateSession, async (_req: AuthRequest, r
     );
     res.json(getSmartMatchingOverview());
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Smart Matching.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement Smart Matching.' });
   }
 });
 
@@ -74,7 +75,8 @@ webIntelRouter.get('/revenue-policy', authenticateSession, requireRoles(...ADMIN
     await ensureOperationalTablesFreshFromSupabase('web_intel_policy', ['web_revenue_policies'], 10_000);
     res.json({ policy: getActiveOrLatestRevenuePolicy() });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement politique adaptative.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement politique adaptative.' });
   }
 });
 
@@ -123,7 +125,8 @@ webIntelRouter.get('/placement-suggestions', authenticateSession, async (req: Au
     const isAdmin = ADMIN_ROLES.includes(req.user!.role);
     res.json({ suggestions: listPlacementSuggestions(req.user!.id, websiteId, isAdmin) });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement suggestions.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement suggestions.' });
   }
 });
 
@@ -164,7 +167,8 @@ webIntelRouter.get('/budget-guard/alerts', authenticateSession, async (req: Auth
       alerts: listBudgetGuardAlerts({ advertiserUserId: req.user!.id, isAdmin }),
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement alertes Budget Guard.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement alertes Budget Guard.' });
   }
 });
 
@@ -214,7 +218,8 @@ webIntelRouter.get('/contestations', authenticateSession, async (req: AuthReques
     const isAdmin = ADMIN_ROLES.includes(req.user!.role);
     res.json({ contestations: listScoreContestations({ publisherUserId: req.user!.id, isAdmin }) });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement contestations.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement contestations.' });
   }
 });
 
@@ -256,7 +261,8 @@ webIntelRouter.get('/traffic-intelligence', authenticateSession, async (req: Aut
       })
     );
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Traffic Intelligence.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement Traffic Intelligence.' });
   }
 });
 
@@ -296,7 +302,8 @@ webIntelRouter.get('/revenue-intelligence', authenticateSession, async (req: Aut
       })
     );
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Revenue Intelligence.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement Revenue Intelligence.' });
   }
 });
 
@@ -317,7 +324,8 @@ webIntelRouter.get('/advertiser-matrix', authenticateSession, async (req: AuthRe
       })
     );
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement comparatif annonceur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement comparatif annonceur.' });
   }
 });
 
@@ -354,7 +362,8 @@ webIntelRouter.get('/ai-diagnostics', authenticateSession, async (req: AuthReque
       })
     );
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement diagnostics IA.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement diagnostics IA.' });
   }
 });
 
@@ -384,7 +393,8 @@ webIntelRouter.get('/growth-hub', authenticateSession, async (req: AuthRequest, 
       })
     );
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Genuis Growth Hub.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement Genuis Growth Hub.' });
   }
 });
 
@@ -440,6 +450,12 @@ webBridgeIntelRouter.get('/intelligence', async (req, res) => {
         signatureHeader: sigHeader,
         clientId: GENIIS_BRIDGE_CLIENT_ID,
         requireSignature: true,
+        method: req.method,
+        path: req.originalUrl,
+        timestampHeader:
+          typeof req.headers['x-geniis-timestamp'] === 'string'
+            ? req.headers['x-geniis-timestamp']
+            : undefined,
       });
       if (ok) isAuthorized = true;
       else {
@@ -457,7 +473,8 @@ webBridgeIntelRouter.get('/intelligence', async (req, res) => {
         }
         void respondBridgeIntelSnapshot(res).catch((err) => {
           if (!res.headersSent) {
-            res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur snapshot intelligence.' });
+            console.error("[WhatsAds API 500]", err);
+            res.status(500).json({ error: 'Erreur snapshot intelligence.' });
           }
         });
       });
@@ -465,7 +482,8 @@ webBridgeIntelRouter.get('/intelligence', async (req, res) => {
 
     await respondBridgeIntelSnapshot(res);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur snapshot intelligence.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur snapshot intelligence.' });
   }
 });
 
@@ -502,6 +520,12 @@ webBridgeIntelRouter.get('/intelligence/diagnostics', async (req, res) => {
         signatureHeader: sigHeader,
         clientId: GENIIS_BRIDGE_CLIENT_ID,
         requireSignature: true,
+        method: req.method,
+        path: req.originalUrl,
+        timestampHeader:
+          typeof req.headers['x-geniis-timestamp'] === 'string'
+            ? req.headers['x-geniis-timestamp']
+            : undefined,
       });
       if (ok) {
         isAuthorized = true;
@@ -533,6 +557,7 @@ webBridgeIntelRouter.get('/intelligence/diagnostics', async (req, res) => {
       })
     );
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur diagnostics IA bridge.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur diagnostics IA bridge.' });
   }
 });

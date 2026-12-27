@@ -1,3 +1,5 @@
+import type { ExpressCheckoutConfig } from '../../shared/expressCheckout.ts';
+
 export type UserRole =
   | 'advertiser'
   | 'publisher'
@@ -191,6 +193,7 @@ export interface CreativeData {
   compiledVideoUrl?: string;
   studioAssetIds?: string[];
   studioTextBaked?: boolean;
+  expressCheckout?: ExpressCheckoutConfig;
 }
 
 export interface AiStudioCampaignContext {

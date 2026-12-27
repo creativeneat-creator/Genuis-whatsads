@@ -29,10 +29,9 @@ import {
   readLocalEphemeralBlob,
   resolveEffectiveUploadProvider,
   uploadBufferToActiveStorage,
-  writeLocalEphemeralBlob,
 } from '../modules/media/objectStorage.service.ts';
 
-// All 80 enterprise tables in strict topological parent -> child order for PostgreSQL/Supabase sync
+// All 127 enterprise tables in strict topological parent -> child order for PostgreSQL/Supabase sync
 export const ALL_TABLES_ORDER: readonly string[] = [
   'schema_migrations',
   'system_settings',
@@ -2697,25 +2696,30 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
     try {
       const clean = row.data_base64.includes(',') ? row.data_base64.split(',')[1] : row.data_base64;
       const buf = Buffer.from(clean, 'base64');
+      if (buf.byteLength === 0) continue;
       const key = row.public_id || `whatsads/users/${row.owner_user_id}/${row.id}`;
-      if (buf.byteLength > 0 && row.public_id) {
-        writeLocalEphemeralBlob(key, buf);
-      }
+      const up = await uploadBufferToActiveStorage({
+        key,
+        buffer: buf,
+        contentType: 'application/octet-stream',
+      });
+      if (!up.uploaded) continue;
       const nextUrl =
         row.secure_url && !row.secure_url.startsWith('data:')
           ? row.secure_url
-          : `/api/v1/campaigns/media/asset/${row.id}`;
+          : up.publicUrl || `/api/v1/campaigns/media/asset/${row.id}`;
       db.prepare(
         `UPDATE media_assets
-         SET provider = CASE WHEN provider IN ('backblaze_b2', 'cloudflare_r2') THEN provider ELSE 'local_ephemeral' END,
+         SET provider = ?,
+             public_id = ?,
              secure_url = ?,
              thumbnail_url = CASE WHEN resource_type = 'image' THEN ? ELSE thumbnail_url END,
              data_base64 = NULL
          WHERE id = ?`
-      ).run(nextUrl, nextUrl, row.id);
+      ).run(up.provider, key, nextUrl, nextUrl, row.id);
       sqliteScrubbedRows += 1;
     } catch {
-      // non-blocking
+      // Leave base64 intact until Backblaze B2 is reachable
     }
   }
 
@@ -2734,30 +2738,49 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
     clean_data_base64: string | null;
   }>;
   for (const row of studioRows) {
-    if (row.preview_data_base64 && row.r2_preview_key) {
-      const clean = row.preview_data_base64.includes(',') ? row.preview_data_base64.split(',')[1] : row.preview_data_base64;
-      const buf = Buffer.from(clean, 'base64');
-      if (buf.byteLength > 0) writeLocalEphemeralBlob(row.r2_preview_key, buf);
+    try {
+      let ok = true;
+      if (row.preview_data_base64 && row.r2_preview_key) {
+        const clean = row.preview_data_base64.includes(',') ? row.preview_data_base64.split(',')[1] : row.preview_data_base64;
+        const buf = Buffer.from(clean, 'base64');
+        if (buf.byteLength > 0) {
+          const up = await uploadBufferToActiveStorage({ key: row.r2_preview_key, buffer: buf, contentType: 'application/octet-stream' });
+          ok = ok && up.uploaded;
+        }
+      }
+      if (row.clean_data_base64 && row.r2_clean_key) {
+        const clean = row.clean_data_base64.includes(',') ? row.clean_data_base64.split(',')[1] : row.clean_data_base64;
+        const buf = Buffer.from(clean, 'base64');
+        if (buf.byteLength > 0) {
+          const up = await uploadBufferToActiveStorage({ key: row.r2_clean_key, buffer: buf, contentType: 'application/octet-stream' });
+          ok = ok && up.uploaded;
+        }
+      }
+      if (ok) {
+        db.prepare(`UPDATE ai_studio_assets SET preview_data_base64 = NULL, clean_data_base64 = NULL WHERE id = ?`).run(row.id);
+        sqliteScrubbedRows += 1;
+      }
+    } catch {
+      // Keep base64 until Backblaze B2 is reachable
     }
-    if (row.clean_data_base64 && row.r2_clean_key) {
-      const clean = row.clean_data_base64.includes(',') ? row.clean_data_base64.split(',')[1] : row.clean_data_base64;
-      const buf = Buffer.from(clean, 'base64');
-      if (buf.byteLength > 0) writeLocalEphemeralBlob(row.r2_clean_key, buf);
-    }
-    db.prepare(`UPDATE ai_studio_assets SET preview_data_base64 = NULL, clean_data_base64 = NULL WHERE id = ?`).run(row.id);
-    sqliteScrubbedRows += 1;
   }
 
   const audioRows = db
     .prepare(`SELECT id, r2_key, data_base64 FROM ai_studio_audio_tracks WHERE data_base64 IS NOT NULL AND LENGTH(data_base64) > 0`)
     .all() as Array<{ id: string; r2_key: string | null; data_base64: string }>;
   for (const row of audioRows) {
-    const key = row.r2_key || `whatsads/studio-audio/${row.id}.mp3`;
-    const clean = row.data_base64.includes(',') ? row.data_base64.split(',')[1] : row.data_base64;
-    const buf = Buffer.from(clean, 'base64');
-    if (buf.byteLength > 0) writeLocalEphemeralBlob(key, buf);
-    db.prepare(`UPDATE ai_studio_audio_tracks SET r2_key = ?, data_base64 = NULL WHERE id = ?`).run(key, row.id);
-    sqliteScrubbedRows += 1;
+    try {
+      const key = row.r2_key || `whatsads/studio-audio/${row.id}.mp3`;
+      const clean = row.data_base64.includes(',') ? row.data_base64.split(',')[1] : row.data_base64;
+      const buf = Buffer.from(clean, 'base64');
+      if (buf.byteLength === 0) continue;
+      const up = await uploadBufferToActiveStorage({ key, buffer: buf, contentType: 'audio/mpeg' });
+      if (!up.uploaded) continue;
+      db.prepare(`UPDATE ai_studio_audio_tracks SET r2_key = ?, data_base64 = NULL WHERE id = ?`).run(key, row.id);
+      sqliteScrubbedRows += 1;
+    } catch {
+      // Keep base64 until Backblaze B2 is reachable
+    }
   }
 
   const dayAgoIso = new Date(Date.now() - 86_400_000).toISOString();

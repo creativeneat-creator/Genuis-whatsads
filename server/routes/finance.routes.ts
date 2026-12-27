@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
-import { getDb } from '../db/client.ts';
+import { getDb, withTransaction } from '../db/client.ts';
 import { authenticateSession, requireCapability, requireRoles, ADMIN_ROLES, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { ensureUserWallet, verifyFinancialWithdrawalAuth } from '../modules/identity/auth.service.ts';
 import {
@@ -70,7 +70,8 @@ financeRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_
     const period = (req.query.period as FinancialPeriod) || '30d';
     res.json(getAdminFinancialOverview(period));
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vue finance admin.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur vue finance admin.' });
   }
 });
 
@@ -85,7 +86,8 @@ financeRouter.get('/publisher/overview', authenticateSession, async (req: AuthRe
     const period = (req.query.period as FinancialPeriod) || '30d';
     res.json(getPublisherFinancialOverview(req.user!.id, period));
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vue finance éditeur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur vue finance éditeur.' });
   }
 });
 
@@ -95,7 +97,8 @@ financeRouter.get('/providers', authenticateSession, async (_req, res) => {
     await ensureDynamicConfigFreshFromSupabase();
     res.json(getPaymentProvidersStatus());
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut prestataires.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur statut prestataires.' });
   }
 });
 
@@ -115,7 +118,8 @@ financeRouter.get('/payment-methods', authenticateSession, async (req, res) => {
       allActiveCount: allActive.length,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur méthodes de paiement.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur méthodes de paiement.' });
   }
 });
 
@@ -178,7 +182,7 @@ financeRouter.get('/wallet', authenticateSession, async (req: AuthRequest, res) 
       .prepare('SELECT * FROM payouts WHERE user_id = ? ORDER BY created_at DESC LIMIT 20')
       .all(req.user!.id) as Array<Record<string, unknown>>;
 
-    const enrichedPayouts = payouts.map((p) => ({
+    const enrichedPayouts = payouts.map(({ provider_payload_json: _hidden, ...p }) => ({
       ...p,
       timelineSteps: buildPayoutTimelineSteps({
         status: String(p.status || 'requested'),
@@ -205,7 +209,8 @@ financeRouter.get('/wallet', authenticateSession, async (req: AuthRequest, res) 
 
     res.json({ wallet, entries, payments, payouts: enrichedPayouts, payoutPreference, withdrawalPolicy });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement portefeuille.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement portefeuille.' });
   }
 });
 
@@ -360,7 +365,8 @@ function shouldLogInvalidFeexPayWebhook(ip: string): boolean {
 }
 
 // Signed FeexPay Webhook endpoint (handles BOTH advertiser deposits & outbound publisher payouts)
-financeRouter.post('/webhooks/feexpay', async (req, res) => {
+financeRouter.post('/webhooks/feexpay', async (req, res, next) => {
+  try {
   await ensureDynamicConfigFreshFromSupabase().catch(() => {});
   await ensureOperationalTablesFreshFromSupabase('feexpay_webhook', ['payments', 'payouts', 'wallets'], 5_000).catch(() => {});
   const sig = req.headers['x-feexpay-signature'] as string | undefined;
@@ -501,14 +507,20 @@ financeRouter.post('/webhooks/feexpay', async (req, res) => {
 
   if (st === 'SUCCESSFUL' || st === 'SUCCESS' || st === 'PAID') {
     const confirmedAt = new Date().toISOString();
-    db.prepare("UPDATE payments SET status = 'confirmed', confirmed_at = ? WHERE id = ?").run(confirmedAt, payment.id);
-    depositToAdvertiserWallet({
-      userId: payment.user_id,
-      currency: payment.currency,
-      amountMinor: payment.amount_minor,
-      idempotencyKey: `webhook_feexpay_${payment.id}`,
-      paymentId: payment.id,
-      description: `Confirmation FeexPay ${payment.id}`,
+    withTransaction((database) => {
+      const upd = database
+        .prepare("UPDATE payments SET status = 'confirmed', confirmed_at = ? WHERE id = ? AND status != 'confirmed'")
+        .run(confirmedAt, payment.id);
+      if (upd.changes === 1) {
+        depositToAdvertiserWallet({
+          userId: payment.user_id,
+          currency: payment.currency,
+          amountMinor: payment.amount_minor,
+          idempotencyKey: `webhook_feexpay_${payment.id}`,
+          paymentId: payment.id,
+          description: `Confirmation FeexPay ${payment.id}`,
+        });
+      }
     });
   }
 
@@ -522,6 +534,9 @@ financeRouter.post('/webhooks/feexpay', async (req, res) => {
     200
   );
   res.json({ received: true, type: 'payment', paymentId: payment.id });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Request Publisher Withdrawal (protected by Zero-SMS Financial Security: PIN / Passkey / MFA TOTP / SMTP Email OTP)
@@ -623,57 +638,118 @@ financeRouter.get('/disputes', authenticateSession, async (req: AuthRequest, res
 
     res.json({ disputes: rows });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement litiges.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement litiges.' });
   }
 });
 
 financeRouter.post('/disputes', authenticateSession, async (req: AuthRequest, res) => {
   try {
-    await ensureOperationalTablesFreshFromSupabase('open_dispute', ['campaigns', 'publisher_profiles', 'wallets'], 5_000);
-    const { campaignId, reservationId, publisherId, disputedAmountMinor, currency, reason, evidenceNote } = req.body ?? {};
+    await ensureOperationalTablesFreshFromSupabase('open_dispute', ['campaigns', 'reservations', 'agency_clients', 'publisher_profiles', 'wallets'], 5_000);
+    const { campaignId, reservationId, publisherId, disputedAmountMinor, reason, evidenceNote } = req.body ?? {};
     const amount = Math.round(Number(disputedAmountMinor || 0));
-    if (!campaignId || !reason || amount <= 0) {
+    if (!campaignId || !reason || amount <= 0 || !Number.isFinite(amount)) {
       res.status(400).json({ error: 'Campagne, motif et montant contesté positif requis.' });
       return;
     }
 
     const db = getDb();
+    const camp = db
+      .prepare('SELECT id, advertiser_user_id, client_id, currency, budget_total_minor FROM campaigns WHERE id = ?')
+      .get(String(campaignId)) as
+      | { id: string; advertiser_user_id: string; client_id?: string | null; currency: string; budget_total_minor: number }
+      | undefined;
+    if (!camp) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+
+    const isAdminActor = ADMIN_ROLES.includes(req.user!.role);
+    let hasAccess = isAdminActor || camp.advertiser_user_id === req.user!.id;
+    if (!hasAccess && camp.client_id) {
+      const clientRow = db
+        .prepare('SELECT owner_user_id FROM agency_clients WHERE id = ?')
+        .get(camp.client_id) as { owner_user_id: string } | undefined;
+      if (clientRow && clientRow.owner_user_id === req.user!.id) {
+        hasAccess = true;
+      }
+    }
+    if (!hasAccess) {
+      res.status(403).json({ error: 'Accès refusé : seul le propriétaire de la campagne ou un administrateur peut ouvrir un litige.' });
+      return;
+    }
+
+    let resolvedPublisherUserId: string | null = null;
+    if (publisherId) {
+      const pubReservation = reservationId
+        ? (db
+            .prepare(`
+              SELECT r.id, r.allocated_budget_minor, pp.user_id
+              FROM reservations r
+              JOIN publisher_profiles pp ON pp.id = r.publisher_id
+              WHERE r.id = ? AND r.campaign_id = ? AND r.publisher_id = ?
+              LIMIT 1
+            `)
+            .get(String(reservationId), camp.id, String(publisherId)) as
+            | { id: string; allocated_budget_minor: number; user_id: string }
+            | undefined)
+        : (db
+            .prepare(`
+              SELECT r.id, r.allocated_budget_minor, pp.user_id
+              FROM reservations r
+              JOIN publisher_profiles pp ON pp.id = r.publisher_id
+              WHERE r.campaign_id = ? AND r.publisher_id = ?
+              LIMIT 1
+            `)
+            .get(camp.id, String(publisherId)) as
+            | { id: string; allocated_budget_minor: number; user_id: string }
+            | undefined);
+
+      if (!pubReservation) {
+        res.status(400).json({ error: 'Cet éditeur n’est pas rattaché à cette campagne.' });
+        return;
+      }
+      if (!isAdminActor && Number(camp.budget_total_minor || 0) > 0 && amount > Number(camp.budget_total_minor)) {
+        res.status(400).json({ error: 'Le montant contesté ne peut pas dépasser le budget total de la campagne.' });
+        return;
+      }
+      resolvedPublisherUserId = pubReservation.user_id;
+    }
+
+    const disputeCurrency = camp.currency || 'XOF';
     const disputeId = randomUUID();
     const now = new Date().toISOString();
 
-    if (publisherId) {
-      const pub = db.prepare('SELECT user_id FROM publisher_profiles WHERE id = ?').get(String(publisherId)) as
-        | { user_id: string }
-        | undefined;
-      if (pub) {
+    withTransaction((database) => {
+      if (resolvedPublisherUserId) {
         lockTargetedDisputeAmount({
           disputeId,
-          publisherUserId: pub.user_id,
-          currency: String(currency || 'XOF'),
+          publisherUserId: resolvedPublisherUserId,
+          currency: disputeCurrency,
           amountMinor: amount,
           actorUserId: req.user!.id,
         });
       }
-    }
 
-    db.prepare(`
-      INSERT INTO disputes (id, opened_by_user_id, campaign_id, reservation_id, publisher_id, currency, disputed_amount_minor, reason, evidence_note, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
-    `).run(
-      disputeId,
-      req.user!.id,
-      String(campaignId),
-      reservationId ?? null,
-      publisherId ?? null,
-      String(currency || 'XOF'),
-      amount,
-      String(reason),
-      evidenceNote ? String(evidenceNote) : null,
-      now
-    );
+      database.prepare(`
+        INSERT INTO disputes (id, opened_by_user_id, campaign_id, reservation_id, publisher_id, currency, disputed_amount_minor, reason, evidence_note, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
+      `).run(
+        disputeId,
+        req.user!.id,
+        camp.id,
+        reservationId ? String(reservationId) : null,
+        publisherId ? String(publisherId) : null,
+        disputeCurrency,
+        amount,
+        String(reason).slice(0, 500),
+        evidenceNote ? String(evidenceNote).slice(0, 2000) : null,
+        now
+      );
+    });
 
     schedulePostgresTablesSync(['disputes', 'wallets', 'ledger_transactions', 'ledger_entries'], 200);
-    res.status(201).json({ disputeId, status: 'open', targetedLockApplied: Boolean(publisherId) });
+    res.status(201).json({ disputeId, status: 'open', targetedLockApplied: Boolean(resolvedPublisherUserId) });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’ouvrir le litige.' });
   }
@@ -689,7 +765,8 @@ financeRouter.get('/admin/reconciliation', authenticateSession, requireRoles(...
     );
     res.json(getLedgerReconciliationSnapshot());
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur réconciliation.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur réconciliation.' });
   }
 });
 
@@ -867,7 +944,8 @@ financeRouter.get(
 
       res.json({ payouts: filtered, summary });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement retraits admin.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement retraits admin.' });
     }
   }
 );
@@ -968,7 +1046,8 @@ financeRouter.get('/admin/anomalies', authenticateSession, requireRoles(...ADMIN
     );
     res.json(inspectTreasuryAnomalies());
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur anomalies trésorerie.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur anomalies trésorerie.' });
   }
 });
 
@@ -993,6 +1072,7 @@ financeRouter.post('/publisher/auto-payout/run', authenticateSession, requireRol
     schedulePostgresTablesSync(['payouts', 'wallets', 'ledger_transactions', 'ledger_entries', 'notifications'], 200);
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur déclenchement auto-payout.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur déclenchement auto-payout.' });
   }
 });

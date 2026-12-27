@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatDateTime } from '../lib/formatters.ts';
-import { exportHtmlToPdf } from '../lib/pdfExport.ts';
+import { escapeHtml, exportHtmlToPdf } from '../lib/pdfExport.ts';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
 import { SmartFilterBar, matchesSmartQuery } from './SmartFilterBar.tsx';
 import type { WorldTrafficEvent } from './WorldTrafficMap.tsx';
@@ -512,22 +512,22 @@ export function AgencySpectatorsPanel({
           .map(
             (cl) => `
             <tr>
-              <td><strong>${cl.name}</strong>${cl.companyName ? ` (${cl.companyName})` : ''}<br/><span style="color:#64748b;font-size:11px">${cl.countryCode}${cl.city ? ` · ${cl.city}` : ''}</span></td>
-              <td>${cl.campaignsCount}</td>
-              <td><strong>${cl.totalSpectators}</strong></td>
+              <td><strong>${escapeHtml(cl.name)}</strong>${cl.companyName ? ` (${escapeHtml(cl.companyName)})` : ''}<br/><span style="color:#64748b;font-size:11px">${escapeHtml(cl.countryCode)}${cl.city ? ` · ${escapeHtml(cl.city)}` : ''}</span></td>
+              <td>${Number(cl.campaignsCount)}</td>
+              <td><strong>${Number(cl.totalSpectators)}</strong></td>
               <td>${(cl.verifiedViews || cl.reportedViews || cl.impressions).toLocaleString('fr-FR')}</td>
-              <td>${cl.clicks}</td>
-              <td>${cl.leads}</td>
-              <td>${cl.conversions}</td>
-              <td style="color:#be123c">${cl.blockedEvents}</td>
+              <td>${Number(cl.clicks)}</td>
+              <td>${Number(cl.leads)}</td>
+              <td>${Number(cl.conversions)}</td>
+              <td style="color:#be123c">${Number(cl.blockedEvents)}</td>
             </tr>`
           )
           .join('');
         exportHtmlToPdf(
           `Tracking Spectateurs Agence — ${activeClientLabel}`,
           `
-          <p><strong>Périmètre :</strong> ${activeClientLabel} · <strong>Spectateurs uniques :</strong> ${data.summary.totalSpectators} · <strong>Événements tracés :</strong> ${data.summary.totalEvents}</p>
-          <p><strong>Validés :</strong> ${data.summary.validatedImpressions} vues · ${data.summary.validatedClicks} clics · ${data.summary.validatedLeads} contacts · ${data.summary.validatedConversions} ventes · <strong style="color:#be123c">Bloqués (0 F) :</strong> ${data.summary.blockedEvents}</p>
+          <p><strong>Périmètre :</strong> ${escapeHtml(activeClientLabel)} · <strong>Spectateurs uniques :</strong> ${Number(data.summary.totalSpectators)} · <strong>Événements tracés :</strong> ${Number(data.summary.totalEvents)}</p>
+          <p><strong>Validés :</strong> ${Number(data.summary.validatedImpressions)} vues · ${Number(data.summary.validatedClicks)} clics · ${Number(data.summary.validatedLeads)} contacts · ${Number(data.summary.validatedConversions)} ventes · <strong style="color:#be123c">Bloqués (0 F) :</strong> ${Number(data.summary.blockedEvents)}</p>
           <h2>Répartition par Client</h2>
           <table>
             <thead><tr><th>Client</th><th>Campagnes</th><th>Spectateurs</th><th>Vues</th><th>Clics</th><th>Contacts</th><th>Ventes</th><th>Bloqués</th></tr></thead>

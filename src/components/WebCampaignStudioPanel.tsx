@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
+import { commitVaultUrlForCampaign, isVaultUrl, stageMediaInLocalVault } from '../lib/draftMediaVault.ts';
 import { MyDigitalAssetsCard } from './MyDigitalAssetsCard.tsx';
 import { GenuisGrowthHub } from './GenuisGrowthHub.tsx';
 import { WebTrafficMapAndStats, type WebAnalyticsPayload } from './WebTrafficMapAndStats.tsx';
@@ -308,26 +309,23 @@ export function WebCampaignStudioPanel({
     setMsg(null);
     setMediaUploading(true);
     try {
-      const uploaded = await uploadMediaFile(file, 'ads', {
-        commitMode: 'campaign_launch',
-        retentionDays: 30,
-      });
+      const staged = await stageMediaInLocalVault(file);
       setForm((p) => {
-        if (uploaded.resourceType === 'video') {
+        if (staged.resourceType === 'video') {
           const nextFormats = p.formats.includes('video') ? p.formats : [...p.formats, 'video'];
           return {
             ...p,
             creativeMediaType: 'video',
             formats: nextFormats,
-            videoUrl: uploaded.secureUrl,
+            videoUrl: staged.vaultUrl,
             studioAssetId: '',
           };
         }
-        if (uploaded.resourceType === 'audio') {
+        if (staged.resourceType === 'audio') {
           return {
             ...p,
             creativeMediaType: p.imageUrl ? p.creativeMediaType : 'audio',
-            audioUrl: uploaded.secureUrl,
+            audioUrl: staged.vaultUrl,
             audioTitle: file.name,
             studioAssetId: '',
           };
@@ -335,21 +333,18 @@ export function WebCampaignStudioPanel({
         return {
           ...p,
           creativeMediaType: p.creativeMediaType === 'audio' ? 'image' : p.creativeMediaType,
-          imageUrl: uploaded.secureUrl,
+          imageUrl: staged.vaultUrl,
           studioAssetId: '',
         };
       });
-      const sizeKb = Math.max(1, Math.round((uploaded.sizeBytes || file.size) / 1024));
+      const sizeKb = Math.max(1, Math.round((staged.sizeBytes || file.size) / 1024));
       const kindLabel =
-        uploaded.resourceType === 'video'
+        staged.resourceType === 'video'
           ? 'Vidéo'
-          : uploaded.resourceType === 'audio'
+          : staged.resourceType === 'audio'
           ? 'Audio / Musique'
           : 'Image';
-      const savingsInfo = uploaded.savedPercent && uploaded.savedPercent > 0
-        ? ` (-${uploaded.savedPercent}% optimisé)`
-        : '';
-      setMsg(`${kindLabel} importé${uploaded.resourceType === 'audio' ? 'e' : 'e'} et optimisé (${sizeKb} Ko${savingsInfo}).`);
+      setMsg(`${kindLabel} préparé${staged.resourceType === 'video' || staged.resourceType === 'image' ? 'e' : ''} dans votre navigateur (${sizeKb} Ko) · Envoi compressé vers Backblaze B2 à la validation.`);
     } catch (uploadErr: unknown) {
       setErr(uploadErr instanceof Error ? uploadErr.message : 'Erreur lors de l’importation du média.');
     } finally {
@@ -384,6 +379,39 @@ export function WebCampaignStudioPanel({
     setErr(null);
     setMsg(null);
     try {
+      let committedImageUrl = form.imageUrl;
+      let committedVideoUrl = form.videoUrl;
+      let committedAudioUrl = form.audioUrl;
+      let committedBrandLogoUrl = form.brandLogoUrl;
+
+      if (isVaultUrl(committedImageUrl)) {
+        committedImageUrl = (await commitVaultUrlForCampaign(committedImageUrl, { folder: 'ads', retentionDays: 30 })).url;
+      }
+      if (isVaultUrl(committedVideoUrl)) {
+        committedVideoUrl = (await commitVaultUrlForCampaign(committedVideoUrl, { folder: 'ads', retentionDays: 30 })).url;
+      }
+      if (isVaultUrl(committedAudioUrl)) {
+        committedAudioUrl = (await commitVaultUrlForCampaign(committedAudioUrl, { folder: 'ads', retentionDays: 30 })).url;
+      }
+      if (isVaultUrl(committedBrandLogoUrl)) {
+        committedBrandLogoUrl = (await commitVaultUrlForCampaign(committedBrandLogoUrl, { folder: 'ads', retentionDays: 30 })).url;
+      }
+
+      if (
+        committedImageUrl !== form.imageUrl ||
+        committedVideoUrl !== form.videoUrl ||
+        committedAudioUrl !== form.audioUrl ||
+        committedBrandLogoUrl !== form.brandLogoUrl
+      ) {
+        setForm((p) => ({
+          ...p,
+          imageUrl: committedImageUrl,
+          videoUrl: committedVideoUrl,
+          audioUrl: committedAudioUrl,
+          brandLogoUrl: committedBrandLogoUrl,
+        }));
+      }
+
       const res = await apiRequest<{ campaign: WebCampaign }>('/api/v1/web-ads/campaigns', {
         method: 'POST',
         body: {
@@ -393,11 +421,11 @@ export function WebCampaignStudioPanel({
           adCategory: form.adCategory,
           sensitivityLevel: form.sensitivityLevel,
           creativeMediaType: form.creativeMediaType,
-          videoUrl: form.videoUrl,
-          audioUrl: form.audioUrl,
+          videoUrl: committedVideoUrl,
+          audioUrl: committedAudioUrl,
           mediaDurationSec: Number(form.mediaDurationSec || 15),
           brandName: form.brandName,
-          brandLogoUrl: form.brandLogoUrl,
+          brandLogoUrl: committedBrandLogoUrl,
           pricingMode: form.pricingMode,
           billingModel: form.billingModel,
           bidMinor: Number(form.bidMinor || 500),
@@ -426,7 +454,7 @@ export function WebCampaignStudioPanel({
           headline: form.headline,
           bodyText: form.bodyText,
           ctaLabel: form.ctaLabel,
-          imageUrl: form.imageUrl,
+          imageUrl: committedImageUrl,
           studioAssetId: form.studioAssetId || null,
           targetPlacementId: form.targetPlacementId || null,
           dealKind: form.dealKind,

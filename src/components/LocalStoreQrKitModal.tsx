@@ -128,7 +128,7 @@ export function LocalStoreQrKitModal({
 
           <div className="text-[11px] font-mono text-slate-500 break-all">{shortUrl}</div>
           <div className="text-[10px] font-semibold text-emerald-700 pt-2 border-t border-slate-100">
-            Vitrine vérifiée WhatsAds · Commande traquée avec code [WA-XXXX]
+            Vitrine vérifiée WhatsAds · Commande suivie automatiquement
           </div>
         </div>
 

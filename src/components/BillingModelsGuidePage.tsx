@@ -206,13 +206,13 @@ const CHANNEL_DETAILS: ChannelDetail[] = [
       'TikTok ne rendant pas les liens cliquables en description et bloquant l’épinglage automatique par API tierce, l’éditeur place son lien /t/... en bio, pose le Sticker QR PNG transparent et épingle manuellement son 1er commentaire avec son code unique (ex. AMIN-4F9A). Les clics bio/QR passent par WhatsAds Attribution (/t/...), le Pont WhatsApp pré-remplit le code créateur, et l’annonceur peut attribuer +1 client sur les acheteurs citant ce code en DM.',
     cpmAllowed: true,
     cpmPolicyNote:
-      'Les campagnes CPV et CPM sur TikTok sont encadrées par le protocole WhatsAds TikTok Proof P3 : règlement strictement incrémental (delta entre deux relevés validés), contrôle antifraude local et plafonnement par le budget séquestre.',
+      'Les campagnes CPV et CPM sur TikTok sont encadrées par un protocole de preuve vérifiée : règlement strictement incrémental (delta entre deux relevés validés), contrôle antifraude local et plafonnement par le budget séquestre.',
     recommendedModels: ['FORFAIT', 'CPC', 'CPV', 'CPM', 'HYBRIDE', 'CPL', 'CPA'],
     concreteExample: {
       scenario: 'Campagne Brief Créateur (UGC) 20s avec pré-validation brouillon 24h, Sticker QR et code épinglé en 1er commentaire',
       budget: '90 000 XOF réservés sous Séquestre #ESC',
       outcome:
-        'Les créateurs soumettent leurs brouillons vidéo avant publication (validés sous 24h), épinglent leur code en 1er commentaire et génèrent 45 000 vues documentées P3 + 820 clics/clients attribués.',
+        'Les créateurs soumettent leurs brouillons vidéo avant publication (validés sous 24h), épinglent leur code en 1er commentaire et génèrent 45 000 vues vérifiées + 820 clics/clients attribués.',
     },
     advantagesByRole: {
       advertiser: [
@@ -223,7 +223,7 @@ const CHANNEL_DETAILS: ChannelDetail[] = [
       publisher: [
         'Un guide interactif automatique pas-à-pas (sans modal) s’affiche dès l’acceptation : Storyboard 3 scènes → Brouillon 24h (si requis) → Bio & Sticker PNG transparent → 1er commentaire prêt à copier & épingler.',
         'Protection créateur 24h : si l’annonceur ne répond pas dans les 24h après dépôt du brouillon, celui-ci est approuvé automatiquement.',
-        'Monétisez vos vues documentées (CPV/CPM P3), vos vidéos au Forfait ou vos clics/clients code commentaire en Hybride.',
+        'Monétisez vos vues vérifiées (CPV/CPM), vos vidéos au Forfait ou vos clics/clients code commentaire en Hybride.',
       ],
       agency: [
         'En Brief Créateur (UGC), la pré-validation 24h garantit une maîtrise totale de l’image de marque (brand-safety) avant publication sur TikTok.',
@@ -242,27 +242,27 @@ const CHANNEL_DETAILS: ChannelDetail[] = [
     formatSummary:
       'Promotion ciblée de vidéos YouTube, Shorts ou chaînes pour générer des vues qualifiées (≥ 30 secondes de lecture réelle) et des actions certifiées (Abonnements, Likes, Commentaires).',
     viewsMechanism:
-      'Distinction stricte obligatoire : le CPV YouTube mesure exclusivement les vues sur la vidéo YouTube (Proof-of-Watch ≥ 30s) et n’est jamais lié aux vues sur le Statut WhatsApp. Chaque capture ou relevé passe par l’intégralité du moteur WhatsAds Proof P3 (SHA-256, dHash, anti-retouche IA et Control Room).',
+      'Distinction stricte obligatoire : le CPV YouTube mesure exclusivement les vues sur la vidéo YouTube (Proof-of-Watch ≥ 30s) et n’est jamais lié aux vues sur le Statut WhatsApp. Chaque capture ou relevé passe par l’intégralité du moteur antifraude WhatsAds (empreinte numérique, détection anti-retouche et contrôle qualité).',
     clicksMechanism:
       'Les clics vers votre offre en description YouTube ou QR Code sont suivis par WhatsAds Attribution (/t/...). Les actions d’abonnement (CPA) activent un verrou anti-triche de 30 jours : tout désabonnement dans les 30 jours entraîne une rétrogradation du Score de Confiance (-15 pts) et la récupération intégrale des gains.',
     cpmAllowed: true,
     cpmPolicyNote:
-      'YouTube Power-Boost supporte CPV (≥ 30s sur vidéo YouTube uniquement), CPM P3, CPA (Abonnés verrouillés 30j / Ventes), CPL (Likes/Commentaires/Contacts), CPC, FORFAIT, HYBRIDE et CPD.',
+      'YouTube Power-Boost supporte CPV (≥ 30s sur vidéo YouTube uniquement), CPM vérifié, CPA (Abonnés verrouillés 30j / Ventes), CPL (Likes/Commentaires/Contacts), CPC, FORFAIT, HYBRIDE et CPD.',
     recommendedModels: ['CPV', 'CPA', 'HYBRIDE', 'CPC', 'FORFAIT'],
     concreteExample: {
-      scenario: 'Lancement chaîne & vidéo produit en CPV YouTube P3 (≥ 30s) + Pack Abonnement verrouillé 30 jours',
+      scenario: 'Lancement chaîne & vidéo produit en CPV YouTube vérifié (≥ 30s) + Pack Abonnement verrouillé 30 jours',
       budget: '150 000 XOF bloqués sous Séquestre #ESC',
       outcome:
-        'Vues vidéo YouTube ≥ 30s documentées P3 (indépendantes du Statut WhatsApp) + abonnements vérifiés sous verrou 30j avec récupération automatique en cas de désabonnement.',
+        'Vues vidéo YouTube ≥ 30s vérifiées (indépendantes du Statut WhatsApp) + abonnements vérifiés sous verrou 30j avec récupération automatique en cas de désabonnement.',
     },
     advantagesByRole: {
       advertiser: [
-        'Vues réelles sur YouTube ≥ 30s (le CPV YouTube ne compte jamais de vues Statut WhatsApp) et protection complète P1–P4.',
+        'Vues réelles sur YouTube ≥ 30s (le CPV YouTube ne compte jamais de vues Statut WhatsApp) et protection antifraude complète.',
         'Garantie Anti-Triche 30 jours : si un utilisateur se désabonne avant 30 jours, ses gains sont automatiquement récupérés et son Score de Confiance est sanctionné.',
       ],
       publisher: [
         'Rémunération claire sur les campagnes YouTube terminées et validées (vues ≥ 30s, abonnements maintenus 30j, likes, clics).',
-        'Suivi transparent de la date de déblocage du verrou 30 jours et des preuves P3 validées dans votre espace.',
+        'Suivi transparent de la date de déblocage du verrou 30 jours et des preuves validées dans votre espace.',
       ],
       agency: [
         'Déploiement multi-pays pour vos clients créateurs, artistes, e-commerçants et marques lançant des vidéos ou chaînes YouTube.',
@@ -310,9 +310,9 @@ const CHANNEL_DETAILS: ChannelDetail[] = [
     label: 'Sites Web (/whatsads.js) & App SDK',
     shortLabel: 'Sites Web & SDK',
     formatSummary:
-      'Tag universel Zero-CLS (< 4 Ko), bannières Image/Vidéo/Audio/Natif/Interstitiel, filtres Brand Safety choisis par l’éditeur et Direct Deals exclusifs.',
+      'Script universel ultra-léger (< 4 Ko), bannières Image/Vidéo/Audio/Natif/Interstitiel, filtres Brand Safety choisis par l’éditeur et Direct Deals exclusifs.',
     viewsMechanism:
-      'Mesure serveur en temps réel avec distinction entre impressions brutes, impressions réellement visibles (vCPM), visites uniques et revisites, scellées par empreinte SHA-256 dans Geo-Matrix Pro.',
+      'Mesure serveur en temps réel avec distinction entre impressions brutes, impressions réellement visibles (vCPM), visites uniques et revisites, certifiées dans Geo-Matrix Pro.',
     clicksMechanism:
       'Protection anti-bot, anti-VPN/datacenter, anti-fuite WebRTC et anti-usurpation de domaine : tout trafic artificiel est neutralisé et strictement facturé 0.',
     cpmAllowed: true,
@@ -328,7 +328,7 @@ const CHANNEL_DETAILS: ChannelDetail[] = [
         'Filtrez les sites vérifiés par catégorie Brand Safety, réservez en Direct Deal Express et ne payez jamais les bots (0 facturé).',
       ],
       publisher: [
-        'Tag < 4 Ko sans ralentir votre SEO (Zero-CLS), contrôle total des thématiques acceptées et rémunération évolutive par palier qualité (Standard → Certifié → Premium).',
+        'Script léger (< 4 Ko) sans ralentir votre référencement SEO, contrôle total des thématiques acceptées et rémunération évolutive par palier qualité (Standard → Certifié → Premium).',
       ],
       agency: [
         'Pilotage unifié Réseaux Sociaux + Sites Web + Smart Links QR, avec rapports clients séparant chaque canal sans exposer vos marges.',
@@ -1111,7 +1111,7 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
               </h4>
             </div>
             <span className="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[10px] font-bold font-mono">
-              Zero-CLS &lt; 4 Ko · SHA-256
+              Ultra-léger &lt; 4 Ko · Certifié
             </span>
           </div>
 
@@ -1324,7 +1324,7 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
               <span>Guide Officiel Complet — WhatsAds Studio Créa (Moteur Interne &amp; IA)</span>
             </h3>
             <p className={`text-xs ${mutedText}`}>
-              Documentation détaillée des 8 modules opérationnels : outils 100 % internes (Zéro-Perte, 0 coût d’API externe), moteurs IA génératifs (FLUX, Gemini, Wan 2.1) et matrice de coûts &amp; limites Admin.
+              Documentation détaillée des 8 modules opérationnels : outils intégrés haute qualité, moteurs IA créatifs et règles de coûts &amp; limites.
             </p>
           </div>
           <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
@@ -1338,12 +1338,12 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
             <div className="font-extrabold text-slate-900 dark:text-white flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Module 1 · Éditeur Photo &amp; Détourage Zéro-Perte</span>
+                <span>Module 1 · Éditeur Photo &amp; Détourage Intelligent</span>
               </span>
               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-600 text-white">Moteur Interne</span>
             </div>
             <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              En onglet <strong>Retouche &amp; Décor</strong>, choisissez librement entre notre moteur neuronal ONNX local + Sharp/Canvas (0 coût d’API externe) et le moteur <strong>IA FLUX</strong> (inpainting/décor créatif photoréaliste).
+              En onglet <strong>Retouche &amp; Décor</strong>, choisissez librement entre notre moteur intégré (détourage rapide sur nos serveurs) et notre option <strong>Décor IA créatif</strong> (mise en scène photoréaliste).
             </p>
             <ul className={`text-[11px] space-y-1 pl-3.5 list-disc leading-relaxed ${mutedText}`}>
               <li><strong>Recadrage Multi-Formats :</strong> ratios exacts <code>9:16</code> (Statut/TikTok), <code>1:1</code>, <code>4:3</code>, <code>4:5</code> (Insta/FB), <code>16:9</code> (YouTube) avec cadre glisser-déposer.</li>
@@ -1419,7 +1419,7 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
               <li><strong>Mouvements Caméra 2.5D :</strong> zoom cinématique Ken Burns, travelling panoramique, flottement doux et transitions rythmées avec bande-son synchronisée.</li>
               <li><strong>Export MP4 &amp; Streaming HTTP Range :</strong> lecture instantanée sans attente sur connexion mobile 3G/4G.</li>
               <li><strong>Passerelle Directe 1 Clic :</strong> injecte immédiatement votre image ou vidéo dans le créateur de campagne avec aperçu en direct Statut WhatsApp, TikTok et YouTube.</li>
-              <li><strong>Rétention 30 jours &amp; Cache Local :</strong> fichiers lourds stockés 30j sur Cloudflare R2/serveur avec vignette persistante dans votre bibliothèque Studio.</li>
+              <li><strong>Rétention 30 jours &amp; Cache Local :</strong> fichiers lourds stockés 30j sur notre stockage sécurisé avec vignette persistante dans votre bibliothèque Studio.</li>
             </ul>
           </div>
 
@@ -1430,7 +1430,7 @@ export function BillingModelsGuidePage({ userRole }: BillingModelsGuidePageProps
               <span>Contrôles Admin : Limites &amp; Coûts Individuels et Groupés</span>
             </div>
             <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              Même pour les moteurs 100 % internes (comme le détourage zéro-perte), l’administrateur dispose d’un pilotage complet :
+              Même pour les moteurs intégrés (comme le détourage automatique), l’administrateur dispose d’un pilotage complet :
             </p>
             <ul className={`text-[11px] space-y-1 pl-3.5 list-disc leading-relaxed ${mutedText}`}>
               <li><strong>Par fonctionnalité (individuel) :</strong> activation/désactivation, tarif unitaire (Gratuit 0 cr. ou N crédits) et <strong>limite mensuelle individuelle</strong> (<code>0 = illimité</code>, ex: max 30 détourages/mois).</li>

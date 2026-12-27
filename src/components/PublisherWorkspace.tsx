@@ -46,7 +46,7 @@ import {
 import { ApiError, apiRequest } from '../lib/api.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
-import { exportHtmlToPdf } from '../lib/pdfExport.ts';
+import { escapeHtml, exportHtmlToPdf } from '../lib/pdfExport.ts';
 import { downloadTikTokStickerPng } from '../lib/tiktokStickerGenerator.ts';
 import { PublisherLocalAffiliatePanel } from './PublisherLocalAffiliatePanel.tsx';
 import type { AppLanguage } from '../lib/i18n.ts';
@@ -1668,12 +1668,12 @@ export function PublisherWorkspace({
             </head>
             <body>
               <h1>Rapport officiel Éditeur WhatsAds</h1>
-              <p>Compte : ${data?.profile.public_name || user.fullName} (${user.email})</p>
-              <p>Pays : ${user.countryCode}</p>
-              <p>Score de confiance : ${data?.trustScore.score}/100 (${data?.trustScore.tier})</p>
-              <p>Canaux enregistrés : ${data?.channels.length || 0}</p>
+              <p>Compte : ${escapeHtml(data?.profile.public_name || user.fullName)} (${escapeHtml(user.email)})</p>
+              <p>Pays : ${escapeHtml(user.countryCode)}</p>
+              <p>Score de confiance : ${escapeHtml(data?.trustScore.score)}/100 (${escapeHtml(data?.trustScore.tier)})</p>
+              <p>Canaux enregistrés : ${Number(data?.channels.length || 0)}</p>
               <hr />
-              <p>Généré le ${new Date().toLocaleDateString('fr-FR')} par WhatsAds</p>
+              <p>Généré le ${escapeHtml(new Date().toLocaleDateString('fr-FR'))} par WhatsAds</p>
             </body>
           </html>
         `);

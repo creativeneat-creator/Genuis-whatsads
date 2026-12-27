@@ -247,21 +247,26 @@ export function AdminFinancialManagementPanel({
     });
   }, [data?.recentOperations, opSearch, opTypeFilter]);
 
-  // Export financial statement to CSV
+  // Export financial statement to CSV (with formula-injection neutralization)
   const handleExportCSV = () => {
     if (!data) return;
+    const csvCell = (raw: unknown): string => {
+      const s = String(raw ?? '');
+      const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
     const headers = ['ID', 'Date', 'Type', 'Utilisateur', 'Role', 'Service / Moyen', 'Montant', 'Devise', 'Statut', 'Description'];
     const rows = data.recentOperations.map((op) => [
-      op.id,
-      op.createdAt,
-      op.type,
-      `"${op.userFullName.replace(/"/g, '""')}"`,
-      op.userRole,
-      `"${(op.service || op.methodOrProvider).replace(/"/g, '""')}"`,
-      op.amountMinor,
-      op.currency,
-      op.status,
-      `"${op.description.replace(/"/g, '""')}"`,
+      csvCell(op.id),
+      csvCell(op.createdAt),
+      csvCell(op.type),
+      csvCell(op.userFullName),
+      csvCell(op.userRole),
+      csvCell(op.service || op.methodOrProvider),
+      String(Number(op.amountMinor || 0)),
+      csvCell(op.currency),
+      csvCell(op.status),
+      csvCell(op.description),
     ]);
     const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -272,6 +277,7 @@ export function AdminFinancialManagementPanel({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     onMessage('Rapport financier exporté au format CSV.');
   };
 

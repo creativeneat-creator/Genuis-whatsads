@@ -22,11 +22,11 @@ import {
 } from '../modules/advisor/advisorMemory.service.ts';
 import { extractDocumentTextFromBase64 } from '../modules/advisor/documentParser.ts';
 import {
-  HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES,
   inferDocumentMimeFromFilename,
   isAllowedDocumentMime,
   uploadBufferToCloudflareR2,
 } from '../modules/media/cloudflare.service.ts';
+import { optimizeMediaBufferBeforeCloudflare } from '../modules/media/mediaOptimizer.service.ts';
 import {
   broadcastSystemEvent,
   broadcastToAdminSockets,
@@ -705,8 +705,9 @@ advisorRouter.post('/chat', async (req: Request, res: Response): Promise<void> =
       replyLang: resolvedReplyLang,
     });
   } catch (err: unknown) {
+    console.error("[WhatsAds API 500]", err);
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Erreur conseiller.',
+      error: 'Erreur conseiller.',
     });
   }
 });
@@ -789,7 +790,8 @@ advisorRouter.get('/my-session', async (req: Request, res: Response): Promise<vo
       clientLang,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement session.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement session.' });
   }
 });
 
@@ -823,7 +825,8 @@ advisorRouter.delete('/memory', async (req: Request, res: Response): Promise<voi
     schedulePostgresTablesSync(['users'], 200);
     res.json({ ok: true, advisorMemory: cleared });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression mémoire.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression mémoire.' });
   }
 });
 
@@ -936,7 +939,8 @@ advisorRouter.get(
 
       res.json({ conversations: combined.slice(0, 100) });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement chats.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement chats.' });
     }
   }
 );
@@ -1048,7 +1052,8 @@ advisorRouter.get(
         },
       });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur détail chat.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur détail chat.' });
     }
   }
 );
@@ -1178,7 +1183,8 @@ advisorRouter.post(
       schedulePostgresTablesSync(['contact_messages'], 200);
       res.json({ ok: true, messages: parsed.conversation, clientLang });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur prise de relais.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur prise de relais.' });
     }
   }
 );
@@ -1304,7 +1310,8 @@ advisorRouter.post(
       schedulePostgresTablesSync(['contact_messages'], 200);
       res.json({ ok: true, messages: parsed.conversation, clientLang });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur envoi réponse.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur envoi réponse.' });
     }
   }
 );
@@ -1426,7 +1433,8 @@ advisorRouter.post(
       schedulePostgresTablesSync(['contact_messages'], 200);
       res.json({ ok: true, messages: parsed.conversation, clientLang });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur retour bot.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur retour bot.' });
     }
   }
 );
@@ -1438,6 +1446,9 @@ export async function storeHeavyDocumentToCloudflareIfNeeded(params: {
   mimeType?: string;
 }): Promise<{
   sizeBytes: number;
+  originalBytes: number;
+  compressed: boolean;
+  savedPercent: number;
   offloaded: boolean;
   storedInCloudflare: boolean;
   fileUrl: string | null;
@@ -1445,39 +1456,40 @@ export async function storeHeavyDocumentToCloudflareIfNeeded(params: {
   const cleanBase64 = params.fileBase64.includes(',')
     ? params.fileBase64.slice(params.fileBase64.indexOf(',') + 1)
     : params.fileBase64;
-  const buffer = Buffer.from(cleanBase64, 'base64');
-  const sizeBytes = buffer.byteLength;
+  const rawBuffer = Buffer.from(cleanBase64, 'base64');
 
-  if (sizeBytes < HEAVY_DOCUMENT_CLOUDFLARE_THRESHOLD_BYTES) {
-    return { sizeBytes, offloaded: false, storedInCloudflare: false, fileUrl: null };
-  }
-
-  const assetId = randomUUID();
   const safeName =
     String(params.filename || 'document.bin')
       .replace(/[^a-zA-Z0-9._-]/g, '_')
       .slice(0, 80) || 'document.bin';
-  const contentType = inferDocumentMimeFromFilename(safeName, params.mimeType);
-  const objectKey = `whatsads/docs/${params.userId}/${assetId}_${safeName}`;
+  const inferredMime = inferDocumentMimeFromFilename(safeName, params.mimeType);
+  const resourceType = inferredMime.startsWith('image/')
+    ? 'image'
+    : inferredMime.startsWith('video/')
+    ? 'video'
+    : inferredMime.startsWith('audio/')
+    ? 'audio'
+    : 'document';
 
-  let r2Uploaded = false;
-  let r2PublicUrl: string | null = null;
-  let usedProvider: string = 'local_ephemeral';
-  try {
-    const r2 = await uploadBufferToCloudflareR2({
-      key: objectKey,
-      buffer,
-      contentType,
-    });
-    r2Uploaded = r2.uploaded;
-    r2PublicUrl = r2.publicUrl;
-    usedProvider = r2.provider;
-  } catch {
-    r2Uploaded = false;
-  }
+  const optimized = await optimizeMediaBufferBeforeCloudflare({
+    buffer: rawBuffer,
+    mimeType: inferredMime,
+    resourceType,
+  });
+
+  const stem = safeName.replace(/\.[a-zA-Z0-9]{1,8}$/, '') || 'document';
+  const finalName = `${stem}.${optimized.extension}`;
+  const assetId = randomUUID();
+  const objectKey = `whatsads/docs/${params.userId}/${assetId}_${finalName}`;
+
+  const r2 = await uploadBufferToCloudflareR2({
+    key: objectKey,
+    buffer: optimized.buffer,
+    contentType: optimized.mimeType,
+  });
 
   const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
-  const secureUrl = r2Uploaded && r2PublicUrl ? r2PublicUrl : fallbackUrl;
+  const secureUrl = r2.uploaded && r2.publicUrl ? r2.publicUrl : fallbackUrl;
   const now = new Date().toISOString();
 
   const db = getDb();
@@ -1485,28 +1497,32 @@ export async function storeHeavyDocumentToCloudflareIfNeeded(params: {
     INSERT INTO media_assets (
       id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
       data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-    ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'document', ?, ?, 'approved', ?)
+    ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'approved', ?)
   `).run(
     assetId,
     params.userId,
-    usedProvider,
+    r2.provider,
     objectKey,
     secureUrl,
-    contentType,
-    sizeBytes,
+    optimized.resourceType,
+    optimized.mimeType,
+    optimized.compressedBytes,
     now
   );
 
   return {
-    sizeBytes,
+    sizeBytes: optimized.compressedBytes,
+    originalBytes: optimized.originalBytes,
+    compressed: optimized.compressed,
+    savedPercent: optimized.savedPercent,
     offloaded: true,
-    storedInCloudflare: r2Uploaded,
+    storedInCloudflare: r2.uploaded,
     fileUrl: secureUrl,
   };
 }
 
 // 8. Admin: Extract readable text from uploaded document (PDF, DOCX, XLSX, CSV, MD, TXT)
-//    AND automatically store heavy documents (>= 1 Mo) in active Object Storage (Backblaze B2 / Cloudflare R2)
+//    AND compress + store ALL documents in Backblaze B2 (zero local storage)
 advisorRouter.post(
   '/admin/parse-document',
   authenticateSession,
@@ -1562,14 +1578,18 @@ advisorRouter.post(
         provider: cloudflareInfo.offloaded ? 'object_storage' : 'inline_text',
       });
     } catch (err: unknown) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Erreur extraction document.',
+      const msg = err instanceof Error ? err.message : 'Erreur extraction document.';
+      const isStorageErr = msg.includes('Backblaze B2 indisponible');
+      if (!isStorageErr) console.error('[WhatsAds API 500]', err);
+      res.status(isStorageErr ? 503 : 500).json({
+        error: isStorageErr ? msg : 'Erreur extraction document.',
+        ...(isStorageErr ? { code: 'STORAGE_UNAVAILABLE' } : {}),
       });
     }
   }
 );
 
-// 9. Admin: Upload knowledge (Text, Markdown, PDF, Word, Excel, Heavy Docs >= 1Mo in Cloudflare R2, Compressed Audio URL)
+// 9. Admin: Upload knowledge (Text, Markdown, PDF, Word, Excel — ALL compressed & stored in Backblaze B2)
 advisorRouter.post(
   '/admin/upload-knowledge',
   authenticateSession,
@@ -1676,7 +1696,13 @@ advisorRouter.post(
         },
       });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur ajout connaissance.' });
+      const msg = err instanceof Error ? err.message : 'Erreur ajout connaissance.';
+      const isStorageErr = msg.includes('Backblaze B2 indisponible');
+      if (!isStorageErr) console.error('[WhatsAds API 500]', err);
+      res.status(isStorageErr ? 503 : 500).json({
+        error: isStorageErr ? msg : 'Erreur ajout connaissance.',
+        ...(isStorageErr ? { code: 'STORAGE_UNAVAILABLE' } : {}),
+      });
     }
   }
 );
@@ -1701,7 +1727,8 @@ advisorRouter.get(
 
       res.json({ items });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement connaissances.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement connaissances.' });
     }
   }
 );
@@ -1723,7 +1750,8 @@ advisorRouter.delete(
       await syncTablesToPostgresNow(['faq_items']);
       res.json({ ok: true });
     } catch (err: unknown) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur suppression.' });
     }
   }
 );

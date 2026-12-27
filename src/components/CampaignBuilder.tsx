@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Sparkles, Rocket, Save, AlertCircle, CheckCircle2, ShieldCheck, Users, Upload, Clock, X, CreditCard, Zap, Layers, ShoppingBag, Repeat, Calculator, ChevronDown, Landmark, Smartphone, Wallet, Video, Plus, Music2, Wand2, FolderOpen, Image as ImageIcon } from 'lucide-react';
+import { Sparkles, Rocket, Save, AlertCircle, CheckCircle2, ShieldCheck, Users, Upload, Clock, X, CreditCard, Zap, Layers, ShoppingBag, Repeat, Calculator, ChevronDown, ChevronUp, Landmark, Smartphone, Wallet, Video, Plus, Music2, Wand2, FolderOpen, Image as ImageIcon } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import { formatMoney, formatSmartMoney, getDefaultCurrencyForCountry } from '../lib/formatters.ts';
+import { formatMoney, formatSmartMoney, getCurrencyMinimumThresholds, getDefaultCurrencyForCountry } from '../lib/formatters.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
 import { commitVaultUrlForCampaign, isVaultUrl, stageMediaInLocalVault } from '../lib/draftMediaVault.ts';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
@@ -11,6 +11,7 @@ import { GlobalPaymentModal } from './GlobalPaymentModal.tsx';
 import { LiveAdPreview } from './LiveAdPreview.tsx';
 import { TargetingBuilder } from './TargetingBuilder.tsx';
 import { LandingPageIntelCard } from './LandingPageIntelCard.tsx';
+import { ExpressProductEditor } from './ExpressProductEditor.tsx';
 import {
   StudioProtectedAudio,
   StudioProtectedImage,
@@ -38,6 +39,8 @@ interface CampaignBuilderProps {
   defaultCountry?: string;
   userRole?: string;
   highlightRemaining?: boolean;
+  editingDraftCampaignId?: string | null;
+  onClearEditingDraft?: () => void;
   onCampaignCreated: () => void;
   onOpenAiStudio?: (context: AiStudioCampaignContext) => void;
   onOpenWebCampaignStudio?: (prefill: { url?: string; name?: string }) => void;
@@ -70,6 +73,8 @@ export function CampaignBuilder({
   defaultCountry = 'BJ',
   userRole,
   highlightRemaining,
+  editingDraftCampaignId,
+  onClearEditingDraft,
   onCampaignCreated,
   onOpenAiStudio,
   onOpenWebCampaignStudio,
@@ -252,7 +257,7 @@ export function CampaignBuilder({
     bodyText: '',
     description: '',
     ctaText: 'Commander maintenant',
-    destinationUrl: 'https://exemple-boutique.com',
+    destinationUrl: '',
     brandName: 'Ma Boutique',
     logoUrl: '',
     mediaUrl: '',
@@ -311,7 +316,19 @@ export function CampaignBuilder({
   const [submitting, setSubmitting] = useState(false);
   const [mediaUploading, setMediaUploading] = useState(false);
   const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
+  const expressMediaFileInputRef = useRef<HTMLInputElement | null>(null);
   const consumedStorefrontNonceRef = useRef<number | null>(null);
+  const [mediaPickerTarget, setMediaPickerTarget] = useState<'ad' | 'express_main' | 'express_gallery'>('ad');
+  const [openSections, setOpenSections] = useState({
+    config: true,
+    creative: true,
+    budget: true,
+    forecast: true,
+    payment: true,
+  });
+  const toggleSection = (key: keyof typeof openSections) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
   const [showMediaChoiceModal, setShowMediaChoiceModal] = useState(false);
   const [showStudioLibraryModal, setShowStudioLibraryModal] = useState(false);
   const [studioLibraryLoading, setStudioLibraryLoading] = useState(false);
@@ -570,9 +587,108 @@ export function CampaignBuilder({
     return () => clearTimeout(timer);
   }, [countryCode, targetCountries, currency, channelType, billingModel, targeting, userRole]);
 
-  // Restore unfinished draft on mount so page refresh keeps form progress
+  // Restore persisted draft campaign (if editingDraftCampaignId) OR local scratchpad draft
   useEffect(() => {
     let active = true;
+    setDraftLoaded(false);
+
+    if (editingDraftCampaignId) {
+      apiRequest<{
+        campaign: {
+          id: string;
+          title?: string;
+          mode?: CampaignMode;
+          objective?: CampaignObjective;
+          billing_model?: BillingModel;
+          channel_type?: ChannelType;
+          country_code?: string;
+          target_countries_json?: string;
+          currency?: string;
+          budget_total_minor?: number;
+          unit_price_minor?: number;
+          duration_days?: number;
+          client_id?: string | null;
+          client_name?: string | null;
+          is_local_business?: number | boolean;
+          is_live_campaign?: number | boolean;
+          is_flash_brief?: number | boolean;
+          creative?: Partial<CreativeData>;
+          targeting?: TargetingGroup;
+          variants?: Array<{ variantLabel: string; headline: string; bodyText: string; ctaText: string; mediaUrl: string }>;
+        };
+      }>(`/api/v1/campaigns/${editingDraftCampaignId}`)
+        .then((res) => {
+          if (!active || !res.campaign) return;
+          const c = res.campaign;
+          setMode(c.mode === 'advanced' ? 'advanced' : 'express');
+          setStep(1);
+          if (c.title) setTitle(c.title);
+          if (c.objective) setObjective(c.objective);
+          if (c.channel_type) setChannelType(c.channel_type);
+          if (c.billing_model) setBillingModel(c.billing_model);
+          if (c.country_code) setCountryCode(c.country_code);
+          try {
+            const parsedCountries = c.target_countries_json ? JSON.parse(c.target_countries_json) : null;
+            if (Array.isArray(parsedCountries) && parsedCountries.length > 0) {
+              setTargetCountries(parsedCountries);
+            } else if (c.country_code) {
+              setTargetCountries([c.country_code]);
+            }
+          } catch {}
+          if (c.currency && ['CAD', 'EUR', 'GNF', 'NGN', 'USD', 'XAF', 'XOF'].includes(c.currency)) {
+            setCurrency(c.currency as 'CAD' | 'EUR' | 'GNF' | 'NGN' | 'USD' | 'XAF' | 'XOF');
+          }
+          if (typeof c.budget_total_minor === 'number') setBudgetTotalMinor(c.budget_total_minor);
+          if (typeof c.unit_price_minor === 'number' && c.unit_price_minor > 0) {
+            unitPriceManuallyEditedRef.current = true;
+            setUnitPriceMinor(c.unit_price_minor);
+          }
+          if (c.duration_days) setDurationDays(c.duration_days);
+          setClientId(c.client_id || '');
+          setClientName(c.client_name || '');
+          setIsLocalBusiness(Boolean(c.is_local_business));
+          setIsLiveCampaign(Boolean(c.is_live_campaign));
+          setIsFlashBrief(Boolean(c.is_flash_brief));
+          if (c.creative) {
+            setCreative((prev) => ({ ...prev, ...c.creative }));
+            if (c.creative.youtubePack) {
+              setYtPack(c.creative.youtubePack);
+              setYtDraftHasCustomGoals(true);
+            }
+            if (typeof c.creative.youtubeTargetViews === 'number') {
+              setYtTargetViews(c.creative.youtubeTargetViews);
+              setYtDraftHasCustomGoals(true);
+            }
+            if (typeof c.creative.youtubeTargetSubscribers === 'number') {
+              setYtTargetSubscribers(c.creative.youtubeTargetSubscribers);
+              setYtDraftHasCustomGoals(true);
+            }
+            if (typeof c.creative.youtubeTargetLikes === 'number') {
+              setYtTargetLikes(c.creative.youtubeTargetLikes);
+              setYtDraftHasCustomGoals(true);
+            }
+            if (typeof c.creative.youtubeTargetComments === 'number') {
+              setYtTargetComments(c.creative.youtubeTargetComments);
+              setYtDraftHasCustomGoals(true);
+            }
+          }
+          if (c.targeting?.conditions) setTargeting(c.targeting);
+          if (Array.isArray(c.variants) && c.variants.length > 1) {
+            setAbEnabled(true);
+            setAbVariants(c.variants.slice(1));
+          }
+        })
+        .catch((err: unknown) => {
+          if (active) setError(err instanceof Error ? err.message : 'Impossible de charger ce brouillon.');
+        })
+        .finally(() => {
+          if (active) setDraftLoaded(true);
+        });
+      return () => {
+        active = false;
+      };
+    }
+
     apiRequest<{
       drafts?: Array<{
         id: string;
@@ -585,8 +701,21 @@ export function CampaignBuilder({
           channelType?: ChannelType;
           billingModel?: BillingModel;
           countryCode?: string;
+          targetCountries?: string[];
+          currency?: string;
           budgetTotalMinor?: number;
+          unitPriceMinor?: number;
           durationDays?: number;
+          clientId?: string;
+          clientName?: string;
+          selectedPublisherIds?: string[];
+          isLocalBusiness?: boolean;
+          isLiveCampaign?: boolean;
+          isFlashBrief?: boolean;
+          paymentMethodId?: string;
+          abEnabled?: boolean;
+          abAutoAllocate?: boolean;
+          abVariants?: Array<{ variantLabel: string; headline: string; bodyText: string; ctaText: string; mediaUrl: string }>;
           creative?: Partial<CreativeData>;
           targeting?: TargetingGroup;
         };
@@ -603,10 +732,42 @@ export function CampaignBuilder({
           if (latest.payload.channelType) setChannelType(latest.payload.channelType);
           if (latest.payload.billingModel) setBillingModel(latest.payload.billingModel);
           if (latest.payload.countryCode) setCountryCode(latest.payload.countryCode);
+          if (Array.isArray(latest.payload.targetCountries) && latest.payload.targetCountries.length > 0) {
+            setTargetCountries(latest.payload.targetCountries);
+          }
+          if (
+            latest.payload.currency &&
+            ['CAD', 'EUR', 'GNF', 'NGN', 'USD', 'XAF', 'XOF'].includes(latest.payload.currency)
+          ) {
+            setCurrency(latest.payload.currency as 'CAD' | 'EUR' | 'GNF' | 'NGN' | 'USD' | 'XAF' | 'XOF');
+          }
           if (latest.payload.budgetTotalMinor) setBudgetTotalMinor(latest.payload.budgetTotalMinor);
+          if (typeof latest.payload.unitPriceMinor === 'number' && latest.payload.unitPriceMinor > 0) {
+            setUnitPriceMinor(latest.payload.unitPriceMinor);
+          }
           if (latest.payload.durationDays) setDurationDays(latest.payload.durationDays);
+          if (typeof latest.payload.clientId === 'string') setClientId(latest.payload.clientId);
+          if (typeof latest.payload.clientName === 'string') setClientName(latest.payload.clientName);
+          if (Array.isArray(latest.payload.selectedPublisherIds)) {
+            setSelectedPublisherIds(latest.payload.selectedPublisherIds);
+          }
+          if (typeof latest.payload.isLocalBusiness === 'boolean') setIsLocalBusiness(latest.payload.isLocalBusiness);
+          if (typeof latest.payload.isLiveCampaign === 'boolean') setIsLiveCampaign(latest.payload.isLiveCampaign);
+          if (typeof latest.payload.isFlashBrief === 'boolean') setIsFlashBrief(latest.payload.isFlashBrief);
+          if (typeof latest.payload.paymentMethodId === 'string') {
+            setSelectedPaymentMethodId(latest.payload.paymentMethodId);
+          }
+          if (typeof latest.payload.abEnabled === 'boolean') setAbEnabled(latest.payload.abEnabled);
+          if (typeof latest.payload.abAutoAllocate === 'boolean') setAbAutoAllocate(latest.payload.abAutoAllocate);
+          if (Array.isArray(latest.payload.abVariants) && latest.payload.abVariants.length > 0) {
+            setAbVariants(latest.payload.abVariants);
+          }
           if (latest.payload.creative) {
-            setCreative((prev) => ({ ...prev, ...latest.payload!.creative }));
+            const restoredCreative = { ...latest.payload.creative };
+            if (restoredCreative.destinationUrl === 'https://exemple-boutique.com') {
+              restoredCreative.destinationUrl = '';
+            }
+            setCreative((prev) => ({ ...prev, ...restoredCreative }));
             if (latest.payload.creative.youtubePack) {
               setYtPack(latest.payload.creative.youtubePack);
               setYtDraftHasCustomGoals(true);
@@ -641,26 +802,88 @@ export function CampaignBuilder({
     return () => {
       active = false;
     };
-  }, [draftId]);
+  }, [draftId, editingDraftCampaignId]);
 
-  // Auto-save draft when editing
+  // Auto-save draft when editing (includes Express Checkout progress even before headline/title)
   useEffect(() => {
-    if (!draftLoaded) return;
+    if (!draftLoaded || editingDraftCampaignId) return;
     const t = setTimeout(() => {
-      if (!title && !creative.headline && !creative.mediaUrl) return;
+      const exp = creative.expressCheckout;
+      const hasExpressProgress = Boolean(
+        exp?.enabled ||
+          exp?.externalLinkEnabled ||
+          (exp?.title || '').trim() ||
+          (exp?.description || '').trim() ||
+          (exp?.imageUrl || '').trim() ||
+          (exp?.whatsappNumber || '').trim() ||
+          Number(exp?.priceMinor || 0) > 0
+      );
+      if (!title && !creative.headline && !creative.mediaUrl && !creative.destinationUrl && !hasExpressProgress) {
+        return;
+      }
       apiRequest<{ updatedAt: string }>(`/api/v1/campaigns/drafts/${draftId}`, {
         method: 'PUT',
         body: {
           mode,
           currentStep: step,
-          payload: { title, objective, channelType, billingModel, countryCode, budgetTotalMinor, durationDays, creative, targeting },
+          payload: {
+            title,
+            objective,
+            channelType,
+            billingModel,
+            countryCode,
+            targetCountries,
+            currency,
+            budgetTotalMinor,
+            unitPriceMinor,
+            durationDays,
+            clientId,
+            clientName,
+            selectedPublisherIds,
+            isLocalBusiness,
+            isLiveCampaign,
+            isFlashBrief,
+            paymentMethodId: selectedPaymentMethodId,
+            abEnabled,
+            abAutoAllocate,
+            abVariants,
+            creative,
+            targeting,
+          },
         },
       })
         .then((res) => setDraftSavedAt(res.updatedAt))
         .catch(() => {});
     }, 800);
     return () => clearTimeout(t);
-  }, [draftLoaded, draftId, mode, step, title, objective, channelType, billingModel, countryCode, budgetTotalMinor, durationDays, creative, targeting]);
+  }, [
+    draftLoaded,
+    draftId,
+    mode,
+    step,
+    title,
+    objective,
+    channelType,
+    billingModel,
+    countryCode,
+    targetCountries,
+    currency,
+    budgetTotalMinor,
+    unitPriceMinor,
+    durationDays,
+    clientId,
+    clientName,
+    selectedPublisherIds,
+    isLocalBusiness,
+    isLiveCampaign,
+    isFlashBrief,
+    selectedPaymentMethodId,
+    abEnabled,
+    abAutoAllocate,
+    abVariants,
+    creative,
+    targeting,
+  ]);
 
   // Apply AI Studio returned creative & audio automatically once draft is restored
   useEffect(() => {
@@ -802,6 +1025,9 @@ export function CampaignBuilder({
 
   const handleOpenStudioLibrary = async (variantIdx: number | null = null) => {
     setShowMediaChoiceModal(false);
+    if (variantIdx !== null) {
+      setMediaPickerTarget('ad');
+    }
     setStudioLibraryTargetVariantIdx(variantIdx);
     setShowStudioLibraryModal(true);
     setStudioLibraryLoading(true);
@@ -942,10 +1168,42 @@ export function CampaignBuilder({
           ? 'audio / musique'
           : 'image';
       setSuccessMsg(
-        `Média ${kindLabel} vérifié en local (${sizeKb} Ko) · Zéro stockage serveur : sera téléversé pour 30 jours au lancement de la campagne.`
+        `Média ${kindLabel} ajouté (${sizeKb} Ko) · Il sera conservé pendant 30 jours dès le lancement de votre campagne.`
       );
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Erreur lors du traitement du média.');
+    } finally {
+      setMediaUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleExpressMediaFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setMediaUploading(true);
+    try {
+      const staged = await stageMediaInLocalVault(file);
+      const uploadedUrl = staged.vaultUrl;
+      const target = mediaPickerTarget;
+      setCreative((prev) => {
+        const exp = prev.expressCheckout;
+        if (!exp) return prev;
+        if (target === 'express_gallery') {
+          const gallery = Array.from(new Set([...(exp.galleryUrls || []), uploadedUrl])).slice(0, 6);
+          return { ...prev, expressCheckout: { ...exp, galleryUrls: gallery } };
+        }
+        return { ...prev, expressCheckout: { ...exp, imageUrl: uploadedUrl } };
+      });
+      setMediaPickerTarget('ad');
+      setSuccessMsg(
+        target === 'express_gallery'
+          ? 'Photo ajoutée dans votre navigateur (envoyée vers Backblaze B2 à la validation de la campagne).'
+          : 'Photo principale ajoutée dans votre navigateur (envoyée vers Backblaze B2 à la validation de la campagne).'
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Impossible d’ajouter la photo produit.');
     } finally {
       setMediaUploading(false);
       e.target.value = '';
@@ -969,7 +1227,7 @@ export function CampaignBuilder({
           ],
         };
       });
-      setSuccessMsg('Photo produit enregistrée en local (stockage cloud 30 jours dès le lancement de la campagne).');
+      setSuccessMsg('Photo produit ajoutée pour le brief créateur.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Impossible d’importer cette ressource.');
     } finally {
@@ -984,6 +1242,25 @@ export function CampaignBuilder({
     setSubmitting(true);
     try {
       let finalCreative = { ...creative };
+      const expCfg = finalCreative.expressCheckout;
+      if (expCfg?.enabled && expCfg.mode !== 'external_link') {
+        if (expCfg.sameNameAsCampaign && !finalCreative.headline.trim() && expCfg.title.trim()) {
+          finalCreative.headline = expCfg.title.trim();
+        }
+        if (!finalCreative.bodyText.trim() && expCfg.description.trim()) {
+          finalCreative.bodyText = expCfg.description.trim();
+        }
+        if (!finalCreative.mediaUrl.trim() && expCfg.imageUrl.trim()) {
+          finalCreative.mediaUrl = expCfg.imageUrl.trim();
+          finalCreative.mediaType = 'image';
+        }
+        if (!finalCreative.ctaText.trim()) {
+          finalCreative.ctaText =
+            expCfg.destinationChannel === 'external_url'
+              ? 'Acheter maintenant'
+              : 'Commander sur WhatsApp';
+        }
+      }
       let committedAbVariants = abEnabled ? [...abVariants] : [];
 
       if (launchNow) {
@@ -1026,14 +1303,43 @@ export function CampaignBuilder({
           );
         }
 
+        if (finalCreative.expressCheckout) {
+          let expNext = { ...finalCreative.expressCheckout };
+          let expChanged = false;
+          if (isVaultUrl(expNext.imageUrl)) {
+            const c = await commitVaultUrlForCampaign(expNext.imageUrl, { folder: 'ads', retentionDays: 30 });
+            expNext.imageUrl = c.url;
+            expChanged = true;
+          }
+          if (Array.isArray(expNext.galleryUrls) && expNext.galleryUrls.some((u) => isVaultUrl(u))) {
+            expNext.galleryUrls = await Promise.all(
+              expNext.galleryUrls.map(async (u) => {
+                if (isVaultUrl(u)) {
+                  const c = await commitVaultUrlForCampaign(u, { folder: 'ads', retentionDays: 30 });
+                  return c.url;
+                }
+                return u;
+              })
+            );
+            expChanged = true;
+          }
+          if (expChanged) {
+            finalCreative = { ...finalCreative, expressCheckout: expNext };
+          }
+        }
+
         setCreative(finalCreative);
         if (abEnabled) setAbVariants(committedAbVariants);
       }
 
-      const res = await apiRequest<{ campaignId: string; status: string; trackingLink: { shortUrl: string } }>(
-        '/api/v1/campaigns',
+      const targetUrl = editingDraftCampaignId
+        ? `/api/v1/campaigns/${editingDraftCampaignId}`
+        : '/api/v1/campaigns';
+      const method = editingDraftCampaignId ? 'PUT' : 'POST';
+      const res = await apiRequest<{ campaignId: string; status: string; trackingLink?: { shortUrl: string } }>(
+        targetUrl,
         {
-          method: 'POST',
+          method,
           body: {
             draftId,
             title: title || finalCreative.headline || 'Campagne WhatsAds',
@@ -1107,10 +1413,15 @@ export function CampaignBuilder({
           },
         }
       );
-      apiRequest(`/api/v1/campaigns/drafts/${draftId}`, { method: 'DELETE' }).catch(() => {});
+      if (!editingDraftCampaignId) {
+        apiRequest(`/api/v1/campaigns/drafts/${draftId}`, { method: 'DELETE' }).catch(() => {});
+      }
       setSuccessMsg(
-        `${launchNow ? 'Campagne lancée avec succès (médias sécurisés pour 30 jours)' : 'Brouillon campagne enregistré (zéro stockage serveur)'} · Lien de suivi WhatsAds : ${res.trackingLink.shortUrl}`
+        `${launchNow ? 'Campagne lancée avec succès' : 'Brouillon campagne enregistré'}${
+          res.trackingLink?.shortUrl ? ` · Lien de suivi WhatsAds : ${res.trackingLink.shortUrl}` : ''
+        }`
       );
+      onClearEditingDraft?.();
       onCampaignCreated();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Impossible de créer la campagne.';
@@ -1128,13 +1439,61 @@ export function CampaignBuilder({
     const bmUpper = billingModel.toUpperCase();
     const isViewBillingModel = bmUpper === 'CPV' || bmUpper === 'CPM';
 
+    // Validate creative & Express Checkout completeness before launching
+    if (launchNow) {
+      const exp = creative.expressCheckout;
+      const isExpOn = Boolean(exp?.enabled && exp.mode !== 'external_link');
+      const isExtOn = Boolean(exp?.externalLinkEnabled && !isExpOn);
+      const effectiveTitle = (creative.headline || (isExpOn ? exp?.title : '') || title || '').trim();
+      const effectiveBody = (creative.bodyText || (isExpOn ? exp?.description : '') || '').trim();
+
+      if (!effectiveTitle) {
+        setOpenSections((prev) => ({ ...prev, creative: true }));
+        setError('Veuillez renseigner le titre de votre annonce avant de lancer la campagne.');
+        return;
+      }
+      if (!effectiveBody) {
+        setOpenSections((prev) => ({ ...prev, creative: true }));
+        setError('Veuillez ajouter un texte publicitaire ou une description produit avant de lancer la campagne.');
+        return;
+      }
+      if (isExpOn && Number(exp?.priceMinor || 0) <= 0) {
+        setOpenSections((prev) => ({ ...prev, creative: true }));
+        setError('Veuillez indiquer le prix du produit express avant de lancer la campagne.');
+        return;
+      }
+      const urlToCheck = (isExpOn && exp?.destinationChannel === 'external_url'
+        ? exp?.externalBuyUrl || creative.destinationUrl
+        : isExtOn
+        ? creative.destinationUrl
+        : ''
+      ).trim();
+      if (isExtOn || (isExpOn && exp?.destinationChannel === 'external_url')) {
+        let validHttp = false;
+        try {
+          const parsed = new URL(urlToCheck);
+          const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+          validHttp = (parsed.protocol === 'https:' || parsed.protocol === 'http:') && host !== 'exemple-boutique.com' && host !== 'example.com';
+        } catch {
+          validHttp = false;
+        }
+        if (!validHttp) {
+          setOpenSections((prev) => ({ ...prev, creative: true }));
+          setError('Veuillez saisir un lien de destination valide (commençant par https:// ou http://).');
+          return;
+        }
+      }
+    }
+
     if (!isFreeAdmin) {
       if (channelType === 'youtube' && isViewBillingModel && ytTargetViews < 1000) {
+        setOpenSections((prev) => ({ ...prev, budget: true }));
         setError('Volume minimum obligatoire : 1 000 vues pour toute campagne YouTube en CPV ou CPM.');
         return;
       }
 
       if (channelType !== 'youtube' && bmUpper !== 'FORFAIT' && resolvedPricing && unitPriceMinor < resolvedPricing.minRateMinor) {
+        setOpenSections((prev) => ({ ...prev, budget: true }));
         setError(
           `Le tarif unitaire (${formatSmartMoney(unitPriceMinor, currency)}) est inférieur au plancher autorisé (${formatSmartMoney(resolvedPricing.minRateMinor, currency)}) pour ${channelType} / ${bmUpper}.`
         );
@@ -1145,6 +1504,7 @@ export function CampaignBuilder({
         const minBudgetFor1000Views =
           bmUpper === 'CPV' ? Math.ceil(unitPriceMinor * 1000) : Math.ceil(unitPriceMinor);
         if (unitPriceMinor <= 0 || budgetTotalMinor < minBudgetFor1000Views) {
+          setOpenSections((prev) => ({ ...prev, budget: true }));
           setError(
             `Volume minimum obligatoire : 1 000 vues pour toute campagne ${bmUpper} (budget minimum requis à ce tarif : ${formatMoney(minBudgetFor1000Views, currency)}).`
           );
@@ -1162,6 +1522,7 @@ export function CampaignBuilder({
       }
 
       if (paymentMethods.length > 0 && !selectedPaymentMethodId) {
+        setOpenSections((prev) => ({ ...prev, payment: true }));
         setError('Veuillez sélectionner un mode de paiement pour lancer la campagne.');
         return;
       }
@@ -1186,9 +1547,26 @@ export function CampaignBuilder({
   };
 
   const stepsList = mode === 'express' ? EXPRESS_STEPS : ADVANCED_STEPS;
+  const currencyThresholds = getCurrencyMinimumThresholds(currency);
 
   return (
     <div className="space-y-6">
+      {editingDraftCampaignId && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-indigo-950 font-semibold">
+            Reprise du brouillon enregistré : <span className="font-bold">« {title || 'Sans titre'} »</span> — modifiez vos réglages puis cliquez sur Enregistrer ou Lancer.
+          </div>
+          {onClearEditingDraft && (
+            <button
+              type="button"
+              onClick={() => onClearEditingDraft()}
+              className="px-3 py-1.5 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-800 text-xs font-bold cursor-pointer"
+            >
+              Annuler l&apos;édition
+            </button>
+          )}
+        </div>
+      )}
       {/* Unified Channel Selector (PDF §8: Social / Web / Multicanal) */}
       {onOpenWebCampaignStudio && (
         <div className="bg-slate-900 text-white rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -1332,14 +1710,35 @@ export function CampaignBuilder({
         <div className="lg:col-span-7 space-y-5">
           {/* Core Identity & Objective */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Configuration de la campagne</h3>
-              {userRole === 'agency' && (
-                <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/75 px-2.5 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-700/60">
-                  Mode Agence Partenaire
-                </span>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={() => toggleSection('config')}
+              aria-expanded={openSections.config}
+              className="w-full flex items-center justify-between gap-3 text-left cursor-pointer group"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Configuration de la campagne</h3>
+                  {userRole === 'agency' && (
+                    <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/75 px-2.5 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-700/60">
+                      Mode Agence Partenaire
+                    </span>
+                  )}
+                </div>
+                {!openSections.config && (
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
+                    {title || 'Sans titre'} · {channelType.replace(/_/g, ' ')} · {billingModel}
+                    {clientId ? ` · ${agencyClients.find((c) => c.id === clientId)?.name || 'Client agence'}` : ''}
+                  </p>
+                )}
+              </div>
+              <span className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-slate-200 flex items-center justify-center text-slate-600 shrink-0 transition-colors">
+                {openSections.config ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            </button>
+
+            {openSections.config && (
+            <>
 
             {userRole === 'agency' && (
               <div className="bg-gradient-to-r from-indigo-50/90 to-blue-50/70 dark:from-indigo-950/55 dark:to-slate-900 border border-indigo-200/80 dark:border-indigo-700/50 rounded-xl p-3.5 space-y-2">
@@ -1438,7 +1837,17 @@ export function CampaignBuilder({
                 <input
                   type="text"
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
+                  onChange={(e) => {
+                    const nextTitle = e.target.value;
+                    setTitle(nextTitle);
+                    setCreative((prev) => {
+                      const exp = prev.expressCheckout;
+                      if (exp?.sameNameAsCampaign && nextTitle.trim() !== (exp.title || '').trim()) {
+                        return { ...prev, expressCheckout: { ...exp, sameNameAsCampaign: false } };
+                      }
+                      return prev;
+                    });
+                  }}
                   placeholder="Ex: Promo Rentrée"
                   className="w-full min-w-0 text-xs sm:text-sm border border-slate-300 rounded-lg px-2.5 sm:px-3 py-2 bg-white"
                 />
@@ -1827,7 +2236,7 @@ export function CampaignBuilder({
                           setCreative((prev) => ({
                             ...prev,
                             youtubeVideoUrl: e.target.value,
-                            destinationUrl: prev.destinationUrl === 'https://exemple-boutique.com' ? e.target.value : prev.destinationUrl,
+                            destinationUrl: !prev.destinationUrl || prev.destinationUrl === 'https://exemple-boutique.com' ? e.target.value : prev.destinationUrl,
                           }))
                         }
                         placeholder="https://www.youtube.com/watch?v=..."
@@ -2204,24 +2613,51 @@ export function CampaignBuilder({
                 </label>
               </div>
             )}
+            </>
+            )}
           </div>
 
           {/* Creative Editor + Smart Creative Studio */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-sm font-bold text-slate-900">Votre annonce &amp; Assistant d’écriture</h3>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={aiLoading}
-                  onClick={() => handleRunStudioAi('variants')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg disabled:opacity-50"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {aiLoading ? 'Rédaction en cours...' : 'Proposer 3 idées de texte'}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => toggleSection('creative')}
+                aria-expanded={openSections.creative}
+                className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer group"
+              >
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900">Votre annonce &amp; Assistant d’écriture</h3>
+                  {!openSections.creative && (
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
+                      {creative.headline || creative.expressCheckout?.title || 'Aucun titre renseigné'}
+                      {creative.expressCheckout?.enabled && creative.expressCheckout.mode !== 'external_link'
+                        ? ' · Produit express actif'
+                        : ''}
+                    </p>
+                  )}
+                </div>
+                <span className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-slate-200 flex items-center justify-center text-slate-600 shrink-0 transition-colors">
+                  {openSections.creative ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </span>
+              </button>
+              {openSections.creative && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={aiLoading}
+                    onClick={() => handleRunStudioAi('variants')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-white rounded-lg disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {aiLoading ? 'Rédaction en cours...' : 'Proposer 3 idées de texte'}
+                  </button>
+                </div>
+              )}
             </div>
+
+            {openSections.creative && (
+            <>
 
             {channelType === 'tiktok' && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
@@ -2336,7 +2772,20 @@ export function CampaignBuilder({
               <input
                 type="text"
                 value={creative.headline}
-                onChange={(e) => setCreative({ ...creative, headline: e.target.value })}
+                onChange={(e) => {
+                  const nextHeadline = e.target.value;
+                  setCreative((prev) => {
+                    const exp = prev.expressCheckout;
+                    if (exp?.sameNameAsCampaign && nextHeadline.trim() !== (exp.title || '').trim()) {
+                      return {
+                        ...prev,
+                        headline: nextHeadline,
+                        expressCheckout: { ...exp, sameNameAsCampaign: false },
+                      };
+                    }
+                    return { ...prev, headline: nextHeadline };
+                  });
+                }}
                 placeholder="Ex: -20% sur nos paniers artisanaux ce week-end"
                 className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2"
               />
@@ -2353,31 +2802,69 @@ export function CampaignBuilder({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Texte du bouton d’action</label>
                 <input
                   type="text"
                   value={creative.ctaText}
                   onChange={(e) => setCreative({ ...creative, ctaText: e.target.value })}
-                  className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2"
+                  className="w-full sm:max-w-sm text-sm border border-slate-300 rounded-lg px-3 py-2"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Lien de destination (site web ou WhatsApp)</label>
-                <input
-                  type="url"
-                  value={creative.destinationUrl}
-                  onChange={(e) => setCreative({ ...creative, destinationUrl: e.target.value })}
-                  className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2"
-                />
-                <LandingPageIntelCard
-                  destinationUrl={creative.destinationUrl}
-                  adHeadline={creative.headline}
-                  adBody={creative.bodyText}
-                  ctaText={creative.ctaText}
-                />
-              </div>
+              <ExpressProductEditor
+                value={creative.expressCheckout}
+                currency={currency}
+                destinationUrl={creative.destinationUrl}
+                adMediaUrl={creative.mediaUrl}
+                adHeadline={creative.headline}
+                adBody={creative.bodyText}
+                campaignTitle={title}
+                clientId={clientId || undefined}
+                clientName={agencyClients.find((c) => c.id === clientId)?.name}
+                stageInBrowserVault
+                onOpenMediaPicker={(target) => {
+                  setMediaPickerTarget(target);
+                  setShowMediaChoiceModal(true);
+                }}
+                onChange={(next) =>
+                  setCreative((prev) => ({
+                    ...prev,
+                    expressCheckout: next,
+                    ...(next.enabled && next.mode !== 'external_link' && next.sameNameAsCampaign && next.title.trim()
+                      ? { headline: next.title }
+                      : {}),
+                    ...(next.enabled && next.mode === 'instant_product' && next.externalBuyUrl
+                      ? { destinationUrl: next.externalBuyUrl }
+                      : {}),
+                  }))
+                }
+                onDestinationUrlChange={(url) =>
+                  setCreative((prev) => ({ ...prev, destinationUrl: url }))
+                }
+              />
+              {(() => {
+                const exp = creative.expressCheckout;
+                const isExpOn = Boolean(exp?.enabled && exp.mode !== 'external_link');
+                const hasRealUrl = Boolean(
+                  creative.destinationUrl &&
+                    creative.destinationUrl.trim() &&
+                    creative.destinationUrl.trim() !== 'https://exemple-boutique.com'
+                );
+                const isExtOn =
+                  !isExpOn &&
+                  (exp?.externalLinkEnabled === undefined ? hasRealUrl : Boolean(exp?.externalLinkEnabled));
+                if (!isExtOn && !(isExpOn && exp?.mode === 'hybrid')) return null;
+                if (!hasRealUrl) return null;
+                return (
+                  <LandingPageIntelCard
+                    destinationUrl={creative.destinationUrl}
+                    adHeadline={creative.headline}
+                    adBody={creative.bodyText}
+                    ctaText={creative.ctaText}
+                  />
+                );
+              })()}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2415,11 +2902,14 @@ export function CampaignBuilder({
                     <button
                       type="button"
                       disabled={mediaUploading}
-                      onClick={() => setShowMediaChoiceModal(true)}
+                      onClick={() => {
+                        setMediaPickerTarget('ad');
+                        setShowMediaChoiceModal(true);
+                      }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg cursor-pointer shrink-0 whitespace-nowrap transition-colors"
                     >
                       <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                      {mediaUploading ? 'Compression...' : 'Média'}
+                      {mediaUploading ? 'Envoi...' : 'Média'}
                     </button>
                   </div>
                   {creative.mediaUrl && (
@@ -2922,11 +3412,33 @@ export function CampaignBuilder({
                 )}
               </div>
             </div>
+            </>
+            )}
           </div>
 
           {/* Zone, Budget & Targeting */}
           <div className={`bg-white border border-slate-200 rounded-xl p-5 space-y-4 ${highlightRemaining ? 'ring-4 ring-emerald-500 bg-emerald-50/20 shadow-xl animate-pulse' : ''}`}>
-            <h3 className="text-sm font-bold text-slate-900">Pays, Budget & Tarification</h3>
+            <button
+              type="button"
+              onClick={() => toggleSection('budget')}
+              aria-expanded={openSections.budget}
+              className="w-full flex items-center justify-between gap-3 text-left cursor-pointer group"
+            >
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900">Pays, Budget &amp; Tarification</h3>
+                {!openSections.budget && (
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
+                    {countryCode} · {formatMoney(budgetTotalMinor, currency)} · {durationDays} jour(s) · {billingModel}
+                  </p>
+                )}
+              </div>
+              <span className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-slate-200 flex items-center justify-center text-slate-600 shrink-0 transition-colors">
+                {openSections.budget ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            </button>
+
+            {openSections.budget && (
+            <>
 
             {isAdminUser && (
               <div className="bg-slate-900 text-white rounded-xl p-3.5 space-y-2">
@@ -2989,7 +3501,7 @@ export function CampaignBuilder({
                       ? Math.ceil(Math.max(resolvedPricing?.minRateMinor ?? 1, unitPriceMinor || 1) * 1000)
                       : billingModel.toUpperCase() === 'CPM'
                       ? Math.ceil(Math.max(resolvedPricing?.minRateMinor ?? 1000, unitPriceMinor || 1000))
-                      : 100
+                      : currencyThresholds.minCampaignBudgetMinor
                   }
                   value={budgetTotalMinor}
                   onChange={(e) => {
@@ -3208,6 +3720,8 @@ export function CampaignBuilder({
                 </div>
               );
             })()}
+            </>
+            )}
           </div>
 
           <TargetingBuilder countryCode={countryCode} value={targeting} onChange={setTargeting} />
@@ -3215,20 +3729,39 @@ export function CampaignBuilder({
           {/* Forecast & Smart Matching Preview */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Estimation des résultats &amp; Éditeurs adaptés</h3>
-                <p className="text-xs text-slate-500">
-                  Estime vos clics et ventes selon 3 scénarios et vous propose les éditeurs les mieux adaptés avant tout paiement.
-                </p>
-              </div>
               <button
                 type="button"
-                onClick={handleRunForecastAndMatch}
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg"
+                onClick={() => toggleSection('forecast')}
+                aria-expanded={openSections.forecast}
+                className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer group"
               >
-                Calculer les résultats estimés
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900">Estimation des résultats &amp; Éditeurs adaptés</h3>
+                  <p className="text-xs text-slate-500 truncate">
+                    {openSections.forecast
+                      ? 'Estime vos clics et ventes selon 3 scénarios et vous propose les éditeurs les mieux adaptés avant tout paiement.'
+                      : matchedPublishers.length > 0
+                      ? `${matchedPublishers.length} éditeur(s) compatibles · ${selectedPublisherIds.length} sélectionné(s)`
+                      : 'Cliquez pour afficher les prévisions et éditeurs recommandés'}
+                  </p>
+                </div>
+                <span className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-slate-200 flex items-center justify-center text-slate-600 shrink-0 transition-colors">
+                  {openSections.forecast ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </span>
               </button>
+              {openSections.forecast && (
+                <button
+                  type="button"
+                  onClick={handleRunForecastAndMatch}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg"
+                >
+                  Calculer les résultats estimés
+                </button>
+              )}
             </div>
+
+            {openSections.forecast && (
+            <>
 
             {targetingAnalysis && (
               <div className={`border rounded-lg p-3 text-xs space-y-1 ${targetingAnalysis.valid ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'}`}>
@@ -3330,25 +3863,42 @@ export function CampaignBuilder({
                 </div>
               </div>
             )}
+            </>
+            )}
           </div>
 
           {/* Admin-Configured Advertiser Payment Method Selector */}
           {!(isAdminUser && skipPayment) && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <CreditCard className="w-4 h-4 text-emerald-600" />
-                  <div>
+              <button
+                type="button"
+                onClick={() => toggleSection('payment')}
+                aria-expanded={openSections.payment}
+                className="w-full flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer group"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <CreditCard className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div className="min-w-0">
                     <h3 className="text-sm font-bold text-slate-900">Mode de paiement de l’annonce *</h3>
-                    <p className="text-[11px] text-slate-500">
-                      Modes actifs configurés par l’administrateur · Sélectionnez 1 mode pour régler votre campagne.
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {openSections.payment
+                        ? 'Sélectionnez le mode utilisé pour régler votre campagne.'
+                        : paymentMethods.find((m) => m.id === selectedPaymentMethodId)?.name || 'Portefeuille WhatsAds'}
                     </p>
                   </div>
                 </div>
-                <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-[11px] font-mono font-bold">
-                  {countryCode} · {currency}
-                </span>
-              </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-[11px] font-mono font-bold">
+                    {countryCode} · {currency}
+                  </span>
+                  <span className="w-8 h-8 rounded-lg bg-slate-100 group-hover:bg-slate-200 flex items-center justify-center text-slate-600 transition-colors">
+                    {openSections.payment ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  </span>
+                </div>
+              </button>
+
+              {openSections.payment && (
+              <>
 
               {paymentMethods.length === 0 ? (
                 <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
@@ -3499,6 +4049,8 @@ export function CampaignBuilder({
                   </div>
                 </>
               )}
+              </>
+              )}
             </div>
           )}
 
@@ -3530,9 +4082,18 @@ export function CampaignBuilder({
 
         {/* Right Sticky Live Ad Preview Column */}
         <div className="lg:col-span-5 lg:sticky lg:top-20">
-          <LiveAdPreview creative={creative} channelType={channelType} />
+          <LiveAdPreview creative={creative} channelType={channelType} currency={currency} campaignTitle={title} />
         </div>
       </div>
+
+      <input
+        ref={expressMediaFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleExpressMediaFileUpload}
+        disabled={mediaUploading}
+        className="hidden"
+      />
 
       <ConfirmModal
         {...confirmState}
@@ -3549,8 +4110,14 @@ export function CampaignBuilder({
           <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 space-y-3 shadow-2xl border border-slate-200">
             <div className="flex items-center justify-between">
               <div>
-                <h4 className="text-sm font-bold text-slate-900">Ajouter un média publicitaire</h4>
-                <p className="text-xs text-slate-500">Choisissez comment préparer votre visuel ou musique</p>
+                <h4 className="text-sm font-bold text-slate-900">
+                  {mediaPickerTarget === 'express_main'
+                    ? 'Ajouter la photo du produit'
+                    : mediaPickerTarget === 'express_gallery'
+                    ? 'Ajouter une photo à la galerie'
+                    : 'Ajouter un média publicitaire'}
+                </h4>
+                <p className="text-xs text-slate-500">Choisissez comment préparer votre visuel</p>
               </div>
               <button
                 type="button"
@@ -3573,9 +4140,9 @@ export function CampaignBuilder({
                       <Wand2 className="w-5 h-5 text-white" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-extrabold">Créer avec Studio Créa (Interne &amp; IA)</div>
+                      <div className="text-xs font-extrabold">Créer avec Studio Créa</div>
                       <div className="text-[11px] text-emerald-100 truncate">
-                        Détourage zéro-perte, retouche Local ou FLUX, catalogue QR, mannequin &amp; vidéo
+                        Retouche photo, visuels prêts, catalogue et vidéo
                       </div>
                     </div>
                   </div>
@@ -3587,7 +4154,11 @@ export function CampaignBuilder({
                 type="button"
                 onClick={() => {
                   setShowMediaChoiceModal(false);
-                  mediaFileInputRef.current?.click();
+                  if (mediaPickerTarget === 'express_main' || mediaPickerTarget === 'express_gallery') {
+                    expressMediaFileInputRef.current?.click();
+                  } else {
+                    mediaFileInputRef.current?.click();
+                  }
                 }}
                 className="w-full min-h-[56px] p-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-900 text-left flex items-center gap-3 transition-colors"
               >
@@ -3595,9 +4166,11 @@ export function CampaignBuilder({
                   <Upload className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold">Importer un fichier (Upload)</div>
+                  <div className="text-xs font-bold">Importer depuis mon appareil</div>
                   <div className="text-[11px] text-slate-500 truncate">
-                    Photo, vidéo ou musique depuis votre appareil (compression auto)
+                    {mediaPickerTarget === 'ad'
+                      ? 'Photo, vidéo ou musique (ajustement automatique de la taille)'
+                      : 'Photo produit depuis votre téléphone ou ordinateur'}
                   </div>
                 </div>
               </button>
@@ -3697,6 +4270,35 @@ export function CampaignBuilder({
                                     studioAssetIds: Array.from(new Set([...(prev.studioAssetIds || []), item.id])),
                                   }));
                                   setSuccessMsg(`Variante "${item.title}" rattachée à votre campagne.`);
+                                } else if (
+                                  mediaPickerTarget === 'express_main' ||
+                                  mediaPickerTarget === 'express_gallery'
+                                ) {
+                                  const target = mediaPickerTarget;
+                                  setCreative((prev) => {
+                                    const exp = prev.expressCheckout;
+                                    if (!exp) return prev;
+                                    if (target === 'express_gallery') {
+                                      const gallery = Array.from(
+                                        new Set([...(exp.galleryUrls || []), item.unlockedUrl!])
+                                      ).slice(0, 6);
+                                      return { ...prev, expressCheckout: { ...exp, galleryUrls: gallery } };
+                                    }
+                                    return {
+                                      ...prev,
+                                      expressCheckout: {
+                                        ...exp,
+                                        imageUrl: item.unlockedUrl!,
+                                        studioAssetId: item.id,
+                                      },
+                                    };
+                                  });
+                                  setMediaPickerTarget('ad');
+                                  setSuccessMsg(
+                                    target === 'express_gallery'
+                                      ? `"${item.title}" ajoutée à la galerie produit.`
+                                      : `"${item.title}" sélectionnée comme photo du produit.`
+                                  );
                                 } else {
                                   setCreative((prev) => ({
                                     ...prev,
@@ -3840,7 +4442,7 @@ export function CampaignBuilder({
       <GlobalPaymentModal
         isOpen={showPaymentModal}
         onClose={() => setShowPaymentModal(false)}
-        initialAmountMinor={Math.max(500, budgetTotalMinor - (walletBalance?.available_minor || 0))}
+        initialAmountMinor={Math.max(currencyThresholds.minDepositModalMinor, budgetTotalMinor - (walletBalance?.available_minor || 0))}
         currency={currency}
         countryCode={countryCode || defaultCountry}
         campaignTitle={title || creative.headline || 'Campagne WhatsAds'}

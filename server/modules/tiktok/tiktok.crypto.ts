@@ -1,5 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
+import { decryptSensitivePii, encryptSensitivePii } from '../security/piiCrypto.ts';
 import { resolvePublicBaseUrl } from '../site/siteConfig.service.ts';
 
 let cachedPersistedStateSecret: string | null = null;
@@ -10,14 +13,18 @@ function readOrCreateSystemSecret(settingKey: string): string {
     const db = getDb();
     const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(settingKey) as { value: string } | undefined;
     if (row?.value?.trim()) {
-      return row.value.trim();
+      const raw = row.value.trim();
+      return settingKey === 'oauth_state_secret' ? decryptSensitivePii(raw) || raw : raw;
     }
     const generated = randomBytes(32).toString('hex');
+    const toStore = settingKey === 'oauth_state_secret' ? encryptSensitivePii(generated) : generated;
     db.prepare(`INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)`).run(
       settingKey,
-      generated,
+      toStore,
       new Date().toISOString()
     );
+    invalidateDynamicConfigCache(['system_settings']);
+    schedulePostgresTablesSync(['system_settings'], 250);
     return generated;
   } catch {
     return randomBytes(32).toString('hex');

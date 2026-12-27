@@ -27,15 +27,18 @@ import {
   FileText,
   AlertTriangle,
   BookOpen,
+  Pause,
+  Play,
   Square,
   Store,
   Activity,
+  ShoppingBag,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
 import { OTHER_COUNTRIES, PRIORITY_COUNTRIES } from '../lib/targetingCatalog.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
-import { exportHtmlToPdf } from '../lib/pdfExport.ts';
+import { escapeHtml, exportHtmlToPdf } from '../lib/pdfExport.ts';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
 import { TipInPushBanner, TipsPanel } from './TipsPanel.tsx';
 import { AppDownloadLinksBar } from './AppDownloadLinksBar.tsx';
@@ -44,6 +47,7 @@ import { TikTokConnectPanel } from './TikTokConnectPanel.tsx';
 import { CommunityWorkspacePanel } from './CommunityWorkspacePanel.tsx';
 import { RoleGuidePanel } from './RoleGuidePanel.tsx';
 import { AgencySpectatorsPanel } from './AgencySpectatorsPanel.tsx';
+import { ExpressProductEditModal } from './ExpressProductEditModal.tsx';
 const LazyLocalCommercePanel = React.lazy(() =>
   import('./LocalCommercePanel.tsx').then((m) => ({ default: m.LocalCommercePanel }))
 );
@@ -147,6 +151,9 @@ interface AgencyData {
     budget_spent_minor: number;
     currency: string;
     status: string;
+    moderation_status?: string;
+    moderation_note?: string | null;
+    creative_json?: string;
     valid_clicks?: number;
     valid_leads?: number;
     valid_conversions?: number;
@@ -227,6 +234,14 @@ export function AgencyWorkspace({
   const [selectedWorkspaceCampaignId, setSelectedWorkspaceCampaignId] = useState<string>('ALL');
   const [mapBusinessId, setMapBusinessId] = useState<string | undefined>(undefined);
   const [mapDomainPreset, setMapDomainPreset] = useState<'all' | 'social' | 'web_ads' | 'smart_links' | 'local_commerce'>('all');
+  const [expressEditCamp, setExpressEditCamp] = useState<AgencyData['campaigns'][number] | null>(null);
+  const [editingRevisionCamp, setEditingRevisionCamp] = useState<AgencyData['campaigns'][number] | null>(null);
+  const [revTitle, setRevTitle] = useState('');
+  const [revHeadline, setRevHeadline] = useState('');
+  const [revBody, setRevBody] = useState('');
+  const [revMediaUrl, setRevMediaUrl] = useState('');
+  const [revSubmitting, setRevSubmitting] = useState(false);
+  const [uploadingRevMedia, setUploadingRevMedia] = useState(false);
   const [webAdsPrefill, setWebAdsPrefill] = useState<{
     url?: string;
     name?: string;
@@ -356,6 +371,92 @@ export function AgencyWorkspace({
     });
   };
 
+  const handleToggleAgencyCampaignStatus = (c: AgencyData['campaigns'][number]) => {
+    const next = c.status === 'active' ? 'paused' : 'active';
+    askConfirm({
+      title: next === 'paused' ? 'Mettre la campagne en pause' : 'Réactiver la campagne',
+      message:
+        next === 'paused'
+          ? `Suspendre temporairement la diffusion de « ${c.title} » ?`
+          : `Relancer la diffusion de « ${c.title} » ?`,
+      confirmLabel: next === 'paused' ? 'Mettre en pause' : 'Réactiver',
+      onConfirm: async () => {
+        try {
+          await apiRequest(`/api/v1/campaigns/${c.id}/status`, {
+            method: 'PATCH',
+            body: { status: next },
+          });
+          setMsg(next === 'paused' ? `Campagne « ${c.title} » mise en pause.` : `Campagne « ${c.title} » réactivée.`);
+          loadAgency();
+        } catch (e: unknown) {
+          setErr(e instanceof Error ? e.message : 'Erreur lors du changement de statut.');
+        }
+      },
+    });
+  };
+
+  const handleStartAgencyRevision = (c: AgencyData['campaigns'][number]) => {
+    setEditingRevisionCamp(c);
+    setRevTitle(c.title);
+    let parsedCreative = { headline: '', bodyText: '', mediaUrl: '' };
+    try {
+      if (c.creative_json) parsedCreative = JSON.parse(c.creative_json);
+    } catch {
+      parsedCreative = { headline: '', bodyText: '', mediaUrl: '' };
+    }
+    setRevHeadline(parsedCreative.headline || c.title);
+    setRevBody(parsedCreative.bodyText || '');
+    setRevMediaUrl(parsedCreative.mediaUrl || '');
+  };
+
+  const handleUploadAgencyRevMedia = async (file: File) => {
+    setUploadingRevMedia(true);
+    setErr(null);
+    try {
+      const uploaded = await uploadMediaFile(file);
+      setRevMediaUrl(uploaded.secureUrl);
+      setMsg('Média de révision importé.');
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : 'Impossible d’importer le média.');
+    } finally {
+      setUploadingRevMedia(false);
+    }
+  };
+
+  const handleSubmitAgencyRevision = (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingRevisionCamp) return;
+    askConfirm({
+      title: 'Renvoyer la campagne corrigée',
+      message: 'Transmettre cette version corrigée à l’équipe de modération WhatsAds ?',
+      confirmLabel: 'Envoyer pour validation',
+      onConfirm: async () => {
+        setRevSubmitting(true);
+        setErr(null);
+        try {
+          await apiRequest(`/api/v1/advertiser/campaigns/${editingRevisionCamp.id}/resubmit`, {
+            method: 'PUT',
+            body: {
+              title: revTitle,
+              creative: {
+                headline: revHeadline,
+                bodyText: revBody,
+                mediaUrl: revMediaUrl,
+              },
+            },
+          });
+          setEditingRevisionCamp(null);
+          setMsg('Campagne corrigée et renvoyée pour modération.');
+          loadAgency();
+        } catch (e: unknown) {
+          setErr(e instanceof Error ? e.message : 'Erreur lors du renvoi pour modération.');
+        } finally {
+          setRevSubmitting(false);
+        }
+      },
+    });
+  };
+
   const handleStopAgencyWebCampaign = (wc: NonNullable<AgencyData['webCampaigns']>[number]) => {
     askConfirm({
       title: `Arrêter la campagne Web « ${wc.title} » ?`,
@@ -455,27 +556,27 @@ export function AgencyWorkspace({
     const rowsHtml = items
       .map(
         (li) =>
-          `<tr><td>${li.title}</td><td>${li.clientName || inv.client_name || 'Client'}</td><td>${li.channelType} · ${li.billingModel}</td><td style="text-align:right"><strong>${formatMoney(li.amountMinor, inv.currency)}</strong></td></tr>`
+          `<tr><td>${escapeHtml(li.title)}</td><td>${escapeHtml(li.clientName || inv.client_name || 'Client')}</td><td>${escapeHtml(li.channelType)} · ${escapeHtml(li.billingModel)}</td><td style="text-align:right"><strong>${escapeHtml(formatMoney(li.amountMinor, inv.currency))}</strong></td></tr>`
       )
       .join('');
     exportHtmlToPdf(
       `${inv.invoice_type === 'proforma' ? 'FACTURE PROFORMA' : 'FACTURE MENSUELLE AGENCE'} — ${inv.invoice_number}`,
       `
-        <p><strong>Agence émettrice :</strong> ${orgName || 'Agence WhatsAds'}${taxId ? ` · IFU : ${taxId}` : ''}${billingAddress ? ` · ${billingAddress}` : ''}</p>
-        <p><strong>Client :</strong> ${inv.client_name || 'Consolidé Multi-Clients'} · <strong>Période :</strong> ${inv.period_month} · <strong>Émise le :</strong> ${formatDateTime(inv.issued_at)}</p>
+        <p><strong>Agence émettrice :</strong> ${escapeHtml(orgName || 'Agence WhatsAds')}${taxId ? ` · IFU : ${escapeHtml(taxId)}` : ''}${billingAddress ? ` · ${escapeHtml(billingAddress)}` : ''}</p>
+        <p><strong>Client :</strong> ${escapeHtml(inv.client_name || 'Consolidé Multi-Clients')} · <strong>Période :</strong> ${escapeHtml(inv.period_month)} · <strong>Émise le :</strong> ${escapeHtml(formatDateTime(inv.issued_at))}</p>
         <table>
           <thead><tr><th>Campagne</th><th>Client</th><th>Canal / Modèle</th><th style="text-align:right">Montant</th></tr></thead>
           <tbody>${rowsHtml || '<tr><td colspan="4">Aucune campagne facturée sur cette période.</td></tr>'}</tbody>
         </table>
         <table style="margin-top:14px">
           <tbody>
-            <tr><td>Sous-total média</td><td style="text-align:right">${formatMoney(inv.subtotal_minor, inv.currency)}</td></tr>
-            <tr><td>Honoraires gestion agence</td><td style="text-align:right">${formatMoney(inv.agency_fee_minor, inv.currency)}</td></tr>
-            <tr><td>TVA / Taxes</td><td style="text-align:right">${formatMoney(inv.tax_minor, inv.currency)}</td></tr>
-            <tr><td><strong>Total TTC</strong></td><td style="text-align:right"><strong>${formatMoney(inv.total_minor, inv.currency)}</strong></td></tr>
+            <tr><td>Sous-total média</td><td style="text-align:right">${escapeHtml(formatMoney(inv.subtotal_minor, inv.currency))}</td></tr>
+            <tr><td>Honoraires gestion agence</td><td style="text-align:right">${escapeHtml(formatMoney(inv.agency_fee_minor, inv.currency))}</td></tr>
+            <tr><td>TVA / Taxes</td><td style="text-align:right">${escapeHtml(formatMoney(inv.tax_minor, inv.currency))}</td></tr>
+            <tr><td><strong>Total TTC</strong></td><td style="text-align:right"><strong>${escapeHtml(formatMoney(inv.total_minor, inv.currency))}</strong></td></tr>
           </tbody>
         </table>
-        ${inv.notes ? `<p style="margin-top:10px"><strong>Notes :</strong> ${inv.notes}</p>` : ''}
+        ${inv.notes ? `<p style="margin-top:10px"><strong>Notes :</strong> ${escapeHtml(inv.notes)}</p>` : ''}
       `
     );
   };
@@ -743,11 +844,11 @@ export function AgencyWorkspace({
             .map(
               (c) => `
               <tr>
-                <td><strong>${c.title}</strong></td>
-                <td>${c.client_name || 'Compte propre'}</td>
-                <td>${c.status}</td>
-                <td style="text-align:right">${c.budget_total_minor} ${c.currency}</td>
-                <td style="text-align:right"><strong>${c.budget_spent_minor} ${c.currency}</strong></td>
+                <td><strong>${escapeHtml(c.title)}</strong></td>
+                <td>${escapeHtml(c.client_name || 'Compte propre')}</td>
+                <td>${escapeHtml(c.status)}</td>
+                <td style="text-align:right">${Number(c.budget_total_minor)} ${escapeHtml(c.currency)}</td>
+                <td style="text-align:right"><strong>${Number(c.budget_spent_minor)} ${escapeHtml(c.currency)}</strong></td>
               </tr>
             `
             )
@@ -755,8 +856,8 @@ export function AgencyWorkspace({
           exportHtmlToPdf(
             `Rapport Agence — ${data.organizations[0]?.name || 'WhatsAds'}`,
             `
-            <p><strong>Commission Agence :</strong> ${(Number(clientFeeBps) / 100).toFixed(2)}% · <strong>Date :</strong> ${new Date().toLocaleDateString('fr-FR')}</p>
-            <p><strong>Budget Total Géré :</strong> ${totalBudget} ${primaryCurrency} · <strong>Dépensé :</strong> ${totalSpent} ${primaryCurrency}</p>
+            <p><strong>Commission Agence :</strong> ${(Number(clientFeeBps) / 100).toFixed(2)}% · <strong>Date :</strong> ${escapeHtml(new Date().toLocaleDateString('fr-FR'))}</p>
+            <p><strong>Budget Total Géré :</strong> ${Number(totalBudget)} ${escapeHtml(primaryCurrency)} · <strong>Dépensé :</strong> ${Number(totalSpent)} ${escapeHtml(primaryCurrency)}</p>
             <table>
               <thead>
                 <tr>
@@ -2163,8 +2264,17 @@ export function AgencyWorkspace({
                                 ? 'Arrêt en cours'
                                 : c.status === 'cancelled'
                                 ? 'Arrêtée'
+                                : c.status === 'paused'
+                                ? 'En pause'
                                 : c.status}
                             </span>
+                            {c.moderation_status === 'needs_revision' && (
+                              <div className="mt-1">
+                                <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 font-sans">
+                                  À corriger
+                                </span>
+                              </div>
+                            )}
                             {c.collectiveGoal && (
                               <div className="mt-1 text-[10px] text-slate-600 font-sans">
                                 {c.collectiveGoal.activePublishersCount} éditeur(s) · {c.collectiveGoal.progressPercent}% · Clôture 100 %
@@ -2186,12 +2296,39 @@ export function AgencyWorkspace({
                             {formatMoney(c.budget_spent_minor, c.currency)}
                           </td>
                           <td className="py-2.5 px-2 text-right">
-                            <div className="inline-flex items-center gap-1.5">
+                            <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                              {c.moderation_status === 'needs_revision' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartAgencyRevision(c)}
+                                  className="px-2 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3 h-3" /> Corriger
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setExpressEditCamp(c)}
+                                title="Modifier le produit express et le stock"
+                                className="px-2 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <ShoppingBag className="w-3 h-3" /> Produit
+                              </button>
+                              {(c.status === 'active' || c.status === 'paused') && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleAgencyCampaignStatus(c)}
+                                  className="px-2 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  {c.status === 'active' ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                                  {c.status === 'active' ? 'Pause' : 'Réactiver'}
+                                </button>
+                              )}
                               {['active', 'paused', 'draft'].includes(c.status) && (
                                 <button
                                   type="button"
                                   onClick={() => handleStopAgencyCampaign(c)}
-                                  className="px-2 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold inline-flex items-center gap-1"
+                                  className="px-2 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                                 >
                                   <Square className="w-3 h-3" /> Arrêter
                                 </button>
@@ -2511,6 +2648,133 @@ export function AgencyWorkspace({
           </form>
         </div>
       )}
+
+      {editingRevisionCamp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl overflow-hidden">
+            <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-amber-50 dark:bg-amber-950/40">
+              <div>
+                <h3 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
+                  <Edit3 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  Corriger et resoumettre la campagne client
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-300 mt-0.5">
+                  Appliquez les remarques de la modération avant réévaluation.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingRevisionCamp(null)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white font-bold text-sm"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitAgencyRevision} className="p-6 space-y-4 text-xs">
+              {editingRevisionCamp.moderation_note && (
+                <div className="p-3 rounded-2xl bg-amber-100/60 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200">
+                  <span className="font-bold block">Remarque de l’équipe de modération :</span>
+                  <p>{editingRevisionCamp.moderation_note}</p>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Titre de la campagne</label>
+                <input
+                  type="text"
+                  required
+                  value={revTitle}
+                  onChange={(e) => setRevTitle(e.target.value)}
+                  className="w-full h-11 border border-slate-300 rounded-2xl px-3.5"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Accroche visuelle (Titre créatif)</label>
+                <input
+                  type="text"
+                  required
+                  value={revHeadline}
+                  onChange={(e) => setRevHeadline(e.target.value)}
+                  className="w-full h-11 border border-slate-300 rounded-2xl px-3.5"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Texte du statut publicitaire</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={revBody}
+                  onChange={(e) => setRevBody(e.target.value)}
+                  className="w-full border border-slate-300 rounded-2xl p-3"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Média corrigé (Image ou vidéo)</label>
+                <div className="flex items-center gap-2 min-w-0">
+                  <input
+                    type="text"
+                    placeholder="https://... ou importer"
+                    value={revMediaUrl}
+                    onChange={(e) => setRevMediaUrl(e.target.value)}
+                    className="flex-1 min-w-0 h-11 border border-slate-300 rounded-2xl px-3.5"
+                  />
+                  <label className="inline-flex items-center justify-center gap-1.5 h-11 px-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer shrink-0">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingRevMedia ? '...' : 'Importer'}</span>
+                    <input
+                      type="file"
+                      accept="image/*,video/*,audio/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleUploadAgencyRevMedia(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingRevisionCamp(null)}
+                  className="px-4 py-2.5 border border-slate-300 text-slate-600 rounded-2xl font-semibold hover:bg-slate-50"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={revSubmitting}
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold flex items-center gap-2 shadow-sm"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${revSubmitting ? 'animate-spin' : ''}`} />
+                  {revSubmitting ? 'Transmission...' : 'Envoyer pour nouvelle vérification'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <ExpressProductEditModal
+        isOpen={Boolean(expressEditCamp)}
+        campaignId={expressEditCamp?.id || ''}
+        campaignTitle={expressEditCamp?.title || ''}
+        currency={expressEditCamp?.currency || 'XOF'}
+        creativeJson={expressEditCamp?.creative_json}
+        clientId={expressEditCamp?.client_id}
+        clientName={expressEditCamp?.client_name}
+        onClose={() => setExpressEditCamp(null)}
+        onSaved={() => {
+          setMsg('Produit express et stock du client mis à jour.');
+          loadAgency();
+        }}
+      />
 
       <ConfirmModal {...confirmModal} onClose={() => setConfirmModal((c) => ({ ...c, isOpen: false }))} />
     </div>

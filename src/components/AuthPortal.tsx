@@ -105,7 +105,11 @@ export function AuthPortal({
   const [resetCode, setResetCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [resetSuccessMsg, setResetSuccessMsg] = useState<string | null>(null);
-  const [bootstrapStatus, setBootstrapStatus] = useState<{ adminClaimed: boolean; envPasscodeConfigured: boolean } | null>(null);
+  const [bootstrapStatus, setBootstrapStatus] = useState<{
+    adminClaimed: boolean;
+    envPasscodeConfigured: boolean;
+    bootstrapAllowedInCurrentEnv?: boolean;
+  } | null>(null);
   const [testAccounts, setTestAccounts] = useState<
     Array<{ role: string; label: string; email: string; password: string; countryCode: string }>
   >([]);
@@ -113,10 +117,11 @@ export function AuthPortal({
   const [loading, setLoading] = useState(false);
   const [passkeyLoading, setPasskeyLoading] = useState(false);
   const [socialLoading, setSocialLoading] = useState<'google' | 'facebook' | null>(null);
+  const [oauthFallbackUrl, setOauthFallbackUrl] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    apiRequest<{ adminClaimed: boolean; envPasscodeConfigured: boolean }>('/api/v1/auth/bootstrap-status')
+    apiRequest<{ adminClaimed: boolean; envPasscodeConfigured: boolean; bootstrapAllowedInCurrentEnv?: boolean }>('/api/v1/auth/bootstrap-status')
       .then((res) => {
         if (!cancelled) setBootstrapStatus(res);
       })
@@ -171,9 +176,8 @@ export function AuthPortal({
       try {
         const parsed = new URL(originRaw);
         return (
-          parsed.hostname === 'localhost' ||
-          parsed.hostname === '127.0.0.1' ||
-          parsed.hostname.endsWith('.run.app')
+          (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+          (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
         );
       } catch {
         return false;
@@ -186,17 +190,20 @@ export function AuthPortal({
       }
       if (event.data?.type === 'WHATSADS_OAUTH_SUCCESS' && event.data.token && event.data.user) {
         setSocialLoading(null);
+        setOauthFallbackUrl(null);
         setPendingOAuthMfaToken(null);
         setAuthToken(event.data.token);
         onAuthenticated(event.data.user as AuthSessionUser);
       } else if (event.data?.type === 'WHATSADS_OAUTH_MFA_REQUIRED' && event.data.token) {
         setSocialLoading(null);
+        setOauthFallbackUrl(null);
         setPendingOAuthMfaToken(String(event.data.token));
         setMode('login');
         setMfaPrompt(true);
         setError('Veuillez saisir votre code MFA TOTP à 6 chiffres pour finaliser la connexion.');
       } else if (event.data?.type === 'WHATSADS_OAUTH_ERROR') {
         setSocialLoading(null);
+        setOauthFallbackUrl(null);
         setError(toFrenchErrorMessage(event.data.error, 'Connexion sociale annulée ou refusée.'));
       }
     };
@@ -206,6 +213,7 @@ export function AuthPortal({
 
   const handleSocialAuth = async (provider: 'google' | 'facebook') => {
     setError(null);
+    setOauthFallbackUrl(null);
     setSocialLoading(provider);
     try {
       const params = new URLSearchParams({ role, countryCode });
@@ -227,7 +235,8 @@ export function AuthPortal({
       const popup = window.open(data.url, 'whatsads_oauth', 'width=540,height=680');
       if (!popup) {
         setSocialLoading(null);
-        setError('Veuillez autoriser l’ouverture des fenêtres pop-up pour finaliser la connexion.');
+        setOauthFallbackUrl(data.url);
+        setError('Fenêtre bloquée par le navigateur : cliquez sur le lien ci-dessous pour ouvrir la connexion dans un nouvel onglet.');
         return;
       }
 
@@ -589,7 +598,7 @@ export function AuthPortal({
               >
                 {t.tabRegister}
               </button>
-              {bootstrapStatus && !bootstrapStatus.adminClaimed && (
+              {bootstrapStatus && !bootstrapStatus.adminClaimed && bootstrapStatus.bootstrapAllowedInCurrentEnv !== false && (
                 <button
                   type="button"
                   onClick={() => {
@@ -609,8 +618,18 @@ export function AuthPortal({
             </div>
 
             {error && (
-              <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium rounded-xl p-3.5">
-                {error}
+              <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium rounded-xl p-3.5 space-y-2">
+                <div>{error}</div>
+                {oauthFallbackUrl && (
+                  <a
+                    href={oauthFallbackUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold"
+                  >
+                    Ouvrir la connexion dans un nouvel onglet
+                  </a>
+                )}
               </div>
             )}
 

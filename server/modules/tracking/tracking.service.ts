@@ -2,13 +2,15 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import type { IncomingHttpHeaders } from 'node:http';
 import QRCode from 'qrcode';
 import { getDb, withTransaction } from '../../db/client.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
 import { settleBillableTrackingEvent, settleSponsoredAdminTrackingEvent } from '../finance/ledger.service.ts';
 import { computePublisherTrustScore } from '../reputation/reputation.service.ts';
 import { recordPublisherAudienceSignal } from '../targeting/audienceLearning.service.ts';
 import { broadcastToUsers, sendNotification } from '../notifications/notifications.service.ts';
 import { recordWeeklyActivityStreak, rewardReferralIfQualified } from '../community/community.service.ts';
 import { extractRequestTelemetry, WORLD_COUNTRY_META } from './telemetry.service.ts';
-import { decryptSensitivePii } from '../security/piiCrypto.ts';
+import { decryptSensitivePii, encryptSensitivePii } from '../security/piiCrypto.ts';
 import { applyTikTokWhatsAppBridge } from '../tiktok/tiktokUgc.service.ts';
 import {
   checkAndAutoCloseCampaignIfGoalReached,
@@ -173,6 +175,28 @@ function getTrackingPostbackSecret(): string {
     return decryptSensitivePii(row?.value);
   } catch {
     return '';
+  }
+}
+
+export function getOrCreateTrackingPostbackSecret(): string {
+  const existing = getTrackingPostbackSecret();
+  if (existing) return existing;
+  const generated = randomBytes(32).toString('hex');
+  try {
+    const db = getDb();
+    const res = db
+      .prepare(
+        "INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('tracking_postback_secret', ?, ?)"
+      )
+      .run(encryptSensitivePii(generated), new Date().toISOString());
+    if (res.changes > 0) {
+      invalidateDynamicConfigCache(['system_settings']);
+      schedulePostgresTablesSync(['system_settings'], 250);
+    }
+    const saved = getTrackingPostbackSecret();
+    return saved || generated;
+  } catch {
+    return generated;
   }
 }
 

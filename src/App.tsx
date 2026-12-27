@@ -538,6 +538,7 @@ export default function App() {
   const [phoneCertReason, setPhoneCertReason] = useState<string | null>(null);
   const [studioCampaignContext, setStudioCampaignContext] = useState<AiStudioCampaignContext | null>(null);
   const [pendingStudioReturn, setPendingStudioReturn] = useState<AiStudioCampaignReturnPayload | null>(null);
+  const [editingDraftCampaignId, setEditingDraftCampaignId] = useState<string | null>(null);
 
   const handleLanguageChange = (nextLang: AppLanguage, autoMode = false) => {
     const resolved = normalizeAppLanguageCode(autoMode ? nextLang || detectBrowserLanguage() : nextLang);
@@ -1971,6 +1972,14 @@ export default function App() {
 
     if (viewHint === 'tips' || textHint.includes('astuce')) {
       setActiveTab('tips');
+    } else if (viewHint === 'local_commerce') {
+      if (user.role === 'agency') {
+        setAgencyTabIntent('local_commerce');
+        setAgencyClientsNonce((n) => n + 1);
+      } else {
+        setAdvertiserLocalNonce((n) => Math.max(Date.now(), n + 1));
+      }
+      setActiveTab('local_commerce');
     } else if (viewHint === 'wallet' || textHint.includes('paiement') || textHint.includes('solde') || textHint.includes('dépôt')) {
       setActiveTab('wallet');
     } else if (viewHint === 'agency' || (user.role === 'agency' && textHint.includes('agence'))) {
@@ -2323,7 +2332,7 @@ export default function App() {
             {activeTab === 'overview' && (
               <AdvertiserWorkspace
                 requestedTab={
-                  advertiserWebAdsNonce >= advertiserLocalNonce && advertiserWebAdsNonce > advertiserTipsNonce
+                  advertiserWebAdsNonce > advertiserLocalNonce && advertiserWebAdsNonce > advertiserTipsNonce
                     ? 'web_ads'
                     : advertiserLocalNonce > advertiserTipsNonce
                       ? 'local_commerce'
@@ -2334,9 +2343,14 @@ export default function App() {
                 requestedTabNonce={Math.max(advertiserTipsNonce, advertiserLocalNonce, advertiserWebAdsNonce)}
                 initialWebPrefill={webAdsBuilderPrefill}
                 onCreateCampaign={(prefill) => {
+                  setEditingDraftCampaignId(null);
                   if (prefill && (prefill.url || prefill.name)) {
                     setStorefrontCampaignPrefill({ ...prefill, nonce: Date.now() });
                   }
+                  setActiveTab('builder');
+                }}
+                onEditDraftCampaign={(campaignId) => {
+                  setEditingDraftCampaignId(campaignId);
                   setActiveTab('builder');
                 }}
                 onOpenStudio={() => setActiveTab('ai_studio')}
@@ -2351,9 +2365,14 @@ export default function App() {
               <AdvertiserWorkspace
                 initialTab="profile"
                 onCreateCampaign={(prefill) => {
+                  setEditingDraftCampaignId(null);
                   if (prefill && (prefill.url || prefill.name)) {
                     setStorefrontCampaignPrefill({ ...prefill, nonce: Date.now() });
                   }
+                  setActiveTab('builder');
+                }}
+                onEditDraftCampaign={(campaignId) => {
+                  setEditingDraftCampaignId(campaignId);
                   setActiveTab('builder');
                 }}
                 onUserFullNameChange={(fn) => setUser((prev) => (prev ? { ...prev, fullName: fn } : prev))}
@@ -2364,9 +2383,12 @@ export default function App() {
                 defaultCountry={user.countryCode}
                 userRole={user.role}
                 highlightRemaining={highlightCampaignBuilder}
+                editingDraftCampaignId={editingDraftCampaignId}
+                onClearEditingDraft={() => setEditingDraftCampaignId(null)}
                 initialStorefrontPrefill={storefrontCampaignPrefill}
                 onConsumedStorefrontPrefill={() => setStorefrontCampaignPrefill(null)}
                 onCampaignCreated={() => {
+                  setEditingDraftCampaignId(null);
                   setHighlightCampaignBuilder(false);
                   setStudioCampaignContext(null);
                   setPendingStudioReturn(null);

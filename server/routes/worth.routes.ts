@@ -29,6 +29,11 @@ import {
   settleWorthDocumentedViews,
 } from '../modules/finance/ledger.service.ts';
 import { isAllowedMediaMime, uploadBufferToCloudflareR2 } from '../modules/media/cloudflare.service.ts';
+import {
+  compressImageBuffer,
+  compressPngLosslessForWatermark,
+  compressVideoBuffer,
+} from '../modules/media/mediaOptimizer.service.ts';
 import { sendNotification } from '../modules/notifications/notifications.service.ts';
 import { runAutoVerifiedBadgeSweep } from '../modules/reputation/verification.service.ts';
 import {
@@ -65,7 +70,7 @@ worthRouter.get('/consent/status', authenticateSession, async (req: AuthRequest,
       recordedAt: row?.recorded_at || null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur statut consentement.' });
+    res.status(500).json({ error: 'Erreur statut consentement.' });
   }
 });
 
@@ -157,7 +162,7 @@ worthRouter.post('/campaigns/:id/initialize', authenticateSession, requireRoles(
       schedulePreset,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur initialisation Worth.' });
+    res.status(500).json({ error: 'Erreur initialisation Worth.' });
   }
 });
 
@@ -209,32 +214,38 @@ worthRouter.post('/campaigns/:id/media-variants', authenticateSession, requireRo
   const watermarkedB64 = (variant as { watermarkedPngBase64?: string | null }).watermarkedPngBase64 ?? null;
   const needsAssetPersist = Boolean((variant as { needsAssetPersist?: boolean }).needsAssetPersist);
   if (watermarkedB64 && needsAssetPersist) {
+    const rawVariantBuf = Buffer.from(watermarkedB64, 'base64');
+    const losslessVariant = await compressPngLosslessForWatermark(rawVariantBuf);
+    const assetId = randomUUID();
+    const objectKey = `whatsads/variants/${camp.id}/${variant.variantId}.png`;
+    let r2Upload: Awaited<ReturnType<typeof uploadBufferToCloudflareR2>>;
     try {
-      const variantBuf = Buffer.from(watermarkedB64, 'base64');
-      const assetId = randomUUID();
-      const objectKey = `whatsads/variants/${camp.id}/${variant.variantId}.png`;
-      const r2Upload = await uploadBufferToCloudflareR2({
+      r2Upload = await uploadBufferToCloudflareR2({
         key: objectKey,
-        buffer: variantBuf,
+        buffer: losslessVariant.buffer,
         contentType: 'image/png',
-      }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
-
-      const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
-      const secureUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
-      const now = new Date().toISOString();
-
-      db.prepare(`
-        INSERT INTO media_assets (
-          id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
-          data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'image', 'image/png', ?, 'approved', ?)
-      `).run(assetId, req.user!.id, r2Upload.provider, objectKey, secureUrl, secureUrl, variantBuf.byteLength, now);
-
-      db.prepare('UPDATE worth_media_variants SET variant_media_url = ? WHERE id = ?').run(secureUrl, variant.variantId);
-      finalVariantUrl = secureUrl;
-    } catch {
-      // Fallback safely to baseMediaUrl if R2/storage write fails
+      });
+    } catch (storageErr: unknown) {
+      res.status(503).json({
+        error: storageErr instanceof Error ? storageErr.message : 'Stockage Backblaze B2 indisponible.',
+        code: 'STORAGE_UNAVAILABLE',
+      });
+      return;
     }
+
+    const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
+    const secureUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO media_assets (
+        id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+        data_base64, resource_type, mime_type, size_bytes, moderation_status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'image', 'image/png', ?, 'approved', ?)
+    `).run(assetId, req.user!.id, r2Upload.provider, objectKey, secureUrl, secureUrl, losslessVariant.buffer.byteLength, now);
+
+    db.prepare('UPDATE worth_media_variants SET variant_media_url = ? WHERE id = ?').run(secureUrl, variant.variantId);
+    finalVariantUrl = secureUrl;
   }
 
   schedulePostgresTablesSync(['worth_media_variants', 'worth_watermark_registry', 'media_assets'], 200);
@@ -390,15 +401,34 @@ worthRouter.post('/proofs', authenticateSession, requireRoles('publisher'), asyn
       return;
     }
 
-    // Store raw evidence in Cloudflare R2 (or local media_assets fallback)
+    // Keep raw mediaBuffer intact for forensic analysis; compress the copy uploaded to Backblaze B2
+    const isVideoProof = safeMime.startsWith('video/');
+    const compressedProof = isVideoProof
+      ? await compressVideoBuffer(mediaBuffer, safeMime)
+      : await compressImageBuffer(mediaBuffer, safeMime, {
+          targetFormat: 'keep',
+          maxWidth: 1600,
+          quality: 82,
+        });
     const assetId = randomUUID();
-    const safeFileName = String(b.fileName || 'whatsads_capture.png').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
-    const objectKey = `whatsads/proofs/${req.user!.id}/${assetId}_${safeFileName}`;
-    const r2Upload = await uploadBufferToCloudflareR2({
-      key: objectKey,
-      buffer: mediaBuffer,
-      contentType: safeMime,
-    });
+    const rawSafeName = String(b.fileName || 'whatsads_capture').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const stem = rawSafeName.replace(/\.[a-zA-Z0-9]{1,6}$/, '') || 'whatsads_capture';
+    const storedFileName = `${stem}.${compressedProof.extension}`;
+    const objectKey = `whatsads/proofs/${req.user!.id}/${assetId}_${storedFileName}`;
+    let r2Upload: Awaited<ReturnType<typeof uploadBufferToCloudflareR2>>;
+    try {
+      r2Upload = await uploadBufferToCloudflareR2({
+        key: objectKey,
+        buffer: compressedProof.buffer,
+        contentType: compressedProof.mimeType,
+      });
+    } catch (storageErr: unknown) {
+      res.status(503).json({
+        error: storageErr instanceof Error ? storageErr.message : 'Stockage Backblaze B2 indisponible.',
+        code: 'STORAGE_UNAVAILABLE',
+      });
+      return;
+    }
     const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
     const secureUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
     const now = new Date().toISOString();
@@ -414,10 +444,10 @@ worthRouter.post('/proofs', authenticateSession, requireRoles('publisher'), asyn
       r2Upload.provider,
       objectKey,
       secureUrl,
-      safeMime.startsWith('image/') ? secureUrl : null,
-      safeMime.startsWith('video/') ? 'video' : 'image',
-      safeMime,
-      mediaBuffer.byteLength,
+      isVideoProof ? null : secureUrl,
+      isVideoProof ? 'video' : 'image',
+      compressedProof.mimeType,
+      compressedProof.buffer.byteLength,
       now
     );
 
@@ -431,7 +461,7 @@ worthRouter.post('/proofs', authenticateSession, requireRoles('publisher'), asyn
       captureType,
       declaredViewsCount,
       mediaBuffer,
-      fileName: safeFileName,
+      fileName: rawSafeName,
       mimeType: safeMime,
       proofMediaUrl: secureUrl,
       mediaAssetId: assetId,
@@ -543,7 +573,7 @@ worthRouter.get('/proofs/:id', authenticateSession, async (req: AuthRequest, res
       submittedAt: row.submitted_at,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lecture preuve.' });
+    res.status(500).json({ error: 'Erreur lecture preuve.' });
   }
 });
 
@@ -706,7 +736,7 @@ worthRouter.get('/publisher/schedule', authenticateSession, requireRoles('publis
       proofs,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur planning preuves.' });
+    res.status(500).json({ error: 'Erreur planning preuves.' });
   }
 });
 
@@ -821,7 +851,7 @@ worthRouter.get('/campaigns/:id/summary', authenticateSession, async (req: AuthR
     generalDecisions: generalReasons,
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur synthèse campagne Worth.' });
+    res.status(500).json({ error: 'Erreur synthèse campagne Worth.' });
   }
 });
 
@@ -912,7 +942,7 @@ worthRouter.get('/admin/control-room/overview', authenticateSession, requireRole
     },
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur control room Worth.' });
+    res.status(500).json({ error: 'Erreur control room Worth.' });
   }
 });
 
@@ -958,7 +988,7 @@ worthRouter.get('/admin/proofs', authenticateSession, requireRoles(...ADMIN_ROLE
 
     res.json({ proofs: rows });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur liste preuves Worth.' });
+    res.status(500).json({ error: 'Erreur liste preuves Worth.' });
   }
 });
 
@@ -1021,7 +1051,7 @@ worthRouter.get('/admin/proofs/:id', authenticateSession, requireRoles(...ADMIN_
       auditLogs,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur détail preuve Worth.' });
+    res.status(500).json({ error: 'Erreur détail preuve Worth.' });
   }
 });
 
@@ -1063,7 +1093,7 @@ worthRouter.get('/admin/cases', authenticateSession, requireRoles(...ADMIN_ROLES
 
     res.json({ cases: rows });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur dossiers Worth.' });
+    res.status(500).json({ error: 'Erreur dossiers Worth.' });
   }
 });
 
@@ -1156,7 +1186,7 @@ worthRouter.get('/admin/tiktok/overview', authenticateSession, requireRoles(...A
       attributionEvents,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur vue admin TikTok.' });
+    res.status(500).json({ error: 'Erreur vue admin TikTok.' });
   }
 });
 
@@ -1377,7 +1407,7 @@ worthRouter.get('/admin/policies', authenticateSession, requireRoles(...ADMIN_RO
       officialWhatsappNumber: getPublicSiteConfig().contactWhatsapp || '',
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement politiques Worth.' });
+    res.status(500).json({ error: 'Erreur chargement politiques Worth.' });
   }
 });
 
@@ -1466,6 +1496,6 @@ worthRouter.get('/admin/audit-logs', authenticateSession, requireRoles(...ADMIN_
       .all();
     res.json({ logs });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur journaux audit Worth.' });
+    res.status(500).json({ error: 'Erreur journaux audit Worth.' });
   }
 });

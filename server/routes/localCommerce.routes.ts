@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import { ensureOperationalTablesFreshFromSupabase } from '../db/supabaseCache.service.ts';
 import { ADMIN_ROLES, authenticateSession, type AuthRequest } from '../modules/identity/auth.middleware.ts';
 import { isFeatureEnabled } from '../modules/asset-registry/assetRegistry.service.ts';
@@ -29,10 +29,21 @@ import {
   updateBusinessProduct,
   upsertBusiness,
 } from '../modules/local-commerce/localCommerce.service.ts';
+import {
+  createExpressHold,
+  getPublicExpressCheckoutByTrackingCode,
+  getPublicReceiptByCode,
+  listUserExpressProductTemplates,
+  reportExpressCheckoutIssue,
+  submitExpressOrder,
+  submitExpressRestockAlert,
+} from '../modules/local-commerce/expressCheckout.service.ts';
+import type { ExpressPaymentMethodCode } from '../../shared/expressCheckout.ts';
 
 function resolveBaseUrlFromReq(req: { protocol: string; get: (h: string) => string | undefined }): string {
   const proto = req.get('x-forwarded-proto')?.split(',')[0]?.trim() || req.protocol || 'https';
-  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'whatsads.onrender.com';
+  const envFallback = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').replace(/^https?:\/\//i, '').split('/')[0];
+  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || envFallback || 'whatsads.app';
   return `${proto}://${host}`;
 }
 
@@ -133,6 +144,204 @@ localCommerceRouter.post('/public/:slug/order', (req, res) => {
 });
 
 // =============================================================================
+// Express Checkout ("Annonce-Boutique Instantanée") Public & Owner Endpoints
+// =============================================================================
+// Lightweight per-route IP rate limiter for sensitive unauthenticated Express Checkout mutations
+function createExpressActionRateLimiter(maxRequests: number, windowMs: number, message: string) {
+  const buckets = new Map<string, number[]>();
+  const MAX_BUCKETS = 2000;
+  let lastPruneAt = Date.now();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    if (now - lastPruneAt > Math.max(30_000, windowMs) || buckets.size > MAX_BUCKETS) {
+      lastPruneAt = now;
+      for (const [key, list] of buckets.entries()) {
+        if (!list.some((ts) => ts > cutoff)) buckets.delete(key);
+      }
+      while (buckets.size >= MAX_BUCKETS) {
+        const oldestKey = buckets.keys().next().value;
+        if (!oldestKey) break;
+        buckets.delete(oldestKey);
+      }
+    }
+    const recent = (buckets.get(ip) || []).filter((ts) => ts > cutoff);
+    if (recent.length >= maxRequests) {
+      res.status(429).json({ error: message });
+      return;
+    }
+    recent.push(now);
+    buckets.delete(ip);
+    buckets.set(ip, recent);
+    next();
+  };
+}
+
+const expressHoldLimiter = createExpressActionRateLimiter(
+  15,
+  60_000,
+  'Trop de réservations temporaires. Patientez une minute.'
+);
+const expressOrderLimiter = createExpressActionRateLimiter(
+  10,
+  60_000,
+  'Trop de commandes envoyées en peu de temps. Patientez une minute.'
+);
+const expressAlertLimiter = createExpressActionRateLimiter(
+  10,
+  60_000,
+  'Trop de demandes d’alerte réassort. Patientez une minute.'
+);
+const expressReportLimiter = createExpressActionRateLimiter(
+  8,
+  60_000,
+  'Trop de signalements envoyés. Patientez une minute.'
+);
+
+localCommerceRouter.get('/express/tracking/:code', async (req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'express_track_public',
+      ['tracking_links', 'campaigns', 'businesses', 'business_products'],
+      8_000
+    );
+    const payload = getPublicExpressCheckoutByTrackingCode(String(req.params.code || ''));
+    if (!payload) {
+      res.status(404).json({ error: 'Produit express introuvable pour ce lien.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(payload);
+  } catch {
+    res.status(500).json({ error: 'Erreur chargement produit express.' });
+  }
+});
+
+localCommerceRouter.post('/express/tracking/:code/hold', expressHoldLimiter, (req, res) => {
+  try {
+    const b = req.body || {};
+    const result = createExpressHold({
+      trackingCode: String(req.params.code || ''),
+      sessionKey: typeof b.sessionKey === 'string' ? b.sessionKey : '',
+      selectedOptions:
+        b.selectedOptions && typeof b.selectedOptions === 'object' && !Array.isArray(b.selectedOptions)
+          ? (b.selectedOptions as Record<string, string>)
+          : undefined,
+      qty: b.qty != null ? Number(b.qty) : 1,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de réserver le stock.' });
+  }
+});
+
+localCommerceRouter.post('/express/tracking/:code/order', expressOrderLimiter, (req, res) => {
+  try {
+    const b = req.body || {};
+    const allowedPayments = new Set<ExpressPaymentMethodCode>([
+      'cod',
+      'mobile_money',
+      'card_online',
+      'bank_transfer',
+      'pickup',
+    ]);
+    const paymentMethod: ExpressPaymentMethodCode = allowedPayments.has(b.paymentMethod)
+      ? (b.paymentMethod as ExpressPaymentMethodCode)
+      : 'cod';
+    const result = submitExpressOrder({
+      trackingCode: String(req.params.code || ''),
+      baseUrl: resolveBaseUrlFromReq(req),
+      sessionKey: typeof b.sessionKey === 'string' ? b.sessionKey : undefined,
+      quantity: b.quantity != null ? Number(b.quantity) : 1,
+      selectedOptions:
+        b.selectedOptions && typeof b.selectedOptions === 'object' && !Array.isArray(b.selectedOptions)
+          ? (b.selectedOptions as Record<string, string>)
+          : undefined,
+      upsellIds: Array.isArray(b.upsellIds) ? b.upsellIds.map((id: unknown) => String(id || '')).filter(Boolean) : undefined,
+      fulfillmentMode: b.fulfillmentMode === 'pickup' ? 'pickup' : 'delivery',
+      paymentMethod,
+      customerName: typeof b.customerName === 'string' ? b.customerName : '',
+      customerPhone: typeof b.customerPhone === 'string' ? b.customerPhone : '',
+      shippingCountry: typeof b.shippingCountry === 'string' ? b.shippingCountry : '',
+      shippingCity: typeof b.shippingCity === 'string' ? b.shippingCity : '',
+      shippingPostalCode: typeof b.shippingPostalCode === 'string' ? b.shippingPostalCode : '',
+      shippingAddress: typeof b.shippingAddress === 'string' ? b.shippingAddress : '',
+      note: typeof b.note === 'string' ? b.note : '',
+      lang: b.lang === 'en' ? 'en' : 'fr',
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de finaliser la commande express.' });
+  }
+});
+
+localCommerceRouter.post('/express/tracking/:code/restock-alert', expressAlertLimiter, (req, res) => {
+  try {
+    const b = req.body || {};
+    const result = submitExpressRestockAlert({
+      trackingCode: String(req.params.code || ''),
+      contact: typeof b.contact === 'string' ? b.contact : '',
+      channel: b.channel === 'email' ? 'email' : 'whatsapp',
+      variantLabel: typeof b.variantLabel === 'string' ? b.variantLabel : '',
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’enregistrer l’alerte de réassort.' });
+  }
+});
+
+localCommerceRouter.post('/express/tracking/:code/report', expressReportLimiter, (req, res) => {
+  try {
+    const b = req.body || {};
+    const result = reportExpressCheckoutIssue({
+      trackingCode: String(req.params.code || ''),
+      reason: typeof b.reason === 'string' ? b.reason : 'Signalement acheteur',
+      details: typeof b.details === 'string' ? b.details : '',
+      reporterContact: typeof b.reporterContact === 'string' ? b.reporterContact : '',
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’envoyer le signalement.' });
+  }
+});
+
+localCommerceRouter.get('/express/receipt/:verificationCode', async (req, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'express_receipt_public',
+      ['business_orders', 'businesses', 'business_products'],
+      8_000
+    );
+    const receipt = getPublicReceiptByCode(String(req.params.verificationCode || ''));
+    if (!receipt) {
+      res.status(404).json({ error: 'Reçu de commande introuvable.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(receipt);
+  } catch {
+    res.status(500).json({ error: 'Erreur chargement reçu.' });
+  }
+});
+
+localCommerceRouter.get('/express/my-products', authenticateSession, async (req: AuthRequest, res) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      `express_my_products_${req.user!.id}`,
+      ['businesses', 'business_products', 'ai_studio_assets'],
+      8_000
+    );
+    const clientId = typeof req.query.clientId === 'string' ? req.query.clientId : null;
+    const templates = listUserExpressProductTemplates(req.user!.id, clientId);
+    const studioAssets = listUserStudioAssetsForCommerce(req.user!.id);
+    res.json({ products: templates, studioAssets });
+  } catch {
+    res.status(500).json({ error: 'Erreur chargement de vos produits.' });
+  }
+});
+
+// =============================================================================
 // Authenticated merchant workspace & publisher local affiliation routes
 // =============================================================================
 localCommerceRouter.get('/affiliate-offers', authenticateSession, async (req: AuthRequest, res) => {
@@ -140,8 +349,8 @@ localCommerceRouter.get('/affiliate-offers', authenticateSession, async (req: Au
     await ensureOperationalTablesFreshFromSupabase('local_commerce_offers', ['businesses', 'business_products'], 15_000);
     const country = typeof req.query?.country === 'string' ? req.query.country : req.user?.countryCode;
     res.json({ offers: getPublicAffiliateStorefronts(country, 30) });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement offres affiliées.' });
+  } catch {
+    res.status(500).json({ error: 'Erreur chargement offres affiliées.' });
   }
 });
 
@@ -154,8 +363,8 @@ localCommerceRouter.get('/publisher/dashboard', authenticateSession, async (req:
     );
     const country = typeof req.query?.country === 'string' ? req.query.country : req.user?.countryCode;
     res.json(getPublisherAffiliateDashboard(req.user!.id, country));
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement tableau éditeur.' });
+  } catch {
+    res.status(500).json({ error: 'Erreur chargement tableau éditeur.' });
   }
 });
 
@@ -171,8 +380,8 @@ localCommerceRouter.get('/admin/businesses', authenticateSession, async (req: Au
       10_000
     );
     res.json({ businesses: listAllBusinessesForAdmin(150) });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement vitrines admin.' });
+  } catch {
+    res.status(500).json({ error: 'Erreur chargement vitrines admin.' });
   }
 });
 
@@ -212,8 +421,8 @@ localCommerceRouter.get('/my-businesses', authenticateSession, async (req: AuthR
     const businesses = listUserBusinesses(userId, clientId);
     const studioAssets = listUserStudioAssetsForCommerce(userId);
     res.json({ businesses, studioAssets });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement de vos vitrines.' });
+  } catch {
+    res.status(500).json({ error: 'Erreur chargement de vos vitrines.' });
   }
 });
 
@@ -291,8 +500,8 @@ localCommerceRouter.get('/businesses/:id/details', authenticateSession, async (r
       roas: getBusinessRoasSummary(biz.id),
       affiliateSummary: getBusinessAffiliateSummary(biz.id),
     });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement détails vitrine.' });
+  } catch {
+    res.status(500).json({ error: 'Erreur chargement détails vitrine.' });
   }
 });
 
@@ -364,6 +573,16 @@ localCommerceRouter.patch('/products/:productId', authenticateSession, (req: Aut
       available: b.available !== undefined ? Boolean(b.available) : undefined,
       options: Array.isArray(b.options) ? b.options : undefined,
       deliveryNote: typeof b.deliveryNote === 'string' ? b.deliveryNote : undefined,
+      trackStock: b.trackStock !== undefined ? Boolean(b.trackStock) : undefined,
+      stockQty:
+        b.stockQty !== undefined
+          ? b.stockQty === null || b.stockQty === ''
+            ? null
+            : Number(b.stockQty)
+          : undefined,
+      autoDisableStockOnZero:
+        b.autoDisableStockOnZero !== undefined ? Boolean(b.autoDisableStockOnZero) : undefined,
+      externalBuyUrl: typeof b.externalBuyUrl === 'string' ? b.externalBuyUrl : undefined,
     });
     res.json({ product });
   } catch (err) {

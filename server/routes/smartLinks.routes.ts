@@ -16,7 +16,8 @@ import {
 
 function resolveBaseUrl(req: { protocol: string; get: (h: string) => string | undefined }): string {
   const proto = req.get('x-forwarded-proto')?.split(',')[0]?.trim() || req.protocol || 'https';
-  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'whatsads.onrender.com';
+  const envFallback = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').replace(/^https?:\/\//i, '').split('/')[0];
+  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || envFallback || 'whatsads.app';
   return `${proto}://${host}`;
 }
 
@@ -28,7 +29,8 @@ smartLinksRouter.get('/', authenticateSession, async (req: AuthRequest, res) => 
     const isAdmin = ADMIN_ROLES.includes(req.user!.role) && req.query.scope === 'all';
     res.json({ links: listUserSmartLinks(req.user!.id, isAdmin) });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Smart Links.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement Smart Links.' });
   }
 });
 
@@ -64,7 +66,8 @@ smartLinksRouter.get('/analytics', authenticateSession, async (req: AuthRequest,
     const includeRawIp = req.user!.role !== 'publisher';
     res.json(getSmartLinkAnalytics(req.user!.id, isAdmin, includeRawIp));
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytics Smart Links.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur analytics Smart Links.' });
   }
 });
 
@@ -76,7 +79,8 @@ smartLinksRouter.get('/admin/overview', authenticateSession, requireRoles(...ADM
       analytics: getSmartLinkAnalytics(req.user!.id, true),
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur overview Smart Links.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur overview Smart Links.' });
   }
 });
 

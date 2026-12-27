@@ -130,6 +130,29 @@ export function normalizeSupportedCurrency(raw?: string | null): CurrencyCode {
   return found ? found.code : 'XOF';
 }
 
+export function getCurrencyMinimumThresholds(currency = 'XOF'): {
+  minCampaignBudgetMinor: number;
+  minDepositModalMinor: number;
+  defaultMinWithdrawalMinor: number;
+} {
+  const cur = normalizeSupportedCurrency(currency);
+  switch (cur) {
+    case 'EUR':
+    case 'USD':
+      return { minCampaignBudgetMinor: 100, minDepositModalMinor: 200, defaultMinWithdrawalMinor: 1000 };
+    case 'CAD':
+      return { minCampaignBudgetMinor: 100, minDepositModalMinor: 300, defaultMinWithdrawalMinor: 1500 };
+    case 'GNF':
+      return { minCampaignBudgetMinor: 1500, minDepositModalMinor: 7500, defaultMinWithdrawalMinor: 35000 };
+    case 'NGN':
+      return { minCampaignBudgetMinor: 250, minDepositModalMinor: 1250, defaultMinWithdrawalMinor: 6000 };
+    case 'XAF':
+    case 'XOF':
+    default:
+      return { minCampaignBudgetMinor: 100, minDepositModalMinor: 500, defaultMinWithdrawalMinor: 2500 };
+  }
+}
+
 export function formatMoney(amountMinor: number, currency = 'XOF'): string {
   const factor = MINOR_FACTORS[currency] ?? 1;
   const major = amountMinor / factor;

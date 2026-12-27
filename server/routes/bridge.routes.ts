@@ -1036,7 +1036,7 @@ bridgeRouter.post(
         key: objectKey,
         buffer: optimized.buffer,
         contentType: optimized.mimeType,
-      }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
+      });
 
       const fallbackPublicPath = `/api/v1/campaigns/media/asset/${mediaAssetId}`;
       const storedUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackPublicPath;
@@ -1179,6 +1179,12 @@ bridgeRouter.post(
           signatureHeader: sigHeader,
           clientId: bridgeUser.clientId,
           requireSignature: requireHmac,
+          method: req.method,
+          path: req.originalUrl,
+          timestampHeader:
+            typeof req.headers['x-geniis-timestamp'] === 'string'
+              ? req.headers['x-geniis-timestamp']
+              : undefined,
         })
       ) {
         res.status(401).json({
@@ -2165,6 +2171,12 @@ bridgeRouter.post(
           signatureHeader: sigHeader,
           clientId: bridgeUser.clientId,
           requireSignature: requireHmac,
+          method: req.method,
+          path: req.originalUrl,
+          timestampHeader:
+            typeof req.headers['x-geniis-timestamp'] === 'string'
+              ? req.headers['x-geniis-timestamp']
+              : undefined,
         })
       ) {
         res.status(401).json({
@@ -3252,9 +3264,7 @@ bridgeRouter.post(
       console.error('[bridge] Error rotating Geniis credentials:', err);
       res.status(500).json({
         error:
-          err instanceof Error
-            ? err.message
-            : 'Erreur lors de la rotation des secrets du pont Geniis.',
+          'Erreur lors de la rotation des secrets du pont Geniis.',
       });
     }
   }

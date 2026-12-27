@@ -21,7 +21,8 @@ import {
 
 function resolveBaseUrl(req: { protocol: string; get: (h: string) => string | undefined }): string {
   const proto = req.get('x-forwarded-proto')?.split(',')[0]?.trim() || req.protocol || 'https';
-  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'whatsads.onrender.com';
+  const envFallback = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').replace(/^https?:\/\//i, '').split('/')[0];
+  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || envFallback || 'whatsads.app';
   return `${proto}://${host}`;
 }
 
@@ -77,7 +78,8 @@ appGrowthRouter.get('/apps', authenticateSession, async (req: AuthRequest, res) 
     await ensureOperationalTablesFreshFromSupabase('sdk_apps_list', ['sdk_apps'], 10_000);
     res.json({ apps: listUserSdkApps(req.user!.id) });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement applications SDK.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement applications SDK.' });
   }
 });
 
@@ -133,6 +135,7 @@ appGrowthRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMI
     await ensureOperationalTablesFreshFromSupabase('sdk_apps_admin', ['sdk_apps', 'sdk_app_events'], 10_000);
     res.json(getAdminSdkOverview());
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement overview SDK.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement overview SDK.' });
   }
 });

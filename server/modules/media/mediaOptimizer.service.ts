@@ -8,10 +8,11 @@ const execFileAsync = promisify(execFile);
 
 const FFMPEG_BIN = process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
 const CONVERT_BIN = process.env.IMAGEMAGICK_CONVERT_PATH?.trim() || 'convert';
+const GS_BIN = process.env.GHOSTSCRIPT_PATH?.trim() || 'gs';
 const SUBPROCESS_TIMEOUT_MS = 60_000;
 const MAX_EXEC_BUFFER = 8 * 1024 * 1024;
 
-export type MediaResourceType = 'image' | 'video' | 'audio';
+export type MediaResourceType = 'image' | 'video' | 'audio' | 'document';
 
 export interface MediaOptimizationResult {
   buffer: Buffer;
@@ -45,10 +46,25 @@ export interface VideoCompressionOptions {
   forceOutput?: boolean;
 }
 
+export interface PdfCompressionOptions {
+  profile?: 'screen' | 'ebook' | 'printer';
+}
+
 export function inferMediaResourceType(mimeType: string, explicitType?: string): MediaResourceType {
-  const m = String(mimeType || '').toLowerCase().trim();
+  const m = String(mimeType || '').toLowerCase().split(';')[0].trim();
   if (m.startsWith('video/') || explicitType === 'video') return 'video';
   if (m.startsWith('audio/') || explicitType === 'audio') return 'audio';
+  if (
+    explicitType === 'document' ||
+    m === 'application/pdf' ||
+    m === 'application/msword' ||
+    m.startsWith('application/vnd.') ||
+    m.startsWith('text/') ||
+    m === 'application/json' ||
+    m === 'application/csv'
+  ) {
+    return 'document';
+  }
   return 'image';
 }
 
@@ -92,6 +108,25 @@ function extensionForMime(mimeType: string): string {
     case 'audio/x-m4a':
     case 'audio/m4a':
       return 'm4a';
+    case 'application/pdf':
+      return 'pdf';
+    case 'application/msword':
+      return 'doc';
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+      return 'docx';
+    case 'application/vnd.ms-excel':
+      return 'xls';
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+      return 'xlsx';
+    case 'text/csv':
+    case 'application/csv':
+      return 'csv';
+    case 'text/markdown':
+      return 'md';
+    case 'text/plain':
+      return 'txt';
+    case 'application/json':
+      return 'json';
     default:
       return 'bin';
   }
@@ -459,6 +494,162 @@ export async function compressVideoBuffer(
   }
 }
 
+/**
+ * Compression sans perte PNG pour les variantes contenant un filigrane LSB fragile
+ * (aucun redimensionnement, aucune perte de pixels).
+ */
+export async function compressPngLosslessForWatermark(
+  inputBuffer: Buffer
+): Promise<MediaOptimizationResult> {
+  const originalBytes = inputBuffer.byteLength;
+  const tmpDir = createTempJobDir();
+  try {
+    const inFile = path.join(tmpDir, 'input.png');
+    const outFile = path.join(tmpDir, 'output.png');
+    fs.writeFileSync(inFile, inputBuffer);
+
+    await execFileAsync(
+      CONVERT_BIN,
+      [
+        inFile,
+        '-define',
+        'png:compression-level=9',
+        '-define',
+        'png:compression-strategy=1',
+        outFile,
+      ],
+      {
+        timeout: SUBPROCESS_TIMEOUT_MS,
+        maxBuffer: MAX_EXEC_BUFFER,
+      }
+    );
+
+    if (!fs.existsSync(outFile)) {
+      throw new Error('ImageMagick n’a produit aucun PNG.');
+    }
+    const outBuffer = fs.readFileSync(outFile);
+    if (outBuffer.byteLength === 0 || outBuffer.byteLength >= originalBytes) {
+      return {
+        buffer: inputBuffer,
+        mimeType: 'image/png',
+        extension: 'png',
+        resourceType: 'image',
+        originalBytes,
+        compressedBytes: originalBytes,
+        compressed: false,
+        savedPercent: 0,
+        codec: 'png_original',
+      };
+    }
+    return {
+      buffer: outBuffer,
+      mimeType: 'image/png',
+      extension: 'png',
+      resourceType: 'image',
+      originalBytes,
+      compressedBytes: outBuffer.byteLength,
+      compressed: true,
+      savedPercent: computeSavedPercent(originalBytes, outBuffer.byteLength),
+      codec: 'imagemagick_png_lossless',
+    };
+  } catch {
+    return {
+      buffer: inputBuffer,
+      mimeType: 'image/png',
+      extension: 'png',
+      resourceType: 'image',
+      originalBytes,
+      compressedBytes: originalBytes,
+      compressed: false,
+      savedPercent: 0,
+      codec: 'png_original',
+    };
+  } finally {
+    cleanupTempJobDir(tmpDir);
+  }
+}
+
+/**
+ * Compresse automatiquement les fichiers PDF via Ghostscript (/ebook par défaut)
+ * tout en préservant la lisibilité du texte et des graphiques.
+ */
+export async function compressPdfBuffer(
+  inputBuffer: Buffer,
+  opts: PdfCompressionOptions = {}
+): Promise<MediaOptimizationResult> {
+  const originalBytes = inputBuffer.byteLength;
+  const profile = opts.profile ?? 'ebook';
+  const tmpDir = createTempJobDir();
+  try {
+    const inFile = path.join(tmpDir, 'input.pdf');
+    const outFile = path.join(tmpDir, 'output.pdf');
+    fs.writeFileSync(inFile, inputBuffer);
+
+    const args = [
+      '-sDEVICE=pdfwrite',
+      '-dCompatibilityLevel=1.4',
+      `-dPDFSETTINGS=/${profile}`,
+      '-dNOPAUSE',
+      '-dQUIET',
+      '-dBATCH',
+      '-dDetectDuplicateImages=true',
+      '-dCompressFonts=true',
+      `-sOutputFile=${outFile}`,
+      inFile,
+    ];
+
+    await execFileAsync(GS_BIN, args, {
+      timeout: SUBPROCESS_TIMEOUT_MS,
+      maxBuffer: MAX_EXEC_BUFFER,
+    });
+
+    if (!fs.existsSync(outFile)) {
+      throw new Error('Ghostscript n’a produit aucun PDF.');
+    }
+
+    const outBuffer = fs.readFileSync(outFile);
+    if (outBuffer.byteLength === 0 || outBuffer.byteLength >= originalBytes) {
+      return {
+        buffer: inputBuffer,
+        mimeType: 'application/pdf',
+        extension: 'pdf',
+        resourceType: 'document',
+        originalBytes,
+        compressedBytes: originalBytes,
+        compressed: false,
+        savedPercent: 0,
+        codec: 'pdf_original',
+      };
+    }
+
+    return {
+      buffer: outBuffer,
+      mimeType: 'application/pdf',
+      extension: 'pdf',
+      resourceType: 'document',
+      originalBytes,
+      compressedBytes: outBuffer.byteLength,
+      compressed: true,
+      savedPercent: computeSavedPercent(originalBytes, outBuffer.byteLength),
+      codec: `ghostscript_${profile}`,
+    };
+  } catch {
+    return {
+      buffer: inputBuffer,
+      mimeType: 'application/pdf',
+      extension: 'pdf',
+      resourceType: 'document',
+      originalBytes,
+      compressedBytes: originalBytes,
+      compressed: false,
+      savedPercent: 0,
+      codec: 'pdf_original',
+    };
+  } finally {
+    cleanupTempJobDir(tmpDir);
+  }
+}
+
 export async function optimizeMediaBufferBeforeCloudflare(params: {
   buffer: Buffer;
   mimeType: string;
@@ -468,9 +659,28 @@ export async function optimizeMediaBufferBeforeCloudflare(params: {
   crf?: number;
   audioBitrateKbps?: number;
   targetFormat?: 'webp' | 'jpeg' | 'keep' | 'mp4' | 'aac' | 'mp3' | 'opus';
+  pdfProfile?: 'screen' | 'ebook' | 'printer';
   forceOutput?: boolean;
 }): Promise<MediaOptimizationResult> {
-  const kind = inferMediaResourceType(params.mimeType, params.resourceType);
+  const normalizedMime = String(params.mimeType || '').toLowerCase().split(';')[0].trim();
+  const kind = inferMediaResourceType(normalizedMime, params.resourceType);
+  if (kind === 'document') {
+    if (normalizedMime === 'application/pdf') {
+      return compressPdfBuffer(params.buffer, { profile: params.pdfProfile });
+    }
+    const ext = extensionForMime(normalizedMime);
+    return {
+      buffer: params.buffer,
+      mimeType: normalizedMime || 'application/octet-stream',
+      extension: ext,
+      resourceType: 'document',
+      originalBytes: params.buffer.byteLength,
+      compressedBytes: params.buffer.byteLength,
+      compressed: false,
+      savedPercent: 0,
+      codec: ext,
+    };
+  }
   if (kind === 'video') {
     return compressVideoBuffer(params.buffer, params.mimeType, {
       crf: params.crf,

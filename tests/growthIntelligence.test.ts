@@ -22,8 +22,13 @@ import { registerOrUpdateCanonicalAsset } from '../server/modules/asset-registry
 import { registerPublisherWebsite } from '../server/modules/web-ads/webAds.service.ts';
 import { webBridgeIntelRouter } from '../server/routes/webIntelligence.routes.ts';
 
-function signEmptyGet(secret: string): string {
-  return `sha256=${createHmac('sha256', secret).update('', 'utf8').digest('hex')}`;
+function signEmptyGet(secret: string, requestPath: string): { timestamp: string; signature: string } {
+  const timestamp = String(Date.now());
+  const canonical = `${timestamp}:GET:${requestPath}`;
+  return {
+    timestamp,
+    signature: `sha256=${createHmac('sha256', secret).update(canonical, 'utf8').digest('hex')}`,
+  };
 }
 
 async function runTests() {
@@ -176,8 +181,17 @@ async function runTests() {
     });
     assert.equal(rBadHmac.status, 401, 'Bad HMAC on bridge diagnostics must return 401');
 
+    const signedGet = signEmptyGet(testSecret, '/api/v1/bridge/intelligence/diagnostics');
+    const rMissingTs = await fetch(`${baseUrl}/api/v1/bridge/intelligence/diagnostics`, {
+      headers: { 'x-geniis-signature': signedGet.signature },
+    });
+    assert.equal(rMissingTs.status, 401, 'GET without x-geniis-timestamp must return 401');
+
     const rOk = await fetch(`${baseUrl}/api/v1/bridge/intelligence/diagnostics`, {
-      headers: { 'x-geniis-signature': signEmptyGet(testSecret) },
+      headers: {
+        'x-geniis-timestamp': signedGet.timestamp,
+        'x-geniis-signature': signedGet.signature,
+      },
     });
     assert.equal(rOk.status, 200);
     const json = (await rOk.json()) as { answers: unknown[] };

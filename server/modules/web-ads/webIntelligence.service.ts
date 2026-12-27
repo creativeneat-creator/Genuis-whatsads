@@ -6,6 +6,7 @@ import {
   listCanonicalAssets,
 } from '../asset-registry/assetRegistry.service.ts';
 import {
+  assertSafePublicDomain,
   createWebPlacement,
   isSafePublicDomain,
   normalizeDomain,
@@ -628,7 +629,7 @@ export async function generatePlacementSuggestionsForSite(
 
   const domain = normalizeDomain(String(site.domain || ''));
   if (!isSafePublicDomain(domain)) {
-    throw new Error('Domaine non public ou refusé par la protection SSRF.');
+    throw new Error('Domaine non public ou refusé par la protection réseau.');
   }
 
   const inspectedUrl = `https://${domain}/`;
@@ -636,25 +637,39 @@ export async function generatePlacementSuggestionsForSite(
   let fetchSucceeded = false;
   let note = '';
 
+  let dnsSafe = false;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(inspectedUrl, {
-      signal: controller.signal,
-      redirect: 'manual',
-      headers: { 'User-Agent': 'WhatsAds-AutoPlacement/1.0 (+https://whatsads.com)' },
-    });
-    clearTimeout(timer);
-    if (res.ok) {
-      const fullText = await res.text();
-      html = fullText.slice(0, 160_000);
-      fetchSucceeded = true;
-      note = `Structure HTML analysée (${Math.min(fullText.length, 160_000)} octets lus).`;
-    } else {
-      note = `Réponse HTTP ${res.status} — propositions structurelles prudentes générées.`;
-    }
+    await assertSafePublicDomain(domain);
+    dnsSafe = true;
   } catch (err) {
-    note = `Site inaccessible pour analyse directe (${err instanceof Error ? err.message.slice(0, 80) : 'timeout'}). Propositions prudentes générées.`;
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('privée') || msg.includes('non autorisé')) {
+      throw new Error('Domaine non public ou refusé par la protection réseau.');
+    }
+    note = `Site inaccessible pour analyse directe (${msg.slice(0, 80) || 'DNS indisponible'}). Propositions prudentes générées.`;
+  }
+
+  if (dnsSafe) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(inspectedUrl, {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: { 'User-Agent': 'WhatsAds-AutoPlacement/1.0 (+https://whatsads.com)' },
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const fullText = await res.text();
+        html = fullText.slice(0, 160_000);
+        fetchSucceeded = true;
+        note = `Structure HTML analysée (${Math.min(fullText.length, 160_000)} octets lus).`;
+      } else {
+        note = `Réponse HTTP ${res.status} — propositions structurelles prudentes générées.`;
+      }
+    } catch (err) {
+      note = `Site inaccessible pour analyse directe (${err instanceof Error ? err.message.slice(0, 80) : 'timeout'}). Propositions prudentes générées.`;
+    }
   }
 
   const lower = html.toLowerCase();
@@ -928,8 +943,20 @@ export async function runAdToSeoBudgetGuardScan(ownerUserId?: string): Promise<{
 
   for (const c of campaigns) {
     const destUrl = String(c.destination_url || '').trim();
-    const host = normalizeDomain(destUrl);
+    let parsedDest: URL | null = null;
+    try {
+      parsedDest = new URL(destUrl);
+    } catch {
+      parsedDest = null;
+    }
+    if (!parsedDest || (parsedDest.protocol !== 'http:' && parsedDest.protocol !== 'https:')) continue;
+    const host = normalizeDomain(parsedDest.hostname);
     if (!host || !isSafePublicDomain(host)) continue;
+    try {
+      await assertSafePublicDomain(parsedDest.hostname);
+    } catch {
+      continue;
+    }
 
     let probe = probeCache.get(destUrl);
     if (!probe) {

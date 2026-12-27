@@ -77,7 +77,8 @@ publishersRouter.get('/public/:slug', async (req, res) => {
     }
     sendJsonWithEtag(req, res, { creator });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement vitrine créateur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement vitrine créateur.' });
   }
 });
 
@@ -87,7 +88,8 @@ publishersRouter.get('/tiers', async (req, res) => {
     await ensureDynamicConfigFreshFromSupabase();
     sendJsonWithEtag(req, res, { tiers: listPublisherTierConfigs(true) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement paliers.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement paliers.' });
   }
 });
 
@@ -370,7 +372,8 @@ publishersRouter.get('/marketplace', async (req, res) => {
 
   sendJsonWithEtag(req, res, { publishers: filtered, tiers: Array.from(tierMap.values()) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement marketplace éditeurs.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement marketplace éditeurs.' });
   }
 });
 
@@ -544,7 +547,9 @@ publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'supe
       .prepare("SELECT COUNT(*) as cnt FROM websites WHERE publisher_user_id = ? AND status != 'deleted'")
       .get(String(profile.user_id || req.user!.id)) as { cnt?: number } | undefined;
     hasRegisteredWebsite = Number(wsCnt?.cnt || 0) > 0;
-  } catch {}
+  } catch (err) {
+    console.warn('[publishers] websites check failed:', err);
+  }
   try {
     const webCampRow = db
       .prepare(`
@@ -565,7 +570,9 @@ publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'supe
         remainingMinor: prev.remainingMinor + wcRem,
       });
     }
-  } catch {}
+  } catch (err) {
+    console.warn('[publishers] web_campaigns check failed:', err);
+  }
 
   const configuredChannelTypes = Array.from(
     new Set([
@@ -826,7 +833,8 @@ publishersRouter.get('/me', authenticateSession, requireRoles('publisher', 'supe
     })),
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement espace éditeur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement espace éditeur.' });
   }
 });
 
@@ -901,7 +909,8 @@ publishersRouter.get('/slots-planner', authenticateSession, requireRoles('publis
     days,
   });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement planning créneaux.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement planning créneaux.' });
   }
 });
 
@@ -1048,7 +1057,8 @@ publishersRouter.get('/me/contacts-analytics', authenticateSession, requireRoles
     }
     res.json(analytics);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement statistiques contacts.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement statistiques contacts.' });
   }
 });
 
@@ -1464,7 +1474,8 @@ publishersRouter.delete('/me/channels/:channelId', authenticateSession, requireR
     schedulePostgresTablesSync(['publisher_profiles', 'reputation_history', 'countries_compliance'], 150);
     res.json({ deleted: true, trustScore: trust });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression canal.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression canal.' });
   }
 });
 
@@ -1727,7 +1738,9 @@ publishersRouter.post('/reservations/:reservationId/respond', authenticateSessio
       publisherId: profile.id,
       schedulePreset: wp?.schedule_preset,
     });
-  } catch {}
+  } catch (err) {
+    console.warn('[publishers] ensureSessionsForReservation failed:', err);
+  }
 
   sendNotification({
     userId: reservation.advertiser_user_id,
@@ -1890,7 +1903,9 @@ publishersRouter.post('/reservations/:reservationId/declare-published', authenti
   try {
     recordWeeklyActivityStreak(req.user!.id);
     rewardReferralIfQualified(req.user!.id);
-  } catch {}
+  } catch (err) {
+    console.warn('[publishers] streak/referral update failed:', err);
+  }
 
   schedulePostgresTablesSync(
     ['reservations', 'publisher_profiles', 'reputation_history', 'community_profiles', 'referrals'],

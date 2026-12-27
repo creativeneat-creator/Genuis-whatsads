@@ -186,7 +186,7 @@ export function OnboardingGuideModal({
       id: 'ag_step_2',
       badge: 'Étape 2 sur 4',
       title: 'Pilotez les Campagnes & Briefs UGC',
-      subtitle: 'Optimisez le ROAS multi-canaux et protégez la marque de chaque client.',
+      subtitle: 'Optimisez la rentabilité multi-canaux et protégez la marque de chaque client.',
       illustrationIcon: Megaphone,
       colorClass: 'text-blue-400',
       bgLightClass: 'bg-blue-500/10 border-blue-500/20',

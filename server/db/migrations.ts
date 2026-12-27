@@ -2847,6 +2847,19 @@ export function runMigrations(): void {
     "ALTER TABLE business_events ADD COLUMN region TEXT",
     "ALTER TABLE business_events ADD COLUMN latitude REAL",
     "ALTER TABLE business_events ADD COLUMN longitude REAL",
+    "ALTER TABLE business_products ADD COLUMN track_stock INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE business_products ADD COLUMN stock_qty INTEGER",
+    "ALTER TABLE business_products ADD COLUMN auto_disable_stock_on_zero INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE business_products ADD COLUMN external_buy_url TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE business_products ADD COLUMN express_config_json TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE business_orders ADD COLUMN fulfillment_mode TEXT NOT NULL DEFAULT 'delivery'",
+    "ALTER TABLE business_orders ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE business_orders ADD COLUMN shipping_country TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE business_orders ADD COLUMN shipping_city TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE business_orders ADD COLUMN shipping_postal_code TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE business_orders ADD COLUMN shipping_address TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE business_orders ADD COLUMN items_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE business_orders ADD COLUMN receipt_token TEXT",
   ];
   for (const sql of localCommerceCols) {
     try { db.exec(sql); } catch {}

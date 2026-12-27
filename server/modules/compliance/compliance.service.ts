@@ -324,68 +324,13 @@ export function getDetectedViolationsQueue(): DetectedViolation[] {
         summary: row.summary,
         heldAmountMinor: row.held_amount_minor || 5000,
         currency: row.currency || 'XOF',
-        proofMediaUrl: row.proof_media_url || '/images/whatsapp-status-sample.jpg',
+        proofMediaUrl: row.proof_media_url || undefined,
         suggestedSanction,
         suggestedSeverity,
         createdAt: row.created_at,
       });
     }
   } catch {}
-
-  // If queue has fewer than 2 items, provide demonstrative pending violations from active users/campaigns for testing
-  if (queue.length === 0) {
-    try {
-      const pubUser = db.prepare(`
-        SELECT u.id, u.full_name, u.email, c.id as campaignId, c.title as campaignTitle, c.billing_model as billingModel
-        FROM users u
-        CROSS JOIN campaigns c
-        WHERE u.role IN ('publisher', 'influencer')
-        LIMIT 2
-      `).all() as any[];
-
-      if (pubUser.length > 0) {
-        queue.push({
-          id: 'viol_sim_01',
-          publisherUserId: pubUser[0].id,
-          publisherName: pubUser[0].full_name,
-          publisherEmail: pubUser[0].email,
-          campaignId: pubUser[0].campaignId,
-          campaignTitle: pubUser[0].campaignTitle,
-          billingModel: pubUser[0].billingModel || 'CPV',
-          caseType: 'blurred_photo',
-          severity: 'medium',
-          sharpnessScore: 0.38,
-          checkpointHour: 18,
-          summary: "Détection IA Forensics: Indice de netteté Laplacien de 38% (inférieur au seuil de 65%). Horodatage WhatsApp et compteur de vues illisibles.",
-          heldAmountMinor: 3500,
-          currency: 'XOF',
-          proofMediaUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=400&q=80',
-          suggestedSanction: 'earnings_penalty',
-          suggestedSeverity: 2,
-          createdAt: new Date(Date.now() - 45 * 60 * 1000).toISOString(),
-        });
-
-        queue.push({
-          id: 'viol_sim_02',
-          publisherUserId: pubUser[0].id,
-          publisherName: pubUser[0].full_name,
-          publisherEmail: pubUser[0].email,
-          campaignId: pubUser[0].campaignId,
-          campaignTitle: pubUser[0].campaignTitle,
-          billingModel: pubUser[0].billingModel || 'CPM',
-          caseType: 'missed_checkpoint',
-          severity: 'low',
-          checkpointHour: 6,
-          summary: "Jalon T+6h non transmis après expiration du délai de grâce de 120 minutes. Relance SMS/In-App restée sans réponse.",
-          heldAmountMinor: 2000,
-          currency: 'XOF',
-          suggestedSanction: 'warning',
-          suggestedSeverity: 1,
-          createdAt: new Date(Date.now() - 150 * 60 * 1000).toISOString(),
-        });
-      }
-    } catch {}
-  }
 
   return queue;
 }

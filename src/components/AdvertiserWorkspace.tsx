@@ -48,7 +48,7 @@ import { ApiError, apiRequest, getAuthToken } from '../lib/api.ts';
 import type { PayoutMethodType, PayoutPreference } from '../types/whatsads.ts';
 import { formatDateTime, formatMoney } from '../lib/formatters.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
-import { exportHtmlToPdf } from '../lib/pdfExport.ts';
+import { escapeHtml, exportHtmlToPdf } from '../lib/pdfExport.ts';
 import { ConfirmModal, type ConfirmModalState } from './ConfirmModal.tsx';
 import { SmartFilterBar } from './SmartFilterBar.tsx';
 import { TipInPushBanner, TipsPanel } from './TipsPanel.tsx';
@@ -56,6 +56,7 @@ import { AppDownloadLinksBar } from './AppDownloadLinksBar.tsx';
 import { TikTokConnectPanel } from './TikTokConnectPanel.tsx';
 import { CommunityWorkspacePanel } from './CommunityWorkspacePanel.tsx';
 import { RoleGuidePanel } from './RoleGuidePanel.tsx';
+import { ExpressProductEditModal } from './ExpressProductEditModal.tsx';
 
 const LazyLocalCommercePanel = React.lazy(() =>
   import('./LocalCommercePanel.tsx').then((m) => ({ default: m.LocalCommercePanel }))
@@ -150,6 +151,7 @@ const DEFAULT_ADVERTISER_PROFILE: AdvertiserProfile = {
 
 export function AdvertiserWorkspace({
   onCreateCampaign,
+  onEditDraftCampaign,
   onOpenStudio,
   initialTab = 'campaigns',
   requestedTab,
@@ -159,6 +161,7 @@ export function AdvertiserWorkspace({
   onUserFullNameChange,
 }: {
   onCreateCampaign?: (prefill?: { url?: string; name?: string; imageUrl?: string; clientId?: string }) => void;
+  onEditDraftCampaign?: (campaignId: string) => void;
   onOpenStudio?: () => void;
   onOpenTrafficMap?: (opts: { domainScope?: 'local_commerce'; campaignId?: string }) => void;
   initialTab?: 'campaigns' | 'web_ads' | 'local_commerce' | 'smart_links' | 'guide' | 'community' | 'profile' | 'tips';
@@ -318,6 +321,7 @@ export function AdvertiserWorkspace({
     snippets: { whatsappCatalog: string; shopifyWebhook: string; woocommerceHook: string };
   } | null>(null);
   const [testingCapi, setTestingCapi] = useState(false);
+  const [expressEditCamp, setExpressEditCamp] = useState<CampaignItem | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [campaignStudioMedia, setCampaignStudioMedia] = useState<{
     campaignId: string;
@@ -532,6 +536,32 @@ export function AdvertiserWorkspace({
     });
   };
 
+  const handleActivateDraft = (camp: CampaignItem) => {
+    askConfirm({
+      title: 'Payer et lancer ce brouillon',
+      message: `Voulez-vous réserver ${formatMoney(camp.budget_total_minor, camp.currency)} depuis votre portefeuille et lancer « ${camp.title} » ?`,
+      confirmLabel: 'Réserver & Lancer',
+      onConfirm: async () => {
+        setActionErr(null);
+        try {
+          await apiRequest(`/api/v1/campaigns/${camp.id}/status`, {
+            method: 'PATCH',
+            body: { status: 'active' },
+          });
+          setActionMsg(`Brouillon « ${camp.title} » lancé avec succès.`);
+          loadCampaigns();
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Impossible de lancer ce brouillon.';
+          setActionErr(
+            msg.includes('Solde insuffisant')
+              ? `${msg} Rechargez votre portefeuille dans l'onglet Portefeuille ou modifiez le budget du brouillon.`
+              : msg
+          );
+        }
+      },
+    });
+  };
+
   const handleStopCampaign = async (camp: CampaignItem) => {
     setActionErr(null);
     let preview: {
@@ -715,12 +745,12 @@ export function AdvertiserWorkspace({
           source: capiKit?.ecommerceConfig?.platform || 'whatsapp_catalog',
         },
       });
-      setActionMsg('Événement CAPI test enregistré et attribué en temps réel.');
+      setActionMsg('Événement test boutique enregistré et attribué en temps réel.');
       loadCampaigns();
       const refreshed = await apiRequest<typeof trackingInfo>(`/api/v1/campaigns/${campaignId}/tracking`);
       setTrackingInfo(refreshed);
     } catch (e: unknown) {
-      setActionErr(e instanceof Error ? e.message : 'Erreur test webhook CAPI.');
+      setActionErr(e instanceof Error ? e.message : 'Erreur test synchronisation boutique.');
     } finally {
       setTestingCapi(false);
     }
@@ -735,23 +765,23 @@ export function AdvertiserWorkspace({
     const abRows = (abData?.variants || [])
       .map(
         (v) =>
-          `<tr><td><strong>Variante ${v.variant_label}${v.is_winner ? ' ★ Gagnante' : ''}</strong></td><td>${v.headline}</td><td style="text-align:right">${v.weight_percent}%</td><td style="text-align:right">${v.clicks_count} clics · ${v.conversions_count} ventes</td></tr>`
+          `<tr><td><strong>Variante ${escapeHtml(v.variant_label)}${v.is_winner ? ' ★ Gagnante' : ''}</strong></td><td>${escapeHtml(v.headline)}</td><td style="text-align:right">${Number(v.weight_percent)}%</td><td style="text-align:right">${Number(v.clicks_count)} clics · ${Number(v.conversions_count)} ventes</td></tr>`
       )
       .join('');
     exportHtmlToPdf(
       `Bilan Exécutif Campagne — ${camp.title}`,
       `
-        <p><strong>Annonceur :</strong> ${profile.company_name || personalFullName || 'Annonceur WhatsAds'} · <strong>Canal :</strong> ${camp.channel_type} · <strong>Modèle :</strong> ${camp.billing_model} · <strong>Statut :</strong> ${camp.status}</p>
-        <p><strong>Ciblage :</strong> ${camp.targeting_summary}</p>
+        <p><strong>Annonceur :</strong> ${escapeHtml(profile.company_name || personalFullName || 'Annonceur WhatsAds')} · <strong>Canal :</strong> ${escapeHtml(camp.channel_type)} · <strong>Modèle :</strong> ${escapeHtml(camp.billing_model)} · <strong>Statut :</strong> ${escapeHtml(camp.status)}</p>
+        <p><strong>Ciblage :</strong> ${escapeHtml(camp.targeting_summary)}</p>
         <table>
           <thead>
             <tr><th>Indicateur Clé</th><th>Valeur Certifiée</th><th>Détail / Efficacité</th></tr>
           </thead>
           <tbody>
-            <tr><td>Budget Total / Consommé</td><td><strong>${formatMoney(camp.budget_total_minor, camp.currency)}</strong> / ${formatMoney(camp.budget_spent_minor, camp.currency)}</td><td>${spendPct}% consommé</td></tr>
-            <tr><td>Vues / Portée Audience</td><td><strong>${views.toLocaleString('fr-FR')}</strong></td><td>${worthSummary ? `${worthSummary.levels.p3DocumentedDisplayViews.toLocaleString('fr-FR')} vues P3 documentées` : 'Mesure certifiée'}</td></tr>
-            <tr><td>Clics Validés Anti-Bot</td><td><strong>${camp.valid_clicks.toLocaleString('fr-FR')}</strong></td><td>CTR : ${ctr} · ${camp.blocked_fraud_events} bloqués</td></tr>
-            <tr><td>Contacts &amp; Ventes</td><td><strong>${camp.valid_leads} leads / ${camp.valid_conversions} ventes</strong></td><td>ROAS estimé : ${roas}</td></tr>
+            <tr><td>Budget Total / Consommé</td><td><strong>${escapeHtml(formatMoney(camp.budget_total_minor, camp.currency))}</strong> / ${escapeHtml(formatMoney(camp.budget_spent_minor, camp.currency))}</td><td>${spendPct}% consommé</td></tr>
+            <tr><td>Vues / Portée Audience</td><td><strong>${views.toLocaleString('fr-FR')}</strong></td><td>${worthSummary ? `${worthSummary.levels.p3DocumentedDisplayViews.toLocaleString('fr-FR')} vues vérifiées` : 'Mesure certifiée'}</td></tr>
+            <tr><td>Clics Validés Anti-Bot</td><td><strong>${camp.valid_clicks.toLocaleString('fr-FR')}</strong></td><td>CTR : ${escapeHtml(ctr)} · ${Number(camp.blocked_fraud_events)} bloqués</td></tr>
+            <tr><td>Contacts &amp; Ventes</td><td><strong>${Number(camp.valid_leads)} leads / ${Number(camp.valid_conversions)} ventes</strong></td><td>Rentabilité estimée : ${escapeHtml(roas)}</td></tr>
           </tbody>
         </table>
         ${
@@ -925,8 +955,8 @@ export function AdvertiserWorkspace({
             </head>
             <body>
               <h1>Rapport Officiel Annonceur — WhatsAds</h1>
-              <p><strong>Entreprise :</strong> ${profile?.company_name || 'Annonceur'}</p>
-              <p><strong>Identifiant Fiscal (IFU) :</strong> ${profile?.tax_id || 'Non renseigné'}</p>
+              <p><strong>Entreprise :</strong> ${escapeHtml(profile?.company_name || 'Annonceur')}</p>
+              <p><strong>Identifiant Fiscal (IFU) :</strong> ${escapeHtml(profile?.tax_id || 'Non renseigné')}</p>
               <p><strong>Campagnes totales :</strong> ${campaigns.length}</p>
               <table>
                 <thead>
@@ -944,20 +974,20 @@ export function AdvertiserWorkspace({
                   ${campaigns
                     .map(
                       (c) => `<tr>
-                        <td>${c.title}</td>
-                        <td>${c.channel_type}</td>
-                        <td>${c.billing_model}</td>
-                        <td>${c.budget_total_minor} ${c.currency}</td>
-                        <td>${c.budget_spent_minor} ${c.currency}</td>
-                        <td>${c.valid_clicks}</td>
-                        <td>${c.status} (${c.moderation_status})</td>
+                        <td>${escapeHtml(c.title)}</td>
+                        <td>${escapeHtml(c.channel_type)}</td>
+                        <td>${escapeHtml(c.billing_model)}</td>
+                        <td>${Number(c.budget_total_minor)} ${escapeHtml(c.currency)}</td>
+                        <td>${Number(c.budget_spent_minor)} ${escapeHtml(c.currency)}</td>
+                        <td>${Number(c.valid_clicks)}</td>
+                        <td>${escapeHtml(c.status)} (${escapeHtml(c.moderation_status)})</td>
                       </tr>`
                     )
                     .join('')}
                 </tbody>
               </table>
               <hr style="margin-top:24px; border:none; border-top:1px solid #e2e8f0;"/>
-              <p style="font-size:11px; color:#64748b;">Généré par WhatsAds le ${new Date().toLocaleDateString('fr-FR')}</p>
+              <p style="font-size:11px; color:#64748b;">Généré par WhatsAds le ${escapeHtml(new Date().toLocaleDateString('fr-FR'))}</p>
             </body>
           </html>
         `);
@@ -1174,7 +1204,7 @@ export function AdvertiserWorkspace({
             <div className="flex items-center gap-2.5 text-xs text-emerald-950 dark:text-emerald-100">
               <Store className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>
-                <strong>Pas de site e-commerce ?</strong> Créez votre vitrine <strong>Vitrines &amp; Local</strong> en 2 minutes pour convertir vos clics Social &amp; Web en commandes WhatsApp vérifiées et mesurer votre ROAS.
+                <strong>Pas de site e-commerce ?</strong> Créez votre vitrine <strong>Vitrines &amp; Local</strong> en 2 minutes pour convertir vos clics Social &amp; Web en commandes WhatsApp vérifiées et suivre la rentabilité de vos ventes.
               </span>
             </div>
             <button
@@ -1304,6 +1334,11 @@ export function AdvertiserWorkspace({
                             <span className="truncate">{c.title}</span>
                           </span>
                           <div className="flex items-center gap-1 shrink-0">
+                            {c.status === 'draft' && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-indigo-100 text-indigo-800">
+                                Brouillon
+                              </span>
+                            )}
                             {c.status === 'stopping' && (
                               <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-800">
                                 Arrêt en cours
@@ -1319,19 +1354,21 @@ export function AdvertiserWorkspace({
                                 En pause
                               </span>
                             )}
-                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                              c.moderation_status === 'approved'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : c.moderation_status === 'needs_revision'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}>
-                              {c.moderation_status === 'approved'
-                                ? 'Validée'
-                                : c.moderation_status === 'needs_revision'
-                                ? 'À corriger'
-                                : 'En vérification'}
-                            </span>
+                            {c.status !== 'draft' && (
+                              <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                                c.moderation_status === 'approved'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : c.moderation_status === 'needs_revision'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}>
+                                {c.moderation_status === 'approved'
+                                  ? 'Validée'
+                                  : c.moderation_status === 'needs_revision'
+                                  ? 'À corriger'
+                                  : 'En vérification'}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="text-xs text-slate-500 mt-1">
@@ -1390,11 +1427,38 @@ export function AdvertiserWorkspace({
                         )}
                         <button
                           type="button"
+                          onClick={() => setExpressEditCamp(selectedCamp)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+                        >
+                          <ShoppingBag className="w-3.5 h-3.5" /> Produit express &amp; stock
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleExportCampaignPdf(selectedCamp)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold"
                         >
                           <FileText className="w-3.5 h-3.5" /> Bilan PDF Campagne
                         </button>
+                        {selectedCamp.status === 'draft' && (
+                          <>
+                            {onEditDraftCampaign && (
+                              <button
+                                type="button"
+                                onClick={() => onEditDraftCampaign(selectedCamp.id)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" /> Reprendre / Modifier
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleActivateDraft(selectedCamp)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5" /> Payer &amp; Lancer
+                            </button>
+                          </>
+                        )}
                         {(selectedCamp.status === 'active' || selectedCamp.status === 'paused') && (
                           <button
                             type="button"
@@ -2149,7 +2213,7 @@ export function AdvertiserWorkspace({
                         <div>
                           <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                             <ShoppingBag className="w-4 h-4 text-emerald-600" />
-                            Connecteur eCommerce, WhatsApp Catalog &amp; CAPI Server-to-Server
+                            Connecteur eCommerce, WhatsApp Catalog &amp; Suivi Serveur
                           </div>
                           <p className="text-[11px] text-slate-500">
                             Remontez vos ajouts au panier et achats validés sans dépendre des bloqueurs de pub navigateur.
@@ -2162,7 +2226,7 @@ export function AdvertiserWorkspace({
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
                         >
                           <Send className="w-3.5 h-3.5" />
-                          {testingCapi ? 'Envoi...' : 'Tester Webhook CAPI'}
+                          {testingCapi ? 'Envoi...' : 'Tester la connexion'}
                         </button>
                       </div>
 
@@ -2192,12 +2256,12 @@ export function AdvertiserWorkspace({
                         </div>
                         <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-slate-700">Webhook CAPI Shopify / WooCommerce ({capiKit.signatureHeader})</span>
+                            <span className="font-bold text-slate-700">Synchronisation Boutique Shopify / WooCommerce ({capiKit.signatureHeader})</span>
                             <button
                               type="button"
                               onClick={() => {
                                 navigator.clipboard?.writeText(capiKit.snippets.shopifyWebhook).catch(() => {});
-                                setActionMsg('Snippet Webhook CAPI copié.');
+                                setActionMsg('Snippet de synchronisation boutique copié.');
                               }}
                               className="px-2 py-0.5 rounded bg-white border border-slate-300 font-semibold text-slate-700"
                             >
@@ -2842,6 +2906,19 @@ export function AdvertiserWorkspace({
           </div>
         </div>
       )}
+
+      <ExpressProductEditModal
+        isOpen={Boolean(expressEditCamp)}
+        campaignId={expressEditCamp?.id || ''}
+        campaignTitle={expressEditCamp?.title || ''}
+        currency={expressEditCamp?.currency || 'XOF'}
+        creativeJson={expressEditCamp?.creative_json}
+        onClose={() => setExpressEditCamp(null)}
+        onSaved={() => {
+          setActionMsg('Produit express et stock mis à jour.');
+          loadCampaigns();
+        }}
+      />
 
       <ConfirmModal
         {...confirmModal}

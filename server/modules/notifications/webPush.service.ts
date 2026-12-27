@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { getDb } from '../../db/client.ts';
 import { schedulePostgresTablesSync, deleteRemotePostgresRow } from '../../db/sync.service.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof import('web-push');
@@ -41,6 +42,8 @@ export function getOrProvisionVapidKeys(): { publicKey: string; privateKey: stri
     generated.privateKey,
     now
   );
+  invalidateDynamicConfigCache(['system_settings']);
+  schedulePostgresTablesSync(['system_settings'], 250);
 
   vapidKeysCache = { publicKey: generated.publicKey, privateKey: generated.privateKey, subject };
   webpush.setVapidDetails(subject, generated.publicKey, generated.privateKey);
@@ -66,6 +69,7 @@ export function savePushSubscription(params: {
       SET user_id = ?, p256dh = ?, auth_secret = ?, user_agent = ?, active = 1, updated_at = ?
       WHERE id = ?
     `).run(params.userId, params.p256dh, params.authSecret, params.userAgent || null, now, existing.id);
+    schedulePostgresTablesSync(['push_subscriptions'], 400);
     return { id: existing.id, updated: true };
   }
 

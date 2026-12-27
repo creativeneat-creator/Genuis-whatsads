@@ -141,7 +141,8 @@ trackingAndDocsRouter.get('/world-traffic', authenticateSession, async (req: Aut
     });
     res.json(data);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement carte trafic.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement carte trafic.' });
   }
 });
 

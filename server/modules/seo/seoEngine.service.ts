@@ -10,6 +10,7 @@ import {
   queueIncrementalPostgresRow,
   schedulePostgresTablesSync,
 } from '../../db/sync.service.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
 import {
   DEFAULT_ROBOTS_TXT,
   getPublicSiteConfig,
@@ -2570,6 +2571,8 @@ export function getIndexNowKey(): string {
   db.prepare(
     "INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('seo_indexnow_key', ?, ?)"
   ).run(generated, new Date().toISOString());
+  invalidateDynamicConfigCache(['system_settings']);
+  schedulePostgresTablesSync(['system_settings'], 250);
   return generated;
 }
 
@@ -4812,14 +4815,17 @@ export async function runGooglePageSpeedAudit(
 ): Promise<GooglePageSpeedResult> {
   const cleanUrl = String(targetUrl || '').trim();
   const parsed = new URL(/^https?:\/\//i.test(cleanUrl) ? cleanUrl : `https://${cleanUrl}`);
-  const isLocalHost =
+  const isSelfLoopback =
     parsed.hostname === 'localhost' ||
     parsed.hostname === '127.0.0.1' ||
-    parsed.hostname === '0.0.0.0' ||
-    /^ais-dev-/i.test(parsed.hostname);
+    parsed.hostname === '0.0.0.0';
 
   const port = process.env.PORT || '3000';
-  const probeUrl = isLocalHost && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1' ? parsed.toString() : isLocalHost ? `http://127.0.0.1:${port}/` : parsed.toString();
+  let probeUrl = `http://127.0.0.1:${port}/`;
+  if (!isSelfLoopback) {
+    const safeTarget = await assertSafePublicHttpUrl(cleanUrl);
+    probeUrl = safeTarget.toString();
+  }
 
   // 1. Real HTTP + HTML + Schema.org Preflight Check (works on both local & production)
   const preflightChecks: GooglePageSpeedResult['preflightChecks'] = [];
@@ -4832,6 +4838,7 @@ export async function runGooglePageSpeedAudit(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     const resp = await fetch(probeUrl, {
+      redirect: 'error',
       signal: controller.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 Chrome-Lighthouse',
@@ -4913,7 +4920,7 @@ export async function runGooglePageSpeedAudit(
   const { vitals7d } = buildGa4ComparisonAndDecisions();
   const baseAudit = runDailySeoAudit('pagespeed_check');
 
-  if (!isLocalHost && parsed.protocol === 'https:') {
+  if (!isSelfLoopback && parsed.protocol === 'https:') {
     try {
       const apiParams = new URLSearchParams({
         url: parsed.toString(),
@@ -4982,8 +4989,8 @@ export async function runGooglePageSpeedAudit(
     strategy,
     source: 'local_preflight_verifier',
     apiUsed: false,
-    apiMessage: isLocalHost
-      ? 'URL locale/preview détectée : vérification HTTP + HTML + Schema.org exécutée en direct. Pour le score Lighthouse Google distant, testez votre domaine public HTTPS (ex. https://whatsads.onrender.com).'
+    apiMessage: isSelfLoopback
+      ? 'URL locale/preview détectée : vérification HTTP + HTML + Schema.org exécutée en direct. Pour le score Lighthouse Google distant, testez votre domaine public HTTPS (ex. https://whatsads.app).'
       : 'Quota Google PageSpeed public atteint ou domaine protégé : vérification serveur HTTP + Schema.org + Core Web Vitals réels affichée.',
     scores: {
       performance: Number(baseAudit.speed_score || 96),

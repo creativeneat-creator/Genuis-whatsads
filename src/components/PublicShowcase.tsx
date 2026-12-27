@@ -343,7 +343,7 @@ const HERO_ENTREPRENEURS = [
     pillAccent: 'bg-amber-950/65 text-amber-200 border-amber-400/45',
     btnAccent: 'bg-amber-400 hover:bg-amber-300 text-slate-950',
     image: '/src/assets/images/african_shop_merchant_1795364772461.jpg',
-    statusCaption: 'Annonces Image, Vidéo, Audio & Native diffusées sur sites et portails vérifiés : tag Zero-CLS < 4 Ko, Brand Safety 100 % et Smart Links QR 🌐📰',
+    statusCaption: 'Annonces Image, Vidéo, Audio & Native diffusées sur sites et portails vérifiés : script ultra-léger < 4 Ko sans ralentir votre site, Brand Safety 100 % et Smart Links QR 🌐📰',
   },
 ];
 
@@ -1995,7 +1995,7 @@ export function PublicShowcase({
                 Pas de site e-commerce ? Transformez chaque clic Social &amp; Web en vente WhatsApp vérifiée
               </h3>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                <strong>Vitrines &amp; Local</strong> ne remplace pas vos campagnes Social ou Sites Web : c’est la page d’atterrissage ultra-rapide qui convertit leur trafic en commandes réelles avec code <span className="font-mono text-emerald-300">[WA-XXXX]</span>, booste votre référencement local Google et mesure votre vrai <strong>ROAS</strong>.
+                <strong>Vitrines &amp; Local</strong> ne remplace pas vos campagnes Social ou Sites Web : c’est la page d’atterrissage ultra-rapide qui convertit leur trafic en commandes réelles suivies automatiquement, booste votre référencement local Google et mesure la vraie rentabilité de vos ventes.
               </p>
             </div>
             <button
@@ -2012,10 +2012,10 @@ export function PublicShowcase({
             <div className="rounded-2xl bg-slate-800/80 border border-slate-700/80 p-4 space-y-1.5">
               <div className="inline-flex items-center gap-1.5 text-emerald-300 text-xs font-bold">
                 <TrendingUp className="w-4 h-4" />
-                Boucle ROAS fermée
+                Rentabilité vérifiée
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Comparez en temps réel ce que chaque campagne Social ou Site Web rapporte en ventes confirmées grâce aux codes uniques <span className="font-mono text-white">[WA-XXXX]</span>.
+                Comparez en temps réel ce que chaque campagne Social ou Site Web rapporte en ventes confirmées grâce au suivi automatique.
               </p>
             </div>
             <div className="rounded-2xl bg-slate-800/80 border border-slate-700/80 p-4 space-y-1.5">
@@ -2767,11 +2767,11 @@ export function PublicShowcase({
                       Sites Web, App SDK &amp; Smart Links — Geo-Matrix Pro &amp; Brand Safety
                     </span>
                     <span className="text-[11px] text-slate-300">
-                      Tag universel Zero-CLS (&lt; 4 Ko, WordPress/Shopify/React/APK), filtres par catégorie, protection anti-bot / anti-VPN et mesure HD par quartiers.
+                      Script universel ultra-léger (&lt; 4 Ko, WordPress/Shopify/React/APK), filtres par catégorie, protection anti-bot / anti-VPN et mesure HD par quartiers.
                     </span>
                   </div>
                   <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-emerald-200">
-                    Scellé SHA-256
+                    Certifié &amp; Sécurisé
                   </span>
                 </div>
 
@@ -2808,7 +2808,7 @@ export function PublicShowcase({
                         onChange={(e) => setSimWebSdkEnabled(e.target.checked)}
                         className="rounded border-sky-400 text-sky-500"
                       />
-                      <span>App Growth SDK &amp; Web CAPI S2S</span>
+                      <span>App Growth SDK &amp; suivi boutique serveur</span>
                     </label>
                   </div>
                 </div>
@@ -3208,7 +3208,7 @@ export function PublicShowcase({
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-bold text-slate-800 flex flex-wrap items-center gap-1.5">
-                        <span>Calculer mon potentiel de ventes &amp; ROAS (Optionnel)</span>
+                        <span>Calculer mon potentiel de ventes &amp; rentabilité (Optionnel)</span>
                         <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
                           0 % pris sur vos ventes
                         </span>
@@ -3310,14 +3310,14 @@ export function PublicShowcase({
                     </div>
                     <div className="text-[10px] text-slate-400 mt-0.5">
                       {simChannel === 'youtube'
-                        ? 'Vidéo YT ≥ 30s (P3)'
+                        ? 'Vidéo YT ≥ 30s (vérifiée)'
                         : simChannel === 'tiktok'
-                        ? 'Vues 9:16 (Display API + P3)'
+                        ? 'Vues 9:16 (API + preuves vérifiées)'
                         : simChannel === 'web_partner'
-                        ? 'Zero-CLS < 4 Ko · P1-P4 Web'
+                        ? 'Ultra-léger < 4 Ko · Trafic vérifié'
                         : simBillingModel === 'CPD'
                         ? `~${advSimResult?.estimatedViews?.toLocaleString(locale) ?? 0} vues est.`
-                        : 'P3 documentées'}
+                        : 'Preuves vérifiées'}
                     </div>
                   </div>
 
@@ -3334,7 +3334,7 @@ export function PublicShowcase({
                       </div>
 
                       <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                        <div className="text-xs text-slate-500 font-medium">ROAS prévu</div>
+                        <div className="text-xs text-slate-500 font-medium">Rentabilité prévue</div>
                         <div className="text-xl font-extrabold font-mono tabular-nums text-emerald-700 mt-1">
                           {advSimResult ? `${advSimResult.roas}x` : '—'}
                         </div>
@@ -3827,9 +3827,9 @@ export function PublicShowcase({
                       </ul>
                     </div>
                     <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-                      <div className="font-bold text-white">Transparence P1–P4 · YouTube Proof-of-Watch</div>
+                      <div className="font-bold text-white">Transparence &amp; Contrôle · YouTube Proof-of-Watch</div>
                       <p className="text-slate-400 leading-relaxed">
-                        Un trafic non valide (VPN, datacenter, bot ou hors-cible) coûte <strong className="text-emerald-300">0 {pricing.currencySymbol}</strong> à l’annonceur. Les vues WhatsApp Statut (dès {pricing.formatted.minCpv}/vue) et les vues YouTube (≥ 30s sur la vidéo YouTube, distinctes du Statut) sont contrôlées en <strong className="text-emerald-300">Preuves P3/P4</strong> avec télémétrie réseau et dHash/OCR.
+                        Un trafic non valide (VPN, datacenter, bot ou hors-cible) coûte <strong className="text-emerald-300">0 {pricing.currencySymbol}</strong> à l’annonceur. Les vues WhatsApp Statut (dès {pricing.formatted.minCpv}/vue) et les vues YouTube (≥ 30s sur la vidéo YouTube, distinctes du Statut) sont contrôlées par <strong className="text-emerald-300">preuves vérifiées</strong> avec analyse réseau et anti-retouche.
                       </p>
                       <div className="font-mono text-[11px] text-emerald-400 pt-1">
                         Canaux éditeurs actifs surveillés : {trustMetrics.activeChannelsCount}
@@ -4198,19 +4198,21 @@ export function PublicShowcase({
                     <p className="text-slate-400 leading-relaxed">{appItem.desc}</p>
                   </a>
                 ) : (
-                  <div
+                  <button
                     key={appItem.title}
-                    className="block border border-slate-800 rounded-xl p-3.5 space-y-1.5 bg-slate-800/20 opacity-80"
+                    type="button"
+                    onClick={() => onOpenAuth('register')}
+                    className="block w-full text-left border border-slate-700 hover:border-emerald-500 rounded-xl p-3.5 space-y-1.5 bg-slate-800/40 transition-all group cursor-pointer"
                   >
-                    <div className="flex items-center justify-between gap-1.5 font-semibold text-slate-300">
+                    <div className="flex items-center justify-between gap-1.5 font-semibold text-slate-100 group-hover:text-emerald-400">
                       <span className="flex items-center gap-1.5">
-                        <Icon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <Icon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         <span>{appItem.title}</span>
                       </span>
-                      <span className="text-[10px] text-slate-500">Bientôt</span>
+                      <span className="text-[10px] font-bold text-emerald-400">Version Web prête</span>
                     </div>
-                    <p className="text-slate-500 leading-relaxed">{appItem.desc}</p>
-                  </div>
+                    <p className="text-slate-400 leading-relaxed">{appItem.desc}</p>
+                  </button>
                 );
               })}
             </div>

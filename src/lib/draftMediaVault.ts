@@ -483,7 +483,9 @@ export async function stageMediaInLocalVault(
   };
 
   await putVaultRecord(record);
-  void pruneExpiredVaultMedia(14).catch(() => {});
+  void pruneExpiredVaultMedia(14).catch((err) => {
+    console.warn('[WhatsAds DraftMediaVault] Prune warning:', err);
+  });
 
   const savedPercent =
     file.size > 0 && storedBlob.size < file.size

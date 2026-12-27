@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { safeInlineJson } from '../../utils/safeHtml.ts';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getDb, withTransaction } from '../../db/client.ts';
 import {
@@ -114,6 +115,61 @@ function checkOtpAntiTollFraudLimit(
   return { allowed: true };
 }
 
+interface AuthFailureEntry {
+  count: number;
+  resetAt: number;
+}
+const AUTH_FAILURE_BUCKETS = new Map<string, AuthFailureEntry>();
+const MAX_AUTH_FAILURE_BUCKETS = 5000;
+
+function pruneAuthFailureBuckets(now: number): void {
+  if (AUTH_FAILURE_BUCKETS.size < MAX_AUTH_FAILURE_BUCKETS) return;
+  for (const [k, v] of AUTH_FAILURE_BUCKETS.entries()) {
+    if (v.resetAt <= now) AUTH_FAILURE_BUCKETS.delete(k);
+  }
+  while (AUTH_FAILURE_BUCKETS.size >= MAX_AUTH_FAILURE_BUCKETS) {
+    const oldest = AUTH_FAILURE_BUCKETS.keys().next().value;
+    if (!oldest) break;
+    AUTH_FAILURE_BUCKETS.delete(oldest);
+  }
+}
+
+function isAuthFailureLocked(key: string, maxFailures: number): boolean {
+  const now = Date.now();
+  const entry = AUTH_FAILURE_BUCKETS.get(key);
+  if (!entry) return false;
+  if (entry.resetAt <= now) {
+    AUTH_FAILURE_BUCKETS.delete(key);
+    return false;
+  }
+  return entry.count >= maxFailures;
+}
+
+function recordAuthFailure(key: string, windowMs: number): void {
+  const now = Date.now();
+  pruneAuthFailureBuckets(now);
+  const existing = AUTH_FAILURE_BUCKETS.get(key);
+  if (!existing || existing.resetAt <= now) {
+    AUTH_FAILURE_BUCKETS.delete(key);
+    AUTH_FAILURE_BUCKETS.set(key, { count: 1, resetAt: now + windowMs });
+    return;
+  }
+  existing.count += 1;
+  AUTH_FAILURE_BUCKETS.delete(key);
+  AUTH_FAILURE_BUCKETS.set(key, existing);
+}
+
+function clearAuthFailures(key: string): void {
+  AUTH_FAILURE_BUCKETS.delete(key);
+}
+
+function safeEqualHex(aRaw: string, bRaw: string): boolean {
+  const a = Buffer.from(aRaw);
+  const b = Buffer.from(bRaw);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
 export const authRouter = Router();
 
 const SESSION_COOKIE_NAME = 'whatsads_session';
@@ -156,6 +212,7 @@ authRouter.get('/bootstrap-status', async (_req, res) => {
   res.json({
     adminClaimed: Boolean(adminRow),
     envPasscodeConfigured: hasEnvPasscode,
+    bootstrapAllowedInCurrentEnv: process.env.NODE_ENV !== 'production' || hasEnvPasscode,
   });
 });
 
@@ -163,6 +220,13 @@ authRouter.get('/bootstrap-status', async (_req, res) => {
 authRouter.post('/bootstrap-admin', async (req, res) => {
   const { email, fullName, password, passcode } = req.body ?? {};
   const envPasscode = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
+
+  if (process.env.NODE_ENV === 'production' && !envPasscode) {
+    res.status(403).json({
+      error: 'Initialisation administrateur bloquée : la variable serveur ADMIN_BOOTSTRAP_PASSCODE doit être configurée en production.',
+    });
+    return;
+  }
 
   if (envPasscode) {
     const provided = Buffer.from(typeof passcode === 'string' ? passcode : '', 'utf8');
@@ -762,7 +826,16 @@ authRouter.post('/login', async (req, res) => {
       .get(loginInput, normalized) as typeof user;
   }
 
+  const loginLockKey = `login:${loginInput.toLowerCase().slice(0, 160)}`;
+  if (isAuthFailureLocked(loginLockKey, 8)) {
+    res.status(429).json({
+      error: 'Trop de tentatives de connexion échouées pour ce compte. Veuillez patienter 5 minutes avant de réessayer.',
+    });
+    return;
+  }
+
   if (!user || !verifyPassword(String(password), user.password_hash)) {
+    recordAuthFailure(loginLockKey, 5 * 60_000);
     res.status(401).json({ error: 'Identifiants incorrects.' });
     return;
   }
@@ -772,17 +845,27 @@ authRouter.post('/login', async (req, res) => {
     return;
   }
 
+  const mfaLoginLockKey = `mfa_login:${user.id}`;
   if (user.mfa_enabled === 1 && user.mfa_secret) {
     if (!totpCode) {
       res.status(403).json({ error: 'Code MFA requis.', mfaRequired: true });
       return;
     }
+    if (isAuthFailureLocked(mfaLoginLockKey, 5)) {
+      res.status(429).json({
+        error: 'Trop de codes MFA incorrects. Veuillez patienter 15 minutes avant de réessayer.',
+      });
+      return;
+    }
     const decryptedMfaSecret = decryptSensitivePii(user.mfa_secret);
     if (!verifyTotpCode(decryptedMfaSecret, String(totpCode))) {
+      recordAuthFailure(mfaLoginLockKey, 15 * 60_000);
       res.status(401).json({ error: 'Code MFA invalide.' });
       return;
     }
+    clearAuthFailures(mfaLoginLockKey);
   }
+  clearAuthFailures(loginLockKey);
 
   const { rawToken, tokenHash } = generateSessionToken();
   const sessionId = randomUUID();
@@ -965,13 +1048,6 @@ authRouter.post('/verify-otp', authenticateSession, async (req: AuthRequest, res
     return;
   }
   const otpConfig = getOtpConfig();
-  if (challenge.attempts >= otpConfig.maxAttempts) {
-    res.status(429).json({
-      error: 'Trop de tentatives erronées (code verrouillé par mesure de sécurité). Veuillez demander un nouveau code.',
-      locked: true,
-    });
-    return;
-  }
   if (new Date(challenge.expires_at).getTime() < Date.now()) {
     res.status(400).json({
       error: 'Code OTP expiré (délai de 5 minutes dépassé). Veuillez en demander un nouveau.',
@@ -980,15 +1056,26 @@ authRouter.post('/verify-otp', authenticateSession, async (req: AuthRequest, res
     return;
   }
 
+  // Atomically reserve one verification attempt to prevent parallel brute-force races
+  const attemptClaim = db
+    .prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ? AND verified_at IS NULL AND attempts < ?')
+    .run(challenge.id, otpConfig.maxAttempts);
+  if (attemptClaim.changes !== 1) {
+    res.status(429).json({
+      error: 'Trop de tentatives erronées (code verrouillé par mesure de sécurité). Veuillez demander un nouveau code.',
+      locked: true,
+    });
+    return;
+  }
+
+  const trimmedCode = code.trim();
   const valid =
-    verifyOtpCodeHash(code.trim(), req.user!.id, challenge.code_hash) ||
-    hashToken(code.trim()) === challenge.code_hash;
+    verifyOtpCodeHash(trimmedCode, req.user!.id, challenge.code_hash) ||
+    safeEqualHex(hashToken(trimmedCode), challenge.code_hash);
 
   if (!valid) {
-    const nextAttempts = challenge.attempts + 1;
-    db.prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?').run(challenge.id);
     schedulePostgresTablesSync(['otp_challenges'], 250);
-    const remaining = Math.max(0, otpConfig.maxAttempts - nextAttempts);
+    const remaining = Math.max(0, otpConfig.maxAttempts - (challenge.attempts + 1));
     res.status(400).json({
       error: remaining > 0
         ? `Code OTP incorrect. ${remaining} tentative(s) restante(s).`
@@ -1347,14 +1434,6 @@ authRouter.post('/phone/verify', authenticateSession, async (req: AuthRequest, r
   }
 
   const otpConfig = getOtpConfig();
-  if (challenge.attempts >= otpConfig.maxAttempts) {
-    res.status(429).json({
-      error: 'Trop de tentatives erronées. Veuillez demander un nouveau code SMS.',
-      locked: true,
-    });
-    return;
-  }
-
   if (new Date(challenge.expires_at).getTime() < Date.now()) {
     res.status(400).json({
       error: 'Code OTP SMS expiré (délai de 5 minutes dépassé). Demandez un nouveau code.',
@@ -1363,11 +1442,21 @@ authRouter.post('/phone/verify', authenticateSession, async (req: AuthRequest, r
     return;
   }
 
+  // Atomically reserve one verification attempt to prevent parallel brute-force races
+  const attemptClaim = db
+    .prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ? AND verified_at IS NULL AND attempts < ?')
+    .run(challenge.id, otpConfig.maxAttempts);
+  if (attemptClaim.changes !== 1) {
+    res.status(429).json({
+      error: 'Trop de tentatives erronées. Veuillez demander un nouveau code SMS.',
+      locked: true,
+    });
+    return;
+  }
+
   if (!verifyOtpCodeHash(code.trim(), req.user!.id, challenge.code_hash)) {
-    const nextAttempts = challenge.attempts + 1;
-    db.prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?').run(challenge.id);
     schedulePostgresTablesSync(['otp_challenges'], 250);
-    const remaining = Math.max(0, otpConfig.maxAttempts - nextAttempts);
+    const remaining = Math.max(0, otpConfig.maxAttempts - (challenge.attempts + 1));
     res.status(400).json({
       error: remaining > 0 ? `Code SMS incorrect. ${remaining} tentative(s) restante(s).` : 'Code SMS incorrect. Limite de tentatives atteinte.',
       attemptsRemaining: remaining,
@@ -1579,40 +1668,48 @@ authRouter.post('/forgot-password', async (req, res) => {
     .get(email) as { id: string; email: string; full_name: string; status: string } | undefined;
 
   if (user) {
-    const otpConfig = getOtpConfig();
-    const otpCode = generateOtpCode(otpConfig.length);
-    const otpId = randomUUID();
-    const now = new Date().toISOString();
-    const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-
-    db.prepare(`
-      INSERT INTO otp_challenges (id, user_id, channel, target, code_hash, purpose, expires_at, created_at)
-      VALUES (?, ?, 'email', ?, ?, 'password_reset', ?, ?)
-    `).run(otpId, user.id, user.email, hashOtpCode(otpCode, user.id), otpExpiresAt, now);
-
-    schedulePostgresTablesSync(['otp_challenges'], 200);
-
-    const mailRes = await sendSmtpEmail({
-      to: user.email,
-      subject: 'Réinitialisation de votre mot de passe WhatsAds',
-      text: `Bonjour ${user.full_name},\n\nVotre code de réinitialisation WhatsAds est : ${otpCode}\nIl est valable pendant 5 minutes.\n\nSi vous n’êtes pas à l’origine de cette demande, ignorez cet email.`,
-    });
-
-    logAudit({
-      actorUserId: user.id,
-      action: 'PASSWORD_RESET_OTP_REQUESTED',
-      targetType: 'user',
-      targetId: user.id,
-      details: { sent: mailRes.sent, error: mailRes.reason || null },
-      ipAddress: req.ip || null,
-    });
-
-    if (!mailRes.sent) {
-      res.status(502).json({
-        error: mailRes.reason || "Impossible d'envoyer l'e-mail de réinitialisation via le serveur SMTP.",
-        deliveryFailed: true,
+    const limitCheck = checkOtpAntiTollFraudLimit(db, user.id, user.email, 'email');
+    if (!limitCheck.allowed) {
+      logAudit({
+        actorUserId: user.id,
+        action: 'PASSWORD_RESET_OTP_RATE_LIMITED',
+        targetType: 'user',
+        targetId: user.id,
+        details: { reason: limitCheck.reason || 'rate_limited' },
+        ipAddress: req.ip || null,
       });
-      return;
+    } else {
+      const otpConfig = getOtpConfig();
+      const otpCode = generateOtpCode(otpConfig.length);
+      const otpId = randomUUID();
+      const now = new Date().toISOString();
+      const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+
+      db.prepare(`
+        INSERT INTO otp_challenges (id, user_id, channel, target, code_hash, purpose, expires_at, created_at)
+        VALUES (?, ?, 'email', ?, ?, 'password_reset', ?, ?)
+      `).run(otpId, user.id, user.email, hashOtpCode(otpCode, user.id), otpExpiresAt, now);
+
+      schedulePostgresTablesSync(['otp_challenges'], 200);
+
+      const mailRes = await sendSmtpEmail({
+        to: user.email,
+        subject: 'Réinitialisation de votre mot de passe WhatsAds',
+        text: `Bonjour ${user.full_name},\n\nVotre code de réinitialisation WhatsAds est : ${otpCode}\nIl est valable pendant 5 minutes.\n\nSi vous n’êtes pas à l’origine de cette demande, ignorez cet email.`,
+      });
+
+      logAudit({
+        actorUserId: user.id,
+        action: 'PASSWORD_RESET_OTP_REQUESTED',
+        targetType: 'user',
+        targetId: user.id,
+        details: { sent: mailRes.sent, error: mailRes.reason || null },
+        ipAddress: req.ip || null,
+      });
+
+      if (!mailRes.sent) {
+        console.warn('[auth/forgot-password] SMTP delivery failed for user', user.id, mailRes.reason || 'unknown');
+      }
     }
   }
 
@@ -1669,17 +1766,21 @@ authRouter.post('/reset-password', async (req, res) => {
   }
 
   const otpConfig = getOtpConfig();
-  if (challenge.attempts >= otpConfig.maxAttempts) {
-    res.status(429).json({ error: 'Trop de tentatives. Demandez un nouveau code.' });
-    return;
-  }
   if (new Date(challenge.expires_at).getTime() < Date.now()) {
     res.status(400).json({ error: 'Code de réinitialisation expiré.' });
     return;
   }
 
+  // Atomically reserve one verification attempt to prevent parallel brute-force races
+  const attemptClaim = db
+    .prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ? AND verified_at IS NULL AND attempts < ?')
+    .run(challenge.id, otpConfig.maxAttempts);
+  if (attemptClaim.changes !== 1) {
+    res.status(429).json({ error: 'Trop de tentatives. Demandez un nouveau code.' });
+    return;
+  }
+
   if (!verifyOtpCodeHash(code, user.id, challenge.code_hash)) {
-    db.prepare('UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?').run(challenge.id);
     schedulePostgresTablesSync(['otp_challenges'], 250);
     res.status(400).json({ error: 'Code de réinitialisation incorrect.' });
     return;
@@ -1736,11 +1837,20 @@ authRouter.post('/mfa/enable', authenticateSession, async (req: AuthRequest, res
     res.status(400).json({ error: 'Initialisez d’abord la configuration MFA.' });
     return;
   }
+  const mfaEnableLockKey = `mfa_enable:${req.user!.id}`;
+  if (isAuthFailureLocked(mfaEnableLockKey, 5)) {
+    res.status(429).json({
+      error: 'Trop de tentatives TOTP incorrectes. Veuillez patienter 15 minutes avant de réessayer.',
+    });
+    return;
+  }
   const decryptedSecret = decryptSensitivePii(user.mfa_secret);
   if (!verifyTotpCode(decryptedSecret, String(code || ''))) {
+    recordAuthFailure(mfaEnableLockKey, 15 * 60_000);
     res.status(400).json({ error: 'Code TOTP invalide.' });
     return;
   }
+  clearAuthFailures(mfaEnableLockKey);
   const now = new Date().toISOString();
   db.prepare('UPDATE users SET mfa_enabled = 1, updated_at = ? WHERE id = ?').run(now, req.user!.id);
   db.prepare('UPDATE sessions SET mfa_verified = 1 WHERE id = ?').run(req.user!.sessionId);
@@ -1802,11 +1912,20 @@ authRouter.post('/mfa/challenge', async (req, res) => {
     return;
   }
 
+  const mfaChallengeLockKey = `mfa_challenge:${row.session_id}`;
+  if (isAuthFailureLocked(mfaChallengeLockKey, 5)) {
+    res.status(429).json({
+      error: 'Trop de codes MFA incorrects pour cette session. Veuillez patienter 15 minutes ou vous reconnecter.',
+    });
+    return;
+  }
   const decryptedSecret = decryptSensitivePii(row.mfa_secret);
   if (!row.mfa_enabled || !decryptedSecret || !verifyTotpCode(decryptedSecret, totpCode.trim())) {
+    recordAuthFailure(mfaChallengeLockKey, 15 * 60_000);
     res.status(401).json({ error: 'Code MFA invalide.' });
     return;
   }
+  clearAuthFailures(mfaChallengeLockKey);
 
   db.prepare('UPDATE sessions SET mfa_verified = 1 WHERE id = ?').run(row.session_id);
   invalidateSessionCache(tokenHash, row.id);
@@ -2011,7 +2130,7 @@ function getOAuthStateSecret(): string {
     }
     const generated = randomBytes(32).toString('hex');
     db.prepare(`INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('oauth_state_secret', ?, ?)`).run(
-      generated,
+      encryptSensitivePii(generated),
       new Date().toISOString()
     );
     invalidateDynamicConfigCache(['system_settings']);
@@ -2203,7 +2322,7 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
       <p style="color:#be123c;font-weight:600;">${safeMsg}</p>
       <script>
         if (window.opener) {
-          window.opener.postMessage({ type: 'WHATSADS_OAUTH_ERROR', error: ${JSON.stringify(message)} }, '*');
+          window.opener.postMessage({ type: 'WHATSADS_OAUTH_ERROR', error: ${safeInlineJson(message)} }, window.location.origin);
           setTimeout(() => window.close(), 1500);
         }
       </script>
@@ -2235,6 +2354,7 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
       const clientSecret = getOAuthCredential('google_oauth_client_secret', 'GOOGLE_OAUTH_CLIENT_SECRET');
       const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
+        signal: AbortSignal.timeout(12_000),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
           code,
@@ -2252,6 +2372,7 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
 
       const profileResp = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { Authorization: `Bearer ${tokenData.access_token}` },
+        signal: AbortSignal.timeout(12_000),
       });
       const profile = (await profileResp.json()) as { sub?: string; email?: string; name?: string };
       if (!profileResp.ok || !profile.sub || !profile.email) {
@@ -2270,7 +2391,9 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
         redirect_uri: redirectUri,
         code,
       });
-      const tokenResp = await fetch(`https://graph.facebook.com/v21.0/oauth/access_token?${tokenParams.toString()}`);
+      const tokenResp = await fetch(`https://graph.facebook.com/v21.0/oauth/access_token?${tokenParams.toString()}`, {
+        signal: AbortSignal.timeout(12_000),
+      });
       const tokenData = (await tokenResp.json()) as { access_token?: string; error?: { message?: string } };
       if (!tokenResp.ok || !tokenData.access_token) {
         sendPopupError('Échec de vérification de la connexion Facebook. Veuillez réessayer.');
@@ -2281,7 +2404,9 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
         fields: 'id,name,email',
         access_token: tokenData.access_token,
       });
-      const profileResp = await fetch(`https://graph.facebook.com/v21.0/me?${profileParams.toString()}`);
+      const profileResp = await fetch(`https://graph.facebook.com/v21.0/me?${profileParams.toString()}`, {
+        signal: AbortSignal.timeout(12_000),
+      });
       const profile = (await profileResp.json()) as { id?: string; name?: string; email?: string };
       if (!profileResp.ok || !profile.id) {
         sendPopupError('Impossible de lire le profil Facebook.');
@@ -2478,14 +2603,6 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
       'sessions',
     ]);
     invalidatePublicTrustCache();
-    setSessionCookie(req, res, rawToken);
-    const safeInlineJson = (value: unknown) =>
-      JSON.stringify(value)
-        .replace(/</g, '\\u003c')
-        .replace(/>/g, '\\u003e')
-        .replace(/&/g, '\\u0026')
-        .replace(/\u2028/g, '\\u2028')
-        .replace(/\u2029/g, '\\u2029');
 
     if (sessionUser.mfaEnabled) {
       res.send(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;text-align:center;">
@@ -2505,6 +2622,7 @@ authRouter.get(['/oauth/:provider/callback', '/oauth/:provider/callback/'], asyn
       return;
     }
 
+    setSessionCookie(req, res, rawToken);
     res.send(`<!doctype html><html><body style="font-family:sans-serif;padding:24px;text-align:center;">
       <p style="color:#065f46;font-weight:600;">Connexion réussie. Fermeture en cours...</p>
       <script>

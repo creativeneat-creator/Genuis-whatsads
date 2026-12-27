@@ -711,8 +711,8 @@ export function ensureSelfPlatformCanonicalAsset(baseUrlOverride?: string): Cano
     process.env.APP_URL ||
     process.env.PUBLIC_APP_URL ||
     cfg.seoCanonicalUrl ||
-    'https://whatsads.onrender.com';
-  const normalized = normalizeAssetUrl(envUrl) || 'https://whatsads.onrender.com';
+    'https://whatsads.app';
+  const normalized = normalizeAssetUrl(envUrl) || 'https://whatsads.app';
 
   return registerOrUpdateCanonicalAsset({
     canonicalSiteId: 'wa_platform_self',

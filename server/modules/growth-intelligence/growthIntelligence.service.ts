@@ -1,3 +1,5 @@
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { getDb } from '../../db/client.ts';
 import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import {
@@ -813,6 +815,48 @@ export interface LandingPageIssue {
   recommendation: string;
 }
 
+function isPrivateOrReservedIp(ipRaw: string): boolean {
+  const ip = String(ipRaw || '').trim().toLowerCase();
+  if (!ip) return true;
+  if (ip.startsWith('::ffff:')) {
+    const tail = ip.slice(7);
+    if (net.isIPv4(tail)) return isPrivateOrReservedIp(tail);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateOrReservedIp(ipv4);
+    }
+    return true;
+  }
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map((n) => Number(n));
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0) return true;
+    if (a === 10) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const norm = ip.split('%')[0];
+    if (norm === '::' || norm === '::1') return true;
+    if (norm.startsWith('fc') || norm.startsWith('fd')) return true;
+    if (/^fe[89ab]/i.test(norm)) return true;
+    if (norm.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
 export async function analyzeLandingPagePreLaunch(params: {
   url: string;
   adHeadline?: string;
@@ -832,6 +876,25 @@ export async function analyzeLandingPagePreLaunch(params: {
   const host = normalizeDomain(parsed.toString());
   if (!host || !isSafePublicDomain(host)) {
     throw new Error('Domaine non public ou refusé par la protection réseau.');
+  }
+  if (net.isIP(parsed.hostname) && isPrivateOrReservedIp(parsed.hostname)) {
+    throw new Error('Domaine non public ou refusé par la protection réseau.');
+  }
+  let dnsResolved = false;
+  try {
+    const resolved = await dns.lookup(parsed.hostname, { all: true });
+    if (resolved.some((entry) => isPrivateOrReservedIp(entry.address))) {
+      throw new Error('Domaine non public ou refusé par la protection réseau.');
+    }
+    dnsResolved = resolved.length > 0;
+  } catch (dnsErr: unknown) {
+    if (
+      dnsErr instanceof Error &&
+      dnsErr.message.includes('Domaine non public')
+    ) {
+      throw dnsErr;
+    }
+    dnsResolved = false;
   }
 
   const issues: LandingPageIssue[] = [];
@@ -860,41 +923,51 @@ export async function analyzeLandingPagePreLaunch(params: {
 
   let html = '';
   const t0 = Date.now();
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(parsed.toString(), {
-      signal: controller.signal,
-      redirect: 'manual',
-      headers: { 'User-Agent': 'WhatsAds-LandingPageIntel/1.0 (+https://whatsads.com)' },
-    });
-    ttfbMs = Date.now() - t0;
-    httpStatus = res.status;
-    clearTimeout(timer);
-
-    if (httpStatus >= 400) {
-      score -= 45;
-      issues.push({
-        category: 'technical',
-        severity: 'high',
-        title: `Erreur HTTP ${httpStatus}`,
-        recommendation: 'Corrigez la page cible avant de lancer la campagne pour éviter tout gaspillage de budget.',
-      });
-    } else if (httpStatus >= 200 && httpStatus < 400) {
-      fetchOk = true;
-      if (httpStatus >= 200 && httpStatus < 300) {
-        html = (await res.text()).slice(0, 160_000);
-      }
-    }
-  } catch (err) {
-    ttfbMs = Date.now() - t0;
+  if (!dnsResolved) {
     score -= 40;
     issues.push({
       category: 'technical',
       severity: 'high',
       title: 'Page inaccessible',
-      recommendation: `Impossible de joindre cette URL (${err instanceof Error ? err.message.slice(0, 80) : 'délai dépassé'}). Vérifiez le lien avant lancement.`,
+      recommendation: 'Domaine introuvable via DNS. Vérifiez le lien avant lancement.',
     });
+  } else {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: { 'User-Agent': 'WhatsAds-LandingPageIntel/1.0 (+https://whatsads.com)' },
+      });
+      ttfbMs = Date.now() - t0;
+      httpStatus = res.status;
+      clearTimeout(timer);
+
+      if (httpStatus >= 400) {
+        score -= 45;
+        issues.push({
+          category: 'technical',
+          severity: 'high',
+          title: `Erreur HTTP ${httpStatus}`,
+          recommendation: 'Corrigez la page cible avant de lancer la campagne pour éviter tout gaspillage de budget.',
+        });
+      } else if (httpStatus >= 200 && httpStatus < 400) {
+        fetchOk = true;
+        if (httpStatus >= 200 && httpStatus < 300) {
+          html = (await res.text()).slice(0, 160_000);
+        }
+      }
+    } catch (err) {
+      ttfbMs = Date.now() - t0;
+      score -= 40;
+      issues.push({
+        category: 'technical',
+        severity: 'high',
+        title: 'Page inaccessible',
+        recommendation: `Impossible de joindre cette URL (${err instanceof Error ? err.message.slice(0, 80) : 'délai dépassé'}). Vérifiez le lien avant lancement.`,
+      });
+    }
   }
 
   checks.push({

@@ -1,8 +1,12 @@
 import 'dotenv/config';
+import './server/utils/expressAsyncPatch.ts';
 
 // Global process resilience handlers to prevent unexpected termination from dropping HTTP connections
 process.on('uncaughtException', (err) => {
   console.error('[WhatsAds Process Resilience] Uncaught exception safely intercepted:', err);
+  try {
+    getDb().exec('PRAGMA wal_checkpoint(PASSIVE);');
+  } catch {}
 });
 process.on('unhandledRejection', (reason) => {
   console.error('[WhatsAds Process Resilience] Unhandled promise rejection safely intercepted:', reason);
@@ -99,6 +103,12 @@ import {
   ensureSelfPlatformCanonicalAsset,
 } from './server/modules/asset-registry/assetRegistry.service.ts';
 import { renderLocalExplorerHtml, renderLocalStorefrontHtml } from './server/modules/local-commerce/localCommerce.service.ts';
+import {
+  buildExpressCheckoutPageHtml,
+  buildOrderReceiptPageHtml,
+  getPublicExpressCheckoutByTrackingCode,
+  getPublicReceiptByCode,
+} from './server/modules/local-commerce/expressCheckout.service.ts';
 import { getGeniisAllowedOrigins } from './server/modules/bridge/geniisBridge.service.ts';
 import { trackingAndDocsRouter } from './server/routes/openapi.ts';
 import { renderRobotsTxt, renderSitemapXml, resolvePublicBaseUrl } from './server/modules/site/siteConfig.service.ts';
@@ -148,7 +158,7 @@ async function initializePersistenceAndSeeds() {
               connectionError: true,
               timedOut: true,
             }),
-          1_200
+          4_000
         )
       ),
     ]);
@@ -157,11 +167,14 @@ async function initializePersistenceAndSeeds() {
     if (restoreRes.restored) {
       console.log(`[WhatsAds DB] ${restoreRes.reason}`);
     } else if ('timedOut' in restoreRes && restoreRes.timedOut) {
-      void restorePromise.then((lateRes) => {
-        if (lateRes.restored) {
-          console.log(`[WhatsAds DB] ${lateRes.reason}`);
-        }
-      }).catch(() => {});
+      void restorePromise
+        .then((lateRes) => {
+          if (lateRes.restored) {
+            invalidatePublicTrustCache();
+            console.log(`[WhatsAds DB] ${lateRes.reason}`);
+          }
+        })
+        .catch(() => {});
     }
   }
   seedReferenceData();
@@ -422,22 +435,26 @@ app.use('/api/v1', (_req, res, next) => {
 
 // 2. Centralized Versioned API (/api/v1)
 app.use('/api/v1/auth', rateLimit(40, 60_000), authRouter);
-app.use('/api/v1/media', publicMediaRouter);
+app.use('/api/v1/media', rateLimit(240, 60_000), publicMediaRouter);
+app.use('/api/v1/campaigns/simulate', rateLimit(30, 60_000));
 app.use('/api/v1/campaigns', campaignsRouter);
-app.use('/api/v1/publishers', publishersRouter);
+app.use('/api/v1/publishers', rateLimit(120, 60_000), publishersRouter);
 app.use('/api/v1/finance/withdraw', rateLimit(10, 60_000));
 app.use('/api/v1/finance/webhooks/feexpay', rateLimit(30, 60_000));
-app.use('/api/v1/finance', financeRouter);
+app.use('/api/v1/finance', rateLimit(90, 60_000), financeRouter);
 app.use('/api/v1/tracking', rateLimit(120, 60_000), trackingAndDocsRouter);
 app.use('/api/v1/worth', rateLimit(60, 60_000), worthRouter);
 app.use('/api/v1/public/contact', rateLimit(10, 60_000));
 app.use('/api/v1/public/analytics', rateLimit(60, 60_000));
-app.use('/api/v1/tiktok', tiktokRouter);
-app.use('/api/v1/youtube', youtubeRouter);
-app.use('/api/v1/social', socialRouter);
-app.use('/api/v1/community', communityRouter);
-app.use('/api/v1/compliance', complianceRouter);
-app.use('/api/v1/advisor', advisorRouter);
+app.use('/api/v1/public/translate', rateLimit(25, 60_000));
+app.use('/api/v1/public/faqs/:id/feedback', rateLimit(15, 60_000));
+app.use('/api/v1/tiktok', rateLimit(90, 60_000), tiktokRouter);
+app.use('/api/v1/youtube', rateLimit(90, 60_000), youtubeRouter);
+app.use('/api/v1/social', rateLimit(90, 60_000), socialRouter);
+app.use('/api/v1/community', rateLimit(90, 60_000), communityRouter);
+app.use('/api/v1/compliance', rateLimit(60, 60_000), complianceRouter);
+app.use('/api/v1/advisor/chat', rateLimit(20, 60_000));
+app.use('/api/v1/advisor', rateLimit(90, 60_000), advisorRouter);
 app.use('/api/v1/ai-studio', rateLimit(60, 60_000), aiStudioRouter);
 app.use('/api/v1/bridge', rateLimit(80, 60_000), v2BridgeAssetsRouter, webBridgeIntelRouter, bridgeRouter);
 app.use('/api/v1/v2', rateLimit(60, 60_000), v2CoreRouter);
@@ -464,6 +481,13 @@ app.get('/whatsads-consent.js', (req, res) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   res.send(buildWhatsAdsConsentScript(resolvePublicBaseUrl(req)));
 });
+const trackingPublicRateLimit = rateLimit(120, 60_000);
+app.use('/api/v1/impression', trackingPublicRateLimit);
+app.use('/api/v1/lead', trackingPublicRateLimit);
+app.use('/api/v1/postback', trackingPublicRateLimit);
+app.use('/api/v1/conversions/webhook', trackingPublicRateLimit);
+app.use('/api/v1/world-traffic', trackingPublicRateLimit);
+app.use('/api/v1/geo-matrix-prefs', trackingPublicRateLimit);
 app.use('/api/v1', trackingAndDocsRouter);
 app.use('/api/v1', workspaceRouter);
 
@@ -598,12 +622,13 @@ function resolveOrMintVisitorCookie(req: express.Request, res: express.Response)
   if (existingVid) return existingVid;
   const freshVid = crypto.randomUUID().replace(/-/g, '');
   const signed = signVisitorCookieId(freshVid);
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   res.cookie('__wa_vid', signed, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: isHttps ? 'none' : 'lax',
     maxAge: 30 * 24 * 60 * 60 * 1000,
     path: '/',
-    secure: req.secure || req.headers['x-forwarded-proto'] === 'https',
+    secure: isHttps,
   });
   return freshVid;
 }
@@ -612,7 +637,7 @@ function resolveOrMintVisitorCookie(req: express.Request, res: express.Response)
 app.get('/t/:code', rateLimit(90, 60_000), async (req, res) => {
   try {
     await ensureOperationalTablesFreshFromSupabase(
-      `track_${req.params.code}`,
+      'track_public',
       ['tracking_links', 'campaigns', 'reservations', 'publisher_profiles'],
       10_000
     );
@@ -626,12 +651,32 @@ app.get('/t/:code', rateLimit(90, 60_000), async (req, res) => {
         res.status(404).send('Lien introuvable.');
         return;
       }
-      const safeTitle = info.title.replace(/[<>&"']/g, '');
+      const expressBot = getPublicExpressCheckoutByTrackingCode(req.params.code);
+      const escAttr = (v: string) =>
+        String(v || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      const safeTitle = escAttr(expressBot?.title || info.title);
+      const safeDesc = escAttr(
+        expressBot?.description ||
+          (expressBot
+            ? `${expressBot.brandName} — Commande instantanée certifiée`
+            : info.title)
+      );
+      const ogImg = expressBot?.imageUrl
+        ? `<meta property="og:image" content="${escAttr(expressBot.imageUrl)}" />`
+        : '';
+      const ogPrice = expressBot
+        ? `<meta property="product:price:amount" content="${escAttr(String(expressBot.comparePriceMinor && expressBot.comparePriceMinor > expressBot.priceMinor ? expressBot.priceMinor : expressBot.priceMinor))}" /><meta property="product:price:currency" content="${escAttr(expressBot.currency)}" />`
+        : '';
       res
         .status(200)
         .type('html')
         .send(
-          `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8" /><title>${safeTitle}</title><meta property="og:title" content="${safeTitle}" /><meta property="og:type" content="website" /></head><body>${safeTitle}</body></html>`
+          `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8" /><title>${safeTitle}</title><meta property="og:title" content="${safeTitle}" /><meta property="og:description" content="${safeDesc}" /><meta property="og:type" content="${expressBot ? 'product' : 'website'}" />${ogImg}${ogPrice}</head><body>${safeTitle}</body></html>`
         );
       return;
     }
@@ -682,6 +727,21 @@ app.get('/t/:code', rateLimit(90, 60_000), async (req, res) => {
       return;
     }
 
+    // Serve Instant Checkout Card ("Annonce-Boutique Instantanée") when enabled on campaign
+    await ensureOperationalTablesFreshFromSupabase(
+      'track_express_public',
+      ['businesses', 'business_products'],
+      10_000
+    );
+    const expressPayload = getPublicExpressCheckoutByTrackingCode(req.params.code);
+    if (expressPayload) {
+      res
+        .status(200)
+        .type('html')
+        .send(buildExpressCheckoutPageHtml(expressPayload, resolvePublicBaseUrl(req)));
+      return;
+    }
+
     res
       .status(200)
       .type('html')
@@ -700,7 +760,7 @@ app.get('/t/:code', rateLimit(90, 60_000), async (req, res) => {
 app.post('/t/:code/go', rateLimit(90, 60_000), async (req, res) => {
   try {
     await ensureOperationalTablesFreshFromSupabase(
-      `track_${req.params.code}`,
+      'track_public',
       ['tracking_links', 'campaigns', 'reservations', 'publisher_profiles'],
       10_000
     );
@@ -769,7 +829,7 @@ app.post('/t/:code/go', rateLimit(90, 60_000), async (req, res) => {
 app.get('/i/:code.gif', rateLimit(120, 60_000), async (req, res) => {
   try {
     await ensureOperationalTablesFreshFromSupabase(
-      `pixel_${req.params.code}`,
+      'pixel_public',
       ['tracking_links', 'campaigns', 'reservations'],
       10_000
     );
@@ -805,11 +865,15 @@ app.get('/i/:code.gif', rateLimit(120, 60_000), async (req, res) => {
 });
 
 // 3b. WhatsApp Status Calibration Link Endpoint (/c/:token)
-app.get('/c/:token', rateLimit(40, 60_000), async (req, res) => {
+app.get('/c/:token', rateLimit(40, 60_000), async (req, res, next) => {
   try {
+    if (/^WA-/i.test(String(req.params.token || '').trim())) {
+      next();
+      return;
+    }
     await ensureDynamicConfigFreshFromSupabase();
     await ensureOperationalTablesFreshFromSupabase(
-      `cal_${req.params.token}`,
+      'cal_public',
       ['publisher_profiles', 'publisher_channels'],
       10_000
     );
@@ -860,7 +924,7 @@ app.get('/c/:token', rateLimit(40, 60_000), async (req, res) => {
 app.get('/cw/:token', rateLimit(60, 60_000), async (req, res) => {
   try {
     await ensureDynamicConfigFreshFromSupabase();
-    await ensureOperationalTablesFreshFromSupabase(`web_cal_${req.params.token}`, ['websites'], 10_000);
+    await ensureOperationalTablesFreshFromSupabase('web_cal_public', ['websites'], 10_000);
     const detectedCountry = detectCountryFromHeaders(req.headers);
     const probe = recordWebsiteCalibrationProbe({
       token: String(req.params.token || ''),
@@ -1080,6 +1144,32 @@ app.get('/vitrine/:slug', rateLimit(120, 60_000), async (req, res, next) => {
   }
 });
 
+// Public Certified Read-Only Order Receipt (/c/:verificationCode)
+app.get('/c/:verificationCode', rateLimit(90, 60_000), async (req, res, next) => {
+  try {
+    await ensureOperationalTablesFreshFromSupabase(
+      'receipt_public',
+      ['business_orders', 'businesses', 'business_products'],
+      10_000
+    );
+    const receipt = getPublicReceiptByCode(String(req.params.verificationCode || ''));
+    if (!receipt) {
+      res
+        .status(404)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(
+          '<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reçu introuvable</title></head><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;text-align:center;padding:60px 20px"><h1>Reçu introuvable</h1><p style="color:#94a3b8">Ce code de commande ne correspond à aucune transaction enregistrée.</p><a href="/" style="color:#34d399">Retour à WhatsAds</a></body></html>'
+        );
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).send(buildOrderReceiptPageHtml(receipt));
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Public Smart Link Router (/s/:code) — safe country/Android/iOS/WhatsApp redirection + UTM + compact analytics
 app.get('/s/:code', rateLimit(180, 60_000), (req, res) => {
   const result = resolveSmartLinkRedirect({
@@ -1189,11 +1279,25 @@ async function startServer() {
               .split(',')[0]
               .trim()
               .toLowerCase();
+            const explicitAllowedOrigins = [
+              process.env.APP_URL,
+              process.env.PUBLIC_APP_URL,
+              process.env.FRONTEND_BRIDGE_ORIGIN,
+              resolvePublicBaseUrl(req),
+            ]
+              .map((v) => {
+                try {
+                  return v ? new URL(String(v).trim()).origin.toLowerCase() : '';
+                } catch {
+                  return '';
+                }
+              })
+              .filter(Boolean);
             originAllowed =
               (expectedHost.length > 0 && originUrl.host.toLowerCase() === expectedHost) ||
               originUrl.hostname === 'localhost' ||
               originUrl.hostname === '127.0.0.1' ||
-              originUrl.hostname.endsWith('.run.app');
+              explicitAllowedOrigins.includes(originUrl.origin.toLowerCase());
           } catch {
             originAllowed = false;
           }

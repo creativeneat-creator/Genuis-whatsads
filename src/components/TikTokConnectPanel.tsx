@@ -158,6 +158,7 @@ export function TikTokConnectPanel({
   const [copiedCallback, setCopiedCallback] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [oauthFallbackUrl, setOauthFallbackUrl] = useState<string | null>(null);
 
   // Video picker for connected account
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
@@ -222,21 +223,20 @@ export function TikTokConnectPanel({
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const origin = event.origin || '';
-      const trusted =
-        origin === window.location.origin ||
-        origin.endsWith('.run.app') ||
-        origin.includes('localhost');
+      const trusted = Boolean(origin) && origin === window.location.origin;
       if (!trusted) return;
 
       if (event.data?.type === 'WHATSADS_TIKTOK_OAUTH_SUCCESS') {
         const acc = event.data?.account as { displayName?: string; username?: string } | undefined;
         setErrorMsg(null);
+        setOauthFallbackUrl(null);
         setStatusMsg(
           `Compte TikTok ${acc?.username ? `@${acc.username}` : acc?.displayName || ''} connecté à WhatsAds.`
         );
         void loadData();
         onUpdated?.();
       } else if (event.data?.type === 'WHATSADS_TIKTOK_OAUTH_ERROR') {
+        setOauthFallbackUrl(null);
         setErrorMsg(String(event.data?.error || 'Autorisation TikTok annulée ou échouée.'));
       }
     };
@@ -247,6 +247,7 @@ export function TikTokConnectPanel({
   const handleConnectOAuth = async () => {
     setConnecting(true);
     setErrorMsg(null);
+    setOauthFallbackUrl(null);
     setStatusMsg(null);
     try {
       const qs = clientId ? `?clientId=${encodeURIComponent(clientId)}` : '';
@@ -259,7 +260,8 @@ export function TikTokConnectPanel({
       }
       const popup = window.open(res.url, 'whatsads_tiktok_oauth', 'width=620,height=740');
       if (!popup) {
-        setErrorMsg('Fenêtre popup bloquée par votre navigateur. Autorisez les popups pour connecter TikTok.');
+        setOauthFallbackUrl(res.url);
+        setErrorMsg('Fenêtre bloquée par votre navigateur. Cliquez ci-dessous pour autoriser TikTok dans un nouvel onglet.');
       }
     } catch (e: unknown) {
       setErrorMsg(e instanceof Error ? e.message : 'Impossible d’ouvrir la connexion TikTok.');
@@ -414,7 +416,7 @@ export function TikTokConnectPanel({
         },
       });
       setStatusMsg(
-        `Preuve complémentaire archivée sur Cloudflare R2 (${res.proofLevel} · Décision ${res.decision}).`
+        `Preuve complémentaire archivée sur le stockage sécurisé (${res.proofLevel} · Décision ${res.decision}).`
       );
       await loadData();
       onUpdated?.();
@@ -487,8 +489,18 @@ export function TikTokConnectPanel({
         </div>
       )}
       {errorMsg && (
-        <div className="rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-900 dark:text-rose-200">
-          {errorMsg}
+        <div className="rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-900 dark:text-rose-200 space-y-2">
+          <div>{errorMsg}</div>
+          {oauthFallbackUrl && (
+            <a
+              href={oauthFallbackUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold"
+            >
+              Ouvrir dans un nouvel onglet
+            </a>
+          )}
         </div>
       )}
 
@@ -830,7 +842,7 @@ export function TikTokConnectPanel({
                 <label className="sm:col-span-4 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap">
                   <Upload className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">
-                    {uploadingLiveProof ? 'Envoi Cloudflare R2...' : 'Capture Live Analytics (R2)'}
+                    {uploadingLiveProof ? 'Envoi sécurisé...' : 'Capture Live Analytics'}
                   </span>
                   <input
                     type="file"
@@ -875,10 +887,10 @@ export function TikTokConnectPanel({
                   {workspace.reservation.verifiedViews.toLocaleString('fr-FR')} vues P3
                 </div>
                 <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  {workspace.associations.length} vidéo(s) · {workspace.separatedFamilies.complementaryProofs.liveScreenshots.length} capture(s) R2
+                  {workspace.associations.length} vidéo(s) · {workspace.separatedFamilies.complementaryProofs.liveScreenshots.length} capture(s) archivée(s)
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                  Tolérance ré-encodage TikTok active · Archivage Cloudflare R2.
+                  Tolérance ré-encodage TikTok active · Archivage sécurisé.
                 </p>
               </div>
 

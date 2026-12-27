@@ -9,6 +9,7 @@ import {
 } from '../finance/ledger.service.ts';
 import { sendNotification } from '../notifications/notifications.service.ts';
 import { uploadBufferToCloudflareR2, isAllowedMediaMime } from '../media/cloudflare.service.ts';
+import { compressImageBuffer } from '../media/mediaOptimizer.service.ts';
 import {
   checkAndAutoCloseCampaignIfGoalReached,
   getCampaignCollectiveGoalState,
@@ -1106,14 +1107,20 @@ export async function submitTikTokLiveProofCapture(params: {
     throw new Error('Capture invalide (max 10 Mo).');
   }
 
-  const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
+  // Compress uploaded copy to WebP while keeping raw mediaBuffer intact for WORTH forensic analysis
+  const compressed = await compressImageBuffer(mediaBuffer, mimeType, {
+    targetFormat: 'webp',
+    maxWidth: 1440,
+    quality: 82,
+  });
+  const ext = compressed.extension || (mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png');
   const assetId = randomUUID();
   const objectKey = `whatsads/proofs/tiktok/${assoc.campaign_id}/${assetId}.${ext}`;
   const r2Upload = await uploadBufferToCloudflareR2({
     key: objectKey,
-    buffer: mediaBuffer,
-    contentType: mimeType,
-  }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
+    buffer: compressed.buffer,
+    contentType: compressed.mimeType,
+  });
 
   const fallbackUrl = `/api/v1/campaigns/media/asset/${assetId}`;
   const proofMediaUrl = r2Upload.uploaded && r2Upload.publicUrl ? r2Upload.publicUrl : fallbackUrl;
@@ -1131,8 +1138,8 @@ export async function submitTikTokLiveProofCapture(params: {
     objectKey,
     proofMediaUrl,
     proofMediaUrl,
-    mimeType,
-    mediaBuffer.byteLength,
+    compressed.mimeType,
+    compressed.buffer.byteLength,
     now
   );
 

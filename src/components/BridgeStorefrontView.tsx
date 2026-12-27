@@ -387,7 +387,19 @@ export function BridgeStorefrontView({
         status: payload.business.status,
       },
     };
-    const origin = payload.targetOrigin || '*';
+    let origin = '';
+    try {
+      const candidate = (payload.targetOrigin || '').trim();
+      if (candidate) {
+        const parsed = new URL(candidate);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          origin = parsed.origin;
+        }
+      }
+    } catch {
+      origin = '';
+    }
+    if (!origin) return;
     try {
       if (window.opener && !window.opener.closed) {
         window.opener.postMessage(msg, origin);

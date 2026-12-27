@@ -56,7 +56,8 @@ import type {
 
 function resolveBaseUrl(req: { protocol: string; get: (h: string) => string | undefined }): string {
   const proto = req.get('x-forwarded-proto')?.split(',')[0]?.trim() || req.protocol || 'https';
-  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'whatsads.onrender.com';
+  const envFallback = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').replace(/^https?:\/\//i, '').split('/')[0];
+  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || envFallback || 'whatsads.app';
   return `${proto}://${host}`;
 }
 
@@ -215,7 +216,8 @@ webAdsRouter.get('/marketplace', authenticateSession, async (_req, res) => {
     await ensureOperationalTablesFreshFromSupabase('web_ads_marketplace', ['websites', 'web_placements'], 15_000);
     res.json({ placements: listDirectDealMarketplace() });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement marketplace Web.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement marketplace Web.' });
   }
 });
 
@@ -225,7 +227,8 @@ webAdsRouter.get('/my-sites', authenticateSession, async (req: AuthRequest, res)
     await ensureOperationalTablesFreshFromSupabase('web_ads_my_sites', ['websites', 'web_placements'], 10_000);
     res.json(listPublisherWebsites(req.user!.id));
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement de vos sites.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement de vos sites.' });
   }
 });
 
@@ -234,7 +237,8 @@ webAdsRouter.get('/my-deals', authenticateSession, async (req: AuthRequest, res)
     await ensureOperationalTablesFreshFromSupabase('web_ads_my_deals', ['web_deals', 'websites', 'web_placements'], 10_000);
     res.json({ deals: listPublisherWebDeals(req.user!.id) });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement deals Web.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement deals Web.' });
   }
 });
 
@@ -400,7 +404,8 @@ webAdsRouter.get('/my-campaigns', authenticateSession, async (req: AuthRequest, 
     await ensureOperationalTablesFreshFromSupabase('web_ads_my_campaigns', ['web_campaigns', 'web_deals'], 10_000);
     res.json({ campaigns: listAdvertiserWebCampaigns(req.user!.id) });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement campagnes Web.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement campagnes Web.' });
   }
 });
 
@@ -498,7 +503,8 @@ webAdsRouter.get('/my-analytics', authenticateSession, async (req: AuthRequest, 
     const websiteId = typeof req.query.websiteId === 'string' && req.query.websiteId ? req.query.websiteId : undefined;
     res.json(getPublisherWebAnalytics(req.user!.id, websiteId));
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytics éditeur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur analytics éditeur.' });
   }
 });
 
@@ -518,7 +524,8 @@ webAdsRouter.get('/publisher-terms', authenticateSession, requireRoles('publishe
       updatedAt: policy.updatedAt,
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement conditions éditeur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement conditions éditeur.' });
   }
 });
 
@@ -533,7 +540,8 @@ webAdsRouter.get('/advertiser/analytics', authenticateSession, async (req: AuthR
     const webCampaignId = typeof req.query.webCampaignId === 'string' && req.query.webCampaignId ? req.query.webCampaignId : undefined;
     res.json(getAdvertiserWebAnalytics(req.user!.id, webCampaignId));
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytics annonceur.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur analytics annonceur.' });
   }
 });
 
@@ -548,7 +556,8 @@ webAdsRouter.get('/agency/analytics', authenticateSession, requireRoles('agency'
     const webCampaignId = typeof req.query.webCampaignId === 'string' && req.query.webCampaignId ? req.query.webCampaignId : undefined;
     res.json(getAgencyWebAnalytics(req.user!.id, webCampaignId));
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur analytics agence.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur analytics agence.' });
   }
 });
 
@@ -562,7 +571,8 @@ webAdsRouter.get('/admin/overview', authenticateSession, requireRoles(...ADMIN_R
     );
     res.json(getAdminWebCenterOverview());
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement Admin Web.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement Admin Web.' });
   }
 });
 
@@ -571,7 +581,8 @@ webAdsRouter.get('/admin/policy', authenticateSession, requireRoles(...ADMIN_ROL
     await ensureDynamicConfigFreshFromSupabase();
     res.json({ policy: getWebAdsGlobalPolicy() });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement politique Web.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement politique Web.' });
   }
 });
 

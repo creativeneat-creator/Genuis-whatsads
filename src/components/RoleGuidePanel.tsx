@@ -987,9 +987,9 @@ export function RoleGuidePanel({
             </div>
             <div className="rounded-2xl border border-sky-200 dark:border-sky-800/60 bg-sky-50 dark:bg-sky-950/30 p-4 space-y-1.5">
               <div className="text-[11px] font-extrabold uppercase text-sky-700 dark:text-sky-300">3. Preuve &amp; Croissance</div>
-              <div className="text-sm font-bold text-slate-900 dark:text-white">Boucle ROAS &amp; Fallback gratuit</div>
+              <div className="text-sm font-bold text-slate-900 dark:text-white">Boucle Rentabilité &amp; Diffusion gratuite</div>
               <p className="text-xs text-slate-700 dark:text-slate-200">
-                Chaque vente confirmée met à jour votre ROAS exact (×CA / dépense) par campagne. Votre vitrine profite aussi d’affichages gratuits en fallback sur les sites partenaires.
+                Chaque vente confirmée met à jour votre rentabilité réelle (chiffre d’affaires / dépense) par campagne. Votre vitrine profite aussi d’affichages gratuits sur les sites partenaires.
               </p>
             </div>
           </div>
@@ -1000,12 +1000,12 @@ export function RoleGuidePanel({
             </div>
             <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
               {role === 'advertiser'
-                ? 'Pas besoin de site e-commerce coûteux : créez votre vitrine en 2 minutes depuis le menu « Vitrines & Local » avec aperçu en direct Mobile/PC, ajoutez vos premiers produits, options (Taille, Couleur...) et règles de Livraison/Retrait dès le formulaire, puis importez vos visuels via le bouton « Média » (Upload ou Studio Créa). Vos clients commandent à l’unité ou via le Mini-Panier WhatsApp, vous validez les ventes [WA-XXXX] en 1 clic, suivez tout dans « Carte des Visites → Vitrines Locales », et activez l’Affiliation Locale en mode manuel ou automatique (taux affiché uniquement chez l’éditeur).'
+                ? 'Pas besoin de site e-commerce coûteux : créez votre vitrine en 2 minutes depuis le menu « Vitrines & Local » avec aperçu en direct Mobile/PC, ajoutez vos premiers produits, options (Taille, Couleur...) et règles de Livraison/Retrait dès le formulaire, puis importez vos visuels via le bouton « Média » (Upload ou Studio Créa). Vos clients commandent à l’unité ou via le Mini-Panier WhatsApp, vous validez les ventes par code commande client en 1 clic, suivez tout dans « Carte des Visites → Vitrines Locales », et activez l’Affiliation Locale en mode manuel ou automatique (taux affiché uniquement chez l’éditeur).'
                 : role === 'agency'
-                ? 'Accédez en 1 clic au menu « Vitrines & Local » de la barre latérale pour créer avec aperçu en direct Mobile/PC une vitrine SEO dédiée à chacun de vos clients (rattachée au sélecteur Client), avec produits rapides + options dès la création, paramètres Livraison/Retrait, bouton « Média » (Upload ou Studio Créa), Pack Affiche QR A5/A4, ROAS fermé et suivi sur « Carte des Visites → Vitrines Locales ». Configurez l’affiliation locale (manuel ou auto portefeuille) en toute confidentialité.'
+                ? 'Accédez en 1 clic au menu « Vitrines & Local » de la barre latérale pour créer avec aperçu en direct Mobile/PC une vitrine SEO dédiée à chacun de vos clients (rattachée au sélecteur Client), avec produits rapides + options dès la création, paramètres Livraison/Retrait, bouton « Média » (Upload ou Studio Créa), Pack Affiche QR A5/A4, rentabilité réelle mesurée et suivi sur « Carte des Visites → Vitrines Locales ». Configurez l’affiliation locale (manuel ou auto portefeuille) en toute confidentialité.'
                 : role === 'publisher'
                 ? 'Dans « Mes Canaux → Affiliation Locale — Mes Vitrines & Commissions », retrouvez votre espace complet : code partenaire ?ref=PUB-XXXXXX, cartes des vitrines avec le taux de commission global et par produit (affiché uniquement dans votre espace Éditeur), consignes marchand, mode de paiement (manuel validé ou auto portefeuille), suivi de vos vues/clics/ventes/commissions et bouton « Carte de mon trafic » filtré sur votre lien.'
-                : 'Supervisez l’ensemble des vitrines dans « Écosystème V2 → Vitrines Locales & Affiliation » : vérifiez les ventes confirmées [WA-XXXX], les vues bonus Fallback Web, activez/désactivez l’affiliation locale, ajustez le taux et choisissez pour chaque vitrine le mode de paiement des commissions (manuel validé ou automatique via portefeuille). Consultez également tout le trafic dans « Carte des Visites → Vitrines Locales ».'}
+                : 'Supervisez l’ensemble des vitrines dans « Écosystème V2 → Vitrines Locales & Affiliation » : vérifiez les ventes confirmées par code commande, les vues bonus Fallback Web, activez/désactivez l’affiliation locale, ajustez le taux et choisissez pour chaque vitrine le mode de paiement des commissions (manuel validé ou automatique via portefeuille). Consultez également tout le trafic dans « Carte des Visites → Vitrines Locales ».'}
             </p>
             {onNavigateTab && (role === 'advertiser' || role === 'agency') && (
               <div className="pt-1">

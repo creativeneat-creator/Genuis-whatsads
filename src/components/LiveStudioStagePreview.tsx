@@ -2202,7 +2202,7 @@ export function LiveStudioStagePreview({
                       }}
                     >
                       {videoMode === 'pure_ai'
-                        ? `Wan 2.1 IA · ${videoDurationSec || 5}s`
+                        ? `Vidéo IA · ${videoDurationSec || 5}s`
                         : videoMode === 'storyboard'
                         ? `Storyboard 3× · ${motionHintLabel} · ${videoDurationSec || 12}s`
                         : `Vidéo 2.5D · ${motionHintLabel} · ${videoDurationSec || 12}s`}
@@ -2388,7 +2388,7 @@ export function LiveStudioStagePreview({
                         }}
                       >
                         {videoMode === 'pure_ai'
-                          ? `Wan 2.1 IA · ${videoDurationSec || 5}s`
+                          ? `Vidéo IA · ${videoDurationSec || 5}s`
                           : videoMode === 'storyboard'
                           ? `Storyboard 3× · ${motionHintLabel} · ${videoDurationSec || 12}s`
                           : `Vidéo 2.5D · ${motionHintLabel} · ${videoDurationSec || 12}s`}

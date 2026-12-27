@@ -33,7 +33,8 @@ import {
 
 function resolveBaseUrlFromReq(req: { protocol: string; get: (h: string) => string | undefined }): string {
   const proto = req.get('x-forwarded-proto')?.split(',')[0]?.trim() || req.protocol || 'https';
-  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'whatsads.onrender.com';
+  const envFallback = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').replace(/^https?:\/\//i, '').split('/')[0];
+  const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || envFallback || 'whatsads.app';
   return `${proto}://${host}`;
 }
 
@@ -47,7 +48,8 @@ v2CoreRouter.get('/flags', async (_req, res) => {
     await ensureDynamicConfigFreshFromSupabase();
     res.json({ flags: getFeatureFlags() });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement flags.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement flags.' });
   }
 });
 
@@ -65,7 +67,8 @@ v2CoreRouter.get('/my-assets', authenticateSession, async (req: AuthRequest, res
     });
     res.json({ assets });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement de vos actifs.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement de vos actifs.' });
   }
 });
 
@@ -124,7 +127,8 @@ v2CoreRouter.get(
       const overview = getEcosystemV2Overview(resolveBaseUrlFromReq(req));
       res.json(overview);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement écosystème V2.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur chargement écosystème V2.' });
     }
   }
 );
@@ -166,7 +170,8 @@ v2CoreRouter.post(
         assets: listCanonicalAssets({ limit: 100 }),
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur de synchronisation.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur de synchronisation.' });
     }
   }
 );
@@ -228,7 +233,8 @@ v2CoreRouter.post(
           : 'La passerelle Genuis SEO est prête côté WhatsAds, mais l’URL de la plateforme (GENUIS_SEO_APP_URL) n’est pas encore renseignée dans l’environnement serveur.',
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur génération lien Genuis SEO.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur génération lien Genuis SEO.' });
     }
   }
 );
@@ -315,6 +321,12 @@ v2BridgeAssetsRouter.get('/assets', async (req, res) => {
         signatureHeader: sigHeader,
         clientId: GENIIS_BRIDGE_CLIENT_ID,
         requireSignature: true,
+        method: req.method,
+        path: req.originalUrl,
+        timestampHeader:
+          typeof req.headers['x-geniis-timestamp'] === 'string'
+            ? req.headers['x-geniis-timestamp']
+            : undefined,
       });
       if (ok) isAuthorized = true;
       else {
@@ -333,7 +345,8 @@ v2BridgeAssetsRouter.get('/assets', async (req, res) => {
         const isAdmin = ADMIN_ROLES.includes(u.role);
         void respondBridgeAssets(res, resolveBaseUrlFromReq(req), isAdmin ? undefined : u.id).catch((err) => {
           if (!res.headersSent) {
-            res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur registre d’actifs.' });
+            console.error("[WhatsAds API 500]", err);
+            res.status(500).json({ error: 'Erreur registre d’actifs.' });
           }
         });
       });
@@ -341,7 +354,8 @@ v2BridgeAssetsRouter.get('/assets', async (req, res) => {
 
     await respondBridgeAssets(res, resolveBaseUrlFromReq(req), ownerUserId);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur registre d’actifs.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur registre d’actifs.' });
   }
 });
 
@@ -357,6 +371,12 @@ v2BridgeAssetsRouter.post('/assets/events', (req, res) => {
       signatureHeader: sigHeader,
       clientId: GENIIS_BRIDGE_CLIENT_ID,
       requireSignature: true,
+      method: req.method,
+      path: req.originalUrl,
+      timestampHeader:
+        typeof req.headers['x-geniis-timestamp'] === 'string'
+          ? req.headers['x-geniis-timestamp']
+          : undefined,
     });
     if (!ok) {
       res.status(401).json({ error: 'Signature HMAC GENIIS manquante ou invalide.' });
@@ -394,7 +414,8 @@ v2BridgeAssetsRouter.post('/assets/events', (req, res) => {
       seo_snapshot: result.seoSnapshot,
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur réception événement.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur réception événement.' });
   }
 });
 
@@ -413,6 +434,12 @@ v2BridgeAssetsRouter.post('/seo-handshake/verify', (req, res) => {
       signatureHeader: sigHeader,
       clientId: GENIIS_BRIDGE_CLIENT_ID,
       requireSignature: true,
+      method: req.method,
+      path: req.originalUrl,
+      timestampHeader:
+        typeof req.headers['x-geniis-timestamp'] === 'string'
+          ? req.headers['x-geniis-timestamp']
+          : undefined,
     });
     if (!ok) {
       res.status(401).json({ valid: false, error: 'Signature HMAC GENIIS manquante ou invalide.' });
@@ -428,6 +455,7 @@ v2BridgeAssetsRouter.post('/seo-handshake/verify', (req, res) => {
 
     res.json({ valid: true, claims });
   } catch (err) {
-    res.status(500).json({ valid: false, error: err instanceof Error ? err.message : 'Erreur vérification SSO.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ valid: false, error: 'Erreur vérification SSO.' });
   }
 });

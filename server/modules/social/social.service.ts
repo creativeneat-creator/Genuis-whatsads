@@ -1,6 +1,8 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
-import { decryptSensitivePii } from '../security/piiCrypto.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
+import { decryptSensitivePii, encryptSensitivePii } from '../security/piiCrypto.ts';
 import { resolvePublicBaseUrl } from '../site/siteConfig.service.ts';
 
 let cachedSocialStateSecret: string | null = null;
@@ -22,7 +24,9 @@ function getSocialStateSecret(): string {
     const generated = randomBytes(32).toString('hex');
     db.prepare(
       `INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('oauth_state_secret', ?, ?)`
-    ).run(generated, new Date().toISOString());
+    ).run(encryptSensitivePii(generated), new Date().toISOString());
+    invalidateDynamicConfigCache(['system_settings']);
+    schedulePostgresTablesSync(['system_settings'], 250);
     cachedSocialStateSecret = generated;
     return generated;
   } catch {
@@ -199,7 +203,9 @@ export async function exchangeInstagramAuthCode(code: string): Promise<{
     code,
   });
 
-  const tokenResp = await fetch(`https://graph.facebook.com/v19.0/oauth/access_token?${tokenParams.toString()}`);
+  const tokenResp = await fetch(`https://graph.facebook.com/v19.0/oauth/access_token?${tokenParams.toString()}`, {
+    signal: AbortSignal.timeout(12_000),
+  });
   const tokenData = (await tokenResp.json()) as {
     access_token?: string;
     expires_in?: number;
@@ -212,7 +218,8 @@ export async function exchangeInstagramAuthCode(code: string): Promise<{
 
   // Fetch Facebook Pages linked to Instagram Business Accounts
   const pagesResp = await fetch(
-    `https://graph.facebook.com/v19.0/me/accounts?fields=id,name,instagram_business_account{id,username,followers_count}&access_token=${encodeURIComponent(tokenData.access_token)}`
+    `https://graph.facebook.com/v19.0/me/accounts?fields=id,name,instagram_business_account{id,username,followers_count}&access_token=${encodeURIComponent(tokenData.access_token)}`,
+    { signal: AbortSignal.timeout(12_000) }
   );
   const pagesData = (await pagesResp.json()) as {
     data?: Array<{
@@ -241,7 +248,8 @@ export async function exchangeInstagramAuthCode(code: string): Promise<{
 
   // Fallback to Meta user profile if no IG Business page is linked yet
   const meResp = await fetch(
-    `https://graph.facebook.com/v19.0/me?fields=id,name&access_token=${encodeURIComponent(tokenData.access_token)}`
+    `https://graph.facebook.com/v19.0/me?fields=id,name&access_token=${encodeURIComponent(tokenData.access_token)}`,
+    { signal: AbortSignal.timeout(12_000) }
   );
   const meData = (await meResp.json()) as { id?: string; name?: string };
   if (!meData.id) {
@@ -332,7 +340,9 @@ export async function testTelegramBotConnection(botTokenOverride?: string): Prom
     return { ok: false, error: 'Token Bot Telegram non configuré.' };
   }
 
-  const resp = await fetch(`https://api.telegram.org/bot${encodeURIComponent(tokenToUse)}/getMe`);
+  const resp = await fetch(`https://api.telegram.org/bot${encodeURIComponent(tokenToUse)}/getMe`, {
+    signal: AbortSignal.timeout(12_000),
+  });
   const payload = (await resp.json()) as {
     ok?: boolean;
     description?: string;
@@ -372,7 +382,9 @@ export async function verifyTelegramChannelViaBot(channelInput: string): Promise
   const chatId = `@${username}`;
   const baseUrl = `https://api.telegram.org/bot${encodeURIComponent(creds.botToken)}`;
 
-  const chatResp = await fetch(`${baseUrl}/getChat?chat_id=${encodeURIComponent(chatId)}`);
+  const chatResp = await fetch(`${baseUrl}/getChat?chat_id=${encodeURIComponent(chatId)}`, {
+    signal: AbortSignal.timeout(12_000),
+  });
   const chatData = (await chatResp.json()) as {
     ok?: boolean;
     description?: string;
@@ -389,7 +401,9 @@ export async function verifyTelegramChannelViaBot(channelInput: string): Promise
 
   let memberCount: number | undefined;
   try {
-    const countResp = await fetch(`${baseUrl}/getChatMemberCount?chat_id=${encodeURIComponent(chatId)}`);
+    const countResp = await fetch(`${baseUrl}/getChatMemberCount?chat_id=${encodeURIComponent(chatId)}`, {
+      signal: AbortSignal.timeout(12_000),
+    });
     const countData = (await countResp.json()) as { ok?: boolean; result?: number };
     if (countResp.ok && countData.ok && typeof countData.result === 'number') {
       memberCount = countData.result;

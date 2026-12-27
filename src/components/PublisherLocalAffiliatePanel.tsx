@@ -307,6 +307,9 @@ export function PublisherLocalAffiliatePanel({ onOpenTrafficMap }: PublisherLoca
                     <span className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                       Attribution {offer.attributionDays}j
                     </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300">
+                      Achat Express suivi
+                    </span>
                   </div>
 
                   {offer.tagline && <p className="text-xs text-slate-600 dark:text-slate-400">{offer.tagline}</p>}

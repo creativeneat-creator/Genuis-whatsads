@@ -103,6 +103,11 @@ interface Product {
   deliveryNote?: string;
   isFeatured?: boolean;
   available: boolean;
+  trackStock?: boolean;
+  stockQty?: number | null;
+  autoDisableStockOnZero?: boolean;
+  restockWaitlistCount?: number;
+  restockWaitlist?: Array<{ contact: string; channel: string; variantLabel: string; createdAt: string }>;
 }
 
 interface DraftQuickProduct {
@@ -137,6 +142,13 @@ interface Order {
   affiliatePayoutStatus?: 'none' | 'pending_manual' | 'paid_manual' | 'paid_wallet';
   affiliatePaidAt?: string | null;
   status: 'whatsapp_initiated' | 'quote_requested' | 'confirmed_sale' | 'cancelled';
+  fulfillmentMode?: string | null;
+  paymentMethod?: string | null;
+  shippingCountry?: string | null;
+  shippingCity?: string | null;
+  shippingPostalCode?: string | null;
+  shippingAddress?: string | null;
+  receiptUrl?: string;
   createdAt: string;
 }
 
@@ -222,9 +234,9 @@ const GUIDE_STEPS = [
   },
   {
     step: 3,
-    title: 'ROAS fermé [WA-XXXX] & Carte des Visites',
+    title: 'Ventes confirmées & Carte des Visites',
     summary:
-      'Chaque commande (unitaire ou multi-articles) reçoit un code [WA-XXXX]. Validez les ventes encaissées en 1 clic : WhatsAds calcule votre ROAS réel et affiche tout dans Carte des Visites → Vitrines.',
+      'Chaque commande (unitaire ou multi-articles) reçoit une référence unique. Validez les ventes encaissées en 1 clic : WhatsAds calcule vos vrais résultats et affiche tout dans Carte des Visites → Vitrines.',
     tip: 'Un clic WhatsApp n’est compté en vente qu’après votre confirmation manuelle.',
   },
   {
@@ -332,6 +344,8 @@ export function LocalCommercePanel({
   const [optDraftChoices, setOptDraftChoices] = useState('');
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [confirmAmounts, setConfirmAmounts] = useState<Record<string, string>>({});
+  const [restockingProductId, setRestockingProductId] = useState<string | null>(null);
+  const [restockQtyInput, setRestockQtyInput] = useState<string>('');
 
   const [draftQuickProducts, setDraftQuickProducts] = useState<DraftQuickProduct[]>([]);
   const [quickProdForm, setQuickProdForm] = useState<Omit<DraftQuickProduct, 'tempId'>>({
@@ -779,6 +793,27 @@ export function LocalCommercePanel({
     }
   };
 
+  const handleQuickRestock = async (prod: Product) => {
+    if (!selectedBiz) return;
+    const nextQty = Math.max(0, Math.round(Number(restockQtyInput)));
+    if (restockQtyInput.trim() === '' || !Number.isFinite(nextQty)) {
+      setError('Veuillez saisir une quantité valide.');
+      return;
+    }
+    try {
+      await apiRequest(`/api/v1/local-commerce/products/${prod.id}`, {
+        method: 'PATCH',
+        body: { trackStock: true, stockQty: nextQty },
+      });
+      setRestockingProductId(null);
+      setRestockQtyInput('');
+      setFeedback(`Stock de « ${prod.title} » mis à jour à ${nextQty} unité(s).`);
+      await loadDetails(selectedBiz.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de mettre à jour le stock.');
+    }
+  };
+
   const handleDeleteProduct = async (productId: string) => {
     if (!selectedBiz) return;
     try {
@@ -818,7 +853,7 @@ export function LocalCommercePanel({
           status === 'confirmed_sale'
             ? res.order?.affiliatePayoutStatus === 'paid_wallet'
               ? 'Vente confirmée & commission versée automatiquement sur le portefeuille éditeur !'
-              : 'Vente confirmée ! Votre ROAS et vos conversions vérifiées sont mis à jour.'
+              : 'Vente confirmée ! Vos résultats de ventes et conversions vérifiées sont mis à jour.'
             : 'Demande marquée comme annulée.'
         );
       }
@@ -1002,7 +1037,7 @@ export function LocalCommercePanel({
               : 'Transformez vos clics Social & Web en ventes WhatsApp vérifiées'}
           </h2>
           <p className="text-xs sm:text-sm text-slate-300">
-            Non concurrent des campagnes : c’est la page de destination ultra-rapide qui convertit vos visiteurs, affiche votre vrai ROAS par code <span className="font-mono text-emerald-300">[WA-XXXX]</span> et propose des affiches QR comptoir.
+            Non concurrent des campagnes : c’est votre page de vente rapide qui transforme vos visiteurs en commandes confirmées, suit vos résultats par code de commande et propose des affiches QR comptoir.
           </p>
         </div>
         <div className="flex flex-wrap gap-2 shrink-0">
@@ -1233,7 +1268,7 @@ export function LocalCommercePanel({
                 <div>
                   <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                     <TrendingUp className="w-4 h-4 text-emerald-600" />
-                    Boucle ROAS fermée (Social &amp; Web → Ventes vérifiées)
+                    Rentabilité réelle (Publicités → Ventes confirmées)
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Comparaison directe entre vos dépenses publicitaires attribuées et vos ventes confirmées.
@@ -1241,7 +1276,7 @@ export function LocalCommercePanel({
                 </div>
                 <div className="flex items-center gap-4 text-right">
                   <div>
-                    <div className="text-[10px] font-bold uppercase text-slate-500">ROAS global</div>
+                    <div className="text-[10px] font-bold uppercase text-slate-500">Rentabilité globale</div>
                     <div className="text-xl font-extrabold font-mono text-emerald-600 tabular-nums">
                       {roas.overallRoas !== null ? `×${roas.overallRoas.toFixed(2)}` : '—'}
                     </div>
@@ -1269,7 +1304,7 @@ export function LocalCommercePanel({
                         <th className="py-2 pr-3">Ventes</th>
                         <th className="py-2 pr-3">Dépense</th>
                         <th className="py-2 pr-3">CA confirmé</th>
-                        <th className="py-2 text-right">ROAS</th>
+                        <th className="py-2 text-right">Rentabilité</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1548,7 +1583,7 @@ export function LocalCommercePanel({
             <div className="space-y-1.5">
               <div className="flex gap-1.5">
                 <input
-                  placeholder="URL logo (ou cliquez Média)"
+                  placeholder="Lien du logo (ou cliquez Média)"
                   value={bizForm.logoUrl}
                   onChange={(e) => setBizForm((p) => ({ ...p, logoUrl: e.target.value }))}
                   className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-sm"
@@ -1582,7 +1617,7 @@ export function LocalCommercePanel({
             <div className="space-y-1.5">
               <div className="flex gap-1.5">
                 <input
-                  placeholder="URL bannière (ou cliquez Média)"
+                  placeholder="Lien de la bannière (ou cliquez Média)"
                   value={bizForm.coverImageUrl}
                   onChange={(e) => setBizForm((p) => ({ ...p, coverImageUrl: e.target.value }))}
                   className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-sm"
@@ -1770,7 +1805,7 @@ export function LocalCommercePanel({
                   />
                   <div className="flex gap-1.5">
                     <input
-                      placeholder="Image URL (ou Média)"
+                      placeholder="Lien de l’image (ou Média)"
                       value={quickProdForm.imageUrl}
                       onChange={(e) => setQuickProdForm((p) => ({ ...p, imageUrl: e.target.value }))}
                       className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs"
@@ -1997,7 +2032,7 @@ export function LocalCommercePanel({
             <p className="text-[11px] text-indigo-900/80 dark:text-indigo-200/80">
               Confidentialité : le taux de commission est affiché <strong>uniquement dans la carte vitrine de l’éditeur</strong> (jamais sur votre page publique client).
               {bizForm.affiliatePayoutMode === 'auto_wallet'
-                ? ' En mode portefeuille auto, le montant est transféré dès votre confirmation [WA-XXXX] si votre solde disponible suffit.'
+                ? ' En mode portefeuille auto, la commission est transférée dès votre confirmation de la commande si votre solde disponible suffit.'
                 : ' En mode manuel, vous marquez chaque commission comme payée après règlement.'}
             </p>
             {selectedBiz && bizForm.affiliateEnabled && (
@@ -2169,7 +2204,7 @@ export function LocalCommercePanel({
                 />
                 <div className="flex gap-1.5">
                   <input
-                    placeholder="URL image (ou Média)"
+                    placeholder="Lien de l’image (ou Média)"
                     value={prodForm.imageUrl}
                     onChange={(e) => setProdForm((p) => ({ ...p, imageUrl: e.target.value }))}
                     className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs"
@@ -2378,16 +2413,80 @@ export function LocalCommercePanel({
                         {p.isFeatured ? '★ ' : ''}
                         {p.title}
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {p.priceMinor > 0 ? `${p.priceMinor.toLocaleString('fr-FR')} ${p.currency}` : 'Sur devis'}
-                        {p.options && p.options.length > 0 ? ` · ${p.options.map((o) => o.name).join('/')}` : ''}
-                        {p.deliveryNote ? ` · ${p.deliveryNote}` : ''}
-                        {p.studioAssetId ? ' · Studio' : ''}
-                        {p.affiliateCommissionBps != null ? ` · Aff. ${Math.round(p.affiliateCommissionBps / 100)}%` : ''}
+                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span>{p.priceMinor > 0 ? `${p.priceMinor.toLocaleString('fr-FR')} ${p.currency}` : 'Sur devis'}</span>
+                        {p.options && p.options.length > 0 && <span>· {p.options.map((o) => o.name).join('/')}</span>}
+                        {p.deliveryNote && <span>· {p.deliveryNote}</span>}
+                        {p.studioAssetId && <span>· Studio</span>}
+                        {p.affiliateCommissionBps != null && <span>· Aff. {Math.round(p.affiliateCommissionBps / 100)}%</span>}
+                        {p.trackStock && p.stockQty != null && (
+                          <span
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                              p.stockQty === 0
+                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
+                                : p.stockQty <= 5
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            }`}
+                          >
+                            {p.stockQty === 0 ? 'Rupture' : `Stock: ${p.stockQty}`}
+                          </span>
+                        )}
+                        {(p.restockWaitlistCount ?? 0) > 0 && (
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300 font-bold text-[10px]"
+                            title={(p.restockWaitlist || []).map((w) => w.contact).join(', ')}
+                          >
+                            {p.restockWaitlistCount} en attente réassort
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {p.trackStock && (
+                      restockingProductId === p.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={0}
+                            aria-label={`Nouveau stock pour ${p.title}`}
+                            value={restockQtyInput}
+                            onChange={(e) => setRestockQtyInput(e.target.value)}
+                            className="w-16 px-1.5 py-0.5 rounded border border-amber-400 bg-white dark:bg-slate-900 text-[11px] font-bold"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleQuickRestock(p)}
+                            className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            OK
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRestockingProductId(null);
+                              setRestockQtyInput('');
+                            }}
+                            className="px-1.5 py-0.5 rounded text-slate-500 hover:text-slate-700 text-[10px] cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRestockingProductId(p.id);
+                            setRestockQtyInput(String(p.stockQty != null ? p.stockQty + 10 : 10));
+                          }}
+                          className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200 text-[10px] font-bold cursor-pointer"
+                          title="Réapprovisionner rapidement le stock"
+                        >
+                          Stock +
+                        </button>
+                      )
+                    )}
                     <button
                       type="button"
                       onClick={() => handleToggleFeaturedProduct(p)}
@@ -2507,7 +2606,7 @@ export function LocalCommercePanel({
               Commandes WhatsApp &amp; Devis à vérifier ({orders.length})
             </h3>
             <span className="text-[11px] text-slate-500">
-              Un clic WhatsApp n’est compté en vente / ROAS qu’après votre validation 1 clic.
+              Un clic WhatsApp n’est compté en vente vérifiée qu’après votre validation 1 clic.
             </span>
           </div>
 
@@ -2555,7 +2654,17 @@ export function LocalCommercePanel({
                   return (
                   <tr key={o.id}>
                     <td className="py-2.5 pr-3 font-mono font-bold text-emerald-700 dark:text-emerald-400 align-top">
-                      {o.verificationCode}
+                      <div>{o.verificationCode}</div>
+                      {o.receiptUrl && (
+                        <a
+                          href={o.receiptUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 text-[10px] font-sans font-semibold text-sky-600 dark:text-sky-400 hover:underline mt-0.5"
+                        >
+                          Reçu certifié ↗
+                        </a>
+                      )}
                     </td>
                     <td className="py-2.5 pr-3 align-top">
                       <div className="font-semibold text-slate-900 dark:text-white">
@@ -2585,11 +2694,23 @@ export function LocalCommercePanel({
                           Options : {singleOpts.map(([ok, ov]) => `${ok}: ${String(ov)}`).join(' · ')}
                         </div>
                       )}
-                      {(fMode || delivAddr) && (
-                        <div className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5 font-semibold">
-                          {fMode || 'Livraison'}
-                          {delivAddr ? ` — ${delivAddr}` : ''}
-                          {delivFee > 0 ? ` (+${delivFee.toLocaleString('fr-FR')} ${o.currency})` : ''}
+                      {(fMode || delivAddr || o.shippingAddress || o.shippingCity || o.paymentMethod) && (
+                        <div className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5 font-semibold space-y-0.5">
+                          {(fMode || delivAddr) && (
+                            <div>
+                              {fMode || 'Livraison'}
+                              {delivAddr ? ` — ${delivAddr}` : ''}
+                              {delivFee > 0 ? ` (+${delivFee.toLocaleString('fr-FR')} ${o.currency})` : ''}
+                            </div>
+                          )}
+                          {(o.shippingCity || o.shippingCountry || o.shippingAddress || o.paymentMethod) && (
+                            <div className="text-slate-600 dark:text-slate-300 font-normal">
+                              {[o.shippingAddress, o.shippingPostalCode, o.shippingCity, o.shippingCountry]
+                                .filter(Boolean)
+                                .join(', ')}
+                              {o.paymentMethod ? ` · Paiement: ${o.paymentMethod}` : ''}
+                            </div>
+                          )}
                         </div>
                       )}
                       {o.note && <div className="text-[11px] text-slate-500 truncate max-w-[240px] mt-0.5">{o.note}</div>}

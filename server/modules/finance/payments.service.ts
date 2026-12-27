@@ -58,7 +58,7 @@ export function getPaymentProvidersStatus() {
       docsUrl: 'https://docs.feexpay.me/?section=api-rest-integrations&version=v2',
       endpoint: feex.baseUrl,
       webhookVerificationConfigured: Boolean(feex.webhookSecret),
-      status: feex.configured ? 'ready' : 'sandbox_mock_ready',
+      status: feex.configured ? 'ready' : 'sandbox_ready',
     },
     walletconnectOnChain: {
       configured: true,
@@ -747,6 +747,7 @@ export async function checkFeexPayPaymentStatus(paymentId: string) {
         headers: {
           'Authorization': `Bearer ${feexApiKey}`,
         },
+        signal: AbortSignal.timeout(15000),
       });
       if (res.ok) {
         const data = (await res.json()) as Record<string, unknown>;
@@ -1198,7 +1199,25 @@ export async function dispatchFeexPayOutboundPayout(
         status: string;
       }
     | undefined;
-  if (!payout) throw new Error('Retrait introuvable.');
+  const preDispatchError = (message: string) => {
+    const err = new Error(message) as Error & { definiteNonDispatch?: boolean };
+    err.definiteNonDispatch = true;
+    return err;
+  };
+  if (!payout) throw preDispatchError('Retrait introuvable.');
+  if (['completed', 'paid', 'rejected', 'cancelled'].includes(payout.status)) {
+    throw preDispatchError('Ce retrait est déjà clôturé.');
+  }
+
+  const nowClaim = new Date().toISOString();
+  if (payout.status !== 'processing') {
+    const claimRes = db
+      .prepare("UPDATE payouts SET status = 'processing', processing_started_at = COALESCE(processing_started_at, ?), updated_at = ? WHERE id = ? AND status IN ('requested', 'pending', 'first_approved')")
+      .run(nowClaim, nowClaim, payout.id);
+    if (claimRes.changes !== 1) {
+      throw preDispatchError('Ce retrait est déjà en cours de traitement par une autre opération.');
+    }
+  }
 
   let rawDestination = (rawDestinationOverride || '').trim();
   if (!rawDestination && payout.provider_payload_json) {
@@ -1207,7 +1226,9 @@ export async function dispatchFeexPayOutboundPayout(
       if (parsed.encryptedDestination) {
         rawDestination = decryptSensitivePii(parsed.encryptedDestination);
       }
-    } catch {}
+    } catch (decryptErr) {
+      console.warn('[payments] Failed to parse/decrypt payout destination for', payout.id, decryptErr instanceof Error ? decryptErr.message : decryptErr);
+    }
   }
   if (!rawDestination) {
     const savedPref = getUserPayoutPreference(payout.user_id);
@@ -1258,6 +1279,7 @@ export async function dispatchFeexPayOutboundPayout(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
   });
 
   let respData: Record<string, unknown> = {};
@@ -1269,10 +1291,15 @@ export async function dispatchFeexPayOutboundPayout(
 
   if (!resp.ok) {
     const msg = String(respData.message || respData.error || `Erreur transfert (${resp.status})`);
-    if (resp.status === 400 && /low\s*balance|solde/i.test(msg)) {
-      throw new Error('Solde marchand FeexPay insuffisant pour exécuter le décaissement. Veuillez recharger votre compte FeexPay puis réessayer.');
+    const err = new Error(
+      resp.status === 400 && /low\s*balance|solde/i.test(msg)
+        ? 'Solde marchand FeexPay insuffisant pour exécuter le décaissement. Veuillez recharger votre compte FeexPay puis réessayer.'
+        : msg
+    ) as Error & { definiteNonDispatch?: boolean };
+    if (resp.status >= 400 && resp.status < 500) {
+      err.definiteNonDispatch = true;
     }
-    throw new Error(msg);
+    throw err;
   }
 
   const externalRef = String(respData.reference || respData.ref || respData.id || `FP-OUT-${payout.id.slice(0, 8).toUpperCase()}`);
@@ -1333,6 +1360,7 @@ export async function checkFeexPayPayoutStatus(payoutId: string) {
     try {
       const res = await fetch(`${feexBaseUrl}/api/payouts/status/public/${encodeURIComponent(payout.external_ref)}`, {
         headers: { 'Authorization': `Bearer ${feexApiKey}` },
+        signal: AbortSignal.timeout(15000),
       });
       if (res.ok) {
         const data = (await res.json()) as Record<string, unknown>;
@@ -1547,8 +1575,8 @@ export async function requestPublisherWithdrawal(params: {
       finalStatus = dispatchRes.status;
       externalRef = dispatchRes.externalRef;
     } catch {
-      // If gateway dispatch throws (e.g. merchant low balance), keep in requested queue for manual treasury review
-      db.prepare("UPDATE payouts SET fast_track = 0, batch_wave_label = ?, updated_at = ? WHERE id = ?").run(
+      // If gateway dispatch throws (e.g. merchant low balance), return cleanly to requested queue for manual treasury review
+      db.prepare("UPDATE payouts SET status = 'requested', fast_track = 0, batch_wave_label = ?, updated_at = ? WHERE id = ? AND status = 'processing' AND external_ref IS NULL").run(
         policy.nextBatchWaveLabel,
         new Date().toISOString(),
         payoutId
@@ -1601,29 +1629,6 @@ export async function approveOrRejectPayout(params: {
   reason?: string;
   delayCause?: PayoutDelayCause;
 }) {
-  const db = getDb();
-  const payout = db.prepare('SELECT * FROM payouts WHERE id = ?').get(params.payoutId) as
-    | {
-        id: string;
-        user_id: string;
-        currency: string;
-        amount_minor: number;
-        net_minor: number;
-        fee_minor: number;
-        requires_dual_approval: number;
-        first_approved_by: string | null;
-        sla_late_waiver_applied?: number;
-        sla_delay_cause?: string | null;
-        created_at: string;
-        status: string;
-      }
-    | undefined;
-
-  if (!payout) throw new Error('Retrait introuvable.');
-  if (['completed', 'paid', 'rejected', 'cancelled'].includes(payout.status)) {
-    throw new Error('Ce retrait est déjà clôturé.');
-  }
-
   const now = new Date().toISOString();
 
   if (params.action === 'reject') {
@@ -1631,17 +1636,103 @@ export async function approveOrRejectPayout(params: {
     if (trimmedReason.length < 3) {
       throw new Error('Un motif officiel de rejet (minimum 3 caractères) est obligatoire.');
     }
-    refundFailedPayout(payout.id, trimmedReason, params.adminUserId, params.adminRole);
+    const db = getDb();
+    const existing = db.prepare('SELECT id, status FROM payouts WHERE id = ?').get(params.payoutId) as
+      | { id: string; status: string }
+      | undefined;
+    if (!existing) throw new Error('Retrait introuvable.');
+    if (['completed', 'paid', 'rejected', 'cancelled'].includes(existing.status)) {
+      throw new Error('Ce retrait est déjà clôturé.');
+    }
+    if (existing.status === 'processing') {
+      throw new Error('Ce retrait est déjà en cours de décaissement chez l’opérateur.');
+    }
+    refundFailedPayout(existing.id, trimmedReason, params.adminUserId, params.adminRole);
     return { status: 'rejected', reason: trimmedReason, message: `Demande de retrait rejetée : ${trimmedReason}` };
   }
 
-  // Dual approval enforcement for high-value payouts
-  if (payout.requires_dual_approval === 1 && !payout.first_approved_by) {
-    db.prepare("UPDATE payouts SET status = 'first_approved', first_approved_by = ?, updated_at = ? WHERE id = ?").run(
-      params.adminUserId,
-      now,
-      payout.id
-    );
+  const sysMap = readFinanceSettingsMap();
+  const slaHours = Math.max(1, Math.round(Number(sysMap.payout_late_sla_hours ?? 24)));
+  const resolvedCause: PayoutDelayCause = VALID_PAYOUT_DELAY_CAUSES.includes(params.delayCause as PayoutDelayCause)
+    ? (params.delayCause as PayoutDelayCause)
+    : 'internal';
+
+  const claimOutcome = withTransaction((database) => {
+    const payout = database.prepare('SELECT * FROM payouts WHERE id = ?').get(params.payoutId) as
+      | {
+          id: string;
+          user_id: string;
+          currency: string;
+          amount_minor: number;
+          net_minor: number;
+          fee_minor: number;
+          requires_dual_approval: number;
+          first_approved_by: string | null;
+          sla_late_waiver_applied?: number;
+          sla_delay_cause?: string | null;
+          created_at: string;
+          status: string;
+        }
+      | undefined;
+
+    if (!payout) throw new Error('Retrait introuvable.');
+    if (['completed', 'paid', 'rejected', 'cancelled'].includes(payout.status)) {
+      throw new Error('Ce retrait est déjà clôturé.');
+    }
+    if (payout.status === 'processing') {
+      throw new Error('Ce retrait est déjà en cours de traitement par un autre administrateur.');
+    }
+
+    if (payout.requires_dual_approval === 1 && !payout.first_approved_by) {
+      const updFirst = database
+        .prepare("UPDATE payouts SET status = 'first_approved', first_approved_by = ?, updated_at = ? WHERE id = ? AND status IN ('requested', 'pending') AND first_approved_by IS NULL")
+        .run(params.adminUserId, now, payout.id);
+      if (updFirst.changes !== 1) {
+        throw new Error('Ce retrait vient d’être modifié par un autre administrateur.');
+      }
+      return {
+        stage: 'first_approved' as const,
+        payout,
+        isOverdue: false,
+        waiverApplied: false,
+      };
+    }
+
+    if (payout.requires_dual_approval === 1 && payout.first_approved_by === params.adminUserId) {
+      throw new Error('Double validation requise : un second administrateur distinct doit approuver ce retrait élevé.');
+    }
+
+    const ageMs = Date.now() - new Date(payout.created_at).getTime();
+    const isOverdue = ageMs >= slaHours * 3600 * 1000;
+    const applyWaiver = isOverdue && resolvedCause === 'internal' && payout.fee_minor > 0 && Number(payout.sla_late_waiver_applied || 0) === 0;
+
+    const claimSql = applyWaiver
+      ? "UPDATE payouts SET status = 'processing', fee_minor = 0, net_minor = amount_minor, sla_late_waiver_applied = 1, sla_delay_cause = 'internal', processing_started_at = COALESCE(processing_started_at, ?), updated_at = ? WHERE id = ? AND status IN ('requested', 'pending', 'first_approved')"
+      : isOverdue
+      ? "UPDATE payouts SET status = 'processing', sla_delay_cause = ?, processing_started_at = COALESCE(processing_started_at, ?), updated_at = ? WHERE id = ? AND status IN ('requested', 'pending', 'first_approved')"
+      : "UPDATE payouts SET status = 'processing', processing_started_at = COALESCE(processing_started_at, ?), updated_at = ? WHERE id = ? AND status IN ('requested', 'pending', 'first_approved')";
+
+    const claimArgs = applyWaiver
+      ? [now, now, payout.id]
+      : isOverdue
+      ? [resolvedCause, now, now, payout.id]
+      : [now, now, payout.id];
+
+    const claimRes = database.prepare(claimSql).run(...claimArgs);
+    if (claimRes.changes !== 1) {
+      throw new Error('Ce retrait est déjà en cours de traitement par une autre opération.');
+    }
+
+    return {
+      stage: 'claimed_for_dispatch' as const,
+      payout,
+      isOverdue,
+      waiverApplied: applyWaiver,
+    };
+  });
+
+  if (claimOutcome.stage === 'first_approved') {
+    const { payout } = claimOutcome;
     sendNotification({
       userId: payout.user_id,
       title: 'Retrait : 1ère validation administrative approuvée',
@@ -1660,32 +1751,13 @@ export async function approveOrRejectPayout(params: {
     return { status: 'first_approved', message: 'Première validation enregistrée. Une seconde validation par un autre administrateur est requise.' };
   }
 
-  if (payout.requires_dual_approval === 1 && payout.first_approved_by === params.adminUserId) {
-    throw new Error('Double validation requise : un second administrateur distinct doit approuver ce retrait élevé.');
-  }
-
-  // Apply 24h SLA Late Fee Waiver ONLY when delay is internal to WhatsAds (never when external)
-  const sysMap = readFinanceSettingsMap();
-  const slaHours = Math.max(1, Math.round(Number(sysMap.payout_late_sla_hours ?? 24)));
-  const ageMs = Date.now() - new Date(payout.created_at).getTime();
-  const isOverdue = ageMs >= slaHours * 3600 * 1000;
-  const resolvedCause: PayoutDelayCause = VALID_PAYOUT_DELAY_CAUSES.includes(params.delayCause as PayoutDelayCause)
-    ? (params.delayCause as PayoutDelayCause)
-    : 'internal';
-
+  const { payout, isOverdue, waiverApplied } = claimOutcome;
   if (isOverdue) {
-    if (resolvedCause === 'internal' && payout.fee_minor > 0 && Number(payout.sla_late_waiver_applied || 0) === 0) {
-      db.prepare(
-        "UPDATE payouts SET fee_minor = 0, net_minor = amount_minor, sla_late_waiver_applied = 1, sla_delay_cause = 'internal', updated_at = ? WHERE id = ?"
-      ).run(now, payout.id);
-    } else {
-      db.prepare('UPDATE payouts SET sla_delay_cause = ?, updated_at = ? WHERE id = ?').run(resolvedCause, now, payout.id);
-    }
     if (resolvedCause === 'compliance_hold') {
       sendNotification({
         userId: payout.user_id,
         title: 'Retrait en cours de contrôle anti-fraude',
-        body: `Votre demande de retrait (${payout.net_minor} ${payout.currency}) a nécessité une vérification de conformité étendue avant décaissement.`,
+        body: `Votre demande de retrait (${waiverApplied ? payout.amount_minor : payout.net_minor} ${payout.currency}) a nécessité une vérification de conformité étendue avant décaissement.`,
         channel: 'in_app',
         dedupKey: `payout_compliance_hold_${payout.id}`,
         linkView: 'wallet',
@@ -1701,14 +1773,43 @@ export async function approveOrRejectPayout(params: {
     });
   }
 
-  const dispatchRes = await dispatchFeexPayOutboundPayout(payout.id, params.adminUserId, undefined, params.adminRole);
-  return {
-    status: dispatchRes.status,
-    externalRef: dispatchRes.externalRef,
-    providerStatus: dispatchRes.providerStatus,
-    slaDelayCause: isOverdue ? resolvedCause : null,
-    slaWaiverApplied: isOverdue && resolvedCause === 'internal',
-  };
+  try {
+    const dispatchRes = await dispatchFeexPayOutboundPayout(payout.id, params.adminUserId, undefined, params.adminRole);
+    return {
+      status: dispatchRes.status,
+      externalRef: dispatchRes.externalRef,
+      providerStatus: dispatchRes.providerStatus,
+      slaDelayCause: isOverdue ? resolvedCause : null,
+      slaWaiverApplied: isOverdue && resolvedCause === 'internal',
+    };
+  } catch (err) {
+    const db = getDb();
+    const isDefiniteNonDispatch = Boolean(
+      err && typeof err === 'object' && (err as { definiteNonDispatch?: boolean }).definiteNonDispatch === true
+    );
+    if (isDefiniteNonDispatch) {
+      db.prepare("UPDATE payouts SET status = ?, updated_at = ? WHERE id = ? AND status = 'processing' AND external_ref IS NULL").run(
+        payout.status,
+        new Date().toISOString(),
+        payout.id
+      );
+      throw err;
+    }
+    db.prepare(
+      "UPDATE payouts SET provider_status = 'UNKNOWN_PENDING_RECONCILIATION', updated_at = ? WHERE id = ? AND status = 'processing' AND external_ref IS NULL"
+    ).run(new Date().toISOString(), payout.id);
+    logAudit({
+      actorUserId: params.adminUserId,
+      actorRole: params.adminRole,
+      action: 'PAYOUT_DISPATCH_OUTCOME_UNKNOWN',
+      targetType: 'payout',
+      targetId: payout.id,
+      details: { error: err instanceof Error ? err.message : String(err) },
+    });
+    throw new Error(
+      'Réponse opérateur incertaine (délai dépassé ou erreur réseau). Le retrait reste bloqué en cours de traitement pour éviter tout double paiement — vérifiez auprès de FeexPay avant de relancer.'
+    );
+  }
 }
 
 export async function processScheduledAutoPayouts(options?: {

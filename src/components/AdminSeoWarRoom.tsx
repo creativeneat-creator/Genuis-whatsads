@@ -1571,7 +1571,7 @@ export function AdminSeoWarRoom({ onMessage, onError, onNavigateSubTab, onSettin
             type="text"
             value={psiUrl}
             onChange={(e) => setPsiUrl(e.target.value)}
-            placeholder="https://whatsads.onrender.com/"
+            placeholder="https://whatsads.app/"
             className="flex-1 h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
           />
           <button

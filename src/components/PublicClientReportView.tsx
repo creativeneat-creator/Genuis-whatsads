@@ -45,6 +45,24 @@ interface PublicClientReportPayload {
     estimatedViews?: number;
     blockedEvents?: number;
   };
+  expressCommerce?: {
+    confirmedOrders: number;
+    pendingOrders: number;
+    confirmedRevenueMinor: number;
+    outOfStockCount: number;
+    waitlistCount: number;
+    currency: string;
+    recentOrders: Array<{
+      verificationCode: string;
+      productTitle: string;
+      quantity: number;
+      amountMinor: number;
+      currency: string;
+      status: string;
+      receiptUrl: string;
+      createdAt: string;
+    }>;
+  };
   campaigns: Array<{
     id: string;
     title: string;
@@ -167,8 +185,10 @@ export function PublicClientReportView({
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
-    const logoBlock = data.client.agencyLogoUrl
-      ? `<img src="${safeEsc(data.client.agencyLogoUrl)}" alt="${safeEsc(data.client.agencyName)}" style="width:48px;height:48px;border-radius:10px;object-fit:cover;border:1px solid #cbd5e1;" />`
+    const rawLogo = String(data.client.agencyLogoUrl || '').trim();
+    const safeLogoUrl = /^https?:\/\//i.test(rawLogo) || (rawLogo.startsWith('/') && !rawLogo.startsWith('//')) ? rawLogo : '';
+    const logoBlock = safeLogoUrl
+      ? `<img src="${safeEsc(safeLogoUrl)}" alt="${safeEsc(data.client.agencyName)}" style="width:48px;height:48px;border-radius:10px;object-fit:cover;border:1px solid #cbd5e1;" />`
       : '';
     const viewsTotal = data.summary.verifiedViews || data.summary.reportedViews || data.summary.estimatedViews || 0;
     const rowsHtml = data.campaigns
@@ -418,6 +438,116 @@ export function PublicClientReportView({
             );
           })()}
         </div>
+
+        {/* Express Storefront Sales Summary (client-scoped) */}
+        {data.expressCommerce &&
+          (data.expressCommerce.confirmedOrders > 0 ||
+            data.expressCommerce.pendingOrders > 0 ||
+            data.expressCommerce.outOfStockCount > 0 ||
+            data.expressCommerce.waitlistCount > 0 ||
+            data.expressCommerce.recentOrders.length > 0) && (
+            <div className="bg-white border border-slate-200 rounded-3xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-extrabold text-slate-900">
+                    Ventes directes &amp; commandes express
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Commandes enregistrées uniquement pour {data.client.name}.
+                  </p>
+                </div>
+                {data.expressCommerce.outOfStockCount > 0 && (
+                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-200">
+                    {data.expressCommerce.outOfStockCount} produit(s) en rupture
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5">
+                  <div className="text-[11px] font-semibold text-emerald-800">Ventes confirmées</div>
+                  <div className="font-mono text-xl font-extrabold text-emerald-950 mt-0.5">
+                    {data.expressCommerce.confirmedOrders}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
+                  <div className="text-[11px] font-semibold text-slate-600">En attente</div>
+                  <div className="font-mono text-xl font-extrabold text-slate-900 mt-0.5">
+                    {data.expressCommerce.pendingOrders}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-emerald-900 text-white p-3.5">
+                  <div className="text-[11px] font-semibold text-emerald-200">Chiffre d’affaires confirmé</div>
+                  <div className="font-mono text-sm sm:text-base font-extrabold mt-1">
+                    {formatMoney(data.expressCommerce.confirmedRevenueMinor, data.expressCommerce.currency || data.client.currency)}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5">
+                  <div className="text-[11px] font-semibold text-amber-800">Demandes de réassort</div>
+                  <div className="font-mono text-xl font-extrabold text-amber-950 mt-0.5">
+                    {data.expressCommerce.waitlistCount}
+                  </div>
+                </div>
+              </div>
+
+              {data.expressCommerce.recentOrders.length > 0 && (
+                <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2 font-semibold">Référence</th>
+                        <th className="px-3 py-2 font-semibold">Produit</th>
+                        <th className="px-3 py-2 font-semibold">Montant</th>
+                        <th className="px-3 py-2 font-semibold">Statut</th>
+                        <th className="px-3 py-2 font-semibold text-right">Reçu</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {data.expressCommerce.recentOrders.map((ord) => {
+                        const isConfirmed = ord.status === 'confirmed';
+                        return (
+                          <tr key={ord.verificationCode} className="hover:bg-slate-50/70">
+                            <td className="px-3 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {ord.verificationCode}
+                            </td>
+                            <td className="px-3 py-2 text-slate-700 whitespace-nowrap">
+                              {ord.productTitle}{ord.quantity > 1 ? ` × ${ord.quantity}` : ''}
+                            </td>
+                            <td className="px-3 py-2 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {formatMoney(ord.amountMinor, ord.currency || data.client.currency)}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  isConfirmed
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : ord.status === 'cancelled'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {isConfirmed ? 'Confirmée' : ord.status === 'cancelled' ? 'Annulée' : 'En attente'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                              <a
+                                href={ord.receiptUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800"
+                              >
+                                Voir le reçu ↗
+                              </a>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
 
         {/* Campaigns List */}
         {(() => {

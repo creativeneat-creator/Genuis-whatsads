@@ -256,7 +256,7 @@ export function AdminGeniisBridgeCard() {
                     rows={4}
                     value={urisDraft}
                     onChange={(e) => setUrisDraft(e.target.value)}
-                    placeholder="https://geniis.onrender.com/auth/whatsads/callback"
+                    placeholder="https://app.geniis.io/auth/whatsads/callback"
                     className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono text-[11px] text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                   <div className="flex items-center justify-between gap-2">

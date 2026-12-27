@@ -1,6 +1,8 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
-import { decryptSensitivePii } from '../security/piiCrypto.ts';
+import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
+import { decryptSensitivePii, encryptSensitivePii } from '../security/piiCrypto.ts';
 import { resolvePublicBaseUrl } from '../site/siteConfig.service.ts';
 import type {
   YouTubeAdminPricingConfig,
@@ -27,9 +29,11 @@ function getYouTubeStateSecret(): string {
     }
     const generated = randomBytes(32).toString('hex');
     db.prepare(`INSERT OR IGNORE INTO system_settings (key, value, updated_at) VALUES ('oauth_state_secret', ?, ?)`).run(
-      generated,
+      encryptSensitivePii(generated),
       new Date().toISOString()
     );
+    invalidateDynamicConfigCache(['system_settings']);
+    schedulePostgresTablesSync(['system_settings'], 250);
     cachedYtStateSecret = generated;
     return generated;
   } catch {

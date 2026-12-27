@@ -19,7 +19,6 @@ import {
   fetchFromCloudflareR2,
   uploadBufferToCloudflareR2,
 } from '../modules/media/cloudflare.service.ts';
-import { writeLocalEphemeralBlob } from '../modules/media/objectStorage.service.ts';
 import { optimizeMediaBufferBeforeCloudflare } from '../modules/media/mediaOptimizer.service.ts';
 import {
   assertCanAffordCombinedStudioCost,
@@ -318,7 +317,8 @@ aiStudioRouter.get('/wallet', authenticateSession, async (req: AuthRequest, res)
     const status = getFullStudioWalletStatus(req.user!.id, currency);
     res.json(status);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement AI Studio.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement AI Studio.' });
   }
 });
 
@@ -404,7 +404,8 @@ aiStudioRouter.get('/campaign-bindings', authenticateSession, async (req: AuthRe
       }),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement des campagnes liées.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement des campagnes liées.' });
   }
 });
 
@@ -672,7 +673,8 @@ aiStudioRouter.get('/audio-library', authenticateSession, async (req: AuthReques
       }),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur bibliothèque audio.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur bibliothèque audio.' });
   }
 });
 
@@ -789,9 +791,6 @@ aiStudioRouter.get('/audio/:trackId/stream', authenticateSession, async (req: Au
           buffer: synth.buffer,
           contentType: synth.mimeType || 'audio/mpeg',
         });
-        if (!stored.uploaded) {
-          writeLocalEphemeralBlob(storageKey, synth.buffer);
-        }
         const now = new Date().toISOString();
         db.prepare(`
           INSERT INTO ai_studio_audio_tracks (
@@ -849,7 +848,8 @@ aiStudioRouter.get('/templates', authenticateSession, async (req: AuthRequest, r
     });
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement templates.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement templates.' });
   }
 });
 
@@ -1190,7 +1190,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       let cleanAudioB64: string | null = null;
 
       let uploadedR2Key: string | null = null;
-      let uploadedProvider: string = 'local_ephemeral';
+      let uploadedProvider: string = 'backblaze_b2';
       let unlockedAudioMime = optimized.mimeType;
 
       if (unlockCost === 0) {
@@ -1509,38 +1509,21 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
       mode: visualMode,
     });
 
-    // Automatically push temporary watermarked preview & clean master to Cloudflare R2 when configured
-    // so SQLite & Supabase never bloat with binary blobs
+    // Push temporary watermarked preview & clean master directly to Backblaze B2 (zero local disk fallback)
     const tempPreviewKey = `whatsads/studio-temp/${userId}/${assetId}_preview.png`;
     const tempCleanKey = `whatsads/studio-temp/${userId}/${assetId}_clean.png`;
-    const r2UploadPromise = Promise.all([
+    const [r2Preview, r2Clean] = await Promise.all([
       uploadBufferToCloudflareR2({
         key: tempPreviewKey,
         buffer: generated.previewBuffer,
         contentType: 'image/png',
-      }).catch(() => ({ uploaded: false, key: tempPreviewKey, publicUrl: null })),
+      }),
       uploadBufferToCloudflareR2({
         key: tempCleanKey,
         buffer: generated.cleanBuffer,
         contentType: 'image/png',
-      }).catch(() => ({ uploaded: false, key: tempCleanKey, publicUrl: null })),
+      }),
     ]);
-
-    const fallbackR2Results: [
-      { uploaded: boolean; key: string; publicUrl: string | null },
-      { uploaded: boolean; key: string; publicUrl: string | null },
-    ] = [
-      { uploaded: false, key: tempPreviewKey, publicUrl: null },
-      { uploaded: false, key: tempCleanKey, publicUrl: null },
-    ];
-
-    const [r2Preview, r2Clean] = await Promise.race([
-      r2UploadPromise,
-      new Promise<typeof fallbackR2Results>((resolve) => setTimeout(() => resolve(fallbackR2Results), 3500)),
-    ]);
-
-    if (!r2Preview.uploaded) writeLocalEphemeralBlob(tempPreviewKey, generated.previewBuffer);
-    if (!r2Clean.uploaded) writeLocalEphemeralBlob(tempCleanKey, generated.cleanBuffer);
 
     try {
       withTransaction((txDb) => {
@@ -1931,8 +1914,7 @@ aiStudioRouter.post('/assets/:assetId/unlock', authenticateSession, async (req: 
       key: objectKey,
       buffer: optimized.buffer,
       contentType: optimized.mimeType,
-    }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
-    if (!r2.uploaded) writeLocalEphemeralBlob(objectKey, optimized.buffer);
+    });
     // Always route AI Studio assets through the backend authorization & watermark proxy
     const guardedProxyUrl =
       asset.asset_kind === 'audio'
@@ -2725,8 +2707,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
           key: baseKey,
           buffer: pendingImgAssetToUnlock.buffer,
           contentType: 'image/png',
-        }).catch(() => ({ uploaded: false, provider: 'local_ephemeral', key: baseKey!, publicUrl: null }));
-        if (!baseR2.uploaded) writeLocalEphemeralBlob(baseKey, pendingImgAssetToUnlock.buffer);
+        });
       }
 
       const videoMediaId = randomUUID();
@@ -2735,35 +2716,16 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
       const cleanMasterKey = `whatsads/studio-temp/${userId}/${videoAssetId}_master_clean.mp4`;
 
       const [r2, r2PreviewVid, r2CleanMaster] = await Promise.all([
-        uploadBufferToCloudflareR2({ key: objectKey, buffer: composed.buffer, contentType: 'video/mp4' }).catch(() => ({
-          uploaded: false,
-          provider: 'local_ephemeral' as const,
-          key: objectKey,
-          publicUrl: null,
-        })),
-        uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewVideoBuffer, contentType: 'video/mp4' }).catch(() => ({
-          uploaded: false,
-          provider: 'local_ephemeral' as const,
-          key: previewVideoKey,
-          publicUrl: null,
-        })),
+        uploadBufferToCloudflareR2({ key: objectKey, buffer: composed.buffer, contentType: 'video/mp4' }),
+        uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewVideoBuffer, contentType: 'video/mp4' }),
         composed.cleanBaseBuffer
           ? uploadBufferToCloudflareR2({
               key: cleanMasterKey,
               buffer: composed.cleanBaseBuffer,
               contentType: 'video/mp4',
-            }).catch(() => ({
-              uploaded: false,
-              provider: 'local_ephemeral' as const,
-              key: cleanMasterKey,
-              publicUrl: null,
-            }))
-          : Promise.resolve({ uploaded: false, provider: 'local_ephemeral' as const, key: cleanMasterKey, publicUrl: null }),
+            })
+          : Promise.resolve({ uploaded: false, provider: 'backblaze_b2' as const, key: cleanMasterKey, publicUrl: null }),
       ]);
-
-      if (!r2.uploaded) writeLocalEphemeralBlob(objectKey, composed.buffer);
-      if (!r2PreviewVid.uploaded) writeLocalEphemeralBlob(previewVideoKey, previewVideoBuffer);
-      if (composed.cleanBaseBuffer && !r2CleanMaster.uploaded) writeLocalEphemeralBlob(cleanMasterKey, composed.cleanBaseBuffer);
 
       const guardedVideoUrl = `/api/v1/campaigns/media/asset/${videoMediaId}`;
       const persistedBase64 = null;
@@ -2853,7 +2815,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
             `).run(
               baseMediaId,
               userId,
-              baseR2?.provider || 'local_ephemeral',
+              baseR2?.provider || 'backblaze_b2',
               baseKey,
               baseUrl,
               `/api/v1/ai-studio/preview/${pendingImgAssetToUnlock.id}`,
@@ -3367,7 +3329,8 @@ aiStudioRouter.get('/jobs/:jobId', authenticateSession, async (req: AuthRequest,
       ...parsedResult,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suivi de la tâche.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suivi de la tâche.' });
   }
 });
 
@@ -3558,21 +3521,9 @@ aiStudioRouter.post('/videos/:assetId/remix', authenticateSession, async (req: A
     const previewKey = asset.r2_preview_key || `whatsads/studio-temp/${asset.user_id}/${asset.id}_preview.mp4`;
 
     const [r2Clean, r2Prev] = await Promise.all([
-      uploadBufferToCloudflareR2({ key: objectKey, buffer: remixed.buffer, contentType: 'video/mp4' }).catch(() => ({
-        uploaded: false,
-        provider: 'local_ephemeral' as const,
-        key: objectKey,
-        publicUrl: null,
-      })),
-      uploadBufferToCloudflareR2({ key: previewKey, buffer: previewRemixedBuffer, contentType: 'video/mp4' }).catch(() => ({
-        uploaded: false,
-        provider: 'local_ephemeral' as const,
-        key: previewKey,
-        publicUrl: null,
-      })),
+      uploadBufferToCloudflareR2({ key: objectKey, buffer: remixed.buffer, contentType: 'video/mp4' }),
+      uploadBufferToCloudflareR2({ key: previewKey, buffer: previewRemixedBuffer, contentType: 'video/mp4' }),
     ]);
-    if (!r2Clean.uploaded) writeLocalEphemeralBlob(objectKey, remixed.buffer);
-    if (!r2Prev.uploaded) writeLocalEphemeralBlob(previewKey, previewRemixedBuffer);
 
     const guardedUrl = `/api/v1/campaigns/media/asset/${mediaId}`;
     const updatedMeta: Record<string, unknown> = {
@@ -3780,8 +3731,7 @@ aiStudioRouter.post('/voiceover', authenticateSession, async (req: AuthRequest, 
       key: objectKey,
       buffer: mp3Buffer,
       contentType: 'audio/mpeg',
-    }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: objectKey, publicUrl: null }));
-    if (!r2.uploaded) writeLocalEphemeralBlob(objectKey, mp3Buffer);
+    });
     const proxyUrl = `/api/v1/ai-studio/audio/${assetId}/stream`;
     const voiceoverMode = source === 'mic_upload' ? 'voiceover_mic' : 'voiceover_tts';
 
@@ -3974,7 +3924,8 @@ aiStudioRouter.get('/assets', authenticateSession, async (req: AuthRequest, res)
       }),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement bibliothèque.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement bibliothèque.' });
   }
 });
 
@@ -4146,7 +4097,8 @@ aiStudioRouter.get('/assets/:assetId/download', authenticateSession, async (req:
     }
   } catch (err: unknown) {
     if (!res.headersSent) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur téléchargement HD unique.' });
+      console.error("[WhatsAds API 500]", err);
+      res.status(500).json({ error: 'Erreur téléchargement HD unique.' });
     }
   }
 });
@@ -4241,7 +4193,8 @@ aiStudioRouter.delete('/assets/:assetId', authenticateSession, async (req: AuthR
     }
     res.json({ deleted: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression création.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression création.' });
   }
 });
 
@@ -4351,7 +4304,8 @@ aiStudioRouter.get('/admin/config', authenticateSession, requireRoles(...ADMIN_R
       adminTemplates,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur admin AI Studio.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur admin AI Studio.' });
   }
 });
 
@@ -4385,7 +4339,8 @@ aiStudioRouter.post('/admin/purge-expired', authenticateSession, requireRoles(..
     });
     res.json(result);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur purge stockage 30 jours.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur purge stockage 30 jours.' });
   }
 });
 
@@ -4438,7 +4393,7 @@ aiStudioRouter.post('/admin/audio-tracks', authenticateSession, requireRoles(...
       key: r2Key,
       buffer: generatedBuffer,
       contentType: 'audio/mpeg',
-    }).catch(() => ({ uploaded: false, key: r2Key, publicUrl: null }));
+    });
     const audioUrl = `/api/v1/ai-studio/audio/${id}/stream`;
 
     const cleanGenre = String(
@@ -4470,7 +4425,6 @@ aiStudioRouter.post('/admin/audio-tracks', authenticateSession, requireRoles(...
         req.user!.id,
         now
       );
-      if (!r2.uploaded) writeLocalEphemeralBlob(r2Key, generatedBuffer);
       schedulePostgresTablesSync(['ai_studio_audio_tracks'], 250);
       res.status(201).json({
         track: {
@@ -4521,8 +4475,7 @@ aiStudioRouter.post('/admin/audio-tracks/upload', authenticateSession, requireRo
       key: r2Key,
       buffer: normalized.buffer,
       contentType: normalized.mimeType,
-    }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: r2Key, publicUrl: null }));
-    if (!r2.uploaded) writeLocalEphemeralBlob(r2Key, normalized.buffer);
+    });
 
     const audioUrl = `/api/v1/ai-studio/audio/${id}/stream`;
 
@@ -4621,8 +4574,7 @@ aiStudioRouter.post('/admin/audio-tracks/batch-seed', authenticateSession, requi
         key: r2Key,
         buffer: buf,
         contentType: 'audio/mpeg',
-      }).catch(() => ({ uploaded: false, provider: 'local_ephemeral' as const, key: r2Key, publicUrl: null }));
-      if (!r2.uploaded) writeLocalEphemeralBlob(r2Key, buf);
+      });
       const audioUrl = `/api/v1/ai-studio/audio/${id}/stream`;
       const meta = AUDIO_MOOD_METADATA[spec.mood];
 
@@ -4667,7 +4619,8 @@ aiStudioRouter.delete('/admin/audio-tracks/:id', authenticateSession, requireRol
     await deleteRemotePostgresRow('ai_studio_audio_tracks', req.params.id);
     res.json({ deleted: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression piste.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression piste.' });
   }
 });
 
@@ -4696,7 +4649,8 @@ aiStudioRouter.post('/admin/audio-tracks/batch-delete', authenticateSession, req
     schedulePostgresTablesSync(['ai_studio_audio_tracks'], 250);
     res.json({ deletedCount: deletedIds.length, deletedIds });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression multiple pistes.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression multiple pistes.' });
   }
 });
 
@@ -4707,7 +4661,8 @@ aiStudioRouter.get('/backdrops', async (_req, res) => {
     const backdrops = listCustomBackdrops();
     res.json({ backdrops });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement décors.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement décors.' });
   }
 });
 
@@ -4736,7 +4691,8 @@ aiStudioRouter.get('/admin/backdrops', authenticateSession, requireRoles(...ADMI
     const backdrops = listCustomBackdrops({ includeInactive: true });
     res.json({ backdrops });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur chargement décors admin.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur chargement décors admin.' });
   }
 });
 
@@ -5179,7 +5135,8 @@ aiStudioRouter.delete('/admin/backdrops/:id', authenticateSession, requireRoles(
     schedulePostgresTablesSync(['ai_studio_custom_backdrops'], 250);
     res.json({ deleted: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression décor.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression décor.' });
   }
 });
 
@@ -5215,7 +5172,8 @@ aiStudioRouter.post('/admin/backdrops/batch-delete', authenticateSession, requir
     });
     res.json({ deletedCount: deletedIds.length, deletedIds });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression multiple décors.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression multiple décors.' });
   }
 });
 
@@ -5229,7 +5187,8 @@ aiStudioRouter.delete('/admin/templates/:id', authenticateSession, requireRoles(
     await deleteRemotePostgresRow('ai_studio_templates', req.params.id);
     res.json({ deleted: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression template.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression template.' });
   }
 });
 
@@ -5264,7 +5223,8 @@ aiStudioRouter.post('/admin/templates/batch-delete', authenticateSession, requir
     });
     res.json({ deletedCount: deletedIds.length, deletedIds });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur suppression multiple templates.' });
+    console.error("[WhatsAds API 500]", err);
+    res.status(500).json({ error: 'Erreur suppression multiple templates.' });
   }
 });
 
@@ -5657,21 +5617,9 @@ aiStudioRouter.post('/video-editor/render', authenticateSession, async (req: Aut
     const previewVideoKey = `whatsads/studio-temp/${userId}/${videoAssetId}_preview.mp4`;
 
     const [r2, r2Preview] = await Promise.all([
-      uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }).catch(() => ({
-        uploaded: false,
-        provider: 'local_ephemeral' as const,
-        key: objectKey,
-        publicUrl: null,
-      })),
-      uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }).catch(() => ({
-        uploaded: false,
-        provider: 'local_ephemeral' as const,
-        key: previewVideoKey,
-        publicUrl: null,
-      })),
+      uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }),
+      uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }),
     ]);
-    if (!r2.uploaded) writeLocalEphemeralBlob(objectKey, rendered.buffer);
-    if (!r2Preview.uploaded) writeLocalEphemeralBlob(previewVideoKey, previewBuffer);
 
     const guardedVideoUrl = `/api/v1/campaigns/media/asset/${videoMediaId}`;
     const persistedBase64 = null;
@@ -6017,21 +5965,9 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
     const previewVideoKey = `whatsads/studio-temp/${userId}/${videoAssetId}_preview.mp4`;
 
     const [r2, r2Preview] = await Promise.all([
-      uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }).catch(() => ({
-        uploaded: false,
-        provider: 'local_ephemeral' as const,
-        key: objectKey,
-        publicUrl: null,
-      })),
-      uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }).catch(() => ({
-        uploaded: false,
-        provider: 'local_ephemeral' as const,
-        key: previewVideoKey,
-        publicUrl: null,
-      })),
+      uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }),
+      uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }),
     ]);
-    if (!r2.uploaded) writeLocalEphemeralBlob(objectKey, rendered.buffer);
-    if (!r2Preview.uploaded) writeLocalEphemeralBlob(previewVideoKey, previewBuffer);
 
     const guardedVideoUrl = `/api/v1/campaigns/media/asset/${videoMediaId}`;
     const now = new Date().toISOString();
@@ -6412,23 +6348,11 @@ aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req
         const previewVideoKey = `whatsads/studio-temp/${userId}/${videoAssetId}_preview.mp4`;
 
         const [r2, r2Preview] = await Promise.all([
-          uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }).catch(() => ({
-            uploaded: false,
-            provider: 'local_ephemeral' as const,
-            key: objectKey,
-            publicUrl: null,
-          })),
-          uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }).catch(() => ({
-            uploaded: false,
-            provider: 'local_ephemeral' as const,
-            key: previewVideoKey,
-            publicUrl: null,
-          })),
+          uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }),
+          uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }),
         ]);
         if (r2.uploaded) uploadedKeys.push(objectKey);
-        else writeLocalEphemeralBlob(objectKey, rendered.buffer);
         if (r2Preview.uploaded) uploadedKeys.push(previewVideoKey);
-        else writeLocalEphemeralBlob(previewVideoKey, previewBuffer);
 
         prepared.push({
           jobPlan,

@@ -3,7 +3,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { getDb, withTransaction } from '../../db/client.ts';
 import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
-import { ensureUserWallet, hashToken } from '../identity/auth.service.ts';
+import { ensureUserWallet, generateSessionToken, hashToken } from '../identity/auth.service.ts';
 import { decryptSensitivePii, encryptSensitivePii } from '../security/piiCrypto.ts';
 import { getUserPrimaryCurrency } from '../finance/ledger.service.ts';
 import { resolveCampaignPricing } from '../campaigns/pricingResolver.service.ts';
@@ -205,11 +205,65 @@ function getBridgeJwtSigningKey(): string {
   }
 }
 
+export interface BridgeEnvOverrides {
+  clientSecretRotated?: boolean;
+  webhookSecretRotated?: boolean;
+  redirectUrisManaged?: boolean;
+  updatedAt?: string;
+}
+
+const BRIDGE_ENV_OVERRIDE_KEY = 'bridge_geniis_env_override';
+
+export function resolveEnvWebhookSecret(): string {
+  return (
+    process.env.WHATSADS_WEBHOOK_SECRET ||
+    process.env.GENIIS_WEBHOOK_SECRET ||
+    ''
+  ).trim();
+}
+
+export function getBridgeEnvOverrides(): BridgeEnvOverrides {
+  try {
+    const db = getDb();
+    const row = db
+      .prepare('SELECT value FROM system_settings WHERE key = ?')
+      .get(BRIDGE_ENV_OVERRIDE_KEY) as { value: string } | undefined;
+    if (!row?.value) return {};
+    const parsed = JSON.parse(row.value) as BridgeEnvOverrides;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveBridgeEnvOverrides(
+  patch: Partial<BridgeEnvOverrides>,
+  options?: { skipSync?: boolean }
+): BridgeEnvOverrides {
+  const current = getBridgeEnvOverrides();
+  const next: BridgeEnvOverrides = {
+    ...current,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(BRIDGE_ENV_OVERRIDE_KEY, JSON.stringify(next), next.updatedAt!);
+  if (!options?.skipSync) {
+    schedulePostgresTablesSync(['system_settings'], 250);
+  }
+  return next;
+}
+
 export function ensureGeniisBridgeClientSeeded(): void {
   const db = getDb();
   const now = new Date().toISOString();
   const envClientSecret = (process.env.GENIIS_OAUTH_CLIENT_SECRET || '').trim();
-  const envWebhookSecret = (process.env.WHATSADS_WEBHOOK_SECRET || '').trim();
+  const envWebhookSecret = resolveEnvWebhookSecret();
+  const overrides = getBridgeEnvOverrides();
 
   const existing = db
     .prepare('SELECT * FROM oauth_bridge_clients WHERE client_id = ?')
@@ -253,11 +307,15 @@ export function ensureGeniisBridgeClientSeeded(): void {
   let nextSecretHash = existing.client_secret_hash;
   let nextWebhookCipher = existing.webhook_secret;
 
-  if (envClientSecret && !verifyBridgeClientSecret(envClientSecret, existing.client_secret_hash)) {
+  if (
+    envClientSecret &&
+    !overrides.clientSecretRotated &&
+    !verifyBridgeClientSecret(envClientSecret, existing.client_secret_hash)
+  ) {
     nextSecretHash = hashBridgeClientSecret(envClientSecret);
     updated = true;
   }
-  if (envWebhookSecret) {
+  if (envWebhookSecret && !overrides.webhookSecretRotated) {
     const currentPlain = decryptSensitivePii(existing.webhook_secret);
     if (currentPlain !== envWebhookSecret) {
       nextWebhookCipher = encryptSensitivePii(envWebhookSecret);
@@ -280,10 +338,12 @@ export function ensureGeniisBridgeClientSeeded(): void {
   if (parsedExistingUris.length === 0) {
     updated = true;
   }
-  for (const envUri of envUris) {
-    if (!nextUris.includes(envUri)) {
-      nextUris.push(envUri);
-      updated = true;
+  if (!overrides.redirectUrisManaged) {
+    for (const envUri of envUris) {
+      if (!nextUris.includes(envUri)) {
+        nextUris.push(envUri);
+        updated = true;
+      }
     }
   }
   const nextUrisJson = JSON.stringify(nextUris);
@@ -339,6 +399,7 @@ export function updateGeniisBridgeRedirectUris(rawInputs: unknown): string[] {
     now,
     GENIIS_BRIDGE_CLIENT_ID
   );
+  saveBridgeEnvOverrides({ redirectUrisManaged: true });
   schedulePostgresTablesSync(['oauth_bridge_clients'], 200);
   return normalized;
 }
@@ -405,7 +466,8 @@ export function getBridgeClientById(clientId: string): {
   } catch {}
 
   const envClientSecret = (process.env.GENIIS_OAUTH_CLIENT_SECRET || '').trim();
-  const envWebhookSecret = (process.env.WHATSADS_WEBHOOK_SECRET || '').trim();
+  const envWebhookSecret = resolveEnvWebhookSecret();
+  const overrides = getBridgeEnvOverrides();
 
   return {
     id: row.id,
@@ -414,16 +476,41 @@ export function getBridgeClientById(clientId: string): {
     clientSecretHash: row.client_secret_hash,
     redirectUris: Array.isArray(redirectUris) ? redirectUris : [],
     scopes: Array.isArray(scopes) ? scopes : [],
-    hasClientSecretConfigured: Boolean(envClientSecret || row.client_secret_hash),
-    hasWebhookSecretConfigured: Boolean(envWebhookSecret || row.webhook_secret),
+    hasClientSecretConfigured: Boolean(
+      (envClientSecret && !overrides.clientSecretRotated) || row.client_secret_hash
+    ),
+    hasWebhookSecretConfigured: Boolean(
+      (envWebhookSecret && !overrides.webhookSecretRotated) || row.webhook_secret
+    ),
     active: row.active === 1,
     updatedAt: row.updated_at,
   };
 }
 
+export function isBridgeClientSecretValid(
+  providedSecret: string,
+  client: { clientSecretHash: string }
+): boolean {
+  const clean = String(providedSecret || '').trim();
+  if (!clean) return false;
+  if (verifyBridgeClientSecret(clean, client.clientSecretHash)) {
+    return true;
+  }
+  const overrides = getBridgeEnvOverrides();
+  if (overrides.clientSecretRotated) {
+    return false;
+  }
+  const envClientSecret = (process.env.GENIIS_OAUTH_CLIENT_SECRET || '').trim();
+  if (!envClientSecret) return false;
+  const envBuf = Buffer.from(envClientSecret, 'utf8');
+  const providedBuf = Buffer.from(clean, 'utf8');
+  return envBuf.length === providedBuf.length && timingSafeEqual(envBuf, providedBuf);
+}
+
 export function resolveWebhookSigningSecret(clientId = GENIIS_BRIDGE_CLIENT_ID): string {
-  const envSecret = (process.env.WHATSADS_WEBHOOK_SECRET || '').trim();
-  if (envSecret) return envSecret;
+  const overrides = getBridgeEnvOverrides();
+  const envSecret = resolveEnvWebhookSecret();
+  if (envSecret && !overrides.webhookSecretRotated) return envSecret;
 
   ensureGeniisBridgeClientSeeded();
   const db = getDb();
@@ -460,6 +547,7 @@ export function rotateGeniisBridgeCredentials(options?: {
 
   let plainClientSecret: string | null = null;
   let plainWebhookSecret: string | null = null;
+  const overridePatch: Partial<BridgeEnvOverrides> = {};
 
   if (doClient) {
     plainClientSecret = `wac_sec_${randomBytes(28).toString('hex')}`;
@@ -469,6 +557,7 @@ export function rotateGeniisBridgeCredentials(options?: {
       now,
       GENIIS_BRIDGE_CLIENT_ID
     );
+    overridePatch.clientSecretRotated = true;
   }
   if (doWebhook) {
     plainWebhookSecret = `whsec_${randomBytes(28).toString('hex')}`;
@@ -477,9 +566,11 @@ export function rotateGeniisBridgeCredentials(options?: {
       now,
       GENIIS_BRIDGE_CLIENT_ID
     );
+    overridePatch.webhookSecretRotated = true;
   }
 
-  schedulePostgresTablesSync(['oauth_bridge_clients'], 250);
+  saveBridgeEnvOverrides(overridePatch, { skipSync: true });
+  schedulePostgresTablesSync(['oauth_bridge_clients', 'system_settings'], 200);
   return {
     clientId: GENIIS_BRIDGE_CLIENT_ID,
     clientSecret: plainClientSecret,
@@ -852,9 +943,7 @@ export function verifyInboundGeniisHmacSignature(params: {
       ? `${cleanTs}:${params.rawBody}`
       : params.rawBody;
 
-  const secret =
-    (process.env.GENIIS_WEBHOOK_SECRET || '').trim() ||
-    resolveWebhookSigningSecret(params.clientId || GENIIS_BRIDGE_CLIENT_ID);
+  const secret = resolveWebhookSigningSecret(params.clientId || GENIIS_BRIDGE_CLIENT_ID);
   const expected = createHmac('sha256', secret).update(canonicalPayload, 'utf8').digest('hex');
 
   const a = Buffer.from(hexProvided.toLowerCase(), 'utf8');
@@ -2336,3 +2425,225 @@ export function buildGeniisTrafficAnalyticsReport(days = 30): GeniisTrafficAnaly
     hotBuyers,
   };
 }
+
+// ---------------------------------------------------------------------------
+// SINGLE-USE SSO HANDOFF TICKETS & MODAL POSTMESSAGE ORIGIN VALIDATION
+// ---------------------------------------------------------------------------
+
+export const BRIDGE_SSO_DEFAULT_TTL_SEC = 60;
+export const BRIDGE_SSO_MAX_TTL_SEC = 120;
+const BRIDGE_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Ensures SSO redirect targets are strictly internal relative paths.
+ * Blocks absolute URLs, protocol-relative URLs (//), backslashes, and traversal.
+ */
+export function sanitizeBridgeSsoTargetPath(raw: unknown): string {
+  if (typeof raw !== 'string') return '/';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 300) return '/';
+  if (!trimmed.startsWith('/')) return '/';
+  if (trimmed.startsWith('//')) return '/';
+  if (trimmed.includes('\\') || trimmed.includes('\0') || /[\r\n]/.test(trimmed)) return '/';
+  if (trimmed.includes('..')) return '/';
+  try {
+    const base = 'https://whatsads.internal';
+    const parsed = new URL(trimmed, base);
+    if (parsed.origin !== base) return '/';
+    const safePath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    return safePath.startsWith('/') && !safePath.startsWith('//') ? safePath : '/';
+  } catch {
+    return '/';
+  }
+}
+
+/**
+ * Resolves and validates a postMessage target origin strictly against allowed Geniis origins.
+ */
+export function resolveValidatedPostMessageOrigin(rawUrlOrOrigin: unknown): string | null {
+  if (typeof rawUrlOrOrigin !== 'string') return null;
+  const trimmed = rawUrlOrOrigin.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocalHttp) return null;
+    const origin = parsed.origin;
+    const allowed = getGeniisAllowedOrigins();
+    if (!allowed.includes(origin)) return null;
+    return origin;
+  } catch {
+    return null;
+  }
+}
+
+export function issueBridgeSsoTicket(params: {
+  userId: string;
+  clientId?: string | null;
+  targetPath?: unknown;
+  ttlSeconds?: number;
+}): {
+  ticket: string;
+  ticketId: string;
+  targetPath: string;
+  expiresAt: string;
+  ttlSeconds: number;
+} {
+  const db = getDb();
+  const userRow = db
+    .prepare('SELECT id, status FROM users WHERE id = ?')
+    .get(params.userId) as { id: string; status: string } | undefined;
+  if (!userRow || userRow.status !== 'active') {
+    throw new Error('Compte utilisateur inactif ou introuvable.');
+  }
+
+  const rawTtl = Number(params.ttlSeconds ?? BRIDGE_SSO_DEFAULT_TTL_SEC);
+  const ttlSeconds = Number.isFinite(rawTtl)
+    ? Math.max(15, Math.min(BRIDGE_SSO_MAX_TTL_SEC, Math.floor(rawTtl)))
+    : BRIDGE_SSO_DEFAULT_TTL_SEC;
+
+  const targetPath = sanitizeBridgeSsoTargetPath(params.targetPath);
+  const ticketId = randomUUID();
+  const ticket = `wsso_${randomBytes(32).toString('base64url')}`;
+  const ticketHash = hashToken(ticket);
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
+
+  db.prepare(`
+    INSERT INTO bridge_sso_tickets (
+      id, ticket_hash, user_id, client_id, target_path, used_at, expires_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+  `).run(
+    ticketId,
+    ticketHash,
+    params.userId,
+    params.clientId || GENIIS_BRIDGE_CLIENT_ID,
+    targetPath,
+    expiresAt,
+    now
+  );
+
+  // Best-effort opportunistic purge of old expired tickets (1h window to keep disk lean)
+  try {
+    const purgeCutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    db.prepare(
+      'DELETE FROM bridge_sso_tickets WHERE expires_at < ? OR (used_at IS NOT NULL AND used_at < ?)'
+    ).run(purgeCutoff, purgeCutoff);
+  } catch {}
+
+  schedulePostgresTablesSync(['bridge_sso_tickets'], 150);
+
+  return { ticket, ticketId, targetPath, expiresAt, ttlSeconds };
+}
+
+export function consumeBridgeSsoTicket(params: {
+  rawTicket: string;
+  deviceLabel?: string | null;
+  ipAddress?: string | null;
+  sourceMfaVerified?: boolean;
+}):
+  | {
+      ok: true;
+      ticketId: string;
+      rawSessionToken: string;
+      userId: string;
+      userRole: string;
+      targetPath: string;
+      clientId: string | null;
+    }
+  | {
+      ok: false;
+      reason: 'invalid' | 'expired' | 'used' | 'user_inactive';
+    } {
+  const cleanTicket = String(params.rawTicket || '').trim();
+  if (!cleanTicket || cleanTicket.length < 24 || cleanTicket.length > 200) {
+    return { ok: false, reason: 'invalid' };
+  }
+
+  const ticketHash = hashToken(cleanTicket);
+  const now = new Date().toISOString();
+  const nowMs = Date.now();
+
+  const outcome = withTransaction((db) => {
+    const row = db
+      .prepare(`
+        SELECT t.id, t.user_id, t.client_id, t.target_path, t.used_at, t.expires_at,
+               u.role, u.status, u.mfa_enabled
+        FROM bridge_sso_tickets t
+        JOIN users u ON u.id = t.user_id
+        WHERE t.ticket_hash = ?
+      `)
+      .get(ticketHash) as
+      | {
+          id: string;
+          user_id: string;
+          client_id: string | null;
+          target_path: string;
+          used_at: string | null;
+          expires_at: string;
+          role: string;
+          status: string;
+          mfa_enabled: number;
+        }
+      | undefined;
+
+    if (!row) return { ok: false as const, reason: 'invalid' as const };
+    if (row.used_at) return { ok: false as const, reason: 'used' as const };
+    const expMs = new Date(row.expires_at).getTime();
+    if (!Number.isFinite(expMs) || expMs <= nowMs) {
+      return { ok: false as const, reason: 'expired' as const };
+    }
+    if (row.status !== 'active') {
+      return { ok: false as const, reason: 'user_inactive' as const };
+    }
+
+    const updated = db
+      .prepare(`
+        UPDATE bridge_sso_tickets
+        SET used_at = ?
+        WHERE id = ? AND used_at IS NULL
+      `)
+      .run(now, row.id);
+
+    if (Number(updated.changes || 0) !== 1) {
+      return { ok: false as const, reason: 'used' as const };
+    }
+
+    const { rawToken, tokenHash } = generateSessionToken();
+    const sessionId = randomUUID();
+    const sessionExpiresAt = new Date(nowMs + BRIDGE_SESSION_TTL_MS).toISOString();
+    const mfaVerifiedFlag = row.mfa_enabled === 1 && !params.sourceMfaVerified ? 0 : 1;
+
+    db.prepare(`
+      INSERT INTO sessions (id, user_id, token_hash, device_label, ip_address, mfa_verified, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      sessionId,
+      row.user_id,
+      tokenHash,
+      (params.deviceLabel || 'Genuis SEO SSO').slice(0, 120),
+      params.ipAddress || null,
+      mfaVerifiedFlag,
+      sessionExpiresAt,
+      now
+    );
+
+    return {
+      ok: true as const,
+      ticketId: row.id,
+      rawSessionToken: rawToken,
+      userId: row.user_id,
+      userRole: row.role,
+      targetPath: sanitizeBridgeSsoTargetPath(row.target_path),
+      clientId: row.client_id,
+    };
+  });
+
+  if (outcome.ok) {
+    schedulePostgresTablesSync(['bridge_sso_tickets', 'sessions'], 200);
+  }
+  return outcome;
+}
+

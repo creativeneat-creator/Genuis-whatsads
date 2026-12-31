@@ -138,10 +138,20 @@ export function PublicClientReportView({
 
   useEffect(() => {
     if (!autoRefresh) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadReport();
+      }
+    };
     const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       loadReport();
-    }, 15000);
-    return () => clearInterval(id);
+    }, 20000);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [autoRefresh, loadReport]);
 
   if (loading && !data) {

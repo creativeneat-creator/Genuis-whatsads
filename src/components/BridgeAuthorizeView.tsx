@@ -23,6 +23,7 @@ interface BridgeAuthorizeContextResponse {
     name: string;
   };
   redirectUri: string;
+  postMessageOrigin?: string | null;
   state: string;
   scopes: Array<{
     id: string;
@@ -72,6 +73,7 @@ export function BridgeAuthorizeView({
       state: sp.get('state') || '',
       code_challenge: sp.get('code_challenge') || '',
       code_challenge_method: sp.get('code_challenge_method') || 'S256',
+      display: (sp.get('display') || '').trim().toLowerCase(),
     };
   };
 
@@ -97,22 +99,67 @@ export function BridgeAuthorizeView({
     void loadContext();
   }, [loadContext]);
 
+  const [modalFinished, setModalFinished] = useState<'approved' | 'denied' | null>(null);
+
   const handleDecision = async (decision: 'approve' | 'deny') => {
     setSubmitting(decision);
     setError(null);
     try {
       const params = readOAuthParams();
-      const res = await apiRequest<{ approved: boolean; redirectTo: string }>(
-        '/api/v1/bridge/authorize/decision',
-        {
-          method: 'POST',
-          body: { ...params, decision },
-        }
-      );
+      const isModalOrPopup = params.display === 'modal' || params.display === 'popup';
+      const res = await apiRequest<{
+        approved: boolean;
+        redirectTo: string;
+        postMessageOrigin?: string;
+        state?: string;
+        code?: string;
+        error?: string;
+      }>('/api/v1/bridge/authorize/decision', {
+        method: 'POST',
+        body: { ...params, decision },
+      });
       const parsed = new URL(res.redirectTo, window.location.origin);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error('URL de redirection invalide.');
       }
+
+      if (isModalOrPopup && res.postMessageOrigin) {
+        const msg = {
+          type: 'WHATSADS_OAUTH_RESULT',
+          approved: res.approved,
+          state: res.state || params.state,
+          redirectTo: parsed.toString(),
+          ...(res.code ? { code: res.code } : {}),
+          ...(res.error ? { error: res.error } : {}),
+        };
+        let delivered = false;
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(msg, res.postMessageOrigin);
+            delivered = true;
+          }
+        } catch {}
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage(msg, res.postMessageOrigin);
+            delivered = true;
+          }
+        } catch {}
+
+        if (delivered) {
+          setModalFinished(res.approved ? 'approved' : 'denied');
+          setSubmitting(null);
+          if (window.opener && !window.opener.closed) {
+            window.setTimeout(() => {
+              try {
+                window.close();
+              } catch {}
+            }, 180);
+          }
+          return;
+        }
+      }
+
       window.location.assign(parsed.toString());
     } catch (err) {
       setError(toFrenchErrorMessage(err));
@@ -136,6 +183,30 @@ export function BridgeAuthorizeView({
         <p className="mt-4 text-sm font-medium text-slate-600">
           Vérification de la demande OAuth 2.0 PKCE...
         </p>
+      </div>
+    );
+  }
+
+  if (modalFinished) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-3">
+          <CheckCircle2
+            className={`w-10 h-10 mx-auto ${
+              modalFinished === 'approved' ? 'text-emerald-600' : 'text-slate-400'
+            }`}
+          />
+          <h1 className="text-lg font-extrabold text-slate-900">
+            {modalFinished === 'approved'
+              ? 'Liaison WhatsAds confirmée'
+              : 'Autorisation refusée'}
+          </h1>
+          <p className="text-xs text-slate-600">
+            {modalFinished === 'approved'
+              ? 'Retour automatique vers votre espace Genuis SEO en cours. Vous pouvez fermer cette fenêtre.'
+              : 'Aucun accès n’a été accordé. Vous pouvez fermer cette fenêtre.'}
+          </p>
+        </div>
       </div>
     );
   }
@@ -191,7 +262,33 @@ export function BridgeAuthorizeView({
               setShowAuthPortal(false);
               void loadContext();
             }}
-            onBackPublic={onExitToHome}
+            onBackPublic={() => {
+              const params = readOAuthParams();
+              const isModalOrPopup = params.display === 'modal' || params.display === 'popup';
+              if (isModalOrPopup && contextData.postMessageOrigin) {
+                const cancelMsg = {
+                  type: 'WHATSADS_OAUTH_RESULT',
+                  approved: false,
+                  state: params.state,
+                  error: 'access_denied',
+                };
+                try {
+                  if (window.opener && !window.opener.closed) {
+                    window.opener.postMessage(cancelMsg, contextData.postMessageOrigin);
+                    window.close();
+                    return;
+                  }
+                } catch {}
+                try {
+                  if (window.parent && window.parent !== window) {
+                    window.parent.postMessage(cancelMsg, contextData.postMessageOrigin);
+                    setModalFinished('denied');
+                    return;
+                  }
+                } catch {}
+              }
+              onExitToHome();
+            }}
           />
         </div>
       </div>

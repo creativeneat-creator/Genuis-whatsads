@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { inflateRawSync, inflateSync } from 'node:zlib';
 
 interface ZipEntry {
@@ -256,11 +260,54 @@ function extractPdfOperatorsText(content: string): string {
   return chunks.join(' ');
 }
 
+function extractPdfViaGhostscript(buf: Buffer): string {
+  let dir = '';
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'wa-pdf-'));
+    const inPath = join(dir, 'input.pdf');
+    const outPath = join(dir, 'output.txt');
+    writeFileSync(inPath, buf);
+    execFileSync(
+      'gs',
+      [
+        '-q',
+        '-dNOPAUSE',
+        '-dBATCH',
+        '-dSAFER',
+        '-sDEVICE=txtwrite',
+        `-sOutputFile=${outPath}`,
+        inPath,
+      ],
+      { timeout: 15_000, stdio: 'ignore' }
+    );
+    const text = readFileSync(outPath, 'utf8')
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return text;
+  } catch {
+    return '';
+  } finally {
+    if (dir) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
+
 export function extractTextFromPdfBuffer(buf: Buffer): string {
+  // 1. Best accuracy: Ghostscript txtwrite handles modern CID fonts, ObjStm & ToUnicode CMaps
+  const gsText = extractPdfViaGhostscript(buf);
+  if (gsText.length >= 20) {
+    return gsText.slice(0, 50_000);
+  }
+
+  // 2. Pure Node fallback: inflate FlateDecode streams & parse Tj/TJ operators
   const latin = buf.toString('latin1');
   const extractedParts: string[] = [];
 
-  // Extract FlateDecode streams and parse PDF text operators
   const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
   let sm: RegExpExecArray | null;
   while ((sm = streamRegex.exec(latin)) !== null) {
@@ -279,7 +326,6 @@ export function extractTextFromPdfBuffer(buf: Buffer): string {
     if (opText) extractedParts.push(opText);
   }
 
-  // Also check top-level uncompressed PDF operators
   const directOps = extractPdfOperatorsText(latin);
   if (directOps && extractedParts.length === 0) {
     extractedParts.push(directOps);
@@ -287,16 +333,11 @@ export function extractTextFromPdfBuffer(buf: Buffer): string {
 
   const combined = extractedParts.join('\n').replace(/\s{2,}/g, ' ').trim();
   if (combined.length >= 10) {
-    return combined;
+    return combined.slice(0, 50_000);
   }
 
-  // Final fallback for readable UTF-8 text blocks inside simple PDFs
-  const printable = latin
-    .replace(/[^\x20-\x7E\xC0-\xFF\n]/g, ' ')
-    .replace(/\b(obj|endobj|stream|endstream|xref|trailer|startxref|FlateDecode|Font|Type|Catalog|Pages)\b/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-  return printable.slice(0, 30000);
+  // If no readable text exists (e.g. scanned image PDF), return empty string instead of binary garbage
+  return '';
 }
 
 export function extractDocumentTextFromBase64(filename: string, fileBase64: string): string {

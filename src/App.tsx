@@ -63,7 +63,7 @@ import { BrandLogo } from './components/BrandLogo.tsx';
 import { PublicShowcase } from './components/PublicShowcase.tsx';
 import type { AuthSessionUser } from './components/AuthPortal.tsx';
 import type { LegalDocTab, LegalRoleSection } from './components/LegalPages.tsx';
-import { initCoreWebVitalsTracker, refreshSiteConfig, trackBehaviorEvent } from './lib/siteConfig.ts';
+import { flushTelemetryBatch, initCoreWebVitalsTracker, refreshSiteConfig, trackBehaviorEvent } from './lib/siteConfig.ts';
 import type { WorldTrafficEvent } from './components/WorldTrafficMap.tsx';
 import { ConfirmModal, type ConfirmModalState } from './components/ConfirmModal.tsx';
 import { SmartFilterBar, matchesSmartQuery } from './components/SmartFilterBar.tsx';
@@ -74,6 +74,8 @@ import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ExplorerSpotlight } from './components/ExplorerSpotlight.tsx';
 import { WorkspaceErrorBoundary } from './components/WorkspaceErrorBoundary.tsx';
+import { VisualGpsOverlay } from './components/VisualGpsOverlay.tsx';
+import { copilotTelemetry } from './lib/copilotTelemetry.ts';
 import { playHumanHandoffChime } from './lib/advisorAudioChime.ts';
 import type {
   AiStudioCampaignContext,
@@ -169,6 +171,9 @@ const BridgeCheckoutView = lazy(() =>
 );
 const BridgeStorefrontView = lazy(() =>
   import('./components/BridgeStorefrontView.tsx').then((m) => ({ default: m.BridgeStorefrontView }))
+);
+const BridgeWorkspaceView = lazy(() =>
+  import('./components/BridgeWorkspaceView.tsx').then((m) => ({ default: m.BridgeWorkspaceView }))
 );
 
 const LazyRouteFallback = (
@@ -470,12 +475,48 @@ export default function App() {
     } catch {}
     return { isRoute: false, intentId: '' };
   });
+  const [bridgeWorkspaceRoute, setBridgeWorkspaceRoute] = useState<boolean>(() => {
+    try {
+      return /^\/bridge\/workspace\/?$/i.test(window.location.pathname);
+    } catch {
+      return false;
+    }
+  });
+  const [ssoNotice, setSsoNotice] = useState<{ title: string; message: string } | null>(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const sso = (sp.get('sso') || '').trim().toLowerCase();
+      if (!sso) return null;
+      const u = new URL(window.location.href);
+      u.searchParams.delete('sso');
+      window.history.replaceState({}, '', u.pathname + (u.search ? u.search : '') + u.hash);
+      if (sso === 'expired') {
+        return {
+          title: 'Connexion rapide expirée',
+          message:
+            'Le lien de connexion rapide depuis Genuis SEO a expiré (validité 60 secondes). Relancez l’ouverture depuis Genuis SEO.',
+        };
+      }
+      if (sso === 'rate_limited') {
+        return {
+          title: 'Trop de tentatives',
+          message: 'Trop de tentatives de connexion rapide. Veuillez réessayer dans une minute.',
+        };
+      }
+      return {
+        title: 'Lien de connexion invalide',
+        message: 'Lien de connexion rapide invalide ou déjà utilisé. Relancez l’ouverture depuis Genuis SEO.',
+      };
+    } catch {
+      return null;
+    }
+  });
   const [authHydrating, setAuthHydrating] = useState<boolean>(() => {
     try {
       const sp = new URLSearchParams(window.location.search);
       if (sp.get('cert') || sp.get('clientReport') || sp.get('page') || sp.get('creator')) return false;
       if (/^\/createur\/[^/]+/i.test(window.location.pathname)) return false;
-      if (/^\/bridge\/(authorize|checkout|storefront)/i.test(window.location.pathname)) return false;
+      if (/^\/bridge\/(authorize|checkout|storefront|workspace)/i.test(window.location.pathname)) return false;
       // Never block public landing LCP unless a real returning-session hint exists
       const hasSessionHint = window.localStorage.getItem('whatsads_session_hint') === '1' || Boolean(getAuthToken());
       return hasSessionHint;
@@ -487,11 +528,13 @@ export default function App() {
   const AIStudioWorkspace = useMemo(() => createAIStudioLazy(aiStudioRetryNonce), [aiStudioRetryNonce]);
   const [agencyClientsNonce, setAgencyClientsNonce] = useState(0);
   const [agencyTabIntent, setAgencyTabIntent] = useState<
-    'clients' | 'overview' | 'local_commerce' | 'spectators' | 'invoices' | 'profile' | 'tips' | undefined
+    'clients' | 'overview' | 'web_ads' | 'local_commerce' | 'spectators' | 'invoices' | 'map' | 'profile' | 'community' | 'tips' | undefined
   >(undefined);
   const [advertiserTipsNonce, setAdvertiserTipsNonce] = useState(0);
   const [advertiserLocalNonce, setAdvertiserLocalNonce] = useState(0);
   const [advertiserWebAdsNonce, setAdvertiserWebAdsNonce] = useState(0);
+  const [advertiserSmartLinksNonce, setAdvertiserSmartLinksNonce] = useState(0);
+  const [activeGpsTourId, setActiveGpsTourId] = useState<string | null>(null);
   const [webAdsBuilderPrefill, setWebAdsBuilderPrefill] = useState<{
     url?: string;
     name?: string;
@@ -507,7 +550,7 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [publisherTabIntent, setPublisherTabIntent] = useState<
-    'home' | 'traffic_map' | 'campaigns' | 'guide' | 'contacts' | 'channels' | 'wallet' | 'community' | 'tips' | 'billing_guide' | 'profile' | undefined
+    'home' | 'traffic_map' | 'campaigns' | 'guide' | 'contacts' | 'channels' | 'web_monetization' | 'wallet' | 'community' | 'tips' | 'billing_guide' | 'profile' | undefined
   >(undefined);
   const [publisherTabNonce, setPublisherTabNonce] = useState(0);
   const [notifications, setNotifications] = useState<AppNotificationItem[]>([]);
@@ -520,6 +563,21 @@ export default function App() {
   const [showNotifs, setShowNotifs] = useState(false);
   const [showMobileMenuDrawer, setShowMobileMenuDrawer] = useState(false);
   const [showLandingPageWhileLoggedIn, setShowLandingPageWhileLoggedIn] = useState(false);
+
+  useEffect(() => {
+    copilotTelemetry.updateContext({
+      view,
+      activeTab,
+      adminSection,
+      subTab:
+        user?.role === 'publisher'
+          ? publisherTabIntent || ''
+          : user?.role === 'agency'
+          ? agencyTabIntent || ''
+          : '',
+      modal: showOnboardingGuide ? 'onboarding' : explorerSpotlightOpen ? 'explorer' : null,
+    });
+  }, [view, activeTab, adminSection, user?.role, publisherTabIntent, agencyTabIntent, showOnboardingGuide, explorerSpotlightOpen]);
 
   useEffect(() => {
     if (!user || showLandingPageWhileLoggedIn || view !== 'workspace') return;
@@ -626,6 +684,7 @@ export default function App() {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         flushPageDwell(true);
+        flushTelemetryBatch(true);
       } else {
         currentRouteRef.current.visibleSince = Date.now();
         currentRouteRef.current.lastActionAt = Date.now();
@@ -634,6 +693,7 @@ export default function App() {
 
     const onPageHide = () => {
       flushPageDwell(true);
+      flushTelemetryBatch(true);
     };
 
     let lastClickKey = '';
@@ -654,7 +714,7 @@ export default function App() {
       const label = rawLabel.slice(0, 80);
       const now = Date.now();
       const dedupKey = `${currentRouteRef.current.path}:${label}`;
-      if (dedupKey === lastClickKey && now - lastClickTs < 450) return;
+      if (dedupKey === lastClickKey && now - lastClickTs < 1200) return;
       lastClickKey = dedupKey;
       lastClickTs = now;
 
@@ -895,6 +955,8 @@ export default function App() {
           });
         } else if (msg.type === 'tracking:live_event' && msg.data) {
           setLiveTrackingEvent(msg.data as WorldTrafficEvent);
+        } else if (msg.type === 'system:config_updated') {
+          void refreshSiteConfig(true);
         } else if (typeof msg.type === 'string' && msg.type.startsWith('advisor:')) {
           window.dispatchEvent(new CustomEvent('whatsads:advisor_event', { detail: msg }));
           if (msg.type === 'advisor:human_requested') {
@@ -932,7 +994,9 @@ export default function App() {
       'overview',
       'traffic_map',
       'builder',
+      'ai_studio',
       'marketplace',
+      'local_commerce',
       'wallet',
       'billing_guide',
       'role_guide',
@@ -961,12 +1025,58 @@ export default function App() {
     }
 
     let hasLaunchIntent = false;
+    let queryTab: WorkspaceTab | null = null;
+    let queryCampaignId: string | null = null;
+    let queryWebUrl: string | null = null;
     try {
-      hasLaunchIntent = new URLSearchParams(window.location.search).get('intent') === 'launch_campaign';
+      const sp = new URLSearchParams(window.location.search);
+      hasLaunchIntent = sp.get('intent') === 'launch_campaign';
+      const rawTab = (sp.get('tab') || '').trim() as WorkspaceTab;
+      if (rawTab && validTabs.includes(rawTab)) {
+        if (
+          !((rawTab === 'admin' || rawTab === 'admin_contacts') && !isRoleAdmin) &&
+          !((rawTab === 'agency' || rawTab === 'agency_clients') && authedUser.role !== 'agency')
+        ) {
+          queryTab = rawTab;
+        }
+      }
+      const rawCampaignId = (sp.get('campaignId') || '').trim();
+      if (rawCampaignId && rawCampaignId.length <= 120) {
+        queryCampaignId = rawCampaignId;
+      }
+      const rawWebUrl = (sp.get('webUrl') || '').trim();
+      if (rawWebUrl) {
+        try {
+          const parsedWeb = new URL(rawWebUrl);
+          if (parsedWeb.protocol === 'https:' || parsedWeb.protocol === 'http:') {
+            queryWebUrl = parsedWeb.toString();
+          }
+        } catch {}
+      }
+      if (queryTab || queryCampaignId || queryWebUrl || hasLaunchIntent) {
+        const u = new URL(window.location.href);
+        u.searchParams.delete('tab');
+        u.searchParams.delete('campaignId');
+        u.searchParams.delete('webUrl');
+        u.searchParams.delete('intent');
+        window.history.replaceState({}, '', u.pathname + (u.search ? u.search : '') + u.hash);
+      }
     } catch {}
+
+    if (queryCampaignId) {
+      setMapPreset({ campaignId: queryCampaignId });
+    }
+    if (queryWebUrl) {
+      setWebAdsBuilderPrefill({ url: queryWebUrl, nonce: Date.now() });
+      setAdvertiserWebAdsNonce((n) => Math.max(Date.now(), n + 1));
+    }
 
     if (hasLaunchIntent && (authedUser.role === 'advertiser' || authedUser.role === 'agency')) {
       setActiveTab('builder');
+    } else if (queryCampaignId && (!queryTab || queryTab === 'overview' || queryTab === 'traffic_map')) {
+      setActiveTab('traffic_map');
+    } else if (queryTab) {
+      setActiveTab(queryTab);
     } else if (restoredTab) {
       setActiveTab(restoredTab);
     } else if (isRoleAdmin) {
@@ -991,7 +1101,13 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    if (user) {
+    if (
+      user ||
+      bridgeAuthorizeRoute ||
+      bridgeCheckoutIntentId ||
+      bridgeStorefrontRoute.isRoute ||
+      bridgeWorkspaceRoute
+    ) {
       if (authHydrating) setAuthHydrating(false);
       return;
     }
@@ -1017,7 +1133,15 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [authHydrating, handleAuthenticated, user]);
+  }, [
+    authHydrating,
+    bridgeAuthorizeRoute,
+    bridgeCheckoutIntentId,
+    bridgeStorefrontRoute.isRoute,
+    bridgeWorkspaceRoute,
+    handleAuthenticated,
+    user,
+  ]);
 
   useEffect(() => {
     if (!user) return;
@@ -1324,6 +1448,54 @@ export default function App() {
     );
   }
 
+  if (bridgeWorkspaceRoute) {
+    return (
+      <WorkspaceErrorBoundary label="le cockpit campagnes Bridge" resetKey="bridge_workspace">
+        <Suspense fallback={LazyRouteFallback}>
+          <BridgeWorkspaceView
+            language={language}
+            onLanguageChange={handleLanguageChange}
+            onAuthenticated={(signedUser) => {
+              try {
+                window.localStorage.setItem('whatsads_session_hint', '1');
+              } catch {}
+              setUser(signedUser);
+            }}
+            onExitToHome={() => {
+              try {
+                window.history.replaceState({}, '', '/');
+              } catch {}
+              setBridgeWorkspaceRoute(false);
+              setView(user ? 'workspace' : 'public');
+            }}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
+    );
+  }
+
+  if (ssoNotice && !bridgeAuthorizeRoute && !bridgeCheckoutIntentId && !bridgeStorefrontRoute.isRoute && !bridgeWorkspaceRoute) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-2xl p-6 space-y-4 text-center">
+          <div className="text-base font-extrabold text-slate-900 dark:text-white">
+            {ssoNotice.title}
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            {ssoNotice.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => setSsoNotice(null)}
+            className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+          >
+            Continuer vers WhatsAds
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (creatorSlug) {
     const clearCreatorRoute = () => {
       try {
@@ -1547,13 +1719,17 @@ export default function App() {
           ? 'contacts'
           : action === 'open_channels' || action === 'open_local_commerce'
           ? 'channels'
+          : action === 'open_web_monetization' || action === 'open_web_ads'
+          ? 'web_monetization'
+          : action === 'open_traffic_map'
+          ? 'traffic_map'
           : action === 'open_wallet'
           ? 'wallet'
           : action === 'open_community'
           ? 'community'
           : action === 'open_billing_guide'
           ? 'billing_guide'
-          : action === 'open_security'
+          : action === 'open_security' || action === 'open_profile'
           ? 'profile'
           : 'campaigns';
       setPublisherTabIntent(pubTarget);
@@ -1576,15 +1752,61 @@ export default function App() {
       } else if (action === 'open_admin_settings') {
         setActiveTab('admin');
         setAdminSection('settings');
+      } else if (action === 'open_admin_advisor') {
+        setActiveTab('admin');
+        setAdminSection('advisor_supervision');
+      } else if (action === 'open_admin_web_center' || action === 'open_web_ads' || action === 'open_web_monetization') {
+        setActiveTab('admin');
+        setAdminSection('web_center');
+      } else if (action === 'open_admin_ecosystem' || action === 'open_local_commerce' || action === 'open_smart_links') {
+        setActiveTab('admin');
+        setAdminSection('ecosystem_v2');
+      } else if (action === 'open_admin_seo') {
+        setActiveTab('admin');
+        setAdminSection('seo_war_room');
+      } else if (action === 'open_admin_sanctions') {
+        setActiveTab('admin');
+        setAdminSection('compliance');
+      } else if (action === 'open_admin_forensics') {
+        setActiveTab('admin');
+        setAdminSection('legal_forensics');
+      } else if (action === 'open_admin_payouts') {
+        setActiveTab('admin');
+        setAdminSection('payout_requests');
+      } else if (action === 'open_admin_finance' || action === 'open_wallet') {
+        setActiveTab('admin');
+        setAdminSection('finance');
+      } else if (action === 'open_admin_moderation') {
+        setActiveTab('admin');
+        setAdminSection('moderation');
+      } else if (action === 'open_admin_worth') {
+        setActiveTab('admin');
+        setAdminSection('worth_control_room');
+      } else if (action === 'open_admin_users') {
+        setActiveTab('admin');
+        setAdminSection('users');
+      } else if (action === 'open_admin_database') {
+        setActiveTab('admin');
+        setAdminSection('database');
+      } else if (action === 'open_admin_apps') {
+        setActiveTab('admin');
+        setAdminSection('apps');
       } else if (action === 'open_community') {
         setActiveTab('admin');
         setAdminSection('community');
+      } else if (action === 'open_traffic_map') {
+        setActiveTab('traffic_map');
+      } else if (action === 'open_marketplace') {
+        setActiveTab('marketplace');
       } else if (action === 'open_billing_guide') {
         setActiveTab('billing_guide');
       } else if (action === 'open_builder') {
         setActiveTab('builder');
-      } else if (action === 'open_security') {
+      } else if (action === 'open_security' || action === 'open_profile') {
         setActiveTab('security');
+      } else if (action === 'view_stats' || action === 'open_dashboard') {
+        setActiveTab('admin');
+        setAdminSection('bi');
       } else {
         setActiveTab('admin');
       }
@@ -1599,8 +1821,39 @@ export default function App() {
       setActiveTab('ai_studio');
     } else if (action === 'open_billing_guide') {
       setActiveTab('billing_guide');
+    } else if (action === 'open_traffic_map') {
+      setMapPreset({});
+      setActiveTab('traffic_map');
+    } else if (action === 'open_marketplace') {
+      setActiveTab('marketplace');
+    } else if (action === 'open_profile') {
+      if (user.role === 'agency') {
+        setAgencyTabIntent('profile');
+        setAgencyClientsNonce((n) => n + 1);
+        setActiveTab('agency');
+      } else {
+        setActiveTab('profile');
+      }
     } else if (action === 'open_community') {
-      setActiveTab(user.role === 'agency' ? 'agency' : 'overview');
+      if (user.role === 'agency') {
+        setAgencyTabIntent('community');
+        setAgencyClientsNonce((n) => n + 1);
+        setActiveTab('agency');
+      } else {
+        setActiveTab('overview');
+      }
+    } else if (action === 'open_web_ads' || action === 'open_web_monetization') {
+      if (user.role === 'agency') {
+        setAgencyTabIntent('web_ads');
+        setAgencyClientsNonce((n) => n + 1);
+        setActiveTab('agency');
+      } else {
+        setAdvertiserWebAdsNonce((n) => Math.max(Date.now(), n + 1));
+        setActiveTab('overview');
+      }
+    } else if (action === 'open_smart_links') {
+      setAdvertiserSmartLinksNonce((n) => Math.max(Date.now(), n + 1));
+      setActiveTab('overview');
     } else if (action === 'open_local_commerce') {
       if (user.role === 'agency') {
         setAgencyTabIntent('local_commerce');
@@ -1662,22 +1915,11 @@ export default function App() {
             language={language}
             onOpenGuide={() => setShowOnboardingGuide(true)}
             onNavigateAction={handleAdvisorNavigateAction}
+            onStartGpsTour={(tourId) => setActiveGpsTourId(tourId)}
             isOpen={advisorOpen}
             onOpenChange={setAdvisorOpen}
             onUnreadChange={setAdvisorUnread}
-            hideMobileFloating={
-              Boolean(user) &&
-              !showLandingPageWhileLoggedIn &&
-              view === 'workspace' &&
-              (Boolean(user?.emailVerified || user?.phoneVerified) ||
-                Boolean(
-                  user?.role &&
-                    (user.role.includes('admin') ||
-                      ['moderator', 'support', 'analyst', 'compliance_officer', 'financier', 'superviseur'].includes(
-                        user.role
-                      ))
-                ))
-            }
+            hideMobileFloating={false}
           />
         </Suspense>
       </WorkspaceErrorBoundary>
@@ -1688,6 +1930,13 @@ export default function App() {
           defaultCountry={user?.countryCode}
         />
       )}
+      <VisualGpsOverlay
+        tourId={activeGpsTourId}
+        onClose={() => setActiveGpsTourId(null)}
+        onNavigateAction={handleAdvisorNavigateAction}
+        userRole={user?.role || 'visitor'}
+        language={language}
+      />
     </>
   );
 
@@ -2132,6 +2381,7 @@ export default function App() {
                                   <button
                                     key={sub.id}
                                     type="button"
+                                    data-guide-target={`admin-${sub.id}`}
                                     onClick={() => {
                                       setActiveTab('admin');
                                       setAdminSection(sub.id);
@@ -2157,6 +2407,7 @@ export default function App() {
                       <button
                         key={item.id}
                         type="button"
+                        data-guide-target={`nav-${item.id}`}
                         onClick={() => {
                           if (item.id === 'traffic_map') setMapPreset({});
                           if (item.id === 'agency_clients') setAgencyClientsNonce((n) => n + 1);
@@ -2332,7 +2583,11 @@ export default function App() {
             {activeTab === 'overview' && (
               <AdvertiserWorkspace
                 requestedTab={
-                  advertiserWebAdsNonce > advertiserLocalNonce && advertiserWebAdsNonce > advertiserTipsNonce
+                  advertiserSmartLinksNonce > advertiserWebAdsNonce &&
+                  advertiserSmartLinksNonce > advertiserLocalNonce &&
+                  advertiserSmartLinksNonce > advertiserTipsNonce
+                    ? 'smart_links'
+                    : advertiserWebAdsNonce > advertiserLocalNonce && advertiserWebAdsNonce > advertiserTipsNonce
                     ? 'web_ads'
                     : advertiserLocalNonce > advertiserTipsNonce
                       ? 'local_commerce'
@@ -2340,7 +2595,12 @@ export default function App() {
                         ? 'tips'
                         : undefined
                 }
-                requestedTabNonce={Math.max(advertiserTipsNonce, advertiserLocalNonce, advertiserWebAdsNonce)}
+                requestedTabNonce={Math.max(
+                  advertiserTipsNonce,
+                  advertiserLocalNonce,
+                  advertiserWebAdsNonce,
+                  advertiserSmartLinksNonce
+                )}
                 initialWebPrefill={webAdsBuilderPrefill}
                 onCreateCampaign={(prefill) => {
                   setEditingDraftCampaignId(null);

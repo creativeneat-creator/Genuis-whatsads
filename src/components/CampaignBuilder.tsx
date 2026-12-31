@@ -46,7 +46,7 @@ interface CampaignBuilderProps {
   onOpenWebCampaignStudio?: (prefill: { url?: string; name?: string }) => void;
   pendingStudioReturn?: AiStudioCampaignReturnPayload | null;
   onConsumedStudioReturn?: () => void;
-  initialStorefrontPrefill?: { url?: string; name?: string; imageUrl?: string; clientId?: string; nonce?: number } | null;
+  initialStorefrontPrefill?: { url?: string; name?: string; imageUrl?: string; clientId?: string; sourceLabel?: string; isLocalBusiness?: boolean; nonce?: number } | null;
   onConsumedStorefrontPrefill?: () => void;
 }
 
@@ -982,11 +982,14 @@ export function CampaignBuilder({
         ? { brandName: cleanName.split('—').pop()?.trim().slice(0, 60) || cleanName.slice(0, 60) }
         : {}),
     }));
-    setIsLocalBusiness(true);
+    if (initialStorefrontPrefill.isLocalBusiness !== false) {
+      setIsLocalBusiness(true);
+    }
+    const sourceName = (initialStorefrontPrefill.sourceLabel || 'Vitrines & Commerce Local').trim();
     setSuccessMsg(
       cleanName
-        ? `Vitrine / produit « ${cleanName.slice(0, 60)} » pré-rempli depuis Vitrines & Commerce Local.`
-        : 'Lien vitrine pré-rempli dans votre campagne Social.'
+        ? `Contenu « ${cleanName.slice(0, 60)} » pré-rempli depuis ${sourceName}.`
+        : `Lien pré-rempli dans votre campagne Social depuis ${sourceName}.`
     );
     onConsumedStorefrontPrefill?.();
   }, [draftLoaded, initialStorefrontPrefill, onConsumedStorefrontPrefill]);

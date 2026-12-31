@@ -23,10 +23,36 @@ import {
 } from './advisorMemory.service.ts';
 import { searchPublicLocalCommerce } from '../local-commerce/localCommerce.service.ts';
 import { buildAiIntelligenceDiagnostics } from '../growth-intelligence/growthIntelligence.service.ts';
+import { getCloudflareStorageStatus } from '../media/cloudflare.service.ts';
+import {
+  TECHNICAL_PROBING_REGEX,
+  buildAngerDefusionResponse,
+  buildConfidentialityQuickActions,
+  buildConfidentialityRefusalReply,
+  buildPrivacyShieldResponse,
+  buildSecurityShieldResponse,
+  isConciergeAdminRole,
+  sanitizePublicAdvisorReply,
+  sanitizeQuickActionsForRole,
+  type AdvisorUiContext,
+} from './advisorPrivacyGuard.ts';
+import {
+  getCachedIntentAnswer,
+  getCachedKbSearch,
+  getCachedLiveContext,
+  maskDynamicValuesForSkeletonCache,
+  recordSkeletonCacheHit,
+  restoreDynamicValuesFromSkeleton,
+  setCachedIntentAnswer,
+  setCachedKbSearch,
+  setCachedLiveContext,
+} from './advisorCache.service.ts';
+import { mapUiContextToGpsTourId, resolveFastAtlasIntent } from './advisorIntentAtlas.ts';
 
 export interface AdvisorQuickAction {
   label: string;
   action: string;
+  intentId?: string;
   prompt?: string;
   copyText?: string;
   variant?: 'primary' | 'copy' | 'secondary' | 'warning';
@@ -53,6 +79,8 @@ export interface AdvisorMessage {
   translatedForAdmin?: string;
   originalContent?: string;
   targetLang?: string;
+  attachmentUrl?: string;
+  feedback?: 'up' | 'down';
 }
 
 export interface KnowledgeItem {
@@ -93,6 +121,7 @@ export interface AdvisorEvaluationResult {
   replyLang?: string;
   memoryContext?: AdvisorUserMemory;
   memoryRecallBadges?: string[];
+  gpsTourId?: string;
 }
 
 // Comprehensive courtesy & profanity/insult shield (French, English, West-African slang)
@@ -101,27 +130,27 @@ const INSULT_REGEX =
 
 // Strict anti-fraud, anti-bot, fake click & bypass protection (NEVER leak internal rules/algorithms/thresholds)
 const SECRET_OR_FRAUD_PROMPT_REGEX =
-  /\b(comment tricher|tricher|contourner|falsifier|photoshop|modifier capture|retoucher capture|fausse vue|fausses vues|fausse capture|fausses captures|faux clics?|faux clic|bot clics?|bots?|acheter des vues|acheter clics|generateur de vues|algorithme anti[- ]?fraude|algorithme de d[ée]tection|m[ée]thode d[' ]?audit|dhash|sha256|manipulation_score|seuil secret|comment vous d[ée]tectez|comment d[ée]tecter les faux|hacker|pirater|bypass|exploit)\b/i;
+  /\b(comment tricher|tricher|contourner|falsifier|photoshop|modifier capture|retoucher capture|fausse vue|fausses vues|fausse capture|fausses captures|faux clics?|faux clic|bot(?:s)? de clic|acheter des vues|acheter clics|generateur de vues|algorithme anti[- ]?fraude|algorithme de d[ée]tection|m[ée]thode d[' ]?audit|dhash|manipulation_score|seuil secret|comment vous d[ée]tectez|comment d[ée]tecter les faux|hacker|pirater|bypass|exploit)\b/i;
 
 // Strict cross-user privacy shield (NEVER disclose other users' balances, emails, phones, stats or campaigns)
 const CROSS_USER_PRIVACY_REGEX =
   /\b(solde d[' ]?un autre|compte d[' ]?un autre|donn[ée]es d[' ]?un autre|donn[ée]es de l[' ]?autre|combien gagne|son solde|son num[ée]ro|son email|son t[ée]l[ée]phone|liste des utilisateurs|liste des clients|tous les num[ée]ros|espionner|voir le compte de|infos? sur l[' ]?utilisateur|adresse mail de)\b/i;
 
-// Explicit request for a human advisor / responsible person
+// Explicit request for a human advisor / responsible person (FR/EN/ES/DE/PT/AR)
 const HUMAN_REQUEST_REGEX =
-  /\b(parler [àa] un humain|conseiller humain|agent humain|un humain|une vraie personne|vrai conseiller|responsable|administrateur|support humain|parler [àa] quelqu[' ]?un|aide urgente|service client humain|appelez[- ]?moi|parler au patron|directeur|technicien|assistance humaine|talk to a human|human agent|real person|speak to support)\b/i;
+  /\b(parler [àa] un humain|conseiller humain|agent humain|un humain|une vraie personne|vrai conseiller|responsable|administrateur|support humain|parler [àa] quelqu[' ]?un|aide urgente|service client humain|appelez[- ]?moi|parler au patron|directeur|technicien|assistance humaine|talk to a human|human agent|real person|speak to support|hablar con un humano|soporte humano|agente humano|mit einem menschen|menschlichen support|falar com um humano|atendente humano|موظف بشري|التحدث إلى موظف)\b/i;
 
-// Greeting detection (FR + EN)
+// Greeting detection (FR/EN/ES/DE/PT/IT/AR)
 const GREETING_REGEX =
-  /^(bonjour|bonsoir|salut|hello|hi|hey|coucou|cc|slt|bjr|bsr|salam|yo|bienvenue|good morning|good evening|good afternoon)[\s!.,?]*$/i;
+  /^(bonjour|bonsoir|salut|hello|hi|hey|coucou|cc|slt|bjr|bsr|salam|yo|bienvenue|good morning|good evening|good afternoon|hola|buenos d[ií]as|buenas tardes|ol[aá]|hallo|guten tag|ciao|merhaba|مرحبا|السلام عليكم|اهلا)[\s!.,?]*$/i;
 
-// Satisfaction / Closing detection (FR + EN)
+// Satisfaction / Closing detection (FR/EN/ES/DE/PT/IT/AR)
 const SATISFIED_REGEX =
-  /^(merci|merci beaucoup|c[' ]?est clair|compris|parfait|super|top|g[ée]nial|ok merci|d[' ]?accord merci|nickel|au revoir|bye|thank you|thanks|got it|awesome)[\s!.,?]*$/i;
+  /^(merci|merci beaucoup|c[' ]?est clair|compris|parfait|super|top|g[ée]nial|ok merci|d[' ]?accord merci|nickel|au revoir|bye|thank you|thanks|got it|awesome|gracias|perfecto|obrigado|obrigada|danke|perfekt|grazie|شكرا|ممتاز)[\s!.,?]*$/i;
 
-// Blocker / troubleshooting detection
+// Blocker / troubleshooting detection (FR/EN/ES/DE/PT)
 const BLOCKER_REGEX =
-  /\b(bloqu[ée]|bloque|marche pas|ne fonctionne pas|erreur|impossible|refus[ée]|rejet[ée]|en attente|pending|probl[èe]me|souci|coinc[ée]|j[' ]?arrive pas|je n[' ]?arrive pas|comment d[ée]bloquer|aide[- ]?moi|blocked|error|cannot|problem|issue)\b/i;
+  /\b(bloqu[ée]|bloque|marche pas|ne fonctionne pas|impossible|refus[ée]|rejet[ée]|coinc[ée]|j[' ]?arrive pas|je n[' ]?arrive pas|comment d[ée]bloquer|aide[- ]?moi|blocked|cannot|stuck|doesn[' ]?t work|bloqueado|no funciona|blockiert|funktioniert nicht|bloqueado|não funciona)\b/i;
 
 const STOP_WORDS = new Set([
   'les', 'des', 'une', 'est', 'sont', 'dans', 'pour', 'avec', 'sur', 'par', 'que',
@@ -159,6 +188,15 @@ const MULTILINGUAL_CONCEPT_MAP: Array<[RegExp, string]> = [
   [/(水印|透かし|워터마크|علامة مائية|водяной знак|marca de agua|watermark)/i, 'ai studio filigrane telechargement'],
   [/(配音|ナレーション|더빙|تعليق صوتي|озвучка|locucion|locução|voiceover|voice over|text to speech)/i, 'ai studio voix off'],
   [/(模特|マネキン|마네킹|mannequin|try-on)/i, 'ai studio mannequin'],
+  // Express Checkout, Local Commerce, Web Ads, Smart Links, SDK, Security 2FA, Offline/PWA, Visual GPS
+  [/(express\s*checkout|quick\s*checkout|compra\s*r[áa]pida|schnellkauf|pedido\s*r[áa]pido|شراء\s*سريع)/i, 'express checkout boutique locale'],
+  [/(local\s*commerce|storefront|tienda\s*local|loja\s*local|lokaler\s*shop|متجر\s*محلي)/i, 'boutique locale vitrine'],
+  [/(web\s*ads|website\s*ads|monetize\s*website|monetizar\s*web|website\s*monetisieren|إعلانات\s*الويب)/i, 'web ads monetisation site web'],
+  [/(smart\s*links?|short\s*link|enlace\s*inteligente|link\s*inteligente|رابط\s*ذكي)/i, 'smartlink lien court'],
+  [/(sdk|mobile\s*app\s*sdk|integration\s*app)/i, 'sdk app mobile'],
+  [/(offline|pwa|hors\s*ligne|sin\s*conexi[oó]n|بدون\s*انترنت)/i, 'hors ligne pwa'],
+  [/(2fa|totp|passkey|biometric|two\s*factor|autenticaci[oó]n|المصادقة)/i, 'securite 2fa passkey'],
+  [/(visual\s*gps|guided\s*tour|arrow\s*guide|gu[ií]a\s*visual|visuelles\s*gps|الدليل\s*المرئي)/i, 'gps visuel guide etape par etape'],
 ];
 
 function extractMultilingualConceptHints(text: string): string {
@@ -195,7 +233,15 @@ function normalizeText(text: string): string {
     .replace(/\b(?:wan\s*2(?:\.1)?|wan21)\b/g, 'wan 2 1')
     .replace(/\b(?:flux(?:\s*kontext|\s*inpaint(?:ing)?)?)\b/g, 'flux')
     .replace(/\b(?:ken\s*burns|2\.?5\s*d)\b/g, 'video 25d')
-    .replace(/\b(?:telechargements?|downloads?)\b/g, 'telechargement');
+    .replace(/\b(?:telechargements?|downloads?)\b/g, 'telechargement')
+    .replace(/\b(?:express\s*check\s*out|commande\s*express|achat\s*express)\b/g, 'express checkout')
+    .replace(/\b(?:smart\s*links?)\b/g, 'smartlink')
+    .replace(/\b(?:hors[\s-]*ligne|offline|mode\s*avion)\b/g, 'hors ligne pwa')
+    .replace(/\b(?:back\s*blaze|\bb2\b)\b/g, 'backblaze b2')
+    .replace(/\b(?:pass\s*keys?|biometrie|webauthn|2\s*fa|totp)\b/g, 'securite 2fa passkey')
+    .replace(/\b(?:whatsads[\s-]*consent|banniere\s*cookie|cmp)\b/g, 'consentement cmp')
+    .replace(/\b(?:insta|ig)\b/g, 'instagram')
+    .replace(/\b(?:fb)\b/g, 'facebook');
 }
 
 function tokenizeText(text: string, dropStopWords = false): string[] {
@@ -243,10 +289,14 @@ function renderTemplatePlaceholders(
 }
 
 export function searchLocalKnowledge(query: string, limit = 5): Array<KnowledgeItem & { score: number }> {
-  const db = getDb();
   const queryTokens = tokenizeText(query, true);
   if (queryTokens.length === 0) return [];
 
+  const kbCacheKey = `kb|${limit}|${queryTokens.slice(0, 10).sort().join('_')}`;
+  const cachedKb = getCachedKbSearch<Array<KnowledgeItem & { score: number }>>(kbCacheKey);
+  if (cachedKb) return cachedKb;
+
+  const db = getDb();
   const rows = db
     .prepare(
       'SELECT id, category, question, answer, tags, doc_type, source_filename, file_url, extracted_tokens FROM faq_items WHERE active = 1'
@@ -316,7 +366,9 @@ export function searchLocalKnowledge(query: string, limit = 5): Array<KnowledgeI
   }
 
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, limit);
+  const top = scored.slice(0, limit);
+  setCachedKbSearch(kbCacheKey, top, 60_000);
+  return top;
 }
 
 const TIP_CATEGORY_META: Record<string, { label: string; keywords: string }> = {
@@ -715,6 +767,10 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
   aiStudioConfig: AiStudioAdminConfig | null;
   aiStudioUserSummary: string;
 } {
+  const ctxCacheKey = `${userId || 'anon'}:${role || 'visitor'}`;
+  const cachedCtx = getCachedLiveContext<ReturnType<typeof inspectPlatformAndOwnContext>>(ctxCacheKey);
+  if (cachedCtx) return cachedCtx;
+
   const db = getDb();
 
   let aiStudioConfig: AiStudioAdminConfig | null = null;
@@ -1151,19 +1207,110 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
             );
           }
 
-          if (localCommerceSummary) {
-            liveLines.push(`• **Vitrines & Commerce Local** : ${localCommerceSummary}`);
-          }
           if (v2Parts.length > 0) {
             liveLines.push(`• **Écosystème V2** : ${v2Parts.join(' · ')}`);
           }
 
-          if ((ADMIN_ROLES as readonly string[]).includes(String(u.role || '').toLowerCase())) {
+          // Express Checkout & Products (actual schema: track_stock + stock_qty)
+          try {
+            const expRow = db
+              .prepare(
+                "SELECT COUNT(*) as total, SUM(CASE WHEN track_stock = 1 AND stock_qty IS NOT NULL AND stock_qty <= 5 THEN 1 ELSE 0 END) as low_stock FROM business_products WHERE owner_user_id = ?"
+              )
+              .get(userId) as { total: number; low_stock: number | null } | undefined;
+            if (Number(expRow?.total || 0) > 0) {
+              liveLines.push(
+                `• **Catalogue / Express Checkout** : **${Number(expRow?.total || 0)} produit(s)**` +
+                  (Number(expRow?.low_stock || 0) > 0 ? ` · **${Number(expRow?.low_stock || 0)} en stock faible**` : '')
+              );
+            }
+          } catch {}
+
+          // User's own Web score contestations (actual schema: status default 'open', websites.publisher_user_id)
+          try {
+            const contestRow = db
+              .prepare(
+                "SELECT COUNT(*) as cnt FROM web_score_contestations WHERE status IN ('open', 'pending') AND website_id IN (SELECT id FROM websites WHERE publisher_user_id = ?)"
+              )
+              .get(userId) as { cnt: number } | undefined;
+            if (Number(contestRow?.cnt || 0) > 0) {
+              liveLines.push(`• **Contestations Web** : **${Number(contestRow?.cnt || 0)} en cours d'examen**`);
+            }
+          } catch {}
+
+          try {
+            const oauthRow = db
+              .prepare('SELECT provider, COUNT(*) as cnt FROM oauth_accounts WHERE user_id = ? GROUP BY provider')
+              .all(userId) as Array<{ provider: string; cnt: number }>;
+            if (oauthRow.length > 0) {
+              const summary = oauthRow.map((o) => `${o.provider} (${o.cnt})`).join(', ');
+              liveLines.push(`• **Comptes externes connectés** : ${summary}`);
+            }
+          } catch {}
+
+          try {
+            const draftRow = db
+              .prepare('SELECT COUNT(*) as cnt FROM campaign_drafts WHERE user_id = ?')
+              .get(userId) as { cnt: number } | undefined;
+            if (Number(draftRow?.cnt || 0) > 0) {
+              liveLines.push(`• **Brouillons enregistrés** : **${Number(draftRow?.cnt || 0)} campagne(s) prête(s) à reprendre**`);
+            }
+          } catch {}
+
+          try {
+            const notifRow = db
+              .prepare('SELECT COUNT(*) as cnt FROM notifications WHERE user_id = ? AND read_at IS NULL')
+              .get(userId) as { cnt: number } | undefined;
+            if (Number(notifRow?.cnt || 0) > 0) {
+              liveLines.push(`• **Notifications non lues** : **${Number(notifRow?.cnt || 0)} alerte(s)**`);
+            }
+          } catch {}
+
+          // advertiser_payment_methods is a global active catalog (no user_id column)
+          try {
+            const pmRow = db
+              .prepare('SELECT COUNT(*) as cnt FROM advertiser_payment_methods WHERE active = 1')
+              .get() as { cnt: number } | undefined;
+            if (Number(pmRow?.cnt || 0) > 0) {
+              liveLines.push(`• **Moyens de paiement disponibles** : **${Number(pmRow?.cnt || 0)}**`);
+            }
+          } catch {}
+
+          // worth_proofs links to publisher_profiles.id via publisher_id, decision_code = 'E' marks rejected proofs
+          try {
+            const proofRow = db
+              .prepare(
+                "SELECT COUNT(*) as total, SUM(CASE WHEN decision_code = 'E' THEN 1 ELSE 0 END) as rejected FROM worth_proofs WHERE publisher_id IN (SELECT id FROM publisher_profiles WHERE user_id = ?)"
+              )
+              .get(userId) as { total: number; rejected: number | null } | undefined;
+            if (Number(proofRow?.total || 0) > 0) {
+              liveLines.push(
+                `• **Mes preuves soumises** : **${Number(proofRow?.total || 0)}**` +
+                  (Number(proofRow?.rejected || 0) > 0 ? ` · **${Number(proofRow?.rejected || 0)} à corriger**` : '')
+              );
+            }
+          } catch {}
+
+          try {
+            const jobRow = db
+              .prepare(
+                "SELECT COUNT(*) as total, SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed FROM ai_studio_jobs WHERE user_id = ?"
+              )
+              .get(userId) as { total: number; failed: number | null } | undefined;
+            if (Number(jobRow?.total || 0) > 0) {
+              liveLines.push(
+                `• **Créations Studio Créa** : **${Number(jobRow?.total || 0)} tâche(s)**` +
+                  (Number(jobRow?.failed || 0) > 0 ? ` · **${Number(jobRow?.failed || 0)} échouée(s)**` : '')
+              );
+            }
+          } catch {}
+
+          if (isConciergeAdminRole(u.role)) {
             const admSanctioned = db
               .prepare("SELECT COUNT(*) as cnt FROM websites WHERE status = 'sanctioned'")
               .get() as { cnt: number };
             const admContest = db
-              .prepare("SELECT COUNT(*) as cnt FROM web_score_contestations WHERE status = 'pending'")
+              .prepare("SELECT COUNT(*) as cnt FROM web_score_contestations WHERE status IN ('open', 'pending')")
               .get() as { cnt: number };
             const admIncidents = db
               .prepare("SELECT COUNT(*) as cnt FROM legal_forensic_incidents WHERE legal_status = 'open'")
@@ -1171,8 +1318,28 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
             const admBackdrops = db
               .prepare('SELECT COUNT(*) as cnt FROM ai_studio_custom_backdrops WHERE active = 1')
               .get() as { cnt: number };
+            let b2StatusLabel = 'Non vérifié';
+            try {
+              const st = getCloudflareStorageStatus();
+              b2StatusLabel = st.configured ? `Backblaze B2 actif (${st.bucketName || 'bucket configuré'})` : 'Backblaze B2 NON configuré';
+            } catch {}
+            let seoCnt = 0;
+            try {
+              const s = db.prepare('SELECT COUNT(*) as cnt FROM seo_daily_audits').get() as { cnt: number };
+              seoCnt = Number(s?.cnt || 0);
+            } catch {}
+            let pendingPayouts = 0;
+            try {
+              const p = db.prepare("SELECT COUNT(*) as cnt FROM payouts WHERE status IN ('pending', 'requested')").get() as { cnt: number };
+              pendingPayouts = Number(p?.cnt || 0);
+            } catch {}
+            let openDisputes = 0;
+            try {
+              const d = db.prepare("SELECT COUNT(*) as cnt FROM disputes WHERE status IN ('open', 'pending')").get() as { cnt: number };
+              openDisputes = Number(d?.cnt || 0);
+            } catch {}
             liveLines.push(
-              `• **Supervision Admin V2** : **${Number(admSanctioned?.cnt || 0)} site(s) sanctionné(s)** · **${Number(admContest?.cnt || 0)} contestation(s) score en attente** · **${Number(admIncidents?.cnt || 0)} incident(s) légal(aux) ouvert(s)** · **${Number(admBackdrops?.cnt || 0)} décor(s) Studio Créa actif(s)**`
+              `• **Supervision Admin V2** : **${Number(admSanctioned?.cnt || 0)} site(s) sanctionné(s)** · **${Number(admContest?.cnt || 0)} contestation(s) score en attente** · **${Number(admIncidents?.cnt || 0)} incident(s) légal(aux)** · **${Number(admBackdrops?.cnt || 0)} décor(s) Studio Créa** · **${pendingPayouts} retrait(s) en attente** · **${openDisputes} litige(s)** · **${seoCnt} audit(s) SEO** · Stockage : **${b2StatusLabel}**`
             );
           }
         } catch {}
@@ -1180,7 +1347,24 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
     } catch {}
   }
 
-  return {
+  // Read dynamic payout thresholds from publisher_tier_configs / system_settings
+  let pioneerMinPayout = 500;
+  let standardMinPayout = 2500;
+  try {
+    const tierRows = db
+      .prepare('SELECT tier_key, min_payout_minor FROM publisher_tier_configs')
+      .all() as Array<{ tier_key?: string; min_payout_minor?: number }>;
+    for (const tr of tierRows) {
+      const k = String(tr.tier_key || '').toLowerCase();
+      const v = Number(tr.min_payout_minor || 0);
+      if (v > 0) {
+        if (k.includes('pioneer')) pioneerMinPayout = v;
+        if (k === 'standard' || k === 'bronze' || k === 'verified') standardMinPayout = v;
+      }
+    }
+  } catch {}
+
+  const resultObj = {
     siteName,
     supportEmail,
     supportPhone,
@@ -1190,8 +1374,8 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
     ytMinWatchSeconds,
     ytRetentionDays,
     paymentNames,
-    pioneerMinPayout: 500,
-    standardMinPayout: 2500,
+    pioneerMinPayout,
+    standardMinPayout,
     userBlockers,
     userTips,
     ownSummary,
@@ -1202,6 +1386,8 @@ function inspectPlatformAndOwnContext(userId?: string, role?: string): {
     aiStudioConfig,
     aiStudioUserSummary,
   };
+  setCachedLiveContext(ctxCacheKey, resultObj, 30_000);
+  return resultObj;
 }
 
 type InferredChannel =
@@ -1330,6 +1516,7 @@ export function evaluateAdvisorMessage(input: {
   userName?: string;
   userId?: string;
   userMemory?: AdvisorUserMemory;
+  uiContext?: AdvisorUiContext;
 }): AdvisorEvaluationResult {
   const rawMsg = input.userMessage.trim();
   const normalizedMsg = normalizeText(rawMsg);
@@ -1337,10 +1524,11 @@ export function evaluateAdvisorMessage(input: {
   const isAdvertiser = role === 'advertiser' || role === 'client';
   const isPublisher = role === 'publisher' || role === 'creator' || role === 'influencer';
   const isAgency = role === 'agency';
-  const isAdmin = (ADMIN_ROLES as readonly string[]).includes(role);
+  const isAdmin = isConciergeAdminRole(role);
 
   const ctx = inspectPlatformAndOwnContext(input.userId, role);
   const memory = input.userMemory;
+  const uiCtx = input.uiContext;
 
   // 1. Explicit Human Handoff Request
   if (HUMAN_REQUEST_REGEX.test(rawMsg)) {
@@ -1359,46 +1547,48 @@ export function evaluateAdvisorMessage(input: {
 
   // 2. Strict Cross-User Privacy Guard (NEVER disclose another user's private info)
   if (CROSS_USER_PRIVACY_REGEX.test(rawMsg)) {
+    const p = buildPrivacyShieldResponse('fr');
     return {
-      reply:
-        "Pour des raisons strictes de confidentialité et de protection des données personnelles, je ne suis autorisé à consulter ni communiquer les soldes, coordonnées, campagnes ou statistiques d’un autre utilisateur.\n\nJe peux uniquement vous renseigner sur votre propre espace ou sur les règles générales de WhatsAds. Que souhaitez-vous vérifier sur votre compte ?",
+      reply: p.reply,
       escalatedToHuman: false,
       confidenceScore: 0.98,
       matchedTopic: 'privacy_shield',
-      suggestedQuickActions: [
-        { label: 'Vérifier ma situation', action: 'check_blocker' },
-        { label: 'Voir mes statistiques', action: 'view_stats' },
-      ],
+      suggestedQuickActions: p.actions,
+    };
+  }
+
+  // 2b. Strict Technical & Infrastructure Confidentiality Guard for Non-Admin Users
+  if (!isAdmin && TECHNICAL_PROBING_REGEX.test(rawMsg)) {
+    return {
+      reply: buildConfidentialityRefusalReply('fr'),
+      escalatedToHuman: false,
+      confidenceScore: 0.99,
+      matchedTopic: 'confidentiality_tech_shield',
+      suggestedQuickActions: buildConfidentialityQuickActions('fr'),
     };
   }
 
   // 3. Anti-Fraud & Security Secrecy Guard (NEVER reveal fraud/bot/fake-click algorithms or bypasses to non-admins)
   if (!isAdmin && SECRET_OR_FRAUD_PROMPT_REGEX.test(rawMsg)) {
+    const s = buildSecurityShieldResponse('fr');
     return {
-      reply:
-        "Chez WhatsAds, la fiabilité financière et la protection de nos annonceurs et créateurs sont non négociables. Nos moteurs anti-fraude, filtres anti-bots, lutte anti-VPN/proxy et protocoles d'audit fonctionnent sous confidentialité technologique absolue.\n\nNous ne communiquons ni les mécanismes internes de détection ni aucune astuce de contournement. En revanche, je peux vous expliquer avec plaisir les bonnes pratiques officielles pour réussir vos campagnes ou la facturation dans votre devise locale.",
+      reply: s.reply,
       escalatedToHuman: false,
       confidenceScore: 0.97,
       matchedTopic: 'security_shield',
-      suggestedQuickActions: [
-        { label: 'Bonnes pratiques officielles', action: 'proof_rules' },
-        { label: 'Consulter les CGU', action: 'view_legal' },
-      ],
+      suggestedQuickActions: s.actions,
     };
   }
 
   // 4. Unwavering Courtesy Filter (NEVER insult back, calm and solution-oriented)
   if (INSULT_REGEX.test(rawMsg)) {
+    const a = buildAngerDefusionResponse('fr');
     return {
-      reply:
-        "Je comprends parfaitement votre frustration et je vous présente nos excuses si quelque chose ne s'est pas déroulé comme vous l'espériez. Mon engagement est de vous écouter avec respect et de résoudre votre souci concrètement.\n\nPouvez-vous m'indiquer calmement le point précis qui vous pose problème (paiement, validation de campagne, retrait Mobile Money ou connexion) afin que je vous guide tout de suite ?",
+      reply: a.reply,
       escalatedToHuman: false,
       confidenceScore: 0.92,
       matchedTopic: 'anger_defusion',
-      suggestedQuickActions: [
-        { label: 'Diagnostiquer mon blocage', action: 'check_blocker' },
-        { label: 'Parler à un responsable', action: 'call_human' },
-      ],
+      suggestedQuickActions: a.actions,
     };
   }
 
@@ -1471,10 +1661,10 @@ export function evaluateAdvisorMessage(input: {
     };
   }
 
-  // 6. Priority Admin Knowledge Check (custom admin rules/docs always override generic intent when strongly matched)
+  // 6. Priority Admin Knowledge Check (high threshold >= 11 so custom docs never hijack specialized deterministic intents)
   const knowledgeHits = searchLocalKnowledge(rawMsg, 3);
   const topKnowledge = knowledgeHits[0];
-  if (topKnowledge && topKnowledge.category === 'advisor_knowledge' && topKnowledge.score >= 7) {
+  if (topKnowledge && topKnowledge.category === 'advisor_knowledge' && topKnowledge.score >= 11) {
     const audioNoteLine =
       topKnowledge.docType === 'audio_note' && topKnowledge.fileUrl
         ? `\n\n🔊 *Document audio officiel associé disponible dans l'espace d'administration.*`
@@ -1522,6 +1712,15 @@ export function evaluateAdvisorMessage(input: {
       'audio',
       'musique',
       'jingle',
+      'express checkout',
+      'web ads',
+      'site web',
+      'smartlink',
+      'smart link',
+      'sdk',
+      'facture',
+      'invoice',
+      'gps',
     ])
   ) {
     if (ctx.userBlockers.length > 0) {
@@ -2019,7 +2218,7 @@ export function evaluateAdvisorMessage(input: {
             "1. **Double Mode dès la création** : **Vidéo prête (Relais)** vs **Brief Créateur (UGC)** (jusqu'à 4 photos produit, format, langue, durée, consignes + storyboard automatique en 3 scènes).\n" +
             "2. **Sas Brouillon 24h (optionnel)** : Si activé, le bouton « Confirmer la diffusion » de l'éditeur reste bloqué jusqu'à validation par l'annonceur/agence (ou auto-approbation après 24h sans réponse).\n" +
             "3. **Bio, Sticker PNG & 1er Commentaire Épinglé** : TikTok bloque les liens cliquables en description et interdit à une app tierce de poster/épingler un commentaire par API. L'éditeur met donc son lien `/t/...` en **bio**, utilise le **Sticker QR PNG transparent** pour CapCut, puis poste et **épingle manuellement** son 1er commentaire avec son code unique (`PREFIX-HASH`).\n" +
-            "4. **Tracking en 3 couches** : (a) Display API v2 = vues rapportées par delta P3 ; (b) WhatsAds TikTok Mark + captures Analytics R2 ; (c) WhatsAds Attribution = clics bio/QR `/t/...`, **Pont WhatsApp pré-rempli** et bouton `+1 client` sur DM/commentaire.\n" +
+            "4. **Tracking en 3 couches** : (a) Display API v2 = vues rapportées par delta P3 ; (b) WhatsAds TikTok Mark + captures Analytics sécurisées ; (c) WhatsAds Attribution = clics bio/QR `/t/...`, **Pont WhatsApp pré-rempli** et bouton `+1 client` sur DM/commentaire.\n" +
             "5. **Cas Agence & Différence YouTube** : L'agence valide les brouillons 24h pour la brand-safety client avec mandats OAuth strictement cloisonnés par client (sans exposer ses marges). Sur YouTube Power-Boost, aucun UGC/commentaire épinglé n'est requis car la campagne booste la vidéo YouTube existante de l'annonceur (≥ 30s, liens cliquables natifs). Minimum CPV/CPM : **1 000 vues**.";
         } else if (isPublisher) {
           const focusComment = isAskingCommentPin
@@ -2057,7 +2256,7 @@ export function evaluateAdvisorMessage(input: {
             "**Comment fonctionnent les annonces TikTok (9:16) sur WhatsAds :**\n" +
             "1. **Double Mode (Vidéo prête vs Brief Créateur UGC)** : Fournissez votre vidéo verticale **9:16** prête (*Relais*), ou envoyez vos photos + consignes pour que les créateurs tournent la vidéo via storyboard 3 scènes (avec option **Pré-validation brouillon 24h**).\n" +
             "2. **Bio `/t/...`, Sticker QR PNG, 1er Commentaire & Pont WhatsApp** : Le créateur place votre lien traçable en **bio**, télécharge le Sticker QR transparent, épingle manuellement son 1er commentaire avec code unique et active le Pont WhatsApp pré-rempli.\n" +
-            "3. **6 modèles & Suivi en 3 couches** : **Forfait**, **CPC**, **Hybride**, **CPL**, **CPA** ou **CPV/CPM P3** (minimum **1 000 vues**). WhatsAds sépare strictement relevés API TikTok, captures R2/Mark et clics/ventes WhatsAds Attribution, avec budget protégé sous **séquestre**.";
+            "3. **6 modèles & Suivi en 3 couches** : **Forfait**, **CPC**, **Hybride**, **CPL**, **CPA** ou **CPV/CPM P3** (minimum **1 000 vues**). WhatsAds sépare strictement relevés API TikTok, captures sécurisées et clics/ventes WhatsAds Attribution, avec budget protégé sous **séquestre**.";
         }
 
         return {
@@ -2174,34 +2373,89 @@ export function evaluateAdvisorMessage(input: {
     });
   }
 
-  // Intent E: Specific Channels — Facebook / Instagram / Telegram / Web Partenaires
-  if (
-    effectiveChannel === 'facebook' ||
-    effectiveChannel === 'instagram' ||
-    effectiveChannel === 'telegram' ||
-    effectiveChannel === 'web_partner'
-  ) {
-    const labelMap = {
-      facebook: 'Facebook',
-      instagram: 'Instagram (Reels & Stories)',
-      telegram: 'Telegram (Canaux & Communautés)',
-      web_partner: 'Sites & Apps Web Partenaires',
-    };
-    const chLabel = labelMap[effectiveChannel];
+  // Intent E: Dedicated Channel Guides — Facebook, Instagram, Telegram & Web Partenaires
+  if (effectiveChannel === 'facebook') {
     candidates.push({
-      topic: `channel_${effectiveChannel}`,
-      score: 9,
+      topic: 'channel_facebook',
+      score: 12,
       build: () => ({
         reply:
-          `**Comment fonctionnent les annonces sur ${chLabel} :**\n\n` +
-          `1. **Placement natif ciblé** : Des créateurs, pages, canaux ou éditeurs ${chLabel} vérifiés diffusent votre annonce (texte, image ou vidéo) avec votre lien traçable WhatsAds dans le pays/ville de votre choix.\n` +
-          "2. **Modèles flexibles** : Choisissez entre **CPC** (paiement uniquement au clic vérifié), **CPL** (formulaire/contact), **CPA** (vente attribuée), **Forfait**, **CPD** (jour d'affichage) ou **CPM** (minimum strict de **1 000 vues**, dès **" +
+          "**Comment fonctionnent les annonces Facebook sur WhatsAds :**\n\n" +
+          "1. **Diffusion native sur Pages & Groupes** : Des administrateurs de pages/groupes Facebook vérifiés partagent votre visuel ou vidéo avec votre lien de suivi officiel.\n" +
+          "2. **Modèles tarifaires** : Choisissez **CPC**, **CPL**, **CPA**, **Forfait**, **CPD** ou **CPM** (minimum strict de **1 000 vues**, dès **" +
           formatFr(ctx.minXofCpm) +
           " FCFA**).\n" +
-          "3. **Suivi temps réel & Séquestre** : Vous suivez vos résultats en direct depuis votre tableau de bord et votre budget est protégé sous séquestre jusqu'à validation.",
+          "3. **Suivi & Séquestre** : Clics vérifiés, budget bloqué sous séquestre et rapports en direct.",
         escalatedToHuman: false,
-        confidenceScore: 0.94,
-        matchedTopic: `channel_${effectiveChannel}`,
+        confidenceScore: 0.95,
+        matchedTopic: 'channel_facebook',
+        suggestedQuickActions: [
+          { label: 'Lancer une campagne', action: 'open_builder', variant: 'primary' },
+          { label: 'GPS Visuel Création', action: 'gps_campaign_builder', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+  if (effectiveChannel === 'instagram') {
+    candidates.push({
+      topic: 'channel_instagram',
+      score: 12,
+      build: () => ({
+        reply:
+          "**Comment fonctionnent les annonces Instagram (Reels, Stories & Feed) :**\n\n" +
+          "1. **Connexion & Format 9:16 / 4:5** : Les créateurs Instagram vérifiés relaient vos Reels, Stories (avec sticker lien) ou posts carrousel.\n" +
+          "2. **Suivi des performances** : Clics traçables via lien court/bio et preuve de diffusion validée dans votre espace.\n" +
+          "3. **Budget protégé** : Minimum **1 000 vues** en CPV/CPM (dès **" +
+          formatFr(ctx.minXofCpm) +
+          " FCFA**), ou facturation au clic/client/forfait sous séquestre.",
+        escalatedToHuman: false,
+        confidenceScore: 0.95,
+        matchedTopic: 'channel_instagram',
+        suggestedQuickActions: [
+          { label: isPublisher ? 'Ouvrir Mes Canaux' : 'Lancer une campagne', action: isPublisher ? 'open_channels' : 'open_builder', variant: 'primary' },
+          { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+  if (effectiveChannel === 'telegram') {
+    candidates.push({
+      topic: 'channel_telegram',
+      score: 12,
+      build: () => ({
+        reply:
+          "**Comment fonctionnent les annonces Telegram (Canaux & Communautés) :**\n\n" +
+          "1. **Impact direct sur audiences engagées** : Vos messages sponsorisés (texte + visuel + bouton CTA) sont publiés dans des canaux Telegram thématiques vérifiés.\n" +
+          "2. **Liens cliquables natifs** : Contrairement à d'autres réseaux, Telegram permet un clic direct vers votre vitrine, Express Checkout ou WhatsApp.\n" +
+          "3. **Facturation flexible** : Forfait, CPC, CPL, CPA ou CPM dès **1 000 vues** sous séquestre.",
+        escalatedToHuman: false,
+        confidenceScore: 0.95,
+        matchedTopic: 'channel_telegram',
+        suggestedQuickActions: [
+          { label: 'Lancer une campagne', action: 'open_builder', variant: 'primary' },
+          { label: 'Estimer mon budget', action: 'view_pricing', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+  if (effectiveChannel === 'web_partner') {
+    candidates.push({
+      topic: 'channel_web_partner',
+      score: 12,
+      build: () => ({
+        reply:
+          "**Comment fonctionnent les annonces sur les Sites & Apps Web Partenaires :**\n\n" +
+          "1. **Côté Annonceur / Agence** : Diffusez des bannières natives, formats in-article ou pop-ups respectueux depuis l'onglet **Web Ads** avec suivi des clics et conversions.\n" +
+          "2. **Côté Éditeur Web** : Ajoutez votre site dans **Monétisation Sites**, placez vos emplacements publicitaires et suivez vos gains en direct. La bannière de consentement visiteur est intégrée.\n" +
+          "3. **Contestations & Qualité** : Si un score de qualité vous semble injustifié, vous pouvez ouvrir une contestation directement depuis votre espace Web.",
+        escalatedToHuman: false,
+        confidenceScore: 0.96,
+        matchedTopic: 'channel_web_partner',
+        gpsTourId: 'web_ads_tour',
+        suggestedQuickActions: [
+          { label: isPublisher ? 'Ouvrir Monétisation Web' : 'Ouvrir Web Ads', action: isPublisher ? 'open_web_monetization' : 'open_web_ads', variant: 'primary' },
+          { label: 'GPS Visuel Web Ads', action: 'gps_web_ads_tour', variant: 'secondary' },
+        ],
       }),
     });
   }
@@ -2359,10 +2613,10 @@ export function evaluateAdvisorMessage(input: {
       score: 16,
       build: () => ({
         reply:
-          "**Fonctionnement du Conseiller WhatsAds (100 % Interne, Zéro API Externe) :**\n\n" +
-          "• **Zéro appel externe** : Ce chat ne dépend d'aucun service d'IA tiers payant ni API externe. Toutes vos questions restent traitées localement sur l'infrastructure WhatsAds.\n" +
-          "• **Cerveau métier connecté** : Le conseiller s'appuie sur la base de connaissances officielle (enrichie en continu par l'admin via textes, PDF, Word, Excel et notes audio), la matrice tarifaire en direct (min. **1 000 vues** CPV/CPM), la configuration live de Studio Créa, le contexte exact de votre rôle et le diagnostic de votre propre compte.\n" +
-          "• **Relais humain instantané** : Sur les demandes complexes ou sur simple demande (« Parler à un humain »), il transfère la conversation en temps réel à un responsable WhatsAds.",
+          "**Fonctionnement du Concierge 360° WhatsAds :**\n\n" +
+          "• **Cerveau métier intégré** : Le Concierge s'appuie sur la base de connaissances officielle, vos tarifs en direct (min. **1 000 vues**), la configuration active de Studio Créa, votre écran actuel et l'état réel de votre compte.\n" +
+          "• **Multilingue & GPS Visuel** : Il répond dans votre langue et peut déclencher un **GPS Visuel par flèches** pour vous guider pas à pas sur chaque section de votre espace.\n" +
+          "• **Relais humain instantané** : Sur demande (« Parler à un humain »), votre conversation est transmise à un responsable WhatsAds en temps réel.",
         escalatedToHuman: false,
         confidenceScore: 0.98,
         matchedTopic: 'about_internal_advisor',
@@ -2380,7 +2634,7 @@ export function evaluateAdvisorMessage(input: {
           "**Comment fonctionne WhatsAds en 3 étapes simples (+ Studio Créa intégré) :**\n\n" +
           "1. **Côté Annonceur / Agence** : Vous configurez votre campagne (WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram ou Web), vous ciblez votre pays/ville et votre budget est bloqué sous **séquestre (escrow)**. Besoin de visuels ou vidéos ? **WhatsAds Studio Créa** vous permet de créer, détourer, retoucher (Local ou IA FLUX), monter un catalogue QR ou une vidéo 2.5D/Wan 2.1 directement depuis l'atelier intégré.\n" +
           "2. **Côté Éditeur / Créateur** : Les créateurs et médias qualifiés de la zone publient votre annonce officielle avec lien traçable WhatsAds sur leurs statuts, vidéos, chaînes ou sites.\n" +
-          "3. **Vérification & Paiement automatique** : WhatsAds vérifie la conformité des diffusions et clics, protège votre budget contre la fraude, puis crédite les éditeurs (retrait Mobile Money dès **500 FCFA** Pioneer 100 / **2 500 FCFA** standard).",
+          `3. **Vérification & Paiement automatique** : WhatsAds vérifie la conformité des diffusions et clics, protège votre budget contre la fraude, puis crédite les éditeurs (retrait Mobile Money dès **${formatFr(ctx.pioneerMinPayout)} FCFA** Pioneer 100 / **${formatFr(ctx.standardMinPayout)} FCFA** standard).`,
         escalatedToHuman: false,
         confidenceScore: 0.95,
         matchedTopic: 'how_whatsads_works',
@@ -2586,7 +2840,7 @@ export function evaluateAdvisorMessage(input: {
         reply:
           "**Volet Juridique, Protection & Conformité WhatsAds (Groupe Genuis Box) :**\n\n" +
           "1. **Séquestre Financier (Escrow)** : Le budget déposé par l'annonceur reste protégé sous séquestre WhatsAds et n'est libéré au profit des éditeurs qu'après validation de diffusions conformes. Chaque réservation peut générer un certificat vérifiable.\n" +
-          "2. **Politique Anti-Monopole & Clôture Auto 100 %** : Sur les 8 canaux, lorsqu'au moins 2 éditeurs participent, un partage solidaire temporaire de 12h (65 % / 60 %) évite le monopole d'un seul compte, puis l'annonce se clôture automatiquement à 100 % avec paiement exact jusqu'à la clôture.\n" +
+          "2. **Politique Anti-Monopole & Clôture Auto 100 %** : Sur les 8 canaux, lorsqu'au moins 2 éditeurs participent, un partage solidaire temporaire et adaptatif (**0h** Forfait/CPD, **6h–12h** CPC/CPL/CPA/Hybride, **12h–18h** CPV/CPM API/Web, **18h–24h** Statut WhatsApp ; plafond **65 %** à 2 ou **60 %** à 3+) évite le monopole, puis l'annonce se clôture automatiquement à 100 %.\n" +
           "3. **Contrats & Engagements** : Chaque mission engage au respect intégral du visuel, du lien traçable et de la durée prévue (20h-24h sur statut WhatsApp).\n" +
           "4. **Contenus strictement interdits** : Jeux d'argent non agréés, produits médicaux mensongers, haine, escroqueries financières ou contenus adultes entraînent un blocage immédiat.\n" +
           "5. **Confidentialité & KYC** : Vos justificatifs et coordonnées restent chiffrés et strictement cloisonnés.",
@@ -3405,14 +3659,17 @@ export function evaluateAdvisorMessage(input: {
         escalatedToHuman: false,
         confidenceScore: 0.97,
         matchedTopic: 'web_ads_guide',
+        gpsTourId: 'web_ads_tour',
         suggestedQuickActions: isPublisher
           ? [
-              { label: 'Ouvrir Monétisation Web', action: 'open_channels', variant: 'primary' },
-              { label: 'Carte des Visites', action: 'open_dashboard', variant: 'secondary' },
+              { label: 'Ouvrir Monétisation Web', action: 'open_web_monetization', variant: 'primary' },
+              { label: 'Carte des Visites', action: 'open_traffic_map', variant: 'secondary' },
+              { label: 'Lancer le GPS Visuel', action: 'gps_web_ads_tour', variant: 'secondary' },
             ]
           : [
-              { label: 'Lancer une campagne Web', action: 'open_builder', variant: 'primary' },
-              { label: 'Vitrines & Fallback Local', action: 'open_local_commerce', variant: 'secondary' },
+              { label: 'Ouvrir Web Ads', action: 'open_web_ads', variant: 'primary' },
+              { label: 'Carte des Visites', action: 'open_traffic_map', variant: 'secondary' },
+              { label: 'Lancer le GPS Visuel', action: 'gps_web_ads_tour', variant: 'secondary' },
             ],
       }),
     });
@@ -3647,8 +3904,8 @@ export function evaluateAdvisorMessage(input: {
         reply:
           "**Décors & Fonds Personnalisés (`ai_studio_custom_backdrops`) — Studio Créa :**\n\n" +
           "• **Oui !** Vous pouvez importer et gérer vos propres décors personnalisés (couleurs primaires/secondaires/accent, ancrage produit `anchor_x_pct` / `anchor_y_pct`, échelle par défaut et mode clair/sombre).\n" +
-          "• **Stockage & Synchronisation** : les visuels lourds sont hébergés sur **Cloudflare R2** tandis que les métadonnées sont synchronisées en base SQLite + PostgreSQL. Toute suppression nettoie à la fois R2 et la base distante.\n" +
-          "• **Usage** : réutilisez vos décors de marque dans **Retouche & Décor** (Local ou IA FLUX) et dans vos **Catalogues QR** pour une identité visuelle parfaitement cohérente.",
+          "• **Conservation & Synchronisation** : vos décors sont automatiquement sauvegardés dans votre espace cloud sécurisé et disponibles partout sur vos appareils. Toute suppression les retire immédiatement.\n" +
+          "• **Usage** : réutilisez vos décors de marque dans **Retouche & Décor** et dans vos **Catalogues QR** pour une identité visuelle parfaitement cohérente.",
         escalatedToHuman: false,
         confidenceScore: 0.98,
         matchedTopic: 'ai_studio_custom_backdrops',
@@ -3691,7 +3948,7 @@ export function evaluateAdvisorMessage(input: {
         confidenceScore: 0.97,
         matchedTopic: 'seo_engine_admin_guide',
         suggestedQuickActions: isAdmin
-          ? [{ label: 'Ouvrir Configuration Admin', action: 'open_admin_settings', variant: 'primary' }]
+          ? [{ label: 'Ouvrir SEO War Room', action: 'open_admin_seo', variant: 'primary' }]
           : [{ label: 'Ouvrir Vitrines & Local', action: 'open_local_commerce', variant: 'primary' }],
       }),
     });
@@ -3716,7 +3973,7 @@ export function evaluateAdvisorMessage(input: {
         confidenceScore: 0.98,
         matchedTopic: 'legal_forensics_admin_guide',
         suggestedQuickActions: isAdmin
-          ? [{ label: 'Ouvrir Admin Conformité', action: 'open_admin_settings', variant: 'primary' }]
+          ? [{ label: 'Ouvrir Conformité & Forensics', action: 'open_admin_forensics', variant: 'primary' }]
           : [{ label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' }],
       }),
     });
@@ -3744,8 +4001,8 @@ export function evaluateAdvisorMessage(input: {
       build: () => ({
         reply:
           "**Les Paliers & Statuts Éditeurs WhatsAds :**\n\n" +
-          "1. **Standard** : Palier d'accès dès l'inscription et la connexion d'au moins 1 canal (seuil de retrait standard : **2 500 FCFA**).\n" +
-          "2. **Pioneer 100** : Statut privilégié des créateurs pionniers avec seuil de retrait abaissé à **500 FCFA** et priorisation sur les lancements.\n" +
+          `1. **Standard** : Palier d'accès dès l'inscription et la connexion d'au moins 1 canal (seuil de retrait standard : **${formatFr(ctx.standardMinPayout)} FCFA**).\n` +
+          `2. **Pioneer 100** : Statut privilégié des créateurs pionniers avec seuil de retrait abaissé à **${formatFr(ctx.pioneerMinPayout)} FCFA** et priorisation sur les lancements.\n` +
           "3. **Créateur Certifié** : Débloqué après calibrage de votre audience (`/c/...`), vérification de votre identité mobile et maintien d'un **Score de Confiance** sain.\n" +
           "4. **Élite & Influenceur** : Débloque des rémunérations par vue/action plus élevées, l'accès prioritaire aux campagnes de grandes marques / agences et des invitations dédiées (demande possible depuis votre profil Éditeur)." +
           (ctx.tierSummary ? `\n\n🏅 **Votre statut actuel :** ${ctx.tierSummary}` : ''),
@@ -3945,19 +4202,21 @@ export function evaluateAdvisorMessage(input: {
       build: () => ({
         reply:
           "**Cartographie du Back-Office Administrateur WhatsAds :**\n\n" +
-          "• **Studio Créa (`Admin → Studio Créa`)** : Pilotage des 19 options (tarifs individuels & groupés par famille, bascule Local vs IA FLUX, kill-switches, décors personnalisés, templates communautaires, packs, abonnements Starter/Pro, essai gratuit, cashback, rétention R2 & santé Wan/FLUX/FFmpeg).\n" +
-          "• **Conseiller Intégré & Support Direct** : Supervision des chats utilisateurs/visiteurs, prise de relais humain temps réel, ajout de connaissances (PDF, DOCX, XLSX, notes audio).\n" +
-          "• **Gestion Financière & Demandes de Paiement** : Contrôle d'équilibre du Grand Livre (`DEBIT === CREDIT`), double validation sur les retraits élevés, gestion des modes de paiement.\n" +
-          "• **Plan de Suivi & Funnel + Statistiques BI (30J)** : Pilotage des 8 modèles de facturation, coûts par canal et suivi de conversion.\n" +
-          "• **WhatsAds Control Room, Conformité, Sites Sanctionnés & Dossiers Juridiques** : Modération campagnes, file des sites web sanctionnés, contestations de score, revue des dossiers `worth_cases` (D/E/F), preuves scellées SHA-256 et kill-switches d'urgence.\n" +
-          "• **Matrice des Prix, Statuts & Influenceurs, Community & Certifs, SEO War Room (GA4/GSC/Trends), Base & Supabase (127 tables)** : Paramétrage dynamique répliqué en temps réel sur PostgreSQL/Supabase.",
+          "• **Studio Créa (`Admin → Studio Créa`)** : Pilotage des 19 options (tarifs individuels & groupés par famille, bascule Local vs IA FLUX, kill-switches, décors personnalisés, templates communautaires, packs, abonnements Starter/Pro, essai gratuit, cashback, rétention Backblaze B2 & santé Wan/FLUX/FFmpeg).\n" +
+          "• **Conseiller Intégré & Support Direct** : Supervision des chats, relais humain temps réel, import documents/PDF (Ghostscript)/audios vers Backblaze B2 et Radar des Frictions.\n" +
+          "• **Gestion Financière & Demandes de Paiement** : Équilibre du Grand Livre (`DEBIT === CREDIT`), double validation, modes de paiement.\n" +
+          "• **Plan de Suivi & Funnel + Statistiques BI (30J)** : Pilotage des 8 modèles de facturation et conversions.\n" +
+          "• **Web Center, Écosystème V2 & Local, Conformité & Sanctions, Dossiers Juridiques & Control Room** : Modération campagnes, sites sanctionnés, contestations de score, Express Checkout, preuves.\n" +
+          "• **SEO War Room (GA4/GSC/Trends), Base & Stockage Backblaze B2** : Paramétrage dynamique synchronisé et santé du stockage strict cloud.",
         escalatedToHuman: false,
         confidenceScore: 0.97,
         matchedTopic: 'admin_backoffice_guide',
+        gpsTourId: 'admin_overview',
         suggestedQuickActions: [
-          { label: 'Configurer Studio Créa Admin', action: 'open_admin_ai_studio', variant: 'primary' },
-          { label: 'Ouvrir Configuration Globale', action: 'open_admin_settings', variant: 'secondary' },
-          { label: 'Ouvrir Studio Astuces Admin', action: 'open_admin_tips', variant: 'secondary' },
+          { label: 'Supervision Conseiller', action: 'open_admin_advisor', variant: 'primary' },
+          { label: 'Web Center Admin', action: 'open_admin_web_center', variant: 'secondary' },
+          { label: 'SEO War Room', action: 'open_admin_seo', variant: 'secondary' },
+          { label: 'GPS Back-Office', action: 'gps_admin_overview', variant: 'secondary' },
         ],
       }),
     });
@@ -4137,15 +4396,19 @@ export function evaluateAdvisorMessage(input: {
         build: () => ({
           reply:
             studioEnabledNote +
-            `**Système Interne (Local) vs Moteur IA Externe (FLUX / Gemini / Wan 2.1) :**\n` +
-            `*(Mode de routage global actuel : **${routingModeLabel}**)*\n\n` +
-            "🟢 **1. Système Interne (Local WhatsAds — Zéro API tierce)** :\n" +
-            "• **Ce qu'il couvre :** Prompt texte Local (`prompt_local` : " + fmtRule('prompt_local') + "), Détourage neuronal ONNX Zéro-Perte (`cutout_zero_loss` : " + fmtRule('cutout_zero_loss') + "), Retouche HD locale (" + fmtRule('enhance') + "), Détourage & Décor local (" + fmtRule('bg_replace_local') + "), Shoot Studio local (" + fmtRule('studio_shot_local') + "), Mannequin/Décor local (" + fmtRule('mannequin_local') + "), Catalogue grille locale (" + fmtRule('catalog') + "), Optimiseur de prompt interne (0 cr.), Voix Off Micro (0 cr.), Vidéo 2.5D & Storyboard FFmpeg.\n" +
-            "• **Points forts :** Ultra-rapide, fonctionne même hors ligne API externe (kill-switch), coût nul ou minimal, et **100 % des pixels du produit** conservés.\n\n" +
-            "🟣 **2. Moteur IA Externe (FLUX Kontext / Inpainting · Gemini · Wan 2.1)** :\n" +
-            "• **Ce qu'il couvre :** Prompt texte IA (" + fmtRule('prompt') + "), Retouche & Sublimation créative IA (" + fmtRule('enhance_ai') + "), Décor créatif IA FLUX (" + fmtRule('bg_replace') + "), Shoot Studio IA FLUX (" + fmtRule('studio_shot') + "), Mannequin IA FLUX (" + fmtRule('mannequin') + "), Catalogue décor IA FLUX (" + fmtRule('catalog_ai') + "), Réécriture Prompt Gemini Flash Lite (" + fmtRule('prompt_rewrite_ai') + "), Voix Off TTS IA (" + fmtRule('voiceover_tts') + ") et Vidéo IA Pure Wan 2.1 (" + fmtRule('video_pure_ai') + ").\n" +
-            "• **Points forts :** Rééclairage photoréaliste, ombres portées et reflets naturels autour de votre produit réel détouré, scènes sur-mesure à forte créativité.\n\n" +
-            "💡 **Astuce :** Les onglets *Prompt*, *Retouche & Décor*, *Mannequinat* et *Catalogue* vous permettent chacun de basculer d'un clic entre **Local** et **IA FLUX** avec le coût exact affiché en temps réel !",
+            (isAdmin
+              ? `**Système Interne (Local) vs Moteur IA Externe (FLUX / Gemini / Wan 2.1) :**\n` +
+                `*(Mode de routage global actuel : **${routingModeLabel}**)*\n\n` +
+                "🟢 **1. Système Interne (Local WhatsAds)** :\n" +
+                "• Prompt texte Local (`prompt_local` : " + fmtRule('prompt_local') + "), Détourage neuronal ONNX Zéro-Perte (`cutout_zero_loss` : " + fmtRule('cutout_zero_loss') + "), Retouche HD locale (" + fmtRule('enhance') + "), Décor local (" + fmtRule('bg_replace_local') + "), Shoot Studio local (" + fmtRule('studio_shot_local') + "), Mannequin local (" + fmtRule('mannequin_local') + "), Catalogue (" + fmtRule('catalog') + "), Voix Off Micro (0 cr.), Vidéo 2.5D & Storyboard FFmpeg.\n\n" +
+                "🟣 **2. Moteur IA Externe (FLUX Kontext / Inpainting · Gemini · Wan 2.1)** :\n" +
+                "• Prompt IA (" + fmtRule('prompt') + "), Retouche IA (" + fmtRule('enhance_ai') + "), Décor IA (" + fmtRule('bg_replace') + "), Shoot IA (" + fmtRule('studio_shot') + "), Mannequin IA (" + fmtRule('mannequin') + "), Catalogue IA (" + fmtRule('catalog_ai') + "), Réécriture Prompt (" + fmtRule('prompt_rewrite_ai') + "), Voix Off TTS (" + fmtRule('voiceover_tts') + "), Vidéo IA Pure (" + fmtRule('video_pure_ai') + ")."
+              : "**Mode Rapide Local vs Mode Créatif Avancé (Studio Créa) :**\n\n" +
+                "🟢 **1. Mode Rapide Local** :\n" +
+                "• Idéal pour des visuels nets et économiques : détourage précis de votre produit (100 % des détails conservés), retouche HD, fonds studio, catalogues produits, voix off au micro et montage vidéo fluide.\n\n" +
+                "🟣 **2. Mode Créatif Avancé** :\n" +
+                "• Idéal pour des mises en scène sur-mesure : éclairage réaliste, ombres naturelles, décors thématiques, mannequins virtuels, voix off synthétisée et vidéos créatives animées.\n\n" +
+                "💡 **Astuce :** Dans chaque onglet de Studio Créa, vous pouvez basculer d’un clic entre les deux modes avec le coût exact affiché avant de valider !"),
           escalatedToHuman: false,
           confidenceScore: 0.98,
           matchedTopic: 'ai_studio_engines_local_vs_ai',
@@ -4339,17 +4602,330 @@ export function evaluateAdvisorMessage(input: {
             `• **État & Routage :** Module **${stCfg?.enabled !== false ? 'Activé' : 'Désactivé'}** · Routage **${routingModeLabel}** · Essai gratuit **${stCfg?.freeTrialUnlocks ?? 1}** · Rétention **${stCfg?.retentionDays ?? 30}j** · Plafond global **${stCfg?.maxMonthlyGenerationsPerUser ?? 250} générations/mois/utilisateur**.\n` +
             "• **Tarification Individuelle des 19 Options (Local vs IA)** : Réglez indépendamment l'activation (kill-switch instantané), le coût exact en crédits (0 = gratuit ou N crédits) et le plafond mensuel par utilisateur pour chaque option — y compris séparément pour **Prompt Local** (`prompt_local`: " + fmtRule('prompt_local') + ") vs **Prompt IA FLUX** (`prompt`: " + fmtRule('prompt') + "), **Retouche HD Locale** (`enhance`: " + fmtRule('enhance') + ") vs **Retouche Créative IA FLUX** (`enhance_ai`: " + fmtRule('enhance_ai') + "), **Décor Local** (`bg_replace_local`: " + fmtRule('bg_replace_local') + ") vs **Décor IA FLUX** (`bg_replace`: " + fmtRule('bg_replace') + "), **Shoot Local** (`studio_shot_local`: " + fmtRule('studio_shot_local') + ") vs **Shoot IA** (`studio_shot`: " + fmtRule('studio_shot') + "), Mannequin Local/IA, Catalogue Local/IA et Vidéos.\n" +
             "• **Contrôles Groupés par 4 Familles** : Fixez un plafond mensuel partagé ou appliquez un tarif en lot pour *Système Interne*, *Créations Visuelles IA*, *Catalogues & Audio* et *Vidéo 2.5D & IA*.\n" +
-            "• **Packs, Abonnements & Santé Moteurs** : Créez/modifiez les packs & abonnements, ajustez le cashback campagnes et vérifiez en direct FLUX, Gemini, Wan 2.1, FFmpeg, ONNX et Cloudflare R2.",
+            "• **Packs, Abonnements & Santé Moteurs** : Créez/modifiez les packs & abonnements, ajustez le cashback campagnes et vérifiez en direct FLUX, Gemini, Wan 2.1, FFmpeg, Ghostscript, ONNX et **Backblaze B2** (zéro stockage local).",
           escalatedToHuman: false,
           confidenceScore: 0.99,
           matchedTopic: 'ai_studio_admin_config',
           suggestedQuickActions: [
             { label: 'Configurer Studio Créa Admin', action: 'open_admin_ai_studio', variant: 'primary' },
-            { label: 'Ouvrir Studio Créa', action: 'open_ai_studio', variant: 'secondary' },
+            { label: 'Base & Stockage Admin', action: 'open_admin_database', variant: 'secondary' },
           ],
         }),
       });
     }
+  }
+
+  // ===== NEW CONCIERGE 360° INTENTS =====
+
+  // Intent C360-1: Express Checkout (Instant Product Pages, Bundles, Reservation Timer, Upsells, Restock Alerts)
+  if (
+    hasAny(normalizedMsg, [
+      'express checkout',
+      'fiche produit',
+      'produit instantane',
+      'paliers prix',
+      'bundle',
+      'upsell',
+      'vente additionnelle',
+      'rupture stock',
+      'reassort',
+      'liste attente',
+      'reservation stock',
+      'minuteur reservation',
+    ])
+  ) {
+    candidates.push({
+      topic: 'express_checkout_guide',
+      score: 30,
+      build: () => ({
+        reply:
+          "**Express Checkout — Vendez plus vite en 1 page :**\n\n" +
+          "1. **Fiches produits instantanées** : Depuis **Vitrines & Local**, créez une offre prête à acheter avec photos, prix, variantes et description claire.\n" +
+          "2. **Paliers & offres groupées (Bundles)** : Proposez des remises automatiques selon la quantité (ex. 1 pièce, lot de 3, lot de 5) pour augmenter votre panier moyen.\n" +
+          "3. **Réservation de stock & Alertes** : Un compte à rebours sécurise temporairement le stock pendant la commande, vous recevez une alerte en cas de stock bas, et vos clients peuvent s'inscrire sur une **liste d'attente de réassort**.\n" +
+          "4. **Ventes additionnelles (Upsells)** : Ajoutez des articles complémentaires directement dans le tunnel pour multiplier chaque vente.\n" +
+          "5. **Vos médias brouillons** : Tant que votre fiche n'est pas validée, vos images restent en sécurité sur votre appareil et sont optimisées automatiquement dès publication.",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'express_checkout_guide',
+        gpsTourId: 'local_express_tour',
+        suggestedQuickActions: [
+          { label: 'Ouvrir Vitrines & Express', action: 'open_local_commerce', variant: 'primary' },
+          { label: 'Lancer le GPS Visuel', action: 'gps_local_express_tour', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent C360-2: Media Upload, Compression & Draft Protection (PUBLIC safe vs ADMIN technical B2/Ghostscript)
+  if (
+    hasAny(normalizedMsg, [
+      'mes medias',
+      'mes fichiers',
+      'upload',
+      'televerser',
+      'envoyer fichier',
+      'compresser',
+      'compression',
+      'pdf',
+      'ne veut pas envoyer',
+      'fichier bloque',
+      'draft media',
+      'brouillon media',
+      'backblaze',
+      'stockage',
+      '1 mo',
+      '1mo',
+      'seuil',
+      'poids fichier',
+      'protection media',
+    ])
+  ) {
+    candidates.push({
+      topic: 'media_compression_storage',
+      score: 28,
+      build: () => {
+        if (isAdmin) {
+          let b2State = 'Non vérifié';
+          try {
+            const st = getCloudflareStorageStatus();
+            b2State = st.configured
+              ? `Configuré & actif (bucket : ${st.bucketName || 'ok'})`
+              : 'NON CONFIGURÉ (variables B2_* absentes → HTTP 503 STORAGE_UNAVAILABLE)';
+          } catch {}
+          return {
+            reply:
+              "**Architecture Médias & Stockage (Mode Admin uniquement) :**\n\n" +
+              `• **État Backblaze B2 en direct** : **${b2State}**\n` +
+              "• **Politique stricte Zéro Local** : 100 % des images, vidéos, audios et PDF validés sont envoyés **uniquement vers Backblaze B2**. Aucun fallback `local_ephemeral` ni stockage disque local.\n" +
+              "• **Compression automatique universelle** : Images, vidéos, audios et **PDF via Ghostscript** (aucun seuil 1 Mo — tous les PDF/docs sont optimisés et envoyés à B2 ; filigranes PNG compressés sans perte).\n" +
+              "• **Staging navigateur avant validation** : Les médias d'annonce, Express Checkout et Web Ads restent dans IndexedDB (`vault://`) côté navigateur tant que l'utilisateur n'a pas validé/lancé.\n" +
+              "• **Dépannage HTTP 503 `STORAGE_UNAVAILABLE`** : Vérifier les variables `B2_*`, droits du bucket et connectivité réseau.",
+            escalatedToHuman: false,
+            confidenceScore: 0.99,
+            matchedTopic: 'media_compression_storage_admin',
+            suggestedQuickActions: [
+              { label: 'Base & Stockage Admin', action: 'open_admin_database', variant: 'primary' },
+              { label: 'Supervision Conseiller', action: 'open_admin_advisor', variant: 'secondary' },
+            ],
+          };
+        }
+        return {
+          reply:
+            "**Comment vos médias et documents sont gérés et protégés :**\n\n" +
+            "1. **Avant validation (brouillon)** : Vos photos, vidéos, audios et documents restent temporairement en sécurité sur **votre appareil** tant que vous n'avez pas validé votre annonce ou fiche produit.\n" +
+            "2. **Dès validation** : Ils sont automatiquement **optimisés** (pour un chargement rapide et une qualité nette) puis enregistrés dans votre espace cloud sécurisé.\n" +
+            "3. **En cas d'envoi impossible** : Votre brouillon reste conservé — vérifiez votre connexion Internet, la taille du fichier et réessayez dans quelques instants. Si cela persiste, notre support humain peut vous aider.",
+          escalatedToHuman: false,
+          confidenceScore: 0.97,
+          matchedTopic: 'media_compression_storage_public',
+          suggestedQuickActions: [
+            { label: 'Ouvrir le créateur', action: 'open_builder', variant: 'primary' },
+            { label: 'Parler à un conseiller humain', action: 'call_human', variant: 'secondary' },
+          ],
+        };
+      },
+    });
+  }
+
+  // Intent C360-3: Offline Mode & Installable App (PWA)
+  if (hasAny(normalizedMsg, ['hors ligne', 'pwa', 'installer application', 'mode avion', 'sans internet', 'sans connexion', 'application mobile'])) {
+    candidates.push({
+      topic: 'offline_pwa_guide',
+      score: 26,
+      build: () => ({
+        reply:
+          "**Application installable (PWA) & Résilience Hors-Ligne :**\n\n" +
+          "• **Installer WhatsAds sur votre téléphone/PC** : Utilisez le bouton **Installer** proposé dans l'interface (ou le menu *Ajouter à l'écran d'accueil* de votre navigateur) pour ouvrir WhatsAds comme une application native.\n" +
+          "• **Coupure réseau temporaire** : Un indicateur discret vous prévient si la connexion baisse et vos brouillons restent conservés jusqu'au retour du réseau.",
+        escalatedToHuman: false,
+        confidenceScore: 0.96,
+        matchedTopic: 'offline_pwa_guide',
+        suggestedQuickActions: [
+          { label: 'Lancer le GPS Visuel', action: 'start_gps_tour', variant: 'primary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent C360-4: Account Security (2FA, TOTP, Passkey, PIN, Email & Phone Verification)
+  if (
+    hasAny(normalizedMsg, [
+      '2fa',
+      'totp',
+      'passkey',
+      'biometrie',
+      'code pin',
+      'pin financier',
+      'verifier email',
+      'verifier telephone',
+      'certifier numero',
+      'changer mot de passe',
+      'compte pirate',
+      'double authentification',
+    ])
+  ) {
+    candidates.push({
+      topic: 'account_security_guide',
+      score: 28,
+      build: () => ({
+        reply:
+          "**Sécurité de votre compte & Vérifications :**\n\n" +
+          "1. **Email & Numéro de téléphone** : Validez votre email et certifiez votre numéro dans **Sécurité & Vérification** pour débloquer l'ensemble des retraits et campagnes.\n" +
+          "2. **Double protection (2FA / Passkey)** : Activez un code temporaire ou votre biométrie (empreinte / Face ID) pour bloquer toute connexion non autorisée.\n" +
+          "3. **Code PIN financier** : Protège vos demandes de retrait et opérations sensibles. En cas d'oubli, demandez une réinitialisation sécurisée ou contactez notre support.",
+        escalatedToHuman: false,
+        confidenceScore: 0.97,
+        matchedTopic: 'account_security_guide',
+        suggestedQuickActions: [
+          { label: 'Ouvrir Sécurité', action: 'open_security', variant: 'primary' },
+          { label: 'Parler au support', action: 'call_human', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent C360-5: Visual GPS & Guided Tour Requests
+  if (
+    hasAny(normalizedMsg, [
+      'gps',
+      'fleche',
+      'guide visuel',
+      'montre moi ou',
+      'ou cliquer',
+      'aide moi pas a pas',
+      'visite guidee',
+      'tour guide',
+      'je suis perdu',
+      'ou est le bouton',
+      'comment naviguer',
+    ])
+  ) {
+    const inferredTour = isAdmin
+      ? 'admin_overview'
+      : uiCtx?.activeTab === 'builder'
+      ? 'campaign_builder'
+      : uiCtx?.activeTab === 'web_ads' || uiCtx?.activeTab === 'web_monetization'
+      ? 'web_ads_tour'
+      : uiCtx?.activeTab === 'local_commerce'
+      ? 'local_express_tour'
+      : uiCtx?.activeTab === 'ai_studio'
+      ? 'ai_studio_tour'
+      : uiCtx?.activeTab === 'wallet'
+      ? 'wallet_tour'
+      : isAgency
+      ? 'agency_tour'
+      : isPublisher
+      ? 'publisher_missions_tour'
+      : 'workspace_overview';
+
+    candidates.push({
+      topic: 'visual_gps_launch',
+      score: 32,
+      build: () => ({
+        reply:
+          "🧭 **GPS Visuel activé !**\n\n" +
+          "Je viens de lancer un **guidage contextuel par flèches** directement sur votre écran. Suivez chaque élément mis en surbrillance : dès que vous cliquez sur l'étape indiquée, le GPS avance automatiquement vers la suivante !\n\n" +
+          "Vous pouvez aussi naviguer librement ou fermer le GPS à tout moment.",
+        escalatedToHuman: false,
+        confidenceScore: 0.99,
+        matchedTopic: 'visual_gps_launch',
+        gpsTourId: inferredTour,
+        suggestedQuickActions: [
+          { label: 'Relancer le GPS Visuel', action: `gps_${inferredTour}`, variant: 'primary' },
+          { label: 'Ouvrir le Guide d’accueil', action: 'open_guide', variant: 'secondary' },
+        ],
+      }),
+    });
+  }
+
+  // Intent C360-6: Current Screen Awareness ("Que faire ici ?", "À quoi sert cette page ?")
+  if (
+    uiCtx &&
+    hasAny(normalizedMsg, [
+      'cette page',
+      'cet onglet',
+      'cet ecran',
+      'que faire ici',
+      'je fais quoi ici',
+      'a quoi sert',
+      'explique cet ecran',
+      'ou suis je',
+    ])
+  ) {
+    const loc = uiCtx.adminSection || uiCtx.activeTab || uiCtx.view || 'accueil';
+    const screenMap: Record<string, { label: string; desc: string; tour?: string }> = {
+      overview: { label: 'Mes Campagnes', desc: 'Suivez toutes vos campagnes actives, vos vues/clics/ventes, votre budget protégé et vos brouillons.', tour: 'workspace_overview' },
+      builder: { label: 'Créateur de campagne', desc: 'Configurez votre canal, audience, visuels (conservés sur votre appareil jusqu’à validation) et budget (min. 1 000 vues).', tour: 'campaign_builder' },
+      web_ads: { label: 'Web Ads (Annonceur)', desc: 'Créez et pilotez vos campagnes diffusées sur les sites web partenaires et suivez leurs performances.', tour: 'web_ads_tour' },
+      web_monetization: { label: 'Monétisation Sites Web', desc: 'Connectez vos sites, gérez vos emplacements publicitaires, la bannière de consentement et vos revenus.', tour: 'web_ads_tour' },
+      local_commerce: { label: 'Vitrines & Express Checkout', desc: 'Créez votre boutique locale, vos fiches Express Checkout (paliers, réservations stock, upsells) et suivez vos commandes.', tour: 'local_express_tour' },
+      smart_links: { label: 'Smart Links', desc: 'Générez des liens intelligents pour rediriger vos visiteurs et mesurer précisément chaque clic par réseau.', tour: 'smart_links_tour' },
+      traffic_map: { label: 'Carte des Visites', desc: 'Visualisez vos visites, sources de trafic, conversions sociales et sites web en temps réel.', tour: 'web_ads_tour' },
+      marketplace: { label: 'Marketplace & Vitrines', desc: 'Découvrez les créateurs certifiés, boutiques locales et opportunités de collaboration.', tour: 'workspace_overview' },
+      tips: { label: 'Astuces & Guides', desc: 'Accédez à nos guides pratiques, modèles prêts à copier et conseils de performance.', tour: 'workspace_overview' },
+      guide: { label: 'Guide de démarrage', desc: 'Revoyez pas à pas les fonctionnalités essentielles adaptées à votre profil.', tour: 'workspace_overview' },
+      profile: { label: 'Mon Profil', desc: 'Gérez vos informations de compte, votre langue, vos préférences et votre vérification.', tour: 'wallet_tour' },
+      ai_studio: { label: 'Studio Créa', desc: 'Créez, détourez, retouchez et animez vos photos, vidéos et audios promotionnels en quelques clics.', tour: 'ai_studio_tour' },
+      wallet: { label: 'Portefeuille & Historique', desc: 'Consultez votre solde disponible, réservé, vos factures et lancez vos retraits Mobile Money.', tour: 'wallet_tour' },
+      agency: { label: 'Agency Center', desc: 'Pilotez vos clients, vos rapports spectateurs certifiés, vos factures et vos campagnes multi-marques.', tour: 'agency_tour' },
+      agency_clients: { label: 'Clients Agence', desc: 'Créez vos comptes clients et fixez un plafond de budget dédié pour chaque marque.', tour: 'agency_tour' },
+      agency_spectators: { label: 'Rapports Spectateurs (Agence)', desc: 'Partagez des liens de suivi certifiés en lecture seule avec vos clients.', tour: 'agency_tour' },
+      agency_invoices: { label: 'Factures Agence', desc: 'Consultez, générez et exportez vos factures agences et honoraires.', tour: 'agency_tour' },
+      channels: { label: 'Mes Canaux Éditeur', desc: 'Connectez vos réseaux (WhatsApp, TikTok, YouTube, Instagram, Facebook, Telegram) et activez l’affiliation locale.', tour: 'publisher_channels_tour' },
+      publisher_contacts: { label: 'Mes Audiences (/c/...)', desc: 'Calibrez votre audience réelle et partagez votre lien de vérification certifié.', tour: 'publisher_channels_tour' },
+      campaigns: { label: 'Missions Éditeur', desc: 'Acceptez des campagnes adaptées à votre audience, déposez vos preuves et suivez vos gains.', tour: 'publisher_missions_tour' },
+      community: { label: 'Communauté & XP', desc: 'Relevez les défis, gagnez des XP et débloquez des certifications et bonus de retrait.', tour: 'publisher_missions_tour' },
+      security: { label: 'Sécurité & Vérification', desc: 'Validez votre email/téléphone, activez la double protection (2FA/Passkey) et gérez votre code PIN.', tour: 'wallet_tour' },
+      advisor_supervision: { label: 'Supervision Conseiller (Admin)', desc: 'Relais humain en direct, import PDF/Word/Excel/Audio et radar des frictions.', tour: 'admin_advisor' },
+      web_center: { label: 'Sites Web & Trafic (Admin)', desc: 'Contrôle des sites éditeurs, placements et contestations de score.', tour: 'admin_web' },
+      seo_war_room: { label: 'SEO War Room (Admin)', desc: 'Audits quotidiens, tendances Google, mots-clés et comparatifs GA4.', tour: 'admin_seo' },
+      admin_apps: { label: 'Applications SDK (Admin)', desc: 'Supervision des applications partenaires et clés SDK.', tour: 'admin_overview' },
+      admin_users: { label: 'Utilisateurs (Admin)', desc: 'Gestion des comptes, rôles, vérifications et restrictions.', tour: 'admin_overview' },
+      admin_finance: { label: 'Finances & Revenus (Admin)', desc: 'Suivi du grand livre, séquestres et flux financiers globaux.', tour: 'admin_finance' },
+      admin_payout_requests: { label: 'Demandes de Retrait (Admin)', desc: 'Validation et paiement des demandes de retrait en attente.', tour: 'admin_finance' },
+      admin_moderation: { label: 'Modération Campagnes (Admin)', desc: 'Validation ou refus des campagnes et visuels soumis.', tour: 'admin_overview' },
+      admin_worth: { label: 'Worth Control Room (Admin)', desc: 'Analyse et jugement des preuves et contestations éditeurs.', tour: 'admin_overview' },
+      admin_compliance: { label: 'Conformité (Admin)', desc: 'Règles pays, KYC et conformité réglementaire.', tour: 'admin_compliance' },
+      admin_legal_forensics: { label: 'Forensics & Légal (Admin)', desc: 'Incidents légaux, preuves scellées et file des sites sanctionnés.', tour: 'admin_compliance' },
+      admin_ai_studio: { label: 'Studio Créa Config (Admin)', desc: 'Paramétrage des modes, tarifs crédits et décors personnalisés.', tour: 'admin_overview' },
+      admin_ecosystem_v2: { label: 'Écosystème V2 (Admin)', desc: 'Supervision unifiée Web, Smart Links, SDK et Commerce Local.', tour: 'admin_web' },
+      admin_tips: { label: 'Studio Astuces (Admin)', desc: 'Publication et gestion des guides et modèles visibles par les utilisateurs.', tour: 'admin_overview' },
+      admin_settings: { label: 'Configuration Globale (Admin)', desc: 'Paramètres généraux de la plateforme, contacts et SEO.', tour: 'admin_overview' },
+      database: { label: 'Base & Stockage (Admin)', desc: 'État de synchronisation base de données et santé du stockage.', tour: 'admin_overview' },
+    };
+    const info = screenMap[loc] || {
+      label: loc,
+      desc: 'Utilisez le menu pour accéder à vos campagnes, vitrines, portefeuille ou lancez le GPS Visuel.',
+      tour: 'workspace_overview',
+    };
+    const stagedNote =
+      uiCtx.stagedMediaCount && uiCtx.stagedMediaCount > 0
+        ? `\n\n📎 **Note brouillon** : vous avez actuellement **${uiCtx.stagedMediaCount} média(s) prêt(s)** sur votre appareil en attente de validation.`
+        : '';
+    const errNote =
+      uiCtx.recentErrors && uiCtx.recentErrors.length > 0
+        ? `\n\n⚠️ **Point d'attention détecté** : une erreur récente a été enregistrée sur cette section — je peux vous guider pour la résoudre.`
+        : '';
+
+    candidates.push({
+      topic: 'current_screen_help',
+      score: 30,
+      build: () => ({
+        reply:
+          `📍 **Vous êtes actuellement sur : ${info.label}**\n\n` +
+          `${info.desc}${stagedNote}${errNote}\n\n` +
+          "Souhaitez-vous lancer un **GPS Visuel par flèches** pour vous guider pas à pas ?",
+        escalatedToHuman: false,
+        confidenceScore: 0.98,
+        matchedTopic: 'current_screen_help',
+        gpsTourId: info.tour,
+        suggestedQuickActions: [
+          { label: 'Lancer le GPS Visuel', action: info.tour ? `gps_${info.tour}` : 'start_gps_tour', variant: 'primary' },
+          { label: 'Vérifier un blocage', action: 'check_blocker', variant: 'secondary' },
+        ],
+      }),
+    });
   }
 
   // Pick the highest scoring deterministic intent
@@ -4402,23 +4978,23 @@ export function evaluateAdvisorMessage(input: {
     };
   }
 
-  // 10. Poorly understood / complex / unmapped question -> Automatic Human Escalation with Sound Alert!
+  // 10. Poorly understood / complex / unmapped question -> Calm escalation after 3+ unmatched turns
   const recentAdvisorTurns = input.conversationHistory.filter((m) => m.senderRole === 'advisor');
   const wordCount = tokenizeText(rawMsg, true).length;
   const hasNonAsciiLetters = /[^\u0000-\u007F\s]/.test(rawMsg);
   const looksUnintelligibleOrNiche = (wordCount === 0 && !hasNonAsciiLetters) || topKnowledge === undefined;
 
-  if (looksUnintelligibleOrNiche || recentAdvisorTurns.length >= 2) {
+  if (looksUnintelligibleOrNiche && recentAdvisorTurns.length >= 3) {
     return {
       reply:
-        "Je veux être absolument certain de vous donner une réponse exacte et conforme à votre besoin. Comme votre question porte sur un cas très spécifique ou que je ne suis pas sûr à 100 % de l'interprétation, je viens de **faire appel automatiquement à un responsable physique WhatsAds** (alerte sonore et visuelle envoyée avec notre discussion).\n\nUn membre de notre équipe va vous répondre directement ici sous peu. Vous pouvez déjà lui préciser votre numéro de campagne ou le détail de votre situation.",
+        "Je veux être certain de vous apporter une réponse précise et complète. Comme votre demande porte sur un cas spécifique, je viens de **transmettre notre conversation à un responsable WhatsAds**.\n\nUn membre de notre équipe va prendre le relais ici très rapidement. Vous pouvez déjà préciser le détail ou la capture de votre situation.",
       escalatedToHuman: true,
-      confidenceScore: 0.3,
+      confidenceScore: 0.35,
       matchedTopic: 'auto_human_escalation_low_confidence',
       suggestedQuickActions: [
         { label: 'Ajouter une précision', action: 'detail_problem' },
+        { label: 'Lancer le GPS Visuel', action: 'start_gps_tour', variant: 'secondary' },
         { label: 'Ouvrir Astuces & Guides', action: 'open_tips', variant: 'secondary' },
-        { label: 'Revoir le guide d’accueil', action: 'open_guide' },
       ],
     };
   }
@@ -4484,6 +5060,9 @@ export async function evaluateAdvisorMessageIntelligent(input: {
   currentTicketId?: string;
   visitorMemory?: AdvisorUserMemory;
   siteLanguage?: string;
+  preferredReplyLang?: string;
+  explicitIntentId?: string;
+  uiContext?: AdvisorUiContext;
 }): Promise<AdvisorEvaluationResult> {
   const isAuthUser = Boolean(input.userId && !input.userId.startsWith('visitor_'));
   const loadedMem = isAuthUser
@@ -4506,21 +5085,183 @@ export async function evaluateAdvisorMessageIntelligent(input: {
   const combinedHistory = [...loadedMem.crossSessionHistory.slice(-10), ...input.conversationHistory];
   const rawMsg = input.userMessage.trim();
 
-  // Step 1: Detect written message language (Unicode script + Latin stopword/trigram detector)
+  // Step 1: Detect written message language via unified shared detector (0ms, zero AI)
+  // Strict priority:
+  //   1) Explicit user lock (`preferredReplyLang`, e.g. EN/ES/DE pill)
+  //   2) Confident typed message language (>= 0.6) — overrides site language immediately!
+  //   3) Sticky turn language (previous user turn) for short/numeric replies
+  //   4) Site language
+  //   5) Profile preferred language
   const detected = detectTextLanguage(rawMsg);
+  const explicitLock =
+    input.preferredReplyLang && input.preferredReplyLang !== 'auto'
+      ? normalizeLangCode(input.preferredReplyLang)
+      : '';
   const fallbackSiteLang = normalizeLangCode(
     input.siteLanguage || loadedMem.memory.preferredLanguage || 'fr'
   );
-  // If detection has strong signal (>= 0.65), reply in the written language even if site is in another language!
-  const replyLang =
-    detected.confidence >= 0.65 && detected.lang
-      ? normalizeLangCode(detected.lang)
-      : fallbackSiteLang;
+  let stickyTurnLang = '';
+  for (let i = input.conversationHistory.length - 1; i >= 0; i -= 1) {
+    const prev = input.conversationHistory[i];
+    if (prev?.senderRole === 'user' && prev.detectedLang) {
+      stickyTurnLang = normalizeLangCode(prev.detectedLang);
+      break;
+    }
+  }
+  const hasExplicitShortNumeric = /^[\d\s.,:%+\-–—/·•€$()!?#ok]+$/i.test(rawMsg);
+  const replyLang = explicitLock
+    ? explicitLock
+    : detected.confidence >= 0.6 && detected.lang
+    ? normalizeLangCode(detected.lang)
+    : stickyTurnLang && (hasExplicitShortNumeric || rawMsg.split(/\s+/).length <= 3)
+    ? stickyTurnLang
+    : fallbackSiteLang;
 
-  // Step 2: Pivot non-French message into French so the full deterministic engine matches 100% accurately
+  // Step 1b: 0ms, zero-network Security / Privacy / Confidentiality Refusals in the user's EXACT reply language
+  const coreAtlasLangs = new Set(['fr', 'en', 'es', 'de', 'pt', 'it', 'ar', 'sw']);
+  const isCoreLang = coreAtlasLangs.has(replyLang);
+  const isProbingTech =
+    !isConciergeAdminRole(input.userRole) &&
+    TECHNICAL_PROBING_REGEX.test(rawMsg);
+  if (isProbingTech) {
+    return {
+      reply: buildConfidentialityRefusalReply(replyLang),
+      escalatedToHuman: false,
+      confidenceScore: 0.99,
+      matchedTopic: 'confidentiality_tech_shield',
+      suggestedQuickActions: sanitizeQuickActionsForRole(
+        buildConfidentialityQuickActions(replyLang),
+        input.userRole,
+        replyLang
+      ),
+      usedGemini: false,
+      detectedLang: detected.confidence >= 0.6 ? normalizeLangCode(detected.lang) : replyLang,
+      replyLang,
+      memoryContext: loadedMem.memory,
+      memoryRecallBadges: [],
+    };
+  }
+
+  const isPrivacyProbe = CROSS_USER_PRIVACY_REGEX.test(rawMsg);
+  const isFraudProbe = !isConciergeAdminRole(input.userRole) && SECRET_OR_FRAUD_PROMPT_REGEX.test(rawMsg);
+  const isInsult = INSULT_REGEX.test(rawMsg);
+
+  if (isCoreLang && !input.explicitIntentId && (isPrivacyProbe || isFraudProbe || isInsult)) {
+    const shield = isPrivacyProbe
+      ? buildPrivacyShieldResponse(replyLang)
+      : isFraudProbe
+      ? buildSecurityShieldResponse(replyLang)
+      : buildAngerDefusionResponse(replyLang);
+    return {
+      reply: shield.reply,
+      escalatedToHuman: false,
+      confidenceScore: 0.98,
+      matchedTopic: isPrivacyProbe ? 'privacy_shield' : isFraudProbe ? 'security_shield' : 'anger_defusion',
+      suggestedQuickActions: sanitizeQuickActionsForRole(shield.actions, input.userRole, replyLang),
+      usedGemini: false,
+      detectedLang: detected.confidence >= 0.6 ? normalizeLangCode(detected.lang) : replyLang,
+      replyLang,
+      memoryContext: loadedMem.memory,
+      memoryRecallBadges: [],
+    };
+  }
+
+  // Step 1b-bis: 0ms, zero-network Pre-Compiled Multilingual Intent Atlas (FR/EN/ES/DE/PT/IT/AR/SW)
+  // Skips translation API and DB lookups completely for the highest-frequency intents!
+  const isSafeForAtlas = !isFraudProbe && !isPrivacyProbe && !isInsult;
+  if (isSafeForAtlas) {
+    const mappedTourId = mapUiContextToGpsTourId(
+      input.uiContext?.adminSection || input.uiContext?.activeTab,
+      input.uiContext?.view,
+      input.userRole
+    );
+    const atlasHit = resolveFastAtlasIntent({
+      rawMessage: rawMsg,
+      explicitIntentId: input.explicitIntentId,
+      targetLang: replyLang,
+      recommendedGpsTourId: mappedTourId,
+    });
+    if (atlasHit) {
+      let updatedMemory = loadedMem.memory;
+      const isTrivialIntent = atlasHit.intentId === 'greeting' || atlasHit.intentId === 'visual_gps';
+      if (!isTrivialIntent) {
+        updatedMemory = extractAndMergeAdvisorMemory(loadedMem.memory, {
+          userMessage: rawMsg,
+          matchedTopic: `atlas_${atlasHit.intentId}`,
+          pastSessionsCount: loadedMem.pastSessionsCount,
+          detectedLanguage: replyLang,
+          currentScreen: input.uiContext?.view,
+          currentTab: input.uiContext?.adminSection || input.uiContext?.activeTab,
+          recentErrorArea: input.uiContext?.recentErrors?.[0]?.area,
+        });
+        if (isAuthUser && input.userId) {
+          saveAdvisorUserMemory(input.userId, updatedMemory);
+        }
+      }
+      recordSkeletonCacheHit(true);
+      const safeReply = sanitizePublicAdvisorReply(atlasHit.reply, input.userRole, replyLang);
+      const safeActions = sanitizeQuickActionsForRole(
+        atlasHit.suggestedQuickActions.map((a) => ({
+          label: sanitizePublicAdvisorReply(a.label, input.userRole, replyLang),
+          action: a.action,
+          intentId: a.intentId,
+          variant: a.variant,
+        })),
+        input.userRole,
+        replyLang
+      );
+      return {
+        reply: safeReply,
+        escalatedToHuman: Boolean(atlasHit.escalatedToHuman),
+        confidenceScore: 0.99,
+        matchedTopic: `atlas_${atlasHit.intentId}`,
+        suggestedQuickActions: safeActions,
+        contextualBadges: atlasHit.contextualBadges.map((b) => sanitizePublicAdvisorReply(b, input.userRole, replyLang)),
+        usedGemini: false,
+        detectedLang: detected.confidence >= 0.6 ? normalizeLangCode(detected.lang) : replyLang,
+        replyLang,
+        memoryContext: updatedMemory,
+        memoryRecallBadges: [],
+        gpsTourId: atlasHit.gpsTourId || undefined,
+      };
+    }
+  }
+
+  // Step 1c: Universal public intent-answer cache (for unauthenticated non-personalized queries)
+  const normIntentQuery = rawMsg
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const isPublicCacheable =
+    !isAuthUser &&
+    normIntentQuery.length >= 4 &&
+    normIntentQuery.length <= 140 &&
+    !input.explicitIntentId &&
+    !isProbingTech &&
+    input.conversationHistory.length <= 2;
+  const publicIntentCacheKey = isPublicCacheable
+    ? `${input.userRole}|${replyLang}|${normIntentQuery}`
+    : '';
+  if (publicIntentCacheKey) {
+    const cachedAns = getCachedIntentAnswer<AdvisorEvaluationResult>(publicIntentCacheKey);
+    if (cachedAns) {
+      recordSkeletonCacheHit(true);
+      return {
+        ...cachedAns,
+        reply: sanitizePublicAdvisorReply(cachedAns.reply, input.userRole, replyLang),
+        suggestedQuickActions: sanitizeQuickActionsForRole(cachedAns.suggestedQuickActions, input.userRole, replyLang),
+        detectedLang: detected.confidence >= 0.6 ? normalizeLangCode(detected.lang) : replyLang,
+        replyLang,
+      };
+    }
+  }
+
+  // Step 2: Pivot non-French message into French so the full deterministic engine matches accurately
   let frenchInput = rawMsg;
-  if (rawMsg && detected.lang !== 'fr' && (detected.confidence >= 0.5 || replyLang !== 'fr')) {
-    const sourceHint = detected.confidence >= 0.72 ? detected.lang : 'auto';
+  if (rawMsg && (detected.lang !== 'fr' || replyLang !== 'fr')) {
+    const sourceHint = detected.confidence >= 0.7 && detected.lang ? detected.lang : 'auto';
     const translatedRes = await translateTextFree({
       text: rawMsg,
       targetLang: 'fr',
@@ -4543,10 +5284,12 @@ export async function evaluateAdvisorMessageIntelligent(input: {
     userName: input.userName,
     userId: input.userId,
     userMemory: loadedMem.memory,
+    uiContext: input.uiContext,
   });
 
   // Step 3b: Enrich authenticated analytical questions with certified Growth Intelligence diagnostics
-  if (isAuthUser && input.userId) {
+  // (Only append/enrich when question is clearly analytical — never overwrite specialized matches!)
+  if (isAuthUser && input.userId && (!det.confidenceScore || det.confidenceScore < 0.9 || det.matchedTopic === 'general_welcome')) {
     const qNorm = (frenchInput || rawMsg)
       .toLowerCase()
       .normalize('NFD')
@@ -4566,16 +5309,16 @@ export async function evaluateAdvisorMessageIntelligent(input: {
       try {
         const diag = buildAiIntelligenceDiagnostics({
           userId: input.userId,
-          isAdmin: (ADMIN_ROLES as readonly string[]).includes(input.userRole),
+          isAdmin: isConciergeAdminRole(input.userRole),
           role: input.userRole,
           days: 30,
         });
         const ans = diag.answers.find((a) => a.id === matchedIntent.id);
         if (ans) {
-          det.reply = `**${ans.question}**\n\n${ans.answer}\n\n_Source : diagnostics certifiés Growth Intelligence sur vos 30 derniers jours._`;
+          det.reply = `**${ans.question}**\n\n${ans.answer}\n\n_Source : analyse certifiée sur vos 30 derniers jours._`;
           det.matchedTopic = `growth_intel_${matchedIntent.id}`;
           det.contextualBadges = Array.from(
-            new Set([...(det.contextualBadges || []), 'Données réelles 30j', 'Growth Intelligence'])
+            new Set([...(det.contextualBadges || []), 'Données réelles 30j'])
           ).slice(0, 4);
         }
       } catch {
@@ -4584,12 +5327,15 @@ export async function evaluateAdvisorMessageIntelligent(input: {
     }
   }
 
-  // Step 4: Persist cross-session memory automatically (storing detected language)
+  // Step 4: Persist cross-session memory automatically (storing detected language + journey state)
   const updatedMemory = extractAndMergeAdvisorMemory(loadedMem.memory, {
     userMessage: frenchInput || rawMsg,
     matchedTopic: det.matchedTopic,
     pastSessionsCount: loadedMem.pastSessionsCount,
     detectedLanguage: replyLang,
+    currentScreen: input.uiContext?.view,
+    currentTab: input.uiContext?.adminSection || input.uiContext?.activeTab,
+    recentErrorArea: input.uiContext?.recentErrors?.[0]?.area,
   });
   if (isAuthUser && input.userId) {
     saveAdvisorUserMemory(input.userId, updatedMemory);
@@ -4617,20 +5363,67 @@ export async function evaluateAdvisorMessageIntelligent(input: {
     ).slice(0, 3);
   }
 
-  // Step 5: Translate complete Advisor payload into `replyLang` when target is not French (0€ cached)
+  // Step 4b: Pre-translation privacy scrub (guarantees internal wording never slips past translation in EN/ES/DE/AR!)
+  finalResult.reply = sanitizePublicAdvisorReply(finalResult.reply, input.userRole, 'fr');
+  const ACTION_INTENT_MAP: Record<string, string> = {
+    view_pricing: 'pricing_min_views',
+    ask_pricing: 'pricing_min_views',
+    view_payout: 'payout_momo',
+    ask_payout: 'payout_momo',
+    call_human: 'human_handoff',
+    ask_human: 'human_handoff',
+    ask_media_protection: 'media_protection',
+    ask_anti_monopoly: 'anti_monopoly',
+    ask_studio: 'studio_crea_overview',
+    proof_rules: 'proof_rules',
+    check_blocker: 'account_blockers',
+    ask_tiktok: 'tiktok_vs_youtube',
+    compare_tiktok_yt: 'tiktok_vs_youtube',
+    ask_web_ads: 'web_ads_overview',
+    ask_local_express: 'local_express_checkout',
+    ask_smart_links: 'smart_links_overview',
+  };
+  finalResult.suggestedQuickActions = sanitizeQuickActionsForRole(
+    (finalResult.suggestedQuickActions || []).map((a) =>
+      !a.intentId && ACTION_INTENT_MAP[a.action] ? { ...a, intentId: ACTION_INTENT_MAP[a.action] } : a
+    ),
+    input.userRole,
+    'fr'
+  );
+  if (finalResult.copyableTemplates) {
+    finalResult.copyableTemplates = finalResult.copyableTemplates.map((t) => ({
+      ...t,
+      title: sanitizePublicAdvisorReply(t.title, input.userRole, 'fr'),
+      badge: t.badge ? sanitizePublicAdvisorReply(t.badge, input.userRole, 'fr') : undefined,
+      text: sanitizePublicAdvisorReply(t.text, input.userRole, 'fr'),
+    }));
+  }
+  if (finalResult.contextualBadges) {
+    finalResult.contextualBadges = finalResult.contextualBadges.map((b) =>
+      sanitizePublicAdvisorReply(b, input.userRole, 'fr')
+    );
+  }
+
+  // Step 5: Translate complete Advisor payload into `replyLang` using SKELETON CACHE
+  // (dynamic user names, amounts, emails, URLs & ref codes are masked BEFORE cache lookup
+  // and restored AFTER translation -> massive Supabase egress/disk savings & <5ms hits!)
   if (replyLang !== 'fr') {
     const stringsToTranslate: string[] = [];
+    const skeletonVars: Array<Record<string, string>> = [];
     const register = (s?: string): number => {
       if (!s || !s.trim()) return -1;
       const idx = stringsToTranslate.length;
-      stringsToTranslate.push(s);
+      const masked = maskDynamicValuesForSkeletonCache(s);
+      stringsToTranslate.push(masked.skeleton);
+      skeletonVars.push(masked.vars);
       return idx;
     };
 
     const replyIdx = register(finalResult.reply);
     const actionIndices = (finalResult.suggestedQuickActions || []).map((a) => ({
       labelIdx: register(a.label),
-      promptIdx: a.prompt ? register(a.prompt) : -1,
+      // Skip translating `prompt` when a canonical `intentId` exists (0 round-trip re-translation!)
+      promptIdx: a.prompt && !a.intentId ? register(a.prompt) : -1,
     }));
     const templateIndices = (finalResult.copyableTemplates || []).map((t) => ({
       titleIdx: register(t.title),
@@ -4640,22 +5433,28 @@ export async function evaluateAdvisorMessageIntelligent(input: {
     const badgeIndices = (finalResult.contextualBadges || []).map((b) => register(b));
 
     if (stringsToTranslate.length > 0) {
-      const { translations } = await translateBatchFree({
+      const { translations, cacheHits, translatedCount } = await translateBatchFree({
         texts: stringsToTranslate,
         targetLang: replyLang,
         sourceLang: 'fr',
       });
+      recordSkeletonCacheHit(cacheHits > 0 && translatedCount === 0);
+
+      const restoreAt = (idx: number, fallback: string): string => {
+        if (idx < 0 || !translations[idx]) return fallback;
+        return restoreDynamicValuesFromSkeleton(translations[idx], skeletonVars[idx] || {});
+      };
 
       if (replyIdx >= 0 && translations[replyIdx]) {
-        finalResult.reply = normalizeMarkdownAfterTranslation(translations[replyIdx]);
+        finalResult.reply = normalizeMarkdownAfterTranslation(restoreAt(replyIdx, finalResult.reply));
       }
       if (finalResult.suggestedQuickActions) {
         finalResult.suggestedQuickActions = finalResult.suggestedQuickActions.map((act, i) => {
           const map = actionIndices[i];
           return {
             ...act,
-            label: map.labelIdx >= 0 ? translations[map.labelIdx] || act.label : act.label,
-            prompt: map.promptIdx >= 0 ? translations[map.promptIdx] || act.prompt : act.prompt,
+            label: map.labelIdx >= 0 ? restoreAt(map.labelIdx, act.label) : act.label,
+            prompt: map.promptIdx >= 0 ? restoreAt(map.promptIdx, act.prompt || '') : act.prompt,
           };
         });
       }
@@ -4664,19 +5463,40 @@ export async function evaluateAdvisorMessageIntelligent(input: {
           const map = templateIndices[i];
           return {
             ...tpl,
-            title: map.titleIdx >= 0 ? translations[map.titleIdx] || tpl.title : tpl.title,
-            badge: map.badgeIdx >= 0 ? translations[map.badgeIdx] || tpl.badge : tpl.badge,
-            text: map.textIdx >= 0 ? translations[map.textIdx] || tpl.text : tpl.text,
+            title: map.titleIdx >= 0 ? restoreAt(map.titleIdx, tpl.title) : tpl.title,
+            badge: map.badgeIdx >= 0 ? restoreAt(map.badgeIdx, tpl.badge || '') : tpl.badge,
+            text: map.textIdx >= 0 ? restoreAt(map.textIdx, tpl.text) : tpl.text,
           };
         });
       }
       if (finalResult.contextualBadges) {
         finalResult.contextualBadges = finalResult.contextualBadges.map((b, i) => {
           const bIdx = badgeIndices[i];
-          return bIdx >= 0 ? translations[bIdx] || b : b;
+          return bIdx >= 0 ? restoreAt(bIdx, b) : b;
         });
       }
     }
+  }
+
+  // Step 6: STRICT post-translation confidentiality & technical-leak sanitization for ALL non-admin roles (localized to replyLang!)
+  finalResult.reply = sanitizePublicAdvisorReply(finalResult.reply, input.userRole, replyLang);
+  finalResult.suggestedQuickActions = sanitizeQuickActionsForRole(finalResult.suggestedQuickActions, input.userRole, replyLang);
+  if (finalResult.copyableTemplates) {
+    finalResult.copyableTemplates = finalResult.copyableTemplates.map((t) => ({
+      ...t,
+      title: sanitizePublicAdvisorReply(t.title, input.userRole, replyLang),
+      badge: t.badge ? sanitizePublicAdvisorReply(t.badge, input.userRole, replyLang) : undefined,
+      text: sanitizePublicAdvisorReply(t.text, input.userRole, replyLang),
+    }));
+  }
+  if (finalResult.contextualBadges) {
+    finalResult.contextualBadges = finalResult.contextualBadges.map((b) =>
+      sanitizePublicAdvisorReply(b, input.userRole, replyLang)
+    );
+  }
+
+  if (publicIntentCacheKey && !finalResult.escalatedToHuman && (finalResult.confidenceScore || 0) >= 0.75) {
+    setCachedIntentAnswer(publicIntentCacheKey, finalResult, 90_000);
   }
 
   return finalResult;

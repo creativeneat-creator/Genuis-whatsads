@@ -302,10 +302,20 @@ export function AgencySpectatorsPanel({
 
   useEffect(() => {
     if (!autoRefresh) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadAnalytics();
+      }
+    };
     const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       loadAnalytics();
-    }, 15000);
-    return () => window.clearInterval(id);
+    }, 30000);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [autoRefresh, loadAnalytics]);
 
   // Instant merge when WebSocket pushes a live tracking event matching filters

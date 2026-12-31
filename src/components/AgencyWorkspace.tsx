@@ -985,6 +985,7 @@ export function AgencyWorkspace({
           <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/90 dark:border dark:border-slate-700/80 rounded-2xl overflow-x-auto max-w-full">
           <button
             type="button"
+            data-guide-target="tab-clients"
             onClick={() => setActiveTab('clients')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'clients'
@@ -996,6 +997,7 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-overview"
             onClick={() => setActiveTab('overview')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'overview'
@@ -1007,6 +1009,7 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-web_ads"
             onClick={() => setActiveTab('web_ads')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               activeTab === 'web_ads'
@@ -1019,6 +1022,7 @@ export function AgencyWorkspace({
           <span aria-hidden="true" className="h-5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5 shrink-0" />
           <button
             type="button"
+            data-guide-target="tab-local_commerce"
             onClick={() => setActiveTab('local_commerce')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
               activeTab === 'local_commerce'
@@ -1030,6 +1034,7 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-spectators"
             onClick={() => setActiveTab('spectators')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'spectators'
@@ -1041,6 +1046,7 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-map"
             onClick={() => {
               setMapDomainPreset('all');
               setMapBusinessId(undefined);
@@ -1056,6 +1062,7 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-invoices"
             onClick={() => setActiveTab('invoices')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'invoices'
@@ -1067,6 +1074,7 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-guide"
             onClick={() => setActiveTab('guide')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'guide'
@@ -1078,6 +1086,7 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-community"
             onClick={() => setActiveTab('community')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'community'
@@ -1089,6 +1098,7 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-tips"
             onClick={() => setActiveTab('tips')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'tips'
@@ -1100,6 +1110,7 @@ export function AgencyWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-profile"
             onClick={() => setActiveTab('profile')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
               activeTab === 'profile'

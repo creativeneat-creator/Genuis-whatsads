@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
@@ -11,80 +11,46 @@ import {
 import { apiRequest } from '../lib/api.ts';
 import { toFrenchErrorMessage } from '../lib/errorMessages.ts';
 import { formatSmartMoney } from '../lib/formatters.ts';
+import type {
+  SharedBridgeAdminConfig,
+  SharedRevealedBridgeSecrets,
+} from './AdminBridgeSection.tsx';
 
-interface BridgeAdminConfigResponse {
-  client: {
-    clientId: string;
-    name: string;
-    redirectUris: string[];
-    scopes: string[];
-    hasClientSecretConfigured: boolean;
-    hasWebhookSecretConfigured: boolean;
-    active: boolean;
-    updatedAt: string;
-  } | null;
-  endpoints: Record<string, string>;
-  autopilotSummary?: {
-    total: number;
-    pending: number;
-    applied: number;
-  };
-  intents: Array<{
-    id: string;
-    title: string;
-    channel_type: string;
-    billing_model: string;
-    estimated_cost_minor: number;
-    currency: string;
-    status: string;
-    campaign_id: string | null;
-    created_at: string;
-  }>;
-  deliveries: Array<{
-    id: string;
-    campaign_id: string;
-    event_name: string;
-    target_url: string;
-    status: string;
-    http_status: number;
-    created_at: string;
-  }>;
+interface AdminGeniisBridgeCardProps {
+  data: SharedBridgeAdminConfig | null;
+  loading: boolean;
+  error: string | null;
+  onRefresh: () => void;
+  revealedSecrets: SharedRevealedBridgeSecrets | null;
+  onRevealedSecrets: (secrets: SharedRevealedBridgeSecrets | null) => void;
 }
 
-export function AdminGeniisBridgeCard() {
-  const [data, setData] = useState<BridgeAdminConfigResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+export function AdminGeniisBridgeCard({
+  data,
+  loading,
+  error,
+  onRefresh,
+  revealedSecrets,
+  onRevealedSecrets,
+}: AdminGeniisBridgeCardProps) {
   const [rotating, setRotating] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [localErr, setLocalErr] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [editingUris, setEditingUris] = useState(false);
   const [urisDraft, setUrisDraft] = useState('');
   const [savingUris, setSavingUris] = useState(false);
   const [uriSuccess, setUriSuccess] = useState<string | null>(null);
-  const [revealedSecrets, setRevealedSecrets] = useState<{
-    clientSecret: string | null;
-    webhookSecret: string | null;
-  } | null>(null);
-
-  const loadConfig = useCallback(async () => {
-    setLoading(true);
-    setErr(null);
-    try {
-      const res = await apiRequest<BridgeAdminConfigResponse>('/api/v1/bridge/admin/config');
-      setData(res);
-      if (res.client?.redirectUris) {
-        setUrisDraft(res.client.redirectUris.join('\n'));
-      }
-    } catch (e) {
-      setErr(toFrenchErrorMessage(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [selectedRedirectUri, setSelectedRedirectUri] = useState<string>('');
 
   useEffect(() => {
-    void loadConfig();
-  }, [loadConfig]);
+    const uris = data?.client?.redirectUris || [];
+    if (uris.length > 0) {
+      setUrisDraft(uris.join('\n'));
+      setSelectedRedirectUri((prev) => (prev && uris.includes(prev) ? prev : uris[0]));
+    }
+  }, [data?.client?.redirectUris]);
+
+  const err = localErr || error;
 
   const copyValue = async (label: string, val: string) => {
     try {
@@ -96,7 +62,7 @@ export function AdminGeniisBridgeCard() {
 
   const handleSaveRedirectUris = async () => {
     setSavingUris(true);
-    setErr(null);
+    setLocalErr(null);
     setUriSuccess(null);
     try {
       const res = await apiRequest<{ ok: boolean; redirectUris: string[] }>(
@@ -108,19 +74,22 @@ export function AdminGeniisBridgeCard() {
       );
       setUrisDraft(res.redirectUris.join('\n'));
       setEditingUris(false);
-      setUriSuccess(`${res.redirectUris.length} URI(s) de rappel Geniis enregistrée(s).`);
+      setUriSuccess(`${res.redirectUris.length} URI(s) de rappel enregistrée(s).`);
       setTimeout(() => setUriSuccess(null), 3000);
-      await loadConfig();
+      onRefresh();
     } catch (e) {
-      setErr(toFrenchErrorMessage(e));
+      setLocalErr(toFrenchErrorMessage(e));
     } finally {
       setSavingUris(false);
     }
   };
 
-  const handleRotateSecrets = async () => {
+  const handleRotateSecrets = async (
+    rotateClientSecret = true,
+    rotateWebhookSecret = true
+  ) => {
     setRotating(true);
-    setErr(null);
+    setLocalErr(null);
     try {
       const res = await apiRequest<{
         ok: boolean;
@@ -129,15 +98,15 @@ export function AdminGeniisBridgeCard() {
         webhookSecret: string | null;
       }>('/api/v1/bridge/admin/rotate-secrets', {
         method: 'POST',
-        body: { rotateClientSecret: true, rotateWebhookSecret: true },
+        body: { rotateClientSecret, rotateWebhookSecret },
       });
-      setRevealedSecrets({
+      onRevealedSecrets({
         clientSecret: res.clientSecret,
         webhookSecret: res.webhookSecret,
       });
-      await loadConfig();
+      onRefresh();
     } catch (e) {
-      setErr(toFrenchErrorMessage(e));
+      setLocalErr(toFrenchErrorMessage(e));
     } finally {
       setRotating(false);
     }
@@ -152,16 +121,16 @@ export function AdminGeniisBridgeCard() {
           </div>
           <div>
             <h3 className="text-base font-extrabold text-slate-900">
-              Geniis Native Bridge (OAuth 2.0 PKCE + Studio + Checkout + Webhooks)
+              Geniis — Pont Natif (OAuth 2.0 PKCE + Studio + Checkout + Webhooks)
             </h3>
             <p className="text-xs text-slate-500">
-              Pont natif reliant les entreprises de la plateforme Geniis aux campagnes, au Studio IA et au Wallet WhatsAds.
+              Pont natif reliant la plateforme <strong>Geniis</strong> aux campagnes, au Studio IA et au Wallet WhatsAds.
             </p>
           </div>
         </div>
         <button
           type="button"
-          onClick={() => void loadConfig()}
+          onClick={onRefresh}
           disabled={loading}
           className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
         >
@@ -173,6 +142,22 @@ export function AdminGeniisBridgeCard() {
       {err && (
         <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 font-medium">
           {err}
+        </div>
+      )}
+
+      {(data?.envOverrides?.clientSecretRotated ||
+        data?.envOverrides?.webhookSecretRotated ||
+        data?.envOverrides?.redirectUrisManaged) && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 font-medium">
+          {[
+            (data.envOverrides.clientSecretRotated || data.envOverrides.webhookSecretRotated) &&
+              'Secrets régénérés depuis cette interface (prioritaires sur d’anciennes valeurs .env).',
+            data.envOverrides.redirectUrisManaged &&
+              'Redirect URIs gérées manuellement depuis cette interface (les anciennes URIs .env ne sont plus réinjectées).',
+          ]
+            .filter(Boolean)
+            .join(' ')}{' '}
+          Pensez à garder Geniis et Genuis SEO synchronisés.
         </div>
       )}
 
@@ -216,6 +201,191 @@ export function AdminGeniisBridgeCard() {
           )}
         </div>
       )}
+
+      {data?.client && (() => {
+        const liveBaseUrl =
+          data.baseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+        const effectiveRedirectUri =
+          selectedRedirectUri || data.client.redirectUris[0] || '';
+        const scopesString = data.client.scopes.join(' ');
+        const clientSecretDisplay =
+          revealedSecrets?.clientSecret ||
+          (data.client.hasClientSecretConfigured
+            ? '<VALEUR_DE_GENIIS_OAUTH_CLIENT_SECRET>'
+            : '<NON_GENERE>');
+        const webhookSecretDisplay =
+          revealedSecrets?.webhookSecret ||
+          (data.client.hasWebhookSecretConfigured
+            ? '<VALEUR_DE_WHATSADS_WEBHOOK_SECRET>'
+            : '<NON_GENERE>');
+        const geniisEnvRows: Array<{
+          id: string;
+          label: string;
+          hint: string;
+          value: string;
+          copyable: boolean;
+          statusTag?: string;
+        }> = [
+          {
+            id: 'baseUrl',
+            label: 'URL de base WhatsAds (pour Geniis)',
+            hint: 'URL active de ce serveur WhatsAds',
+            value: liveBaseUrl,
+            copyable: Boolean(liveBaseUrl),
+          },
+          {
+            id: 'clientId',
+            label: 'Client ID Geniis',
+            hint: 'Identique à GENIIS_OAUTH_CLIENT_ID',
+            value: data.client.clientId,
+            copyable: true,
+          },
+          {
+            id: 'clientSecret',
+            label: 'Client Secret Geniis',
+            hint: revealedSecrets?.clientSecret
+              ? 'Nouveau secret affiché une seule fois — copiez-le maintenant dans Geniis'
+              : 'Identique à GENIIS_OAUTH_CLIENT_SECRET (masqué — régénérez ci-dessous pour en afficher un nouveau)',
+            value: clientSecretDisplay,
+            copyable: Boolean(revealedSecrets?.clientSecret),
+            statusTag: revealedSecrets?.clientSecret
+              ? 'Prêt à copier'
+              : data.client.hasClientSecretConfigured
+                ? 'Configuré'
+                : 'À générer',
+          },
+          {
+            id: 'redirectUri',
+            label: 'Redirect URI Geniis',
+            hint: 'Identique à une des URLs de GENIIS_REDIRECT_URIS (partagée avec les origines autorisées du modal Genuis SEO)',
+            value: effectiveRedirectUri || '<GENIIS_ORIGIN>/auth/whatsads/callback',
+            copyable: Boolean(effectiveRedirectUri),
+          },
+          {
+            id: 'webhookSecret',
+            label: 'Webhook Secret Geniis',
+            hint: revealedSecrets?.webhookSecret
+              ? 'Nouveau secret HMAC affiché une seule fois — copiez-le maintenant dans Geniis'
+              : 'Identique à WHATSADS_WEBHOOK_SECRET (alias GENIIS_WEBHOOK_SECRET accepté côté serveur)',
+            value: webhookSecretDisplay,
+            copyable: Boolean(revealedSecrets?.webhookSecret),
+            statusTag: revealedSecrets?.webhookSecret
+              ? 'Prêt à copier'
+              : data.client.hasWebhookSecretConfigured
+                ? 'Configuré'
+                : 'À générer',
+          },
+          {
+            id: 'scopes',
+            label: 'Scopes OAuth Geniis',
+            hint: 'Liste complète séparée par des espaces',
+            value: scopesString,
+            copyable: Boolean(scopesString),
+          },
+        ];
+        const copyAllText = [
+          `# Variables serveur Geniis uniquement -> WhatsAds`,
+          `GENIIS_WHATSADS_BASE_URL=${liveBaseUrl}`,
+          `GENIIS_OAUTH_CLIENT_ID=${data.client.clientId}`,
+          `GENIIS_OAUTH_CLIENT_SECRET=${clientSecretDisplay}`,
+          `GENIIS_REDIRECT_URI=${effectiveRedirectUri || '<GENIIS_ORIGIN>/auth/whatsads/callback'}`,
+          `WHATSADS_WEBHOOK_SECRET=${webhookSecretDisplay}`,
+          `GENIIS_OAUTH_SCOPES="${scopesString}"`,
+        ].join('\n');
+
+        return (
+          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-extrabold text-slate-900">
+                  Variables à copier dans Geniis uniquement (serveur)
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Paramètres strictement réservés à la plateforme <strong>Geniis</strong> (OAuth PKCE, Studio, Checkout, Vitrines, Autopilot, Webhooks).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void copyValue('geniisAllEnv', copyAllText)}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0"
+              >
+                {copiedKey === 'geniisAllEnv' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" /> Copié
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" /> Tout copier
+                  </>
+                )}
+              </button>
+            </div>
+
+            {data.client.redirectUris.length > 1 && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="font-semibold text-slate-600">Redirect URI Geniis :</span>
+                <select
+                  value={effectiveRedirectUri}
+                  onChange={(e) => setSelectedRedirectUri(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] text-slate-800"
+                >
+                  {data.client.redirectUris.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {geniisEnvRows.map((row) => (
+                <div
+                  key={row.id}
+                  className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-start sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-slate-900">{row.label}</span>
+                      {row.statusTag && (
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                            row.statusTag === 'Prêt à copier'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : row.statusTag === 'Configuré'
+                                ? 'bg-slate-50 text-slate-600 border-slate-200'
+                                : 'bg-amber-50 text-amber-700 border-amber-200'
+                          }`}
+                        >
+                          {row.statusTag}
+                        </span>
+                      )}
+                    </div>
+                    <code className="block font-mono text-[11px] text-slate-800 break-all mt-0.5">
+                      {row.value}
+                    </code>
+                    <span className="block text-[10px] text-slate-500 mt-0.5">{row.hint}</span>
+                  </div>
+                  {row.copyable && (
+                    <button
+                      type="button"
+                      onClick={() => void copyValue(`genv_${row.id}`, row.value)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold shrink-0 inline-flex items-center gap-1"
+                    >
+                      {copiedKey === `genv_${row.id}` ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      Copier
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {data?.client && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
@@ -295,15 +465,35 @@ export function AdminGeniisBridgeCard() {
                 </strong>
               </span>
             </div>
-            <button
-              type="button"
-              disabled={rotating}
-              onClick={handleRotateSecrets}
-              className="w-full h-10 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold inline-flex items-center justify-center gap-2"
-            >
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              {rotating ? 'Génération...' : 'Générer / Régénérer Client Secret & Webhook Secret'}
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={rotating}
+                onClick={() => void handleRotateSecrets(true, true)}
+                className="w-full h-10 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold inline-flex items-center justify-center gap-2"
+              >
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                {rotating ? 'Génération...' : 'Régénérer Client Secret & Webhook Secret'}
+              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={rotating}
+                  onClick={() => void handleRotateSecrets(true, false)}
+                  className="h-8 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-bold text-[11px]"
+                >
+                  Client Secret seul
+                </button>
+                <button
+                  type="button"
+                  disabled={rotating}
+                  onClick={() => void handleRotateSecrets(false, true)}
+                  className="h-8 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 font-bold text-[11px]"
+                >
+                  Webhook Secret seul
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">

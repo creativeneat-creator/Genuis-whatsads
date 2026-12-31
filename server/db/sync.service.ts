@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { PoolClient } from 'pg';
-import { getDb, withTransaction } from './client.ts';
+import { cleanupCorruptedDatabaseBackups, getDb, withTransaction } from './client.ts';
+import { cleanupBackdropLocalCache } from '../modules/ai-studio/studioCustomBackdrops.service.ts';
 import {
   formatFriendlyPgError,
   getPgPool,
@@ -136,6 +138,7 @@ export const ALL_TABLES_ORDER: readonly string[] = [
   'bridge_checkout_intents',
   'bridge_webhook_deliveries',
   'bridge_autopilot_proposals',
+  'bridge_sso_tickets',
   'platform_feature_flags',
   'canonical_assets',
   'asset_mappings',
@@ -816,6 +819,9 @@ async function ensurePostgresSchemaOnce(activeClient: PoolClient, forceCheck = f
     CREATE INDEX IF NOT EXISTS idx_business_orders_aff_ref ON business_orders(affiliate_ref, status);
     CREATE INDEX IF NOT EXISTS idx_business_events_aff_ref ON business_events(affiliate_ref, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_business_events_biz_created ON business_events(business_id, created_at DESC);
+    ALTER TABLE contact_messages ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+    UPDATE contact_messages SET updated_at = created_at WHERE updated_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_contact_messages_topic_updated ON contact_messages(topic, updated_at DESC);
   `);
   await activeClient.query(`
     DO $$
@@ -930,6 +936,7 @@ let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let fullOperationalSyncPending = false;
 let resyncRequestedWhileActive = false;
 const pendingDirtyTables = new Set<string>();
+const pendingDirtyRowsByTable = new Map<string, Set<string>>();
 
 type AppendLogTable =
   | 'genuis_analytics_events'
@@ -1131,6 +1138,193 @@ export function schedulePostgresTablesSync(tables: string[], delayMs = 450): voi
   }
 }
 
+function stripBloatColumnsForPostgres(
+  tableName: string,
+  orig: Record<string, unknown>,
+  zeroBase64InSupabase: boolean
+): Record<string, unknown> {
+  const row: Record<string, unknown> = { ...orig };
+  if (tableName === 'ai_studio_assets') {
+    row.preview_data_base64 = null;
+    row.clean_data_base64 = null;
+  } else if (tableName === 'ai_studio_audio_tracks' || tableName === 'ai_studio_custom_backdrops') {
+    row.data_base64 = null;
+  } else if (tableName === 'tracking_links') {
+    row.qr_data_url = null;
+  } else if (tableName === 'media_assets') {
+    if (
+      zeroBase64InSupabase ||
+      row.provider === 'backblaze_b2' ||
+      row.provider === 'cloudflare_r2' ||
+      row.provider === 'local_ephemeral'
+    ) {
+      row.data_base64 = null;
+    }
+    if (typeof row.thumbnail_url === 'string' && row.thumbnail_url.startsWith('data:') && row.thumbnail_url.length > 4096) {
+      row.thumbnail_url = row.resource_type === 'image' ? row.secure_url : null;
+    }
+  }
+  return row;
+}
+
+/**
+ * Queues ONLY the modified primary-key row IDs for incremental upsert to Supabase Postgres
+ * instead of reading & upserting entire tables (cuts Supabase egress & IOPS by 95%+).
+ */
+export function schedulePostgresRowSync(tableName: string, rowId: string, delayMs = 2_000): void {
+  if (!getPostgresDatabaseUrl()) return;
+  if (!hasInitialPostgresRestoreCompleted()) return;
+  const cleanTable = String(tableName || '').trim();
+  const cleanRowId = String(rowId || '').trim();
+  if (!cleanTable || !cleanRowId || !SAFE_SYNC_TABLES.has(cleanTable)) return;
+
+  let set = pendingDirtyRowsByTable.get(cleanTable);
+  if (!set) {
+    set = new Set<string>();
+    pendingDirtyRowsByTable.set(cleanTable, set);
+  }
+  set.add(cleanRowId);
+
+  // Guard unbounded growth on hot tables by collapsing oversized non-cold batches cleanly
+  if (set.size > 120) {
+    if (!COLD_LOG_TABLES.has(cleanTable)) {
+      pendingDirtyTables.add(cleanTable);
+      pendingDirtyRowsByTable.delete(cleanTable);
+    } else {
+      const oldest = set.values().next().value;
+      if (oldest) set.delete(oldest);
+    }
+  }
+
+  if (activeSyncPromise) {
+    resyncRequestedWhileActive = true;
+  }
+  if (autoSyncTimer) {
+    clearTimeout(autoSyncTimer);
+  }
+  autoSyncTimer = setTimeout(() => {
+    autoSyncTimer = null;
+    void runScheduledSyncBatch();
+  }, delayMs);
+  if (typeof autoSyncTimer.unref === 'function') {
+    autoSyncTimer.unref();
+  }
+}
+
+async function syncDirtyRowsToPostgresNow(
+  dirtyMap: Map<string, string[]>,
+  timeoutMs = 5000
+): Promise<boolean> {
+  checkpointLocalDatabaseWal();
+  if (!getPgPool()) return true;
+  if (!hasInitialPostgresRestoreCompleted()) return false;
+  if (dirtyMap.size === 0) return true;
+
+  const db = getDb();
+  const zeroBase64InSupabase = getStorageRuntimeSettings().zeroBase64InSupabase;
+  const syncedTables: string[] = [];
+
+  try {
+    await withPgClientRetry(async (activeClient) => {
+      await ensurePostgresSchemaOnce(activeClient);
+      await activeClient.query('BEGIN');
+      try {
+        await activeClient.query("SET LOCAL lock_timeout = '2500ms'");
+        await activeClient.query(`SET LOCAL statement_timeout = '${Math.max(3000, timeoutMs)}ms'`);
+
+        for (const [tableName, ids] of dirtyMap.entries()) {
+          if (!SAFE_SYNC_TABLES.has(tableName) || ids.length === 0) continue;
+          await waitForPendingRemoteDeletes(tableName);
+          const safeName = tableName.replace(/"/g, '""');
+          const pkCol = (TABLE_PRIMARY_KEY[tableName] ?? 'id').replace(/"/g, '""');
+          const cols = db.prepare(`PRAGMA table_info("${safeName}")`).all() as Array<{ name: string }>;
+          if (cols.length === 0) continue;
+
+          const meta = await getCachedPgTableMeta(
+            activeClient,
+            tableName,
+            cols.map((c) => c.name)
+          );
+          if (meta.colNames.length === 0) continue;
+
+          const uniqueIds = Array.from(new Set(ids));
+          const placeholders = uniqueIds.map(() => '?').join(', ');
+          const rawRows = db
+            .prepare(`SELECT * FROM "${safeName}" WHERE "${pkCol}" IN (${placeholders})`)
+            .all(...uniqueIds) as Array<Record<string, unknown>>;
+          if (rawRows.length === 0) continue;
+
+          const rows = rawRows.map((orig) => stripBloatColumnsForPostgres(tableName, orig, zeroBase64InSupabase));
+
+          // Preserve safe email/phone ID reconciliation for users single-row sync
+          if (tableName === 'users') {
+            const emails = Array.from(new Set(rows.map((r) => String(r.email || '').toLowerCase()).filter(Boolean)));
+            const phones = Array.from(new Set(rows.map((r) => String(r.phone || '').trim()).filter(Boolean)));
+            if (emails.length > 0 || phones.length > 0) {
+              const existing = await activeClient.query(
+                'SELECT id, LOWER(email) AS email, phone FROM users WHERE LOWER(email) = ANY($1::text[]) OR phone = ANY($2::text[])',
+                [emails, phones]
+              );
+              const emailToId = new Map<string, string>();
+              const phoneToId = new Map<string, string>();
+              for (const r of existing.rows) {
+                if (r.email) emailToId.set(String(r.email), String(r.id));
+                if (r.phone) phoneToId.set(String(r.phone), String(r.id));
+              }
+              for (const row of rows) {
+                const emailKey = String(row.email || '').toLowerCase();
+                const phoneKey = row.phone ? String(row.phone) : '';
+                const matchedId = emailToId.get(emailKey) || (phoneKey ? phoneToId.get(phoneKey) : undefined);
+                if (matchedId && matchedId !== String(row.id)) {
+                  row.id = matchedId;
+                }
+                if (phoneKey) {
+                  const owner = phoneToId.get(phoneKey);
+                  if (owner && owner !== String(row.id)) row.phone = null;
+                }
+              }
+            }
+          }
+
+          await upsertTableRowsToPostgres(activeClient, tableName, meta.colNames, meta.integerCols, rows);
+          syncedTables.push(tableName);
+        }
+
+        await activeClient.query('COMMIT');
+      } catch (err) {
+        await activeClient.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    }, 2);
+
+    if (syncedTables.length > 0) {
+      await recordPushedTablesVersionFromPg(syncedTables).catch(() => {
+        invalidateDynamicConfigCache(syncedTables);
+      });
+    }
+    return true;
+  } catch (err) {
+    console.warn(
+      `Incremental dirty-row Postgres sync deferred (${Array.from(dirtyMap.keys()).join(', ')}):`,
+      err instanceof Error ? err.message : err
+    );
+    for (const [tableName, ids] of dirtyMap.entries()) {
+      for (const id of ids) schedulePostgresRowSync(tableName, id, 1500);
+    }
+    return false;
+  }
+}
+
+export async function syncSinglePostgresRowNow(
+  tableName: string,
+  rowId: string,
+  timeoutMs = 4500
+): Promise<boolean> {
+  if (!getPgPool()) return true;
+  const map = new Map<string, string[]>([[tableName, [rowId]]]);
+  return syncDirtyRowsToPostgresNow(map, timeoutMs);
+}
+
 export function schedulePostgresAutoSync(delayMs = 450, tables?: string[]): void {
   if (!getPostgresDatabaseUrl()) return;
   if (!hasInitialPostgresRestoreCompleted()) return;
@@ -1166,27 +1360,57 @@ async function runScheduledSyncBatch(): Promise<void> {
   if (fullOperationalSyncPending) {
     fullOperationalSyncPending = false;
     pendingDirtyTables.clear();
+    pendingDirtyRowsByTable.clear();
     try {
       await syncDatabaseToPostgres({ includeColdTables: false });
     } catch (err) {
       console.warn('Auto PostgreSQL/Supabase sync warning:', err instanceof Error ? err.message : err);
     }
-  } else if (pendingDirtyTables.size > 0) {
-    const queued = Array.from(pendingDirtyTables);
-    pendingDirtyTables.clear();
-    const ordered = ALL_TABLES_ORDER.filter((t) => queued.includes(t));
-    if (ordered.length > 0) {
-      try {
-        await syncTablesToPostgresNow(ordered, 6000);
-      } catch (err) {
-        console.warn('Dirty-table PostgreSQL sync warning:', err instanceof Error ? err.message : err);
+  } else {
+    if (pendingDirtyTables.size > 0) {
+      const queued = Array.from(pendingDirtyTables);
+      pendingDirtyTables.clear();
+      for (const t of queued) pendingDirtyRowsByTable.delete(t);
+      const ordered = ALL_TABLES_ORDER.filter((t) => queued.includes(t));
+      if (ordered.length > 0) {
+        try {
+          await syncTablesToPostgresNow(ordered, 6000);
+        } catch (err) {
+          console.warn('Dirty-table PostgreSQL sync warning:', err instanceof Error ? err.message : err);
+        }
+      }
+    }
+
+    if (pendingDirtyRowsByTable.size > 0) {
+      const rowBatch = new Map<string, string[]>();
+      for (const [t, set] of pendingDirtyRowsByTable.entries()) {
+        if (set.size > 0) rowBatch.set(t, Array.from(set));
+      }
+      pendingDirtyRowsByTable.clear();
+      if (rowBatch.size > 0) {
+        await syncDirtyRowsToPostgresNow(rowBatch, 6000);
       }
     }
   }
 
-  if (fullOperationalSyncPending || pendingDirtyTables.size > 0 || resyncRequestedWhileActive) {
+  if (
+    fullOperationalSyncPending ||
+    pendingDirtyTables.size > 0 ||
+    pendingDirtyRowsByTable.size > 0 ||
+    resyncRequestedWhileActive
+  ) {
     resyncRequestedWhileActive = false;
-    schedulePostgresAutoSync(250, fullOperationalSyncPending ? undefined : Array.from(pendingDirtyTables));
+    if (fullOperationalSyncPending) {
+      schedulePostgresAutoSync(250);
+    } else if (pendingDirtyTables.size > 0) {
+      schedulePostgresAutoSync(250, Array.from(pendingDirtyTables));
+    } else {
+      autoSyncTimer = setTimeout(() => {
+        autoSyncTimer = null;
+        void runScheduledSyncBatch();
+      }, 250);
+      if (typeof autoSyncTimer.unref === 'function') autoSyncTimer.unref();
+    }
   }
 }
 
@@ -1273,18 +1497,34 @@ export async function flushPostgresSyncNow(): Promise<void> {
     fullOperationalSyncPending = false;
     resyncRequestedWhileActive = false;
     pendingDirtyTables.clear();
+    pendingDirtyRowsByTable.clear();
     await syncDatabaseToPostgres({ includeColdTables: false }).catch(() => {});
-  } else if (pendingDirtyTables.size > 0) {
-    const queued = Array.from(pendingDirtyTables);
-    pendingDirtyTables.clear();
-    const ordered = ALL_TABLES_ORDER.filter((t) => queued.includes(t));
-    if (ordered.length > 0) {
-      await syncTablesToPostgresNow(ordered, 6000).catch(() => {});
+  } else {
+    if (pendingDirtyTables.size > 0) {
+      const queued = Array.from(pendingDirtyTables);
+      pendingDirtyTables.clear();
+      for (const t of queued) pendingDirtyRowsByTable.delete(t);
+      const ordered = ALL_TABLES_ORDER.filter((t) => queued.includes(t));
+      if (ordered.length > 0) {
+        await syncTablesToPostgresNow(ordered, 6000).catch(() => {});
+      }
+    }
+    if (pendingDirtyRowsByTable.size > 0) {
+      const rowBatch = new Map<string, string[]>();
+      for (const [t, set] of pendingDirtyRowsByTable.entries()) {
+        if (set.size > 0) rowBatch.set(t, Array.from(set));
+      }
+      pendingDirtyRowsByTable.clear();
+      if (rowBatch.size > 0) {
+        await syncDirtyRowsToPostgresNow(rowBatch, 6000).catch(() => {});
+      }
     }
   }
 }
 
-export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
+export async function restoreDatabaseFromPostgresIfNeeded(options?: {
+  shouldAbortDestructiveReset?: () => boolean;
+}): Promise<{
   restored: boolean;
   tablesRestored: number;
   recordsRestored: number;
@@ -1386,17 +1626,22 @@ export async function restoreDatabaseFromPostgresIfNeeded(): Promise<{
 
       db.exec('PRAGMA foreign_keys = OFF;');
       try {
-        withTransaction((database) => {
-          for (const t of [...restoreTables].reverse()) {
-            const safe = t.replace(/"/g, '""');
-            const exists = database
-              .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
-              .get(t);
-            if (exists) {
-              database.prepare(`DELETE FROM "${safe}"`).run();
+        const abortReset = Boolean(options?.shouldAbortDestructiveReset?.());
+        if (!abortReset) {
+          withTransaction((database) => {
+            for (const t of [...restoreTables].reverse()) {
+              const safe = t.replace(/"/g, '""');
+              const exists = database
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .get(t);
+              if (exists) {
+                database.prepare(`DELETE FROM "${safe}"`).run();
+              }
             }
-          }
-        });
+          });
+        } else {
+          console.log('[WhatsAds DB] Fenêtre de démarrage expirée : restauration Supabase en fusion non-destructive.');
+        }
 
         for (const tableName of restoreTables) {
           const safeName = tableName.replace(/"/g, '""');
@@ -3058,11 +3303,16 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
  */
 export async function runAutomatedRetentionMaintenance(): Promise<{ sqliteDeleted: number; pgDeleted: number }> {
   const db = getDb();
-  const dayAgoIso = new Date(Date.now() - 86_400_000).toISOString();
-  const dayAgoEpoch = Math.floor(Date.now() / 1000) - 86_400;
-  const weekAgoIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
-  const cacheCutoffIso = new Date(Date.now() - 14 * 86_400_000).toISOString();
-  const coldCutoffIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const nowMs = Date.now();
+  const hourAgoIso = new Date(nowMs - 3_600_000).toISOString();
+  const dayAgoIso = new Date(nowMs - 86_400_000).toISOString();
+  const twoDaysAgoIso = new Date(nowMs - 2 * 86_400_000).toISOString();
+  const dayAgoEpoch = Math.floor(nowMs / 1000) - 86_400;
+  const weekAgoIso = new Date(nowMs - 7 * 86_400_000).toISOString();
+  const cacheCutoffIso = new Date(nowMs - 14 * 86_400_000).toISOString();
+  const coldCutoffIso = new Date(nowMs - 30 * 86_400_000).toISOString();
+  const sixtyDaysCutoffIso = new Date(nowMs - 60 * 86_400_000).toISOString();
+  const ninetyDaysCutoffIso = new Date(nowMs - 90 * 86_400_000).toISOString();
 
   let sqliteDeleted = 0;
   withTransaction((database) => {
@@ -3074,13 +3324,54 @@ export async function runAutomatedRetentionMaintenance(): Promise<{ sqliteDelete
     sqliteDeleted += Number(database.prepare(`DELETE FROM sessions WHERE expires_at < ?`).run(dayAgoIso).changes);
     sqliteDeleted += Number(database.prepare(`DELETE FROM otp_challenges WHERE expires_at < ?`).run(dayAgoIso).changes);
     sqliteDeleted += Number(database.prepare(`DELETE FROM webauthn_challenges WHERE expires_at < ?`).run(dayAgoEpoch).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM worth_challenges WHERE expires_at < ?`).run(twoDaysAgoIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM oauth_bridge_codes WHERE expires_at < ?`).run(dayAgoIso).changes);
+    sqliteDeleted += Number(
+      database
+        .prepare(`DELETE FROM bridge_sso_tickets WHERE expires_at < ? OR (used_at IS NOT NULL AND used_at < ?)`)
+        .run(hourAgoIso, hourAgoIso).changes
+    );
+    sqliteDeleted += Number(
+      database
+        .prepare(`DELETE FROM oauth_bridge_tokens WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR (refresh_expires_at IS NOT NULL AND refresh_expires_at < ?) OR (refresh_expires_at IS NULL AND expires_at < ?)`)
+        .run(weekAgoIso, weekAgoIso, weekAgoIso).changes
+    );
     sqliteDeleted += Number(database.prepare(`DELETE FROM translation_cache WHERE updated_at < ?`).run(cacheCutoffIso).changes);
     sqliteDeleted += Number(database.prepare(`DELETE FROM ai_cache_logs WHERE created_at < ?`).run(cacheCutoffIso).changes);
     sqliteDeleted += Number(database.prepare(`DELETE FROM webhook_events WHERE signature_valid = 0 AND received_at < ?`).run(weekAgoIso).changes);
     sqliteDeleted += Number(database.prepare(`DELETE FROM webhook_events WHERE received_at < ?`).run(coldCutoffIso).changes);
     sqliteDeleted += Number(database.prepare(`DELETE FROM seo_bot_crawl_logs WHERE created_at < ?`).run(cacheCutoffIso).changes);
     sqliteDeleted += Number(database.prepare(`DELETE FROM genuis_analytics_events WHERE created_at < ?`).run(coldCutoffIso).changes);
-    sqliteDeleted += Number(database.prepare(`DELETE FROM legal_forensic_incidents WHERE incident_category = 'signature_tamper' AND legal_status = 'recorded' AND created_at < ?`).run(coldCutoffIso).changes);
+    sqliteDeleted += Number(
+      database
+        .prepare(`DELETE FROM asset_integration_events WHERE delivery_status = 'delivered' AND occurred_at < ?`)
+        .run(coldCutoffIso).changes
+    );
+    sqliteDeleted += Number(database.prepare(`DELETE FROM web_ad_events WHERE created_at < ?`).run(sixtyDaysCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM smart_link_events WHERE created_at < ?`).run(sixtyDaysCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM sdk_app_events WHERE created_at < ?`).run(sixtyDaysCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM business_events WHERE created_at < ?`).run(sixtyDaysCutoffIso).changes);
+    sqliteDeleted += Number(
+      database
+        .prepare(`DELETE FROM tracking_events WHERE created_at < ? AND id NOT IN (SELECT tracking_event_id FROM disputes WHERE tracking_event_id IS NOT NULL)`)
+        .run(ninetyDaysCutoffIso).changes
+    );
+    sqliteDeleted += Number(database.prepare(`DELETE FROM audit_logs WHERE created_at < ?`).run(ninetyDaysCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM worth_audit_logs WHERE created_at < ?`).run(ninetyDaysCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM notifications WHERE read_at IS NOT NULL AND read_at < ?`).run(coldCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM reputation_history WHERE computed_at < ?`).run(ninetyDaysCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM forecasts WHERE created_at < ?`).run(sixtyDaysCutoffIso).changes);
+    sqliteDeleted += Number(database.prepare(`DELETE FROM tiktok_metric_snapshots WHERE captured_at < ?`).run(sixtyDaysCutoffIso).changes);
+    sqliteDeleted += Number(
+      database
+        .prepare(`DELETE FROM ai_studio_jobs WHERE status IN ('completed', 'failed') AND created_at < ?`)
+        .run(coldCutoffIso).changes
+    );
+    sqliteDeleted += Number(
+      database
+        .prepare(`DELETE FROM legal_forensic_incidents WHERE legal_status IN ('recorded', 'dismissed') AND created_at < ?`)
+        .run(sixtyDaysCutoffIso).changes
+    );
     sqliteDeleted += Number(
       database
         .prepare(`DELETE FROM data_sync_runs WHERE id NOT IN (SELECT id FROM data_sync_runs ORDER BY started_at DESC LIMIT 30)`)
@@ -3088,8 +3379,33 @@ export async function runAutomatedRetentionMaintenance(): Promise<{ sqliteDelete
     );
   });
 
+  // Prune orphaned /tmp media/video/backdrop work directories & old corrupted DB snapshots
+  try {
+    const tmpRoot = os.tmpdir();
+    const tmpCutoff = nowMs - 6 * 3_600_000;
+    for (const name of fs.readdirSync(tmpRoot)) {
+      if (!name.startsWith('whatsads-media-') && !name.startsWith('whatsads-video-editor')) continue;
+      const fullPath = path.join(tmpRoot, name);
+      try {
+        const st = fs.statSync(fullPath);
+        if (st.mtimeMs < tmpCutoff) {
+          fs.rmSync(fullPath, { recursive: true, force: true });
+        }
+      } catch {}
+    }
+  } catch {}
+  cleanupBackdropLocalCache();
+  cleanupCorruptedDatabaseBackups();
+
   if (sqliteDeleted > 0) {
-    checkpointLocalDatabaseWal();
+    try {
+      db.exec('PRAGMA incremental_vacuum(400);');
+    } catch {}
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      checkpointLocalDatabaseWal();
+    }
   }
 
   let pgDeleted = 0;
@@ -3102,13 +3418,30 @@ export async function runAutomatedRetentionMaintenance(): Promise<{ sqliteDelete
       pgQuery(`DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '1 day'`),
       pgQuery(`DELETE FROM otp_challenges WHERE expires_at < NOW() - INTERVAL '1 day'`),
       pgQuery(`DELETE FROM webauthn_challenges WHERE expires_at < $1`, [dayAgoEpoch]),
+      pgQuery(`DELETE FROM worth_challenges WHERE expires_at < NOW() - INTERVAL '2 days'`),
+      pgQuery(`DELETE FROM oauth_bridge_codes WHERE expires_at < NOW() - INTERVAL '1 day'`),
+      pgQuery(`DELETE FROM bridge_sso_tickets WHERE expires_at < NOW() - INTERVAL '1 hour' OR (used_at IS NOT NULL AND used_at < NOW() - INTERVAL '1 hour')`),
+      pgQuery(`DELETE FROM oauth_bridge_tokens WHERE (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days') OR (refresh_expires_at IS NOT NULL AND refresh_expires_at < NOW() - INTERVAL '7 days') OR (refresh_expires_at IS NULL AND expires_at < NOW() - INTERVAL '7 days')`),
       pgQuery(`DELETE FROM translation_cache WHERE updated_at < NOW() - INTERVAL '14 days'`),
       pgQuery(`DELETE FROM ai_cache_logs WHERE created_at < NOW() - INTERVAL '14 days'`),
       pgQuery(`DELETE FROM webhook_events WHERE signature_valid = FALSE AND received_at < NOW() - INTERVAL '7 days'`),
       pgQuery(`DELETE FROM webhook_events WHERE received_at < NOW() - INTERVAL '30 days'`),
       pgQuery(`DELETE FROM seo_bot_crawl_logs WHERE created_at < NOW() - INTERVAL '14 days'`),
       pgQuery(`DELETE FROM genuis_analytics_events WHERE created_at < NOW() - INTERVAL '30 days'`),
-      pgQuery(`DELETE FROM legal_forensic_incidents WHERE incident_category = 'signature_tamper' AND legal_status = 'recorded' AND created_at < NOW() - INTERVAL '30 days'`),
+      pgQuery(`DELETE FROM asset_integration_events WHERE delivery_status = 'delivered' AND occurred_at < NOW() - INTERVAL '30 days'`),
+      pgQuery(`DELETE FROM web_ad_events WHERE created_at < NOW() - INTERVAL '60 days'`),
+      pgQuery(`DELETE FROM smart_link_events WHERE created_at < NOW() - INTERVAL '60 days'`),
+      pgQuery(`DELETE FROM sdk_app_events WHERE created_at < NOW() - INTERVAL '60 days'`),
+      pgQuery(`DELETE FROM business_events WHERE created_at < NOW() - INTERVAL '60 days'`),
+      pgQuery(`DELETE FROM tracking_events WHERE created_at < NOW() - INTERVAL '90 days' AND id NOT IN (SELECT tracking_event_id FROM disputes WHERE tracking_event_id IS NOT NULL)`),
+      pgQuery(`DELETE FROM audit_logs WHERE created_at < NOW() - INTERVAL '90 days'`),
+      pgQuery(`DELETE FROM worth_audit_logs WHERE created_at < NOW() - INTERVAL '90 days'`),
+      pgQuery(`DELETE FROM notifications WHERE read_at IS NOT NULL AND read_at < NOW() - INTERVAL '30 days'`),
+      pgQuery(`DELETE FROM reputation_history WHERE computed_at < NOW() - INTERVAL '90 days'`),
+      pgQuery(`DELETE FROM forecasts WHERE created_at < NOW() - INTERVAL '60 days'`),
+      pgQuery(`DELETE FROM tiktok_metric_snapshots WHERE captured_at < NOW() - INTERVAL '60 days'`),
+      pgQuery(`DELETE FROM ai_studio_jobs WHERE status IN ('completed', 'failed') AND created_at < NOW() - INTERVAL '30 days'`),
+      pgQuery(`DELETE FROM legal_forensic_incidents WHERE legal_status IN ('recorded', 'dismissed') AND created_at < NOW() - INTERVAL '60 days'`),
       pgQuery(`DELETE FROM data_sync_runs WHERE id NOT IN (SELECT id FROM data_sync_runs ORDER BY started_at DESC LIMIT 30)`),
     ]);
     for (const item of r) {

@@ -321,6 +321,8 @@ let cachedFaqs: PublicFaqItem[] = [];
 let cachedPricing: ResolvedPublicPricingSnapshot = DEFAULT_PRICING_SNAPSHOT;
 let cachedLegalContent: DynamicLegalContent | null = null;
 let hasLoadedOnce = false;
+let lastConfigFetchedAt = 0;
+const SITE_CONFIG_COOLDOWN_MS = 3 * 60_000;
 let inFlightFetch: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
@@ -593,6 +595,15 @@ export async function refreshSiteConfig(
   opts?: { country?: string; currency?: string }
 ): Promise<void> {
   if (inFlightFetch && !force) return inFlightFetch;
+  if (
+    !force &&
+    !opts?.country &&
+    !opts?.currency &&
+    hasLoadedOnce &&
+    Date.now() - lastConfigFetchedAt < SITE_CONFIG_COOLDOWN_MS
+  ) {
+    return;
+  }
   const params = new URLSearchParams();
   if (opts?.country) {
     params.set('country', opts.country.toUpperCase());
@@ -605,6 +616,11 @@ export async function refreshSiteConfig(
     (typeof window !== 'undefined' ? window.localStorage.getItem('whatsads_user_preferred_currency') || '' : '');
   if (explicitCurrency) {
     params.set('currency', explicitCurrency.toUpperCase());
+  }
+  const alreadyDetectedCountry =
+    typeof window !== 'undefined' ? window.localStorage.getItem('whatsads_detected_country') : null;
+  if (!force && !opts?.country && (hasLoadedOnce || Boolean(alreadyDetectedCountry))) {
+    params.set('skipExternal', '1');
   }
   const qs = params.toString();
   const url = qs ? `/api/v1/public/site-config?${qs}` : '/api/v1/public/site-config';
@@ -651,6 +667,7 @@ export async function refreshSiteConfig(
         );
       }
       hasLoadedOnce = true;
+      lastConfigFetchedAt = Date.now();
       savePublicSnapshot();
       notifyListeners();
     })
@@ -953,6 +970,51 @@ function forwardSafeEventToGtag(params: BehavioralTrackParams): void {
   }
 }
 
+const pendingTelemetryBatch: Array<Record<string, unknown>> = [];
+let telemetryFlushTimer: number | null = null;
+
+export function flushTelemetryBatch(useKeepalive = false): void {
+  if (telemetryFlushTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(telemetryFlushTimer);
+    telemetryFlushTimer = null;
+  }
+  if (pendingTelemetryBatch.length === 0) return;
+  const events = pendingTelemetryBatch.splice(0, 25);
+  const body = events.length === 1 ? events[0] : { events };
+
+  if (useKeepalive && typeof window !== 'undefined') {
+    try {
+      const jsonBody = JSON.stringify(body);
+      if (typeof fetch === 'function') {
+        fetch('/api/v1/public/analytics/track', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: jsonBody,
+          keepalive: true,
+          credentials: 'same-origin',
+        }).catch(() => {});
+        return;
+      }
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon(
+          '/api/v1/public/analytics/track',
+          new Blob([jsonBody], { type: 'application/json' })
+        );
+        return;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  apiRequest('/api/v1/public/analytics/track', {
+    method: 'POST',
+    offlineQueueable: !useKeepalive,
+    offlineLabel: 'Mesure analytique',
+    body,
+  }).catch(() => {});
+}
+
 export function trackBehaviorEvent(params: BehavioralTrackParams): void {
   forwardSafeEventToGtag(params);
   if (!cachedConfig.genuisAnalyticsEnabled) return;
@@ -966,7 +1028,7 @@ export function trackBehaviorEvent(params: BehavioralTrackParams): void {
   const utm = readUtmParams();
   const identity = getOrCreateVisitorIdentity();
 
-  const payload = {
+  const payload: Record<string, unknown> = {
     eventType: params.eventType,
     pagePath: params.pagePath,
     referrer: typeof document !== 'undefined' ? document.referrer : '',
@@ -991,37 +1053,28 @@ export function trackBehaviorEvent(params: BehavioralTrackParams): void {
     ...utm,
   };
 
-  if (params.useBeacon && typeof window !== 'undefined') {
-    try {
-      const jsonBody = JSON.stringify(payload);
-      if (typeof fetch === 'function') {
-        fetch('/api/v1/public/analytics/track', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: jsonBody,
-          keepalive: true,
-          credentials: 'same-origin',
-        }).catch(() => {});
-        return;
-      }
-      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-        navigator.sendBeacon(
-          '/api/v1/public/analytics/track',
-          new Blob([jsonBody], { type: 'application/json' })
-        );
-        return;
-      }
-    } catch {
-      // fall through to regular apiRequest
-    }
+  pendingTelemetryBatch.push(payload);
+  if (pendingTelemetryBatch.length > 60) {
+    pendingTelemetryBatch.splice(0, pendingTelemetryBatch.length - 60);
   }
 
-  apiRequest('/api/v1/public/analytics/track', {
-    method: 'POST',
-    offlineQueueable: !params.useBeacon,
-    offlineLabel: 'Mesure analytique',
-    body: payload,
-  }).catch(() => {});
+  if (params.useBeacon) {
+    flushTelemetryBatch(true);
+    return;
+  }
+
+  const urgent = params.eventType === 'contact_submit' || params.eventType === 'auth_view';
+  if (urgent || pendingTelemetryBatch.length >= 12) {
+    flushTelemetryBatch(false);
+    return;
+  }
+
+  if (typeof window !== 'undefined' && telemetryFlushTimer === null) {
+    telemetryFlushTimer = window.setTimeout(() => {
+      telemetryFlushTimer = null;
+      flushTelemetryBatch(false);
+    }, 8_000);
+  }
 }
 
 export function trackUserAction(

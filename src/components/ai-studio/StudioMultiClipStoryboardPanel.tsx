@@ -15,6 +15,7 @@ import {
   Subtitles,
   Trash2,
   Upload,
+  Volume2,
   Wand2,
 } from 'lucide-react';
 import { apiRequest, getAuthToken } from '../../lib/api.ts';
@@ -35,6 +36,10 @@ import {
 } from '../../lib/studioLocalCanvasExport.ts';
 
 type StoryboardAspectRatio = '9:16' | '1:1' | '16:9';
+type StoryboardQuality = 'preview' | 'hd';
+type StoryboardTransition = 'fade' | 'dissolve' | 'slideleft' | 'smoothleft' | 'wipeleft' | 'zoomin' | 'cut';
+type StoryboardFitMode = 'blur_bg' | 'cover' | 'contain';
+type StoryboardMotionPreset = 'zoom_in' | 'zoom_out' | 'pan_left' | 'pan_right' | 'static';
 
 export interface StoryboardRenderedVideo {
   id: string;
@@ -62,8 +67,10 @@ interface LocalClipItem {
   kind: 'video' | 'image';
   previewUrl: string;
   durationSec: number;
+  nativeDurationSec?: number;
   trimStartSec: number;
   uploadedClipId?: string;
+  uploadedAtMs?: number;
 }
 
 interface StudioMultiClipStoryboardPanelProps {
@@ -72,6 +79,11 @@ interface StudioMultiClipStoryboardPanelProps {
   accentColor: string;
   selectedAudioTrackId: string;
   musicVolume: number;
+  originalVolume?: number;
+  autoDucking?: boolean;
+  speed?: number;
+  allowHdExport?: boolean;
+  hdExtraCredits?: number;
   brandName: string;
   headline: string;
   subtitle: string;
@@ -85,9 +97,11 @@ interface StudioMultiClipStoryboardPanelProps {
 }
 
 const MAX_CLIPS = 8;
+// Re-upload cached storyboard assets before the 15-minute server TTL expires
+const UPLOAD_CACHE_SAFE_TTL_MS = 12 * 60 * 1000;
 
 const CAPTION_STYLE_OPTIONS: Array<{ id: StudioCaptionStyle; label: string }> = [
-  { id: 'karaoke_bold', label: 'Karaoké gras' },
+  { id: 'karaoke_bold', label: 'Karaoké mot-à-mot' },
   { id: 'clean_pill', label: 'Pastille nette' },
   { id: 'editorial_serif', label: 'Éditorial' },
   { id: 'minimal', label: 'Minimal' },
@@ -97,6 +111,30 @@ const CAPTION_POSITION_OPTIONS: Array<{ id: StudioCaptionPosition; label: string
   { id: 'bottom_safe', label: 'Bas (zone sûre)' },
   { id: 'center', label: 'Centre' },
   { id: 'top_safe', label: 'Haut' },
+];
+
+const TRANSITION_OPTIONS: Array<{ id: StoryboardTransition; label: string }> = [
+  { id: 'fade', label: 'Fondu fluide' },
+  { id: 'dissolve', label: 'Dissolve' },
+  { id: 'smoothleft', label: 'Glissement doux' },
+  { id: 'slideleft', label: 'Slide rapide' },
+  { id: 'wipeleft', label: 'Balayage' },
+  { id: 'zoomin', label: 'Zoom transition' },
+  { id: 'cut', label: 'Coupe sèche' },
+];
+
+const FIT_MODE_OPTIONS: Array<{ id: StoryboardFitMode; label: string }> = [
+  { id: 'blur_bg', label: 'Fond flouté' },
+  { id: 'cover', label: 'Plein écran' },
+  { id: 'contain', label: 'Image entière' },
+];
+
+const MOTION_OPTIONS: Array<{ id: StoryboardMotionPreset; label: string }> = [
+  { id: 'zoom_in', label: 'Zoom avant' },
+  { id: 'zoom_out', label: 'Zoom arrière' },
+  { id: 'pan_left', label: 'Pan gauche' },
+  { id: 'pan_right', label: 'Pan droite' },
+  { id: 'static', label: 'Fixe' },
 ];
 
 function isSupportedImageFile(file: File): boolean {
@@ -109,10 +147,35 @@ function isSupportedVideoFile(file: File): boolean {
   return t.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
 }
 
+function readLocalVideoDuration(url: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    const vid = document.createElement('video');
+    vid.preload = 'metadata';
+    vid.muted = true;
+    const timer = window.setTimeout(() => {
+      vid.src = '';
+      resolve(null);
+    }, 3500);
+    vid.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const d = Number(vid.duration);
+      vid.src = '';
+      resolve(Number.isFinite(d) && d > 0.2 ? Number(d.toFixed(1)) : null);
+    };
+    vid.onerror = () => {
+      window.clearTimeout(timer);
+      vid.src = '';
+      resolve(null);
+    };
+    vid.src = url;
+  });
+}
+
 async function uploadRawClipFile(clip: LocalClipItem): Promise<string> {
   const token = getAuthToken();
   const headers: Record<string, string> = {
     'Content-Type': clip.file.type || (clip.kind === 'image' ? 'image/png' : 'video/mp4'),
+    'X-Requested-With': 'WhatsAds-SPA',
   };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -145,6 +208,11 @@ export function StudioMultiClipStoryboardPanel({
   accentColor,
   selectedAudioTrackId,
   musicVolume,
+  originalVolume = 0.9,
+  autoDucking = true,
+  speed = 1.0,
+  allowHdExport = true,
+  hdExtraCredits = 1,
   brandName,
   headline,
   subtitle,
@@ -158,6 +226,16 @@ export function StudioMultiClipStoryboardPanel({
 }: StudioMultiClipStoryboardPanelProps) {
   const [clips, setClips] = useState<LocalClipItem[]>([]);
   const [expanded, setExpanded] = useState(false);
+
+  // Pro studio controls
+  const [quality, setQuality] = useState<StoryboardQuality>('preview');
+  const [transition, setTransition] = useState<StoryboardTransition>('fade');
+  const [fitMode, setFitMode] = useState<StoryboardFitMode>('blur_bg');
+  const [motionPreset, setMotionPreset] = useState<StoryboardMotionPreset>('zoom_in');
+  const [keepOriginalAudio, setKeepOriginalAudio] = useState(true);
+  const [enableAutoDucking, setEnableAutoDucking] = useState(autoDucking);
+  const [audioFadeOut, setAudioFadeOut] = useState(true);
+
   const [captionsEnabled, setCaptionsEnabled] = useState(true);
   const [captionStyle, setCaptionStyle] = useState<StudioCaptionStyle>('karaoke_bold');
   const [captionPosition, setCaptionPosition] = useState<StudioCaptionPosition>('bottom_safe');
@@ -165,27 +243,46 @@ export function StudioMultiClipStoryboardPanel({
   const [captionCues, setCaptionCues] = useState<StudioCaptionCue[]>([]);
   const [busy, setBusy] = useState(false);
   const [progressLabel, setProgressLabel] = useState('');
+  const [progressPct, setProgressPct] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
-  // Step 3: Multi-format pack, A/B variants, and 0-MB local browser export
+  // Multi-format pack, A/B variants & Local 0-MB browser export
   const [packMode, setPackMode] = useState<'formats' | 'ab_variants'>('formats');
   const [selectedFormats, setSelectedFormats] = useState<StudioExportAspectRatio[]>(['9:16', '1:1']);
   const [selectedVariants, setSelectedVariants] = useState<StudioAbVariantPresetId[]>(['hook_direct', 'hook_price']);
   const [packResults, setPackResults] = useState<
-    Array<{ variantId: string; variantLabel: string; shortTag: string; aspectRatio: StudioExportAspectRatio; video: StoryboardRenderedVideo }>
+    Array<{
+      variantId: string;
+      variantLabel: string;
+      shortTag: string;
+      aspectRatio: StudioExportAspectRatio;
+      captionCount?: number;
+      video: StoryboardRenderedVideo;
+    }>
   >([]);
   const [localExportResult, setLocalExportResult] = useState<{
     url: string;
     extension: 'mp4' | 'webm';
     durationSec: number;
     sizeKb: number;
+    hasAudio: boolean;
   } | null>(null);
   const [localSupported] = useState<boolean>(() => isLocalCanvasExportSupported());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const createdUrlsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    setEnableAutoDucking(autoDucking);
+  }, [autoDucking]);
+
+  useEffect(() => {
+    if (!allowHdExport && quality === 'hd') {
+      setQuality('preview');
+    }
+  }, [allowHdExport, quality]);
 
   useEffect(() => {
     const urls = createdUrlsRef.current;
@@ -198,7 +295,7 @@ export function StudioMultiClipStoryboardPanel({
   }, []);
 
   const totalDurationSec = Number(
-    Math.min(60, clips.reduce((acc, c) => acc + c.durationSec, 0)).toFixed(1)
+    Math.min(60, clips.reduce((acc, c) => acc + c.durationSec, 0) / Math.max(0.75, speed || 1)).toFixed(1)
   );
 
   const addFiles = (fileList: FileList | null) => {
@@ -212,9 +309,14 @@ export function StudioMultiClipStoryboardPanel({
       return;
     }
 
+    // Sort files alphabetically so folder imports preserve natural sequence order
+    const sortedFiles = Array.from(fileList).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+    );
+
     const incoming: LocalClipItem[] = [];
-    for (let i = 0; i < fileList.length && incoming.length < remaining; i++) {
-      const f = fileList[i];
+    for (let i = 0; i < sortedFiles.length && incoming.length < remaining; i++) {
+      const f = sortedFiles[i];
       const isImg = isSupportedImageFile(f);
       const isVid = !isImg && isSupportedVideoFile(f);
       if (!isImg && !isVid) continue;
@@ -242,6 +344,22 @@ export function StudioMultiClipStoryboardPanel({
     setClips((prev) => [...prev, ...incoming]);
     setExpanded(true);
     setNoticeMsg(`${incoming.length} clip(s) ajouté(s) en aperçu local (0 Mo envoyé tant que vous n’exportez pas).`);
+
+    // Detect real metadata duration asynchronously for each imported video
+    for (const item of incoming) {
+      if (item.kind !== 'video') continue;
+      void readLocalVideoDuration(item.previewUrl).then((realDur) => {
+        if (!realDur) return;
+        const clamped = Math.max(1, Math.min(15, realDur));
+        setClips((prev) =>
+          prev.map((c) =>
+            c.localId === item.localId
+              ? { ...c, nativeDurationSec: realDur, durationSec: clamped }
+              : c
+          )
+        );
+      });
+    }
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -289,118 +407,6 @@ export function StudioMultiClipStoryboardPanel({
     );
   };
 
-  const handleGenerateCaptions = () => {
-    const dur = Math.max(4, totalDurationSec || 12);
-    const cues = buildAutoCaptionsFromScript({
-      scriptText,
-      badgeText,
-      headline,
-      subtitle,
-      priceTag,
-      ctaLabel,
-      totalDurationSec: dur,
-    });
-    setCaptionCues(cues);
-    setCaptionsEnabled(true);
-    setNoticeMsg(`${cues.length} sous-titre(s) karaoké calé(s) sur ${dur.toFixed(1)} s.`);
-  };
-
-  const handleRenderStoryboard = async () => {
-    if (clips.length === 0) {
-      setErrorMsg('Ajoutez au moins une photo ou vidéo pour assembler le storyboard.');
-      return;
-    }
-    setErrorMsg(null);
-    setNoticeMsg(null);
-    setBusy(true);
-
-    try {
-      setProgressLabel('Vérification du brouillon...');
-      const resolvedDraftId = activeCampaignId ? activeDraftId || null : await ensureDraftId();
-      if (!activeCampaignId && !resolvedDraftId) {
-        throw new Error('Créez ou sélectionnez un brouillon de campagne avant d’assembler.');
-      }
-
-      const nextClips = [...clips];
-      const payloadClips: Array<{
-        clipId: string;
-        kind: 'video' | 'image';
-        durationSec: number;
-        trimStartSec?: number;
-      }> = [];
-
-      for (let i = 0; i < nextClips.length; i++) {
-        const item = nextClips[i];
-        let serverClipId = item.uploadedClipId;
-        if (!serverClipId) {
-          setProgressLabel(`Envoi sécurisé du clip ${i + 1}/${nextClips.length}...`);
-          serverClipId = await uploadRawClipFile(item);
-          nextClips[i] = { ...item, uploadedClipId: serverClipId };
-        }
-        payloadClips.push({
-          clipId: serverClipId,
-          kind: item.kind,
-          durationSec: item.durationSec,
-          trimStartSec: item.kind === 'video' ? item.trimStartSec : undefined,
-        });
-      }
-      setClips(nextClips);
-
-      const finalCues =
-        captionsEnabled && captionCues.length > 0
-          ? captionCues
-          : captionsEnabled && scriptText.trim()
-          ? buildAutoCaptionsFromScript({
-              scriptText,
-              badgeText,
-              headline,
-              subtitle,
-              priceTag,
-              ctaLabel,
-              totalDurationSec: Math.max(4, totalDurationSec),
-            })
-          : [];
-
-      setProgressLabel('Assemblage vidéo & incrustation des sous-titres...');
-      const res = await apiRequest<{
-        video: StoryboardRenderedVideo;
-        clipCount: number;
-        captionCount: number;
-      }>('/api/v1/ai-studio/video-editor/storyboard-render', {
-        method: 'POST',
-        body: {
-          campaignId: activeCampaignId || undefined,
-          draftId: resolvedDraftId || undefined,
-          deferPermanentStorage: !activeCampaignId,
-          clips: payloadClips,
-          aspectRatio,
-          colorFilter,
-          accentColor,
-          audioTrackId: selectedAudioTrackId || undefined,
-          musicVolume,
-          captionsEnabled: captionsEnabled && finalCues.length > 0,
-          captionStyle,
-          captionPosition,
-          captionCues: finalCues,
-          brandName: brandName.trim() || undefined,
-          title: brandName.trim() ? `${brandName.trim()} · Storyboard` : 'Storyboard Multi-Clips',
-        },
-      });
-
-      setNoticeMsg(
-        `Storyboard assemblé (${res.clipCount} clip${res.clipCount > 1 ? 's' : ''} · ${res.video.durationSec}s${
-          res.captionCount > 0 ? ` · ${res.captionCount} sous-titres` : ''
-        }).`
-      );
-      onRenderedVideo(res.video, { clipCount: res.clipCount, captionCount: res.captionCount });
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erreur lors de l’assemblage multi-clips.');
-    } finally {
-      setBusy(false);
-      setProgressLabel('');
-    }
-  };
-
   const resolveFinalCues = (): StudioCaptionCue[] => {
     if (!captionsEnabled) return [];
     if (captionCues.length > 0) return captionCues;
@@ -416,6 +422,134 @@ export function StudioMultiClipStoryboardPanel({
       });
     }
     return [];
+  };
+
+  const handleGenerateCaptions = () => {
+    const dur = Math.max(4, totalDurationSec || 12);
+    const cues = buildAutoCaptionsFromScript({
+      scriptText,
+      badgeText,
+      headline,
+      subtitle,
+      priceTag,
+      ctaLabel,
+      totalDurationSec: dur,
+    });
+    setCaptionCues(cues);
+    setCaptionsEnabled(true);
+    setNoticeMsg(`${cues.length} sous-titre(s) karaoké mot-à-mot calé(s) sur ${dur.toFixed(1)} s.`);
+  };
+
+  const ensureUploadedClips = async () => {
+    const now = Date.now();
+    const nextClips = [...clips];
+    const payloadClips: Array<{
+      clipId: string;
+      kind: 'video' | 'image';
+      durationSec: number;
+      trimStartSec?: number;
+    }> = [];
+
+    for (let i = 0; i < nextClips.length; i++) {
+      const item = nextClips[i];
+      const isFresh =
+        Boolean(item.uploadedClipId) &&
+        Boolean(item.uploadedAtMs) &&
+        now - (item.uploadedAtMs || 0) < UPLOAD_CACHE_SAFE_TTL_MS;
+
+      let serverClipId = isFresh ? item.uploadedClipId : undefined;
+      if (!serverClipId) {
+        setProgressLabel(`Envoi sécurisé du clip ${i + 1}/${nextClips.length}...`);
+        setProgressPct(Math.round(((i + 0.5) / nextClips.length) * 30));
+        serverClipId = await uploadRawClipFile(item);
+        nextClips[i] = { ...item, uploadedClipId: serverClipId, uploadedAtMs: Date.now() };
+      }
+      payloadClips.push({
+        clipId: serverClipId,
+        kind: item.kind,
+        durationSec: item.durationSec,
+        trimStartSec: item.kind === 'video' ? item.trimStartSec : undefined,
+      });
+    }
+    setClips(nextClips);
+    return payloadClips;
+  };
+
+  const handleRenderStoryboard = async () => {
+    if (clips.length === 0) {
+      setErrorMsg('Ajoutez au moins une photo ou vidéo pour assembler le storyboard.');
+      return;
+    }
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    setBusy(true);
+    setProgressPct(5);
+
+    try {
+      setProgressLabel('Vérification du brouillon...');
+      const resolvedDraftId = activeCampaignId ? activeDraftId || null : await ensureDraftId();
+      if (!activeCampaignId && !resolvedDraftId) {
+        throw new Error('Créez ou sélectionnez un brouillon de campagne avant d’assembler.');
+      }
+
+      const payloadClips = await ensureUploadedClips();
+      const finalCues = resolveFinalCues();
+
+      setProgressLabel(
+        quality === 'hd'
+          ? 'Rendu Full HD 1080p, transitions & sous-titres ASS...'
+          : 'Assemblage vidéo, transitions & sous-titres karaoké...'
+      );
+      setProgressPct(60);
+
+      const res = await apiRequest<{
+        video: StoryboardRenderedVideo;
+        clipCount: number;
+        captionCount: number;
+      }>('/api/v1/ai-studio/video-editor/storyboard-render', {
+        method: 'POST',
+        body: {
+          campaignId: activeCampaignId || undefined,
+          draftId: resolvedDraftId || undefined,
+          deferPermanentStorage: !activeCampaignId,
+          clips: payloadClips,
+          aspectRatio,
+          quality,
+          transition,
+          fitMode,
+          motionPreset,
+          speed,
+          colorFilter,
+          accentColor,
+          keepOriginalAudio,
+          originalVolume,
+          autoDucking: enableAutoDucking,
+          audioFadeOut,
+          audioTrackId: selectedAudioTrackId || undefined,
+          musicVolume,
+          captionsEnabled: captionsEnabled && finalCues.length > 0,
+          captionStyle,
+          captionPosition,
+          captionCues: finalCues,
+          brandName: brandName.trim() || undefined,
+          title: brandName.trim() ? `${brandName.trim()} · Storyboard` : 'Storyboard Multi-Clips',
+        },
+      });
+
+      setProgressPct(100);
+      setNoticeMsg(
+        `Storyboard assemblé (${res.clipCount} clip${res.clipCount > 1 ? 's' : ''} · ${res.video.durationSec}s · ${res.video.width}×${res.video.height}${
+          res.captionCount > 0 ? ` · ${res.captionCount} sous-titres ASS` : ''
+        }).`
+      );
+      onRenderedVideo(res.video, { clipCount: res.clipCount, captionCount: res.captionCount });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erreur lors de l’assemblage multi-clips.');
+    } finally {
+      setBusy(false);
+      setProgressLabel('');
+      setProgressPct(null);
+    }
   };
 
   const toggleFormat = (ratio: StudioExportAspectRatio) => {
@@ -444,6 +578,7 @@ export function StudioMultiClipStoryboardPanel({
     setErrorMsg(null);
     setNoticeMsg(null);
     setBusy(true);
+    setProgressPct(5);
 
     try {
       setProgressLabel('Vérification du brouillon...');
@@ -452,52 +587,29 @@ export function StudioMultiClipStoryboardPanel({
         throw new Error('Créez ou sélectionnez un brouillon de campagne avant de lancer le pack.');
       }
 
-      const nextClips = [...clips];
-      const payloadClips: Array<{
-        clipId: string;
-        kind: 'video' | 'image';
-        durationSec: number;
-        trimStartSec?: number;
-      }> = [];
-
-      for (let i = 0; i < nextClips.length; i++) {
-        const item = nextClips[i];
-        let serverClipId = item.uploadedClipId;
-        if (!serverClipId) {
-          setProgressLabel(`Envoi unique du clip ${i + 1}/${nextClips.length}...`);
-          serverClipId = await uploadRawClipFile(item);
-          nextClips[i] = { ...item, uploadedClipId: serverClipId };
-        }
-        payloadClips.push({
-          clipId: serverClipId,
-          kind: item.kind,
-          durationSec: item.durationSec,
-          trimStartSec: item.kind === 'video' ? item.trimStartSec : undefined,
-        });
-      }
-      setClips(nextClips);
-
+      const payloadClips = await ensureUploadedClips();
       const finalCues = resolveFinalCues();
-      const targetCount = packMode === 'ab_variants' ? selectedVariants.length : selectedFormats.length;
-      setProgressLabel(
-        packMode === 'ab_variants'
-          ? `Génération des ${targetCount} variante(s) A/B...`
-          : `Export en cours (${targetCount} format${targetCount > 1 ? 's' : ''})...`
-      );
 
-      const res = await apiRequest<{
+      setProgressLabel('Démarrage de la file de rendu asynchrone...');
+      setProgressPct(35);
+
+      const startRes = await apiRequest<{
+        jobId?: string;
         packId: string;
         mode: 'formats' | 'ab_variants';
-        items: Array<{
+        status?: 'processing' | 'completed' | 'failed';
+        items?: Array<{
           variantId: string;
           variantLabel: string;
           shortTag: string;
           aspectRatio: StudioExportAspectRatio;
+          captionCount?: number;
           video: StoryboardRenderedVideo;
         }>;
       }>('/api/v1/ai-studio/video-editor/export-pack', {
         method: 'POST',
         body: {
+          async: true,
           campaignId: activeCampaignId || undefined,
           draftId: resolvedDraftId || undefined,
           deferPermanentStorage: !activeCampaignId,
@@ -506,8 +618,17 @@ export function StudioMultiClipStoryboardPanel({
           primaryAspectRatio: aspectRatio,
           formats: selectedFormats,
           variantIds: selectedVariants,
+          quality,
+          transition,
+          fitMode,
+          motionPreset,
+          speed,
           colorFilter,
           accentColor,
+          keepOriginalAudio,
+          originalVolume,
+          autoDucking: enableAutoDucking,
+          audioFadeOut,
           audioTrackId: selectedAudioTrackId || undefined,
           musicVolume,
           captionsEnabled: captionsEnabled && finalCues.length > 0,
@@ -520,18 +641,51 @@ export function StudioMultiClipStoryboardPanel({
         },
       });
 
-      setPackResults(res.items);
-      if (res.items.length > 0) {
-        onRenderedVideo(res.items[0].video, { clipCount: clips.length, captionCount: finalCues.length });
+      let finalItems = startRes.items || [];
+      if (startRes.jobId && startRes.status === 'processing') {
+        const deadline = Date.now() + 8 * 60 * 1000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => window.setTimeout(r, 2000));
+          const poll = await apiRequest<{
+            status: 'processing' | 'completed' | 'failed';
+            progressPct: number;
+            stageLabel: string;
+            items: typeof finalItems;
+            error?: string | null;
+          }>(`/api/v1/ai-studio/video-editor/export-pack/jobs/${startRes.jobId}`);
+
+          setProgressLabel(poll.stageLabel || 'Rendu en cours...');
+          setProgressPct(Math.max(35, poll.progressPct || 40));
+
+          if (poll.status === 'completed') {
+            finalItems = poll.items || [];
+            break;
+          }
+          if (poll.status === 'failed') {
+            throw new Error(poll.error || 'Échec de génération du pack.');
+          }
+        }
       }
+
+      if (finalItems.length === 0) {
+        throw new Error('Le rendu du pack a pris trop de temps. Réessayez avec moins de formats.');
+      }
+
+      setPackResults(finalItems);
+      onRenderedVideo(finalItems[0].video, {
+        clipCount: clips.length,
+        captionCount: finalItems[0].captionCount ?? finalCues.length,
+      });
+      setProgressPct(100);
       setNoticeMsg(
-        `${res.items.length} vidéo(s) générée(s) en 1 seul envoi (${res.items.map((it) => it.shortTag).join(' · ')}). Cliquez une carte ci-dessous pour prévisualiser.`
+        `${finalItems.length} vidéo(s) générée(s) en tâche de fond (${finalItems.map((it) => it.shortTag).join(' · ')}). Cliquez une carte ci-dessous pour prévisualiser.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erreur lors de la génération du pack.');
     } finally {
       setBusy(false);
       setProgressLabel('');
+      setProgressPct(null);
     }
   };
 
@@ -543,6 +697,7 @@ export function StudioMultiClipStoryboardPanel({
     setErrorMsg(null);
     setNoticeMsg(null);
     setBusy(true);
+    setProgressPct(0);
     setProgressLabel('Montage local dans votre navigateur (0 %) — 0 Mo serveur...');
 
     try {
@@ -555,6 +710,10 @@ export function StudioMultiClipStoryboardPanel({
           trimStartSec: c.trimStartSec,
         })),
         aspectRatio,
+        quality,
+        fitMode,
+        enableCrossfade: transition !== 'cut',
+        keepOriginalAudio,
         colorFilter,
         accentColor,
         captionsEnabled: captionsEnabled && finalCues.length > 0,
@@ -562,6 +721,7 @@ export function StudioMultiClipStoryboardPanel({
         captionPosition,
         captionCues: finalCues,
         onProgress: (pct) => {
+          setProgressPct(pct);
           setProgressLabel(`Montage local (${pct} %) — 0 Mo envoyé au serveur...`);
         },
       });
@@ -577,15 +737,20 @@ export function StudioMultiClipStoryboardPanel({
         extension: result.extension,
         durationSec: result.durationSec,
         sizeKb: Math.max(1, Math.round(result.blob.size / 1024)),
+        hasAudio: result.hasAudio,
       });
       setNoticeMsg(
-        `Aperçu local prêt (${result.durationSec}s · ${Math.max(1, Math.round(result.blob.size / 1024))} Ko · 0 Mo serveur).`
+        `Aperçu local prêt (${result.width}×${result.height} · ${result.durationSec}s · ${Math.max(
+          1,
+          Math.round(result.blob.size / 1024)
+        )} Ko${result.hasAudio ? ' · avec audio' : ''} · 0 Mo serveur).`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Montage local impossible sur ce navigateur.');
     } finally {
       setBusy(false);
       setProgressLabel('');
+      setProgressPct(null);
     }
   };
 
@@ -595,10 +760,10 @@ export function StudioMultiClipStoryboardPanel({
         <div>
           <h4 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
             <Layers className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-            Storyboard Multi-Clips & Sous-titres Karaoké
+            Storyboard Multi-Clips & Sous-titres Karaoké Pro
           </h4>
           <p className="text-[10px] text-slate-600 dark:text-slate-400 mt-0.5">
-            Importez jusqu’à 8 photos/vidéos d’un coup, ordonnez-les et incrustez des sous-titres dynamiques en MP4.
+            Full HD 1080p, transitions xfade, audio original + auto-ducking & sous-titres ASS mot-à-mot illimités.
           </p>
         </div>
         <button
@@ -642,8 +807,8 @@ export function StudioMultiClipStoryboardPanel({
           type="button"
           disabled={busy || clips.length >= MAX_CLIPS}
           onClick={() => folderInputRef.current?.click()}
-          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 hover:bg-slate-50 text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 disabled:opacity-50"
-          title="Importer un dossier complet depuis un ordinateur"
+          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 hover:bg-slate-50 text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+          title="Importer un dossier complet depuis un ordinateur (trié par nom)"
         >
           <FolderOpen className="w-3.5 h-3.5 text-slate-500" />
           Dossier
@@ -658,7 +823,7 @@ export function StudioMultiClipStoryboardPanel({
               <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 uppercase tracking-wider">
                 <span>Séquence ({clips.length} clip{clips.length > 1 ? 's' : ''})</span>
                 <span className="font-mono text-indigo-700 dark:text-indigo-300">
-                  Total ~ {totalDurationSec} s · {aspectRatio}
+                  Total ~ {totalDurationSec} s · {aspectRatio}{speed !== 1 ? ` · ${speed}x` : ''}
                 </span>
               </div>
               <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
@@ -682,6 +847,11 @@ export function StudioMultiClipStoryboardPanel({
                     <div className="flex-1 min-w-0 space-y-1">
                       <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate">
                         {clip.name}
+                        {clip.nativeDurationSec ? (
+                          <span className="ml-1 text-[9px] font-mono text-slate-400">
+                            ({clip.nativeDurationSec}s)
+                          </span>
+                        ) : null}
                       </p>
                       <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600 dark:text-slate-400">
                         <label className="flex items-center gap-1">
@@ -750,6 +920,103 @@ export function StudioMultiClipStoryboardPanel({
             </div>
           )}
 
+          {/* Pro Render Settings (Quality, Transition, FitMode, Motion, Audio) */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 p-2.5 space-y-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 space-y-1">
+                <span>Qualité</span>
+                <select
+                  value={quality}
+                  onChange={(e) => setQuality(e.target.value === 'hd' ? 'hd' : 'preview')}
+                  className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[10px] font-bold text-slate-800 dark:text-slate-100"
+                >
+                  <option value="preview">Rapide (576p/720p)</option>
+                  {allowHdExport && (
+                    <option value="hd">
+                      Full HD 1080p {hdExtraCredits > 0 ? `(+${hdExtraCredits} cr.)` : '(inclus)'}
+                    </option>
+                  )}
+                </select>
+              </label>
+
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 space-y-1">
+                <span>Transition</span>
+                <select
+                  value={transition}
+                  onChange={(e) => setTransition(e.target.value as StoryboardTransition)}
+                  className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  {TRANSITION_OPTIONS.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 space-y-1">
+                <span>Cadrage</span>
+                <select
+                  value={fitMode}
+                  onChange={(e) => setFitMode(e.target.value as StoryboardFitMode)}
+                  className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  {FIT_MODE_OPTIONS.map((fm) => (
+                    <option key={fm.id} value={fm.id}>
+                      {fm.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="text-[10px] font-semibold text-slate-600 dark:text-slate-400 space-y-1">
+                <span>Mouvement photo</span>
+                <select
+                  value={motionPreset}
+                  onChange={(e) => setMotionPreset(e.target.value as StoryboardMotionPreset)}
+                  className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  {MOTION_OPTIONS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[10px] font-semibold text-slate-700 dark:text-slate-300 pt-0.5">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={keepOriginalAudio}
+                  onChange={(e) => setKeepOriginalAudio(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+                <Volume2 className="w-3 h-3 text-indigo-600" />
+                Garder l’audio des vidéos
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableAutoDucking}
+                  onChange={(e) => setEnableAutoDucking(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+                Auto-ducking musique
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={audioFadeOut}
+                  onChange={(e) => setAudioFadeOut(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+                Fondu sonore fin
+              </label>
+            </div>
+          </div>
+
           {/* Karaoke Captions Section */}
           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 p-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -761,7 +1028,7 @@ export function StudioMultiClipStoryboardPanel({
                   className="rounded border-slate-300 text-indigo-600"
                 />
                 <Subtitles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                Sous-titres Karaoké incrustés
+                Sous-titres Karaoké ASS (illimités)
               </label>
               <button
                 type="button"
@@ -834,6 +1101,21 @@ export function StudioMultiClipStoryboardPanel({
             )}
           </div>
 
+          {progressPct !== null && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-semibold text-indigo-800 dark:text-indigo-200">
+                <span>{progressLabel}</span>
+                <span className="font-mono">{progressPct}%</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-indigo-100 dark:bg-indigo-950 overflow-hidden">
+                <div
+                  className="h-full bg-indigo-600 transition-all duration-300"
+                  style={{ width: `${Math.min(100, Math.max(4, progressPct))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {errorMsg && (
             <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-lg px-2.5 py-1.5">
               {errorMsg}
@@ -859,17 +1141,17 @@ export function StudioMultiClipStoryboardPanel({
             ) : (
               <>
                 <Upload className="w-4 h-4" />
-                Assembler & Exporter en MP4 ({clips.length} clip{clips.length > 1 ? 's' : ''})
+                Assembler & Exporter en MP4 {quality === 'hd' ? '1080p HD' : ''} ({clips.length} clip{clips.length > 1 ? 's' : ''})
               </>
             )}
           </button>
 
-          {/* Step 3: 1-Click Multi-Format Pack, A/B Variants & 0-MB Local Browser Export */}
+          {/* Multi-Format Pack, A/B Variants & Upgraded 0-MB Local Browser Export */}
           <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/50 dark:bg-emerald-950/20 p-2.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
                 <LayoutGrid className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                Pack Multi-Format & Variantes A/B
+                Pack Multi-Format & Variantes A/B (Asynchrone)
               </span>
               <div className="flex rounded-md border border-emerald-200 dark:border-emerald-800 overflow-hidden text-[10px] font-bold">
                 <button
@@ -961,7 +1243,7 @@ export function StudioMultiClipStoryboardPanel({
                   disabled={busy || clips.length === 0}
                   onClick={handleLocalExport}
                   className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 text-[11px] font-bold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1 disabled:opacity-50"
-                  title="Assemble vos clips locaux directement sur votre appareil (0 Mo envoyé au serveur)"
+                  title="Assemble vos clips locaux directement sur votre appareil avec audio et fondu (0 Mo serveur)"
                 >
                   <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
                   Local 0 Mo
@@ -978,7 +1260,7 @@ export function StudioMultiClipStoryboardPanel({
                     onClick={() =>
                       onRenderedVideo(item.video, {
                         clipCount: clips.length,
-                        captionCount: captionsEnabled ? captionCues.length : 0,
+                        captionCount: item.captionCount ?? resolveFinalCues().length,
                       })
                     }
                     className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 p-1.5 text-left hover:border-emerald-500 transition-colors"
@@ -1009,7 +1291,8 @@ export function StudioMultiClipStoryboardPanel({
               <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 space-y-1.5">
                 <div className="flex items-center justify-between text-[10px]">
                   <span className="font-bold text-slate-800 dark:text-slate-100">
-                    Aperçu local ({localExportResult.durationSec}s · {localExportResult.sizeKb} Ko · 0 Mo serveur)
+                    Aperçu local ({localExportResult.durationSec}s · {localExportResult.sizeKb} Ko
+                    {localExportResult.hasAudio ? ' · audio' : ''} · 0 Mo serveur)
                   </span>
                   <a
                     href={localExportResult.url}

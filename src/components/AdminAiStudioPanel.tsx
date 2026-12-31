@@ -111,6 +111,13 @@ interface AdminStudioConfig {
   freeCatalogAndAudioEnabled: boolean;
   freeVideoComposeForSubscribers: boolean;
   allowGeminiCopyEnrichment: boolean;
+  allowAiVideoBlueprint?: boolean;
+  aiVideoBlueprintCredits?: number;
+  aiVideoBlueprintModel?: string;
+  aiVideoBlueprintModelPrices?: Record<string, number>;
+  aiVideoBlueprintDefaultMode?: 'local' | 'ai';
+  allowHdVideoExport?: boolean;
+  hdVideoExportExtraCredits?: number;
   providerRoutingMode: 'hybrid_flux_local' | 'flux_first' | 'local_zero_cost' | 'hybrid_flux_gemini' | 'gemini_first';
   retentionDays: number;
   pureAiVideoEnabled: boolean;
@@ -130,7 +137,10 @@ interface AdminProviderHealth {
   geminiConfigured: boolean;
   fluxConfigured: boolean;
   wanConfigured?: boolean;
+  backblazeConfigured?: boolean;
+  backblazeEnabled?: boolean;
   cloudflareConfigured?: boolean;
+  activeStorageProvider?: string;
   ffmpegReady: boolean;
   imageMagickReady: boolean;
   routingMode: string;
@@ -454,7 +464,7 @@ export function AdminAiStudioPanel({
       setNewTrackPrompt('');
       onMessage?.(
         `Piste ${newTrackType === 'musique' ? 'Musique' : 'Instru'} « ${res.track.title} » créée (${
-          res.storedInR2 ? 'stockée sur Cloudflare R2' : 'stockée en local'
+          res.storedInR2 ? 'stockée sur Backblaze B2' : 'stockée en local'
         }).`
       );
       await loadAdminStudio();
@@ -527,7 +537,7 @@ export function AdminAiStudioPanel({
       setUploadTitle('');
       onMessage?.(
         `Fichier MP3 « ${res.track.title} » importé et normalisé (${
-          res.storedInR2 ? 'uploadé sur Cloudflare R2' : 'stocké en base locale'
+          res.storedInR2 ? 'uploadé sur Backblaze B2' : 'stocké en base locale'
         }) !`
       );
       await loadAdminStudio();
@@ -1149,9 +1159,11 @@ export function AdminAiStudioPanel({
           <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             {[
               {
-                label: 'Cloudflare R2 + Purge 30j',
-                hint: 'Auto-upload & Egress Supabase nul',
-                active: Boolean(providerHealth.cloudflareConfigured),
+                label: 'Backblaze B2 + Purge 30j',
+                hint: providerHealth.activeStorageProvider === 'cloudflare_r2'
+                  ? 'Actif : Cloudflare R2 (secours B2)'
+                  : 'Stockage principal & Egress Supabase nul',
+                active: Boolean(providerHealth.backblazeConfigured || providerHealth.cloudflareConfigured),
                 inactiveLabel: 'LOCAL UNIQUEMENT',
               },
               {
@@ -1263,6 +1275,8 @@ export function AdminAiStudioPanel({
             { key: 'freeCatalogAndAudioEnabled', label: 'Catalogue local & Musiques/Instrus libres de droits à 0 cr. (hors Catalogue IA FLUX)' },
             { key: 'freeVideoComposeForSubscribers', label: 'Vidéo 2.5D HD incluse pour abonnés' },
             { key: 'allowGeminiCopyEnrichment', label: 'Coach Réécriture Prompt par Gemini 3.5 Flash Lite' },
+            { key: 'allowAiVideoBlueprint', label: 'Activer « Réalisateur IA FLUX / fal.ai (Blueprint JSON) » en plus du mode gratuit' },
+            { key: 'allowHdVideoExport', label: 'Activer l’export Storyboard Full HD 1080p' },
             { key: 'pureAiVideoEnabled', label: 'Activer option payante « Vidéo IA Pure (Wan 2.1) »' },
             { key: 'autoPublishMutatedTemplates', label: 'Auto-créer templates mutés anonymisés (sources d’idées)' },
           ].map((toggle) => (
@@ -1399,6 +1413,187 @@ export function AdminAiStudioPanel({
             })()}
           </div>
         </div>
+
+        {(() => {
+          const FLUX_BP_PRESETS: Array<{ id: string; label: string; defaultCredits: number }> = [
+            { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini (Rapide & économe)', defaultCredits: 1 },
+            { id: 'meta-llama/llama-3.3-70b-instruct', label: 'Llama 3.3 70B (Open-source)', defaultCredits: 1 },
+            { id: 'deepseek/deepseek-chat', label: 'DeepSeek Chat (Rentable)', defaultCredits: 1 },
+            { id: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet (Créatif)', defaultCredits: 2 },
+            { id: 'openai/gpt-4o', label: 'GPT-4o (Direction pro max)', defaultCredits: 2 },
+          ];
+          const activeModel = (config.aiVideoBlueprintModel || 'openai/gpt-4o-mini').trim();
+          const isPresetSelected = FLUX_BP_PRESETS.some((p) => p.id === activeModel);
+          const modelPrices = config.aiVideoBlueprintModelPrices || {};
+          const fallbackCredits = Math.max(0, Math.min(50, Math.round(Number(config.aiVideoBlueprintCredits ?? 1))));
+          const activeModelCost = Object.prototype.hasOwnProperty.call(modelPrices, activeModel)
+            ? Math.max(0, Math.min(50, Math.round(Number(modelPrices[activeModel] ?? fallbackCredits))))
+            : fallbackCredits;
+
+          const updateModelPrice = (modelId: string, val: number) => {
+            const nextPrice = Math.max(0, Math.min(50, Math.round(Number(val) || 0)));
+            const nextPrices = { ...modelPrices, [modelId]: nextPrice };
+            setConfig({
+              ...config,
+              aiVideoBlueprintModelPrices: nextPrices,
+              ...(modelId === activeModel ? { aiVideoBlueprintCredits: nextPrice } : {}),
+            });
+          };
+
+          return (
+            <div className="space-y-3 pt-3 border-t border-slate-100 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-extrabold text-slate-800 flex items-center gap-2">
+                  Réalisateur IA (Blueprint JSON) — Moteur FLUX / fal.ai
+                  <span className="rounded-md bg-indigo-100 text-indigo-800 px-2 py-0.5 text-[10px] font-bold">
+                    Prix actif : {activeModelCost > 0 ? `${activeModelCost} cr.` : 'Gratuit'}
+                  </span>
+                </div>
+                <span className="text-[10px] text-slate-500">
+                  Utilise la clé serveur FAL_KEY / FLUX_API_KEY (fal-ai/any-llm)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Modèle prédéfini (fal.ai)</label>
+                  <select
+                    value={isPresetSelected ? activeModel : '__custom__'}
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') return;
+                      const nextModel = e.target.value;
+                      const preset = FLUX_BP_PRESETS.find((p) => p.id === nextModel);
+                      const nextPrice = Object.prototype.hasOwnProperty.call(modelPrices, nextModel)
+                        ? modelPrices[nextModel]
+                        : (preset?.defaultCredits ?? fallbackCredits);
+                      setConfig({
+                        ...config,
+                        aiVideoBlueprintModel: nextModel,
+                        aiVideoBlueprintCredits: nextPrice,
+                      });
+                    }}
+                    className="w-full h-10 rounded-xl border border-slate-300 px-3 font-semibold bg-white"
+                  >
+                    {FLUX_BP_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                    <option value="__custom__">Modèle personnalisé…</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">ID modèle actif (libre)</label>
+                  <input
+                    type="text"
+                    value={activeModel}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        aiVideoBlueprintModel: e.target.value.trim(),
+                      })
+                    }
+                    placeholder="openai/gpt-4o-mini"
+                    className="w-full h-10 rounded-xl border border-slate-300 px-3 font-mono text-[11px] font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Mode par défaut</label>
+                  <select
+                    value={config.aiVideoBlueprintDefaultMode || 'local'}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        aiVideoBlueprintDefaultMode: e.target.value === 'ai' ? 'ai' : 'local',
+                      })
+                    }
+                    className="w-full h-10 rounded-xl border border-slate-300 px-3 font-semibold bg-white"
+                  >
+                    <option value="local">Gratuit (Local · 0 cr.)</option>
+                    <option value="ai">Via IA (FLUX / fal.ai)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tarif secours / perso (cr.)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={fallbackCredits}
+                    onChange={(e) => {
+                      const v = Math.max(0, Math.min(50, Math.round(Number(e.target.value) || 0)));
+                      setConfig({
+                        ...config,
+                        aiVideoBlueprintCredits: v,
+                        ...(!isPresetSelected && activeModel
+                          ? { aiVideoBlueprintModelPrices: { ...modelPrices, [activeModel]: v } }
+                          : {}),
+                      });
+                    }}
+                    className="w-full h-10 rounded-xl border border-slate-300 px-3 font-mono font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Supplément « Full HD 1080p » (cr.)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={config.hdVideoExportExtraCredits ?? 1}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        hdVideoExportExtraCredits: Math.max(0, Math.min(20, Math.round(Number(e.target.value) || 0))),
+                      })
+                    }
+                    className="w-full h-10 rounded-xl border border-slate-300 px-3 font-mono font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <div className="text-[11px] font-bold text-slate-700 mb-2">
+                  Prix en crédits par modèle FLUX / fal.ai (0 = gratuit)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                  {FLUX_BP_PRESETS.map((p) => {
+                    const priceVal = Object.prototype.hasOwnProperty.call(modelPrices, p.id)
+                      ? modelPrices[p.id]
+                      : p.defaultCredits;
+                    const isActive = activeModel === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        className={`rounded-lg border p-2 bg-white ${
+                          isActive ? 'border-indigo-500 ring-1 ring-indigo-500/30' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="text-[10px] font-bold text-slate-800 truncate" title={p.id}>
+                          {p.id.split('/').pop()}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={0}
+                            max={50}
+                            value={priceVal}
+                            onChange={(e) => updateModelPrice(p.id, Number(e.target.value))}
+                            className="w-full h-8 rounded-lg border border-slate-300 px-2 font-mono text-xs font-bold"
+                          />
+                          <span className="text-[10px] font-semibold text-slate-500 shrink-0">cr.</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div>

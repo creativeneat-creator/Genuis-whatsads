@@ -151,10 +151,20 @@ import {
   type BlueprintAspectRatio,
 } from '../../src/lib/studioVideoBlueprint.ts';
 import {
+  normalizeStoryboardFitMode,
+  normalizeStoryboardMotionPreset,
+  normalizeStoryboardQuality,
+  normalizeStoryboardTransition,
   renderMultiClipStoryboardVideo,
   saveUploadedStoryboardImageBuffer,
   type StoryboardClipInput,
 } from '../modules/ai-studio/studioStoryboardRenderer.service.ts';
+import {
+  FLUX_BLUEPRINT_MODEL_PRESETS,
+  generateAiVideoBlueprintWithFlux,
+  isFluxBlueprintConfigured,
+  resolveFluxBlueprintCreditCost,
+} from '../modules/ai-studio/studioBlueprintAi.service.ts';
 import {
   normalizeCaptionPosition,
   normalizeCaptionStyle,
@@ -5232,31 +5242,144 @@ aiStudioRouter.post('/admin/templates/batch-delete', authenticateSession, requir
 // 11. Montage Vidéo Pro (Lightweight Server FFmpeg Editor + Anti-Leak Lock)
 // ============================================================================
 aiStudioRouter.get('/video/blueprint-recipes', authenticateSession, (_req: AuthRequest, res) => {
-  res.json({ recipes: VIDEO_BLUEPRINT_RECIPES });
+  const cfg = getAiStudioAdminConfig();
+  const activeCost = resolveFluxBlueprintCreditCost({
+    model: cfg.aiVideoBlueprintModel,
+    fallbackCredits: cfg.aiVideoBlueprintCredits,
+    modelPrices: cfg.aiVideoBlueprintModelPrices,
+  });
+  res.json({
+    recipes: VIDEO_BLUEPRINT_RECIPES,
+    aiConfig: {
+      enabled: cfg.allowAiVideoBlueprint,
+      creditsCost: activeCost,
+      model: cfg.aiVideoBlueprintModel,
+      modelPrices: cfg.aiVideoBlueprintModelPrices,
+      modelPresets: FLUX_BLUEPRINT_MODEL_PRESETS,
+      defaultMode: cfg.aiVideoBlueprintDefaultMode,
+      fluxConfigured: isFluxBlueprintConfigured(),
+    },
+  });
 });
 
-aiStudioRouter.post('/video/blueprint', authenticateSession, (req: AuthRequest, res) => {
+aiStudioRouter.post('/video/blueprint', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    const cfg = getAiStudioAdminConfig();
+    if (!cfg.enabled) {
+      res.status(503).json({ error: 'AI Studio est temporairement en maintenance.' });
+      return;
+    }
+
+    const userId = req.user!.id;
+    const userRole = req.user!.role;
     const b = (req.body || {}) as Record<string, unknown>;
+    const engine: 'local' | 'ai' = b.engine === 'ai' ? 'ai' : 'local';
     const aspectRatio =
       b.aspectRatio === '1:1' || b.aspectRatio === '16:9' || b.aspectRatio === '9:16'
         ? (b.aspectRatio as BlueprintAspectRatio)
         : undefined;
-    const { blueprint, summary } = buildVideoBlueprintFromPrompt({
-      prompt: typeof b.prompt === 'string' ? b.prompt.slice(0, 600) : undefined,
+    const commonInput = {
+      prompt: typeof b.prompt === 'string' ? b.prompt.slice(0, 800) : undefined,
       recipeId: typeof b.recipeId === 'string' ? b.recipeId.slice(0, 64) : undefined,
       sourceDurationSec:
         typeof b.sourceDurationSec === 'number' && Number.isFinite(b.sourceDurationSec)
           ? b.sourceDurationSec
           : undefined,
       aspectRatio,
-      brandName: typeof b.brandName === 'string' ? b.brandName : undefined,
-      headline: typeof b.headline === 'string' ? b.headline : undefined,
-      subtitle: typeof b.subtitle === 'string' ? b.subtitle : undefined,
-      badgeText: typeof b.badgeText === 'string' ? b.badgeText : undefined,
-      priceTag: typeof b.priceTag === 'string' ? b.priceTag : undefined,
-      ctaLabel: typeof b.ctaLabel === 'string' ? b.ctaLabel : undefined,
-    });
+      brandName: typeof b.brandName === 'string' ? b.brandName.slice(0, 60) : undefined,
+      headline: typeof b.headline === 'string' ? b.headline.slice(0, 120) : undefined,
+      subtitle: typeof b.subtitle === 'string' ? b.subtitle.slice(0, 160) : undefined,
+      badgeText: typeof b.badgeText === 'string' ? b.badgeText.slice(0, 50) : undefined,
+      priceTag: typeof b.priceTag === 'string' ? b.priceTag.slice(0, 40) : undefined,
+      ctaLabel: typeof b.ctaLabel === 'string' ? b.ctaLabel.slice(0, 50) : undefined,
+    };
+
+    let blueprint: ReturnType<typeof buildVideoBlueprintFromPrompt>['blueprint'];
+    let summary: string;
+    let aiReasoning: string | null = null;
+    let modelUsed: string | null = null;
+    let creditsSpent = 0;
+
+    if (engine === 'ai') {
+      if (!cfg.allowAiVideoBlueprint) {
+        res.status(403).json({
+          error:
+            'Le mode Réalisateur IA (FLUX / fal.ai) est désactivé par l’administrateur. Utilisez le mode Gratuit (Local).',
+        });
+        return;
+      }
+
+      const aiCost = resolveFluxBlueprintCreditCost({
+        model: cfg.aiVideoBlueprintModel,
+        fallbackCredits: cfg.aiVideoBlueprintCredits,
+        modelPrices: cfg.aiVideoBlueprintModelPrices,
+      });
+      if (aiCost > 0) {
+        try {
+          assertCanAffordCombinedStudioCost({
+            userId,
+            userRole,
+            cost: aiCost,
+            allowFreeTrial: false,
+            actionLabel: `Réalisateur IA FLUX (${cfg.aiVideoBlueprintModel})`,
+          });
+        } catch (creditErr) {
+          res.status(402).json({
+            error:
+              creditErr instanceof Error
+                ? creditErr.message
+                : 'Crédits insuffisants pour le Réalisateur IA FLUX. Utilisez le mode Gratuit (Local).',
+          });
+          return;
+        }
+      }
+
+      let aiResult: Awaited<ReturnType<typeof generateAiVideoBlueprintWithFlux>>;
+      try {
+        aiResult = await generateAiVideoBlueprintWithFlux({
+          model: cfg.aiVideoBlueprintModel,
+          ...commonInput,
+        });
+      } catch (aiErr) {
+        const msg = aiErr instanceof Error ? aiErr.message : 'Erreur du moteur Réalisateur IA FLUX / fal.ai.';
+        const status =
+          msg.includes('FAL_KEY') || msg.includes('FLUX_API_KEY')
+            ? 503
+            : msg.includes('429')
+              ? 429
+              : 502;
+        res.status(status).json({ error: msg });
+        return;
+      }
+
+      if (aiCost > 0) {
+        const billingRes = consumeComposedVideoBillingAtomic({
+          userId,
+          userRole,
+          allowFreeTrial: false,
+          steps: [
+            {
+              mode: 'prompt_rewrite_ai',
+              assetId: `blueprint_${randomUUID().slice(0, 12)}`,
+              cost: aiCost,
+              notePrefix: `Réalisateur IA FLUX (${aiResult.modelUsed})`,
+              incrementTotalUnlocked: false,
+            },
+          ],
+        });
+        creditsSpent = billingRes.totalPermanentCreditsSpent;
+        schedulePostgresTablesSync(['ai_studio_wallets', 'ai_studio_transactions'], 250);
+      }
+
+      blueprint = aiResult.blueprint;
+      summary = aiResult.summary;
+      aiReasoning = aiResult.aiReasoning;
+      modelUsed = aiResult.modelUsed;
+    } else {
+      const localRes = buildVideoBlueprintFromPrompt(commonInput);
+      blueprint = localRes.blueprint;
+      summary = localRes.summary;
+    }
 
     // Pick a real royalty-free track matching the blueprint mood from the built-in audio catalog
     let recommendedAudioTrackId: string | null = null;
@@ -5274,6 +5397,11 @@ aiStudioRouter.post('/video/blueprint', authenticateSession, (req: AuthRequest, 
       blueprint,
       summary,
       recommendedAudioTrackId,
+      engineUsed: engine,
+      providerUsed: engine === 'ai' ? 'fal_flux' : 'local',
+      modelUsed,
+      creditsSpent,
+      aiReasoning,
     });
   } catch (err: unknown) {
     res.status(400).json({
@@ -5824,10 +5952,22 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
       draftId,
       clips: rawClips,
       aspectRatio,
+      quality: rawQuality,
+      transition: rawTransition,
+      transitionDurationSec: rawTransitionDur,
+      fitMode: rawFitMode,
+      motionPreset: rawMotionPreset,
+      speed: rawSpeed,
       colorFilter,
       accentColor,
+      keepOriginalAudio: rawKeepOriginalAudio,
+      originalVolume: rawOriginalVolume,
+      autoDucking: rawAutoDucking,
+      audioFadeOut: rawAudioFadeOut,
       audioTrackId,
       musicVolume,
+      voiceoverAssetId,
+      voiceoverVolume,
       captionsEnabled,
       captionStyle,
       captionPosition,
@@ -5845,6 +5985,22 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
       res.status(400).json({ error: 'Maximum 8 clips autorisés par montage multi-clips.' });
       return;
     }
+
+    const quality = normalizeStoryboardQuality(rawQuality);
+    if (quality === 'hd' && !cfg.allowHdVideoExport) {
+      res.status(403).json({
+        error: 'L’export Full HD 1080p est désactivé par l’administrateur. Sélectionnez la qualité Rapide.',
+      });
+      return;
+    }
+
+    const transition = normalizeStoryboardTransition(rawTransition);
+    const fitMode = normalizeStoryboardFitMode(rawFitMode);
+    const motionPreset = normalizeStoryboardMotionPreset(rawMotionPreset);
+    const speed =
+      typeof rawSpeed === 'number' && Number.isFinite(rawSpeed)
+        ? Math.max(0.75, Math.min(1.5, rawSpeed))
+        : 1.0;
 
     const clips: StoryboardClipInput[] = [];
     for (const item of rawClips) {
@@ -5896,19 +6052,21 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
     }
 
     const wallet = ensureAiStudioWallet(userId);
-    const editorCreditCost = computeUnlockCreditCost({
+    const baseEditorCost = computeUnlockCreditCost({
       mode: 'video_editor',
       assetKind: 'video',
       planCode: wallet.planCode,
     });
+    const hdExtraCost = quality === 'hd' ? Math.max(0, Math.round(cfg.hdVideoExportExtraCredits || 0)) : 0;
+    const editorCreditCost = baseEditorCost + hdExtraCost;
 
     try {
       assertCanAffordCombinedStudioCost({
         userId,
         userRole,
         cost: editorCreditCost,
-        allowFreeTrial: editorCreditCost === 1,
-        actionLabel: 'Montage Multi-Clips & Sous-titres',
+        allowFreeTrial: baseEditorCost === 1 && hdExtraCost === 0,
+        actionLabel: quality === 'hd' ? 'Montage Multi-Clips Full HD 1080p' : 'Montage Multi-Clips & Sous-titres',
       });
     } catch (creditErr) {
       res.status(402).json({
@@ -5921,7 +6079,7 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
       aspectRatio === '1:1' || aspectRatio === '16:9' ? aspectRatio : '9:16';
     const estimatedTotalSec = Math.min(
       60,
-      Math.max(5, Math.ceil(clips.reduce((sum, c) => sum + c.durationSec, 0)))
+      Math.max(5, Math.ceil(clips.reduce((sum, c) => sum + c.durationSec, 0) / speed))
     );
 
     let musicBuffer: Buffer | null = null;
@@ -5934,6 +6092,20 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
       musicBuffer = trRes.buffer;
     }
 
+    let voiceoverBuffer: Buffer | null = null;
+    if (typeof voiceoverAssetId === 'string' && voiceoverAssetId.trim()) {
+      try {
+        const voRes = await resolveStudioAudioTrackBuffer({
+          userId,
+          trackId: voiceoverAssetId.trim(),
+          durationSec: estimatedTotalSec,
+        });
+        voiceoverBuffer = voRes.buffer;
+      } catch {
+        voiceoverBuffer = null;
+      }
+    }
+
     const safeCaptionsEnabled = Boolean(captionsEnabled);
     const safeCaptionStyle = normalizeCaptionStyle(captionStyle);
     const safeCaptionPosition = normalizeCaptionPosition(captionPosition);
@@ -5943,12 +6115,27 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
       userId,
       clips,
       aspectRatio: targetRatio,
+      quality,
+      transition,
+      transitionDurationSec:
+        typeof rawTransitionDur === 'number' && Number.isFinite(rawTransitionDur) ? rawTransitionDur : 0.4,
+      fitMode,
+      motionPreset,
+      speed,
       colorFilter: VALID_VIDEO_GRADES.has(String(colorFilter || ''))
         ? (String(colorFilter) as VideoColorGradeId)
         : 'none',
       accentColor: typeof accentColor === 'string' ? accentColor : '#10b981',
+      keepOriginalAudio: rawKeepOriginalAudio !== false,
+      originalVolume:
+        typeof rawOriginalVolume === 'number' && Number.isFinite(rawOriginalVolume) ? rawOriginalVolume : 0.9,
+      autoDucking: rawAutoDucking !== false,
+      audioFadeOut: rawAudioFadeOut !== false,
       musicBuffer,
       musicVolume: typeof musicVolume === 'number' && Number.isFinite(musicVolume) ? musicVolume : 0.4,
+      voiceoverBuffer,
+      voiceoverVolume:
+        typeof voiceoverVolume === 'number' && Number.isFinite(voiceoverVolume) ? voiceoverVolume : 1.0,
       captionsEnabled: safeCaptionsEnabled && safeCues.length > 0,
       captionStyle: safeCaptionStyle,
       captionPosition: safeCaptionPosition,
@@ -5969,6 +6156,17 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
       uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }),
     ]);
 
+    // CRITICAL billing safety: never debit credits if Backblaze B2 upload failed
+    if (!r2.uploaded || !r2Preview.uploaded) {
+      if (r2.uploaded) await deleteFromCloudflareR2(objectKey, r2.provider).catch(() => {});
+      if (r2Preview.uploaded) await deleteFromCloudflareR2(previewVideoKey, r2Preview.provider).catch(() => {});
+      res.status(503).json({
+        error:
+          'Stockage média Backblaze B2 indisponible : aucun crédit n’a été débité. Réessayez dans un instant ou utilisez l’export Local 0 Mo.',
+      });
+      return;
+    }
+
     const guardedVideoUrl = `/api/v1/campaigns/media/asset/${videoMediaId}`;
     const now = new Date().toISOString();
     const isDraftDefer = Boolean(deferPermanentStorage || !resolvedBinding.resolvedCampaignId);
@@ -5981,7 +6179,8 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
         : typeof brandName === 'string' && brandName.trim()
         ? `${brandName.trim().slice(0, 40)} · Storyboard`
         : 'Storyboard Multi-Clips';
-    const cleanTitle = `${baseLabel} (${targetRatio} · ${rendered.durationSec}s)`;
+    const qualityTag = quality === 'hd' ? ' · 1080p HD' : '';
+    const cleanTitle = `${baseLabel} (${targetRatio} · ${rendered.durationSec}s${qualityTag})`;
 
     let payloadResult: {
       id: string;
@@ -6008,7 +6207,7 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
         const billingRes = consumeComposedVideoBillingAtomic({
           userId,
           userRole,
-          allowFreeTrial: editorCreditCost === 1,
+          allowFreeTrial: baseEditorCost === 1 && hdExtraCost === 0,
           steps:
             editorCreditCost > 0
               ? [
@@ -6016,7 +6215,7 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
                     mode: 'video_editor',
                     assetId: videoAssetId,
                     cost: editorCreditCost,
-                    notePrefix: `Storyboard ${rendered.clipCount} clips (${rendered.durationSec}s · ${targetRatio})`,
+                    notePrefix: `Storyboard ${rendered.clipCount} clips (${rendered.durationSec}s · ${targetRatio}${qualityTag})`,
                     incrementTotalUnlocked: true,
                   },
                 ]
@@ -6077,7 +6276,7 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
           targetRatio,
           cleanTitle,
           billingRes.totalChargedUnits,
-          JSON.stringify({ video: outPayload, clipCount: rendered.clipCount, captionCount: rendered.captionCount }),
+          JSON.stringify({ video: outPayload, clipCount: rendered.clipCount, captionCount: rendered.captionCount, quality, transition }),
           now,
           now
         );
@@ -6090,7 +6289,7 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
             unlocked_media_asset_id, unlocked_url, linked_audio_asset_id,
             thumbnail_preview_base64, template_id, motion_preset, expires_at, storage_purged,
             metadata_json, created_at, unlocked_at
-          ) VALUES (?, ?, ?, ?, ?, 'video', ?, 'video_editor', ?, 'video/mp4', ?, ?, ?, ?, 'preview_locked', 0, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, NULL, 'ken_burns_zoom', ?, 0, ?, ?, NULL)
+          ) VALUES (?, ?, ?, ?, ?, 'video', ?, 'video_editor', ?, 'video/mp4', ?, ?, ?, ?, 'preview_locked', 0, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, NULL, ?, ?, 0, ?, ?, NULL)
         `).run(
           videoAssetId,
           videoJobId,
@@ -6104,11 +6303,12 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
           rendered.durationSec,
           rendered.buffer.byteLength,
           `WA_SB_PREV_${videoAssetId.slice(0, 8).toUpperCase()}`,
-          r2Preview.uploaded ? previewVideoKey : null,
+          previewVideoKey,
           videoMediaId,
           guardedVideoUrl,
           typeof audioTrackId === 'string' && audioTrackId ? audioTrackId : null,
           rendered.thumbnailBase64 || null,
+          motionPreset,
           expiresAt,
           JSON.stringify({
             storyboardMultiClip: true,
@@ -6117,6 +6317,11 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
             captionStyle: safeCaptionStyle,
             captionPosition: safeCaptionPosition,
             colorFilter: colorFilter || 'none',
+            quality,
+            transition,
+            fitMode,
+            speed,
+            storageProvider: r2.provider,
           }),
           now
         );
@@ -6128,8 +6333,8 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
         return outPayload;
       });
     } catch (txErr) {
-      if (r2.uploaded) await deleteFromCloudflareR2(objectKey).catch(() => {});
-      if (r2Preview.uploaded) await deleteFromCloudflareR2(previewVideoKey).catch(() => {});
+      await deleteFromCloudflareR2(objectKey, r2.provider).catch(() => {});
+      await deleteFromCloudflareR2(previewVideoKey, r2Preview.provider).catch(() => {});
       throw txErr;
     }
 
@@ -6138,6 +6343,8 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
       video: payloadResult,
       clipCount: rendered.clipCount,
       captionCount: rendered.captionCount,
+      quality,
+      transition,
     });
   } catch (err: unknown) {
     res
@@ -6146,8 +6353,88 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
   }
 });
 
+// Lightweight async job store for multi-format & A/B export packs (prevents HTTP timeouts on proxies/Cloud Run)
+interface ExportPackJobState {
+  jobId: string;
+  packId: string;
+  userId: string;
+  mode: 'formats' | 'ab_variants';
+  status: 'processing' | 'completed' | 'failed';
+  totalItems: number;
+  completedItems: number;
+  progressPct: number;
+  stageLabel: string;
+  items: Array<{
+    variantId: string;
+    variantLabel: string;
+    shortTag: string;
+    aspectRatio: StudioExportAspectRatio;
+    captionCount: number;
+    video: {
+      id: string;
+      mediaAssetId: string;
+      campaignId: string | null;
+      draftId: string | null;
+      previewUrl: string;
+      secureUrl: string;
+      title: string;
+      mode: AiStudioMode;
+      aspectRatio: StudioAspectRatio;
+      width: number;
+      height: number;
+      durationSec: number;
+      sizeBytes: number;
+      creditsSpent: number;
+      monthlyQuotaSpent: number;
+      expiresAt: string;
+      thumbnailPreviewDataUrl: string | null;
+    };
+  }>;
+  error: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+const exportPackJobs = new Map<string, ExportPackJobState>();
+
+function pruneOldExportPackJobs() {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [id, st] of exportPackJobs.entries()) {
+    if (st.updatedAtMs < cutoff) {
+      exportPackJobs.delete(id);
+    }
+  }
+}
+
+aiStudioRouter.get('/video-editor/export-pack/jobs/:jobId', authenticateSession, (req: AuthRequest, res) => {
+  pruneOldExportPackJobs();
+  const job = exportPackJobs.get(req.params.jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Tâche d’export introuvable ou expirée.' });
+    return;
+  }
+  const isAdmin = ADMIN_ROLES.includes(req.user!.role);
+  if (job.userId !== req.user!.id && !isAdmin) {
+    res.status(403).json({ error: 'Accès interdit à cette tâche d’export.' });
+    return;
+  }
+  res.json({
+    jobId: job.jobId,
+    packId: job.packId,
+    mode: job.mode,
+    status: job.status,
+    totalItems: job.totalItems,
+    completedItems: job.completedItems,
+    progressPct: job.progressPct,
+    stageLabel: job.stageLabel,
+    items: job.status === 'completed' ? job.items : [],
+    error: job.error,
+  });
+});
+
 aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req: AuthRequest, res) => {
   try {
+    pruneOldExportPackJobs();
     const cfg = getAiStudioAdminConfig();
     if (!cfg.enabled) {
       res.status(503).json({ error: 'AI Studio est temporairement en maintenance.' });
@@ -6165,10 +6452,22 @@ aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req
       primaryAspectRatio: rawPrimaryRatio,
       formats: rawFormats,
       variantIds: rawVariantIds,
+      quality: rawQuality,
+      transition: rawTransition,
+      transitionDurationSec: rawTransitionDur,
+      fitMode: rawFitMode,
+      motionPreset: rawMotionPreset,
+      speed: rawSpeed,
       colorFilter,
       accentColor,
+      keepOriginalAudio: rawKeepOriginalAudio,
+      originalVolume: rawOriginalVolume,
+      autoDucking: rawAutoDucking,
+      audioFadeOut: rawAudioFadeOut,
       audioTrackId,
       musicVolume,
+      voiceoverAssetId,
+      voiceoverVolume,
       captionsEnabled,
       captionStyle,
       captionPosition,
@@ -6177,6 +6476,7 @@ aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req
       headline,
       priceTag,
       deferPermanentStorage,
+      async: rawAsync,
     } = body;
 
     if (!Array.isArray(rawClips) || rawClips.length === 0) {
@@ -6187,6 +6487,22 @@ aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req
       res.status(400).json({ error: 'Maximum 8 clips autorisés par pack.' });
       return;
     }
+
+    const quality = normalizeStoryboardQuality(rawQuality);
+    if (quality === 'hd' && !cfg.allowHdVideoExport) {
+      res.status(403).json({
+        error: 'L’export Full HD 1080p est désactivé par l’administrateur. Sélectionnez la qualité Rapide.',
+      });
+      return;
+    }
+
+    const transition = normalizeStoryboardTransition(rawTransition);
+    const fitMode = normalizeStoryboardFitMode(rawFitMode);
+    const motionPreset = normalizeStoryboardMotionPreset(rawMotionPreset);
+    const speed =
+      typeof rawSpeed === 'number' && Number.isFinite(rawSpeed)
+        ? Math.max(0.75, Math.min(1.5, rawSpeed))
+        : 1.0;
 
     const clips: StoryboardClipInput[] = [];
     for (const item of rawClips) {
@@ -6215,7 +6531,7 @@ aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req
 
     const estimatedTotalSec = Math.min(
       60,
-      Math.max(5, Math.ceil(clips.reduce((sum, c) => sum + c.durationSec, 0)))
+      Math.max(5, Math.ceil(clips.reduce((sum, c) => sum + c.durationSec, 0) / speed))
     );
     const safeCaptionsEnabled = Boolean(captionsEnabled);
     const safeCaptionStyle = normalizeCaptionStyle(captionStyle);
@@ -6263,11 +6579,13 @@ aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req
     }
 
     const wallet = ensureAiStudioWallet(userId);
-    const unitCost = computeUnlockCreditCost({
+    const baseUnitCost = computeUnlockCreditCost({
       mode: 'video_editor',
       assetKind: 'video',
       planCode: wallet.planCode,
     });
+    const hdExtraCost = quality === 'hd' ? Math.max(0, Math.round(cfg.hdVideoExportExtraCredits || 0)) : 0;
+    const unitCost = baseUnitCost + hdExtraCost;
     const totalCost = unitCost * plan.length;
 
     try {
@@ -6275,7 +6593,7 @@ aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req
         userId,
         userRole,
         cost: totalCost,
-        allowFreeTrial: totalCost === 1,
+        allowFreeTrial: baseUnitCost === 1 && hdExtraCost === 0 && plan.length === 1,
         actionLabel: packMode === 'ab_variants' ? 'Variantes A/B Vidéo' : 'Pack Multi-Format Vidéo',
       });
     } catch (creditErr) {
@@ -6285,277 +6603,365 @@ aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req
       return;
     }
 
-    let musicBuffer: Buffer | null = null;
-    if (typeof audioTrackId === 'string' && audioTrackId.trim()) {
-      const trRes = await resolveStudioAudioTrackBuffer({
-        userId,
-        trackId: audioTrackId.trim(),
-        durationSec: estimatedTotalSec,
-      });
-      musicBuffer = trRes.buffer;
-    }
-
     const packId = randomUUID();
-    const uploadedKeys: string[] = [];
-    const prepared: Array<{
-      jobPlan: (typeof plan)[number];
-      rendered: Awaited<ReturnType<typeof renderMultiClipStoryboardVideo>>;
-      videoAssetId: string;
-      videoJobId: string;
-      videoMediaId: string;
-      objectKey: string;
-      previewVideoKey: string;
-      r2Provider: string;
-      r2PreviewUploaded: boolean;
-      guardedVideoUrl: string;
-      cleanTitle: string;
-    }> = [];
+    const jobId = randomUUID();
+    const jobState: ExportPackJobState = {
+      jobId,
+      packId,
+      userId,
+      mode: packMode,
+      status: 'processing',
+      totalItems: plan.length,
+      completedItems: 0,
+      progressPct: 5,
+      stageLabel: 'Préparation de la file de rendu...',
+      items: [],
+      error: null,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
 
-    const baseLabel =
-      typeof brandName === 'string' && brandName.trim()
-        ? brandName.trim().slice(0, 36)
-        : packMode === 'ab_variants'
-        ? 'Variante Vidéo'
-        : 'Pack Vidéo';
-
-    // Render sequentially to keep Render peak RAM minimal
-    try {
-      for (const jobPlan of plan) {
-        const rendered = await renderMultiClipStoryboardVideo({
+    const runPackWorker = async (): Promise<ExportPackJobState['items']> => {
+      let musicBuffer: Buffer | null = null;
+      if (typeof audioTrackId === 'string' && audioTrackId.trim()) {
+        jobState.stageLabel = 'Chargement de la piste musicale...';
+        jobState.updatedAtMs = Date.now();
+        const trRes = await resolveStudioAudioTrackBuffer({
           userId,
-          clips,
-          aspectRatio: jobPlan.aspectRatio,
-          colorFilter: jobPlan.colorFilter,
-          accentColor: typeof accentColor === 'string' ? accentColor : '#10b981',
-          musicBuffer,
-          musicVolume: typeof musicVolume === 'number' && Number.isFinite(musicVolume) ? musicVolume : 0.4,
-          captionsEnabled: safeCaptionsEnabled && jobPlan.captionCues.length > 0,
-          captionStyle: jobPlan.captionStyle,
-          captionPosition: safeCaptionPosition,
-          captionCues: jobPlan.captionCues,
+          trackId: audioTrackId.trim(),
+          durationSec: estimatedTotalSec,
         });
-
-        const previewBuffer = await generateWatermarkedPreviewVideo(
-          rendered.buffer,
-          rendered.width,
-          rendered.height
-        );
-
-        const videoAssetId = randomUUID();
-        const videoJobId = randomUUID();
-        const videoMediaId = randomUUID();
-        const objectKey = `whatsads/ads/${userId}/${videoMediaId}_pack_${jobPlan.index}.mp4`;
-        const previewVideoKey = `whatsads/studio-temp/${userId}/${videoAssetId}_preview.mp4`;
-
-        const [r2, r2Preview] = await Promise.all([
-          uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }),
-          uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }),
-        ]);
-        if (r2.uploaded) uploadedKeys.push(objectKey);
-        if (r2Preview.uploaded) uploadedKeys.push(previewVideoKey);
-
-        prepared.push({
-          jobPlan,
-          rendered,
-          videoAssetId,
-          videoJobId,
-          videoMediaId,
-          objectKey,
-          previewVideoKey,
-          r2Provider: r2.provider,
-          r2PreviewUploaded: r2Preview.uploaded,
-          guardedVideoUrl: `/api/v1/campaigns/media/asset/${videoMediaId}`,
-          cleanTitle: `${baseLabel} · ${jobPlan.titleSuffix} (${rendered.durationSec}s)`,
-        });
+        musicBuffer = trRes.buffer;
       }
-    } catch (renderErr) {
-      await Promise.all(uploadedKeys.map((k) => deleteFromCloudflareR2(k).catch(() => {})));
-      throw renderErr;
-    }
 
-    const now = new Date().toISOString();
-    const isDraftDefer = Boolean(deferPermanentStorage || !resolvedBinding.resolvedCampaignId);
-    const retentionDays = isDraftDefer ? 1 : Math.max(7, cfg.retentionDays || 30);
-    const storageTier = isDraftDefer ? 'ephemeral_24h' : 'committed_30d';
-    const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString();
-
-    let items: Array<{
-      variantId: string;
-      variantLabel: string;
-      shortTag: string;
-      aspectRatio: StudioExportAspectRatio;
-      video: {
-        id: string;
-        mediaAssetId: string;
-        campaignId: string | null;
-        draftId: string | null;
-        previewUrl: string;
-        secureUrl: string;
-        title: string;
-        mode: AiStudioMode;
-        aspectRatio: StudioAspectRatio;
-        width: number;
-        height: number;
-        durationSec: number;
-        sizeBytes: number;
-        creditsSpent: number;
-        monthlyQuotaSpent: number;
-        expiresAt: string;
-        thumbnailPreviewDataUrl: string | null;
-      };
-    }> = [];
-
-    try {
-      items = withTransaction((txDb) => {
-        const billingSteps =
-          unitCost > 0
-            ? prepared.map((p) => ({
-                mode: 'video_editor' as AiStudioMode,
-                assetId: p.videoAssetId,
-                cost: unitCost,
-                notePrefix: `${packMode === 'ab_variants' ? 'Variante' : 'Format'} ${p.jobPlan.shortTag} (${p.rendered.durationSec}s)`,
-                incrementTotalUnlocked: true,
-              }))
-            : [];
-
-        const billingRes = consumeComposedVideoBillingAtomic({
-          userId,
-          userRole,
-          allowFreeTrial: totalCost === 1,
-          steps: billingSteps,
-        });
-
-        const count = Math.max(1, prepared.length);
-        const baseCredits = Math.floor(billingRes.totalPermanentCreditsSpent / count);
-        const remCredits = billingRes.totalPermanentCreditsSpent - baseCredits * count;
-        const baseQuota = Math.floor(billingRes.totalMonthlySpent / count);
-        const remQuota = billingRes.totalMonthlySpent - baseQuota * count;
-        const outItems: typeof items = [];
-
-        for (let idx = 0; idx < prepared.length; idx++) {
-          const p = prepared[idx];
-          const itemCredits = baseCredits + (idx < remCredits ? 1 : 0);
-          const itemQuota = baseQuota + (idx < remQuota ? 1 : 0);
-          txDb.prepare(`
-            INSERT INTO media_assets (
-              id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
-              data_base64, resource_type, mime_type, size_bytes, moderation_status,
-              expires_at, storage_tier, storage_purged, created_at
-            ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'video', 'video/mp4', ?, 'approved', ?, ?, 0, ?)
-          `).run(
-            p.videoMediaId,
+      let voiceoverBuffer: Buffer | null = null;
+      if (typeof voiceoverAssetId === 'string' && voiceoverAssetId.trim()) {
+        try {
+          const voRes = await resolveStudioAudioTrackBuffer({
             userId,
-            p.r2Provider,
-            p.objectKey,
-            p.guardedVideoUrl,
-            p.rendered.buffer.byteLength,
-            expiresAt,
-            storageTier,
-            now
+            trackId: voiceoverAssetId.trim(),
+            durationSec: estimatedTotalSec,
+          });
+          voiceoverBuffer = voRes.buffer;
+        } catch {
+          voiceoverBuffer = null;
+        }
+      }
+
+      const uploadedObjects: Array<{ key: string; provider: string }> = [];
+      const prepared: Array<{
+        jobPlan: (typeof plan)[number];
+        rendered: Awaited<ReturnType<typeof renderMultiClipStoryboardVideo>>;
+        videoAssetId: string;
+        videoJobId: string;
+        videoMediaId: string;
+        objectKey: string;
+        previewVideoKey: string;
+        r2Provider: string;
+        guardedVideoUrl: string;
+        cleanTitle: string;
+      }> = [];
+
+      const baseLabel =
+        typeof brandName === 'string' && brandName.trim()
+          ? brandName.trim().slice(0, 36)
+          : packMode === 'ab_variants'
+          ? 'Variante Vidéo'
+          : 'Pack Vidéo';
+      const qualityTag = quality === 'hd' ? ' · 1080p HD' : '';
+
+      try {
+        for (let idx = 0; idx < plan.length; idx++) {
+          const jobPlan = plan[idx];
+          jobState.stageLabel = `Rendu ${idx + 1}/${plan.length} (${jobPlan.shortTag})${qualityTag}...`;
+          jobState.progressPct = Math.min(85, Math.round(10 + (idx / plan.length) * 72));
+          jobState.updatedAtMs = Date.now();
+
+          const rendered = await renderMultiClipStoryboardVideo({
+            userId,
+            clips,
+            aspectRatio: jobPlan.aspectRatio,
+            quality,
+            transition,
+            transitionDurationSec:
+              typeof rawTransitionDur === 'number' && Number.isFinite(rawTransitionDur) ? rawTransitionDur : 0.4,
+            fitMode,
+            motionPreset,
+            speed,
+            colorFilter: jobPlan.colorFilter,
+            accentColor: typeof accentColor === 'string' ? accentColor : '#10b981',
+            keepOriginalAudio: rawKeepOriginalAudio !== false,
+            originalVolume:
+              typeof rawOriginalVolume === 'number' && Number.isFinite(rawOriginalVolume) ? rawOriginalVolume : 0.9,
+            autoDucking: rawAutoDucking !== false,
+            audioFadeOut: rawAudioFadeOut !== false,
+            musicBuffer,
+            musicVolume: typeof musicVolume === 'number' && Number.isFinite(musicVolume) ? musicVolume : 0.4,
+            voiceoverBuffer,
+            voiceoverVolume:
+              typeof voiceoverVolume === 'number' && Number.isFinite(voiceoverVolume) ? voiceoverVolume : 1.0,
+            captionsEnabled: safeCaptionsEnabled && jobPlan.captionCues.length > 0,
+            captionStyle: jobPlan.captionStyle,
+            captionPosition: safeCaptionPosition,
+            captionCues: jobPlan.captionCues,
+          });
+
+          const previewBuffer = await generateWatermarkedPreviewVideo(
+            rendered.buffer,
+            rendered.width,
+            rendered.height
           );
 
-          const videoPayload = {
-            id: p.videoAssetId,
-            mediaAssetId: p.videoMediaId,
-            campaignId: resolvedBinding.resolvedCampaignId,
-            draftId: resolvedBinding.resolvedDraftId,
-            previewUrl: `/api/v1/ai-studio/preview/${p.videoAssetId}`,
-            secureUrl: p.guardedVideoUrl,
-            title: p.cleanTitle,
-            mode: 'video_editor' as AiStudioMode,
-            aspectRatio: p.jobPlan.aspectRatio,
-            width: p.rendered.width,
-            height: p.rendered.height,
-            durationSec: p.rendered.durationSec,
-            sizeBytes: p.rendered.buffer.byteLength,
-            creditsSpent: itemCredits,
-            monthlyQuotaSpent: itemQuota,
-            expiresAt,
-            thumbnailPreviewDataUrl: p.rendered.thumbnailBase64
-              ? `data:image/jpeg;base64,${p.rendered.thumbnailBase64}`
-              : null,
-          };
+          const videoAssetId = randomUUID();
+          const videoJobId = randomUUID();
+          const videoMediaId = randomUUID();
+          const objectKey = `whatsads/ads/${userId}/${videoMediaId}_pack_${jobPlan.index}.mp4`;
+          const previewVideoKey = `whatsads/studio-temp/${userId}/${videoAssetId}_preview.mp4`;
 
-          txDb.prepare(`
-            INSERT INTO ai_studio_jobs (
-              id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
-              prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial,
-              progress_pct, stage_label, result_json, created_at, completed_at
-            ) VALUES (?, ?, ?, ?, 'video_editor', 'general', ?, ?, 1, 'completed', 'whatsads_ffmpeg_pack', ?, 0, 100, 'Pack exporté !', ?, ?, ?)
-          `).run(
-            p.videoJobId,
-            userId,
-            resolvedBinding.resolvedCampaignId,
-            resolvedBinding.resolvedDraftId,
-            p.jobPlan.aspectRatio,
-            p.cleanTitle,
-            unitCost,
-            JSON.stringify({ packId, packMode, variantId: p.jobPlan.variantId, video: videoPayload }),
-            now,
-            now
-          );
+          jobState.stageLabel = `Envoi Backblaze B2 (${idx + 1}/${plan.length})...`;
+          jobState.updatedAtMs = Date.now();
 
-          txDb.prepare(`
-            INSERT INTO ai_studio_assets (
-              id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
-              mime_type, width, height, duration_sec, size_bytes, status, is_free_preview, watermark_tag,
-              preview_data_base64, clean_data_base64, r2_preview_key, r2_clean_key,
-              unlocked_media_asset_id, unlocked_url, linked_audio_asset_id,
-              thumbnail_preview_base64, template_id, motion_preset, expires_at, storage_purged,
-              metadata_json, created_at, unlocked_at
-            ) VALUES (?, ?, ?, ?, ?, 'video', ?, 'video_editor', ?, 'video/mp4', ?, ?, ?, ?, 'preview_locked', 0, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, NULL, 'ken_burns_zoom', ?, 0, ?, ?, NULL)
-          `).run(
-            p.videoAssetId,
-            p.videoJobId,
+          const [r2, r2Preview] = await Promise.all([
+            uploadBufferToCloudflareR2({ key: objectKey, buffer: rendered.buffer, contentType: 'video/mp4' }),
+            uploadBufferToCloudflareR2({ key: previewVideoKey, buffer: previewBuffer, contentType: 'video/mp4' }),
+          ]);
+          if (r2.uploaded) uploadedObjects.push({ key: objectKey, provider: r2.provider });
+          if (r2Preview.uploaded) uploadedObjects.push({ key: previewVideoKey, provider: r2Preview.provider });
+
+          // CRITICAL billing safety: fail & roll back cleanly if Backblaze B2 fails
+          if (!r2.uploaded || !r2Preview.uploaded) {
+            throw new Error(
+              'Stockage média Backblaze B2 indisponible : aucun crédit n’a été débité pour ce pack.'
+            );
+          }
+
+          prepared.push({
+            jobPlan,
+            rendered,
+            videoAssetId,
+            videoJobId,
+            videoMediaId,
+            objectKey,
+            previewVideoKey,
+            r2Provider: r2.provider,
+            guardedVideoUrl: `/api/v1/campaigns/media/asset/${videoMediaId}`,
+            cleanTitle: `${baseLabel} · ${jobPlan.titleSuffix} (${rendered.durationSec}s${qualityTag})`,
+          });
+
+          jobState.completedItems = idx + 1;
+          jobState.progressPct = Math.min(90, Math.round(12 + ((idx + 1) / plan.length) * 76));
+          jobState.updatedAtMs = Date.now();
+        }
+      } catch (renderErr) {
+        await Promise.all(
+          uploadedObjects.map((obj) => deleteFromCloudflareR2(obj.key, obj.provider).catch(() => {}))
+        );
+        throw renderErr;
+      }
+
+      const now = new Date().toISOString();
+      const isDraftDefer = Boolean(deferPermanentStorage || !resolvedBinding.resolvedCampaignId);
+      const retentionDays = isDraftDefer ? 1 : Math.max(7, cfg.retentionDays || 30);
+      const storageTier = isDraftDefer ? 'ephemeral_24h' : 'committed_30d';
+      const expiresAt = new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000).toISOString();
+
+      let outItems: ExportPackJobState['items'] = [];
+      try {
+        outItems = withTransaction((txDb) => {
+          const billingSteps =
+            unitCost > 0
+              ? prepared.map((p) => ({
+                  mode: 'video_editor' as AiStudioMode,
+                  assetId: p.videoAssetId,
+                  cost: unitCost,
+                  notePrefix: `${packMode === 'ab_variants' ? 'Variante' : 'Format'} ${p.jobPlan.shortTag} (${p.rendered.durationSec}s${qualityTag})`,
+                  incrementTotalUnlocked: true,
+                }))
+              : [];
+
+          const billingRes = consumeComposedVideoBillingAtomic({
             userId,
-            resolvedBinding.resolvedCampaignId,
-            resolvedBinding.resolvedDraftId,
-            p.cleanTitle,
-            p.jobPlan.aspectRatio,
-            p.rendered.width,
-            p.rendered.height,
-            p.rendered.durationSec,
-            p.rendered.buffer.byteLength,
-            `WA_PK_PREV_${p.videoAssetId.slice(0, 8).toUpperCase()}`,
-            p.r2PreviewUploaded ? p.previewVideoKey : null,
-            p.videoMediaId,
-            p.guardedVideoUrl,
-            typeof audioTrackId === 'string' && audioTrackId ? audioTrackId : null,
-            p.rendered.thumbnailBase64 || null,
-            expiresAt,
-            JSON.stringify({
-              exportPackId: packId,
-              packMode,
+            userRole,
+            allowFreeTrial: baseUnitCost === 1 && hdExtraCost === 0 && prepared.length === 1,
+            steps: billingSteps,
+          });
+
+          const count = Math.max(1, prepared.length);
+          const baseCredits = Math.floor(billingRes.totalPermanentCreditsSpent / count);
+          const remCredits = billingRes.totalPermanentCreditsSpent - baseCredits * count;
+          const baseQuota = Math.floor(billingRes.totalMonthlySpent / count);
+          const remQuota = billingRes.totalMonthlySpent - baseQuota * count;
+          const built: ExportPackJobState['items'] = [];
+
+          for (let idx = 0; idx < prepared.length; idx++) {
+            const p = prepared[idx];
+            const itemCredits = baseCredits + (idx < remCredits ? 1 : 0);
+            const itemQuota = baseQuota + (idx < remQuota ? 1 : 0);
+            txDb.prepare(`
+              INSERT INTO media_assets (
+                id, owner_user_id, provider, public_id, secure_url, thumbnail_url,
+                data_base64, resource_type, mime_type, size_bytes, moderation_status,
+                expires_at, storage_tier, storage_purged, created_at
+              ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 'video', 'video/mp4', ?, 'approved', ?, ?, 0, ?)
+            `).run(
+              p.videoMediaId,
+              userId,
+              p.r2Provider,
+              p.objectKey,
+              p.guardedVideoUrl,
+              p.rendered.buffer.byteLength,
+              expiresAt,
+              storageTier,
+              now
+            );
+
+            const videoPayload = {
+              id: p.videoAssetId,
+              mediaAssetId: p.videoMediaId,
+              campaignId: resolvedBinding.resolvedCampaignId,
+              draftId: resolvedBinding.resolvedDraftId,
+              previewUrl: `/api/v1/ai-studio/preview/${p.videoAssetId}`,
+              secureUrl: p.guardedVideoUrl,
+              title: p.cleanTitle,
+              mode: 'video_editor' as AiStudioMode,
+              aspectRatio: p.jobPlan.aspectRatio,
+              width: p.rendered.width,
+              height: p.rendered.height,
+              durationSec: p.rendered.durationSec,
+              sizeBytes: p.rendered.buffer.byteLength,
+              creditsSpent: itemCredits,
+              monthlyQuotaSpent: itemQuota,
+              expiresAt,
+              thumbnailPreviewDataUrl: p.rendered.thumbnailBase64
+                ? `data:image/jpeg;base64,${p.rendered.thumbnailBase64}`
+                : null,
+            };
+
+            txDb.prepare(`
+              INSERT INTO ai_studio_jobs (
+                id, user_id, campaign_id, draft_id, mode, business_vertical, aspect_ratio,
+                prompt_text, preserve_product_pixels, status, provider_used, cost_credits, is_free_trial,
+                progress_pct, stage_label, result_json, created_at, completed_at
+              ) VALUES (?, ?, ?, ?, 'video_editor', 'general', ?, ?, 1, 'completed', 'whatsads_ffmpeg_pack', ?, 0, 100, 'Pack exporté !', ?, ?, ?)
+            `).run(
+              p.videoJobId,
+              userId,
+              resolvedBinding.resolvedCampaignId,
+              resolvedBinding.resolvedDraftId,
+              p.jobPlan.aspectRatio,
+              p.cleanTitle,
+              unitCost,
+              JSON.stringify({ packId, packMode, variantId: p.jobPlan.variantId, quality, transition, video: videoPayload }),
+              now,
+              now
+            );
+
+            txDb.prepare(`
+              INSERT INTO ai_studio_assets (
+                id, job_id, user_id, campaign_id, draft_id, asset_kind, title, mode, aspect_ratio,
+                mime_type, width, height, duration_sec, size_bytes, status, is_free_preview, watermark_tag,
+                preview_data_base64, clean_data_base64, r2_preview_key, r2_clean_key,
+                unlocked_media_asset_id, unlocked_url, linked_audio_asset_id,
+                thumbnail_preview_base64, template_id, motion_preset, expires_at, storage_purged,
+                metadata_json, created_at, unlocked_at
+              ) VALUES (?, ?, ?, ?, ?, 'video', ?, 'video_editor', ?, 'video/mp4', ?, ?, ?, ?, 'preview_locked', 0, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, NULL, ?, ?, 0, ?, ?, NULL)
+            `).run(
+              p.videoAssetId,
+              p.videoJobId,
+              userId,
+              resolvedBinding.resolvedCampaignId,
+              resolvedBinding.resolvedDraftId,
+              p.cleanTitle,
+              p.jobPlan.aspectRatio,
+              p.rendered.width,
+              p.rendered.height,
+              p.rendered.durationSec,
+              p.rendered.buffer.byteLength,
+              `WA_PK_PREV_${p.videoAssetId.slice(0, 8).toUpperCase()}`,
+              p.previewVideoKey,
+              p.videoMediaId,
+              p.guardedVideoUrl,
+              typeof audioTrackId === 'string' && audioTrackId ? audioTrackId : null,
+              p.rendered.thumbnailBase64 || null,
+              motionPreset,
+              expiresAt,
+              JSON.stringify({
+                exportPackId: packId,
+                packMode,
+                variantId: p.jobPlan.variantId,
+                variantLabel: p.jobPlan.variantLabel,
+                shortTag: p.jobPlan.shortTag,
+                colorFilter: p.jobPlan.colorFilter,
+                captionStyle: p.jobPlan.captionStyle,
+                captionCount: p.rendered.captionCount,
+                quality,
+                transition,
+                fitMode,
+                speed,
+                storageProvider: p.r2Provider,
+              }),
+              now
+            );
+
+            built.push({
               variantId: p.jobPlan.variantId,
               variantLabel: p.jobPlan.variantLabel,
               shortTag: p.jobPlan.shortTag,
-              colorFilter: p.jobPlan.colorFilter,
-              captionStyle: p.jobPlan.captionStyle,
-            }),
-            now
-          );
+              aspectRatio: p.jobPlan.aspectRatio,
+              captionCount: p.rendered.captionCount,
+              video: videoPayload,
+            });
+          }
 
-          outItems.push({
-            variantId: p.jobPlan.variantId,
-            variantLabel: p.jobPlan.variantLabel,
-            shortTag: p.jobPlan.shortTag,
-            aspectRatio: p.jobPlan.aspectRatio,
-            video: videoPayload,
-          });
-        }
+          txDb
+            .prepare('UPDATE ai_studio_wallets SET total_generations = total_generations + ?, updated_at = ? WHERE user_id = ?')
+            .run(prepared.length, now, userId);
 
-        txDb
-          .prepare('UPDATE ai_studio_wallets SET total_generations = total_generations + ?, updated_at = ? WHERE user_id = ?')
-          .run(prepared.length, now, userId);
+          return built;
+        });
+      } catch (txErr) {
+        await Promise.all(
+          uploadedObjects.map((obj) => deleteFromCloudflareR2(obj.key, obj.provider).catch(() => {}))
+        );
+        throw txErr;
+      }
 
-        return outItems;
+      schedulePostgresTablesSync(['media_assets', 'ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets'], 250);
+      return outItems;
+    };
+
+    if (rawAsync === true) {
+      exportPackJobs.set(jobId, jobState);
+      void runPackWorker()
+        .then((items) => {
+          jobState.items = items;
+          jobState.status = 'completed';
+          jobState.completedItems = items.length;
+          jobState.progressPct = 100;
+          jobState.stageLabel = 'Pack prêt !';
+          jobState.updatedAtMs = Date.now();
+        })
+        .catch((err) => {
+          jobState.status = 'failed';
+          jobState.error = err instanceof Error ? err.message : 'Erreur export pack multi-format / variantes A/B.';
+          jobState.stageLabel = 'Échec du rendu';
+          jobState.updatedAtMs = Date.now();
+        });
+
+      res.status(202).json({
+        jobId,
+        packId,
+        mode: packMode,
+        status: 'processing',
+        totalItems: plan.length,
+        completedItems: 0,
+        progressPct: 5,
+        stageLabel: jobState.stageLabel,
       });
-    } catch (txErr) {
-      await Promise.all(uploadedKeys.map((k) => deleteFromCloudflareR2(k).catch(() => {})));
-      throw txErr;
+      return;
     }
 
-    schedulePostgresTablesSync(['media_assets', 'ai_studio_jobs', 'ai_studio_assets', 'ai_studio_wallets'], 250);
+    const items = await runPackWorker();
     res.status(201).json({ packId, mode: packMode, items });
   } catch (err: unknown) {
     res

@@ -612,6 +612,71 @@ async function putObjectToS3(
   };
 }
 
+async function getObjectStreamFromS3(
+  creds: S3TargetCredentials,
+  key: string,
+  rangeHeader?: string
+): Promise<{
+  status: number;
+  body: ReadableStream<Uint8Array>;
+  contentType: string;
+  contentLength: string | null;
+  contentRange: string | null;
+} | null> {
+  const safeKey = encodeObjectKey(key);
+  if (!safeKey) return null;
+
+  const cleanRange =
+    typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/i.test(rangeHeader.trim())
+      ? rangeHeader.trim()
+      : undefined;
+
+  const canonicalUri = `/${creds.bucketName}/${safeKey}`;
+  const { amzDate, dateStamp } = formatAmzDates();
+  const payloadHash = sha256Hex('');
+  const credentialScope = `${dateStamp}/${creds.region}/s3/aws4_request`;
+
+  const canonicalHeaders =
+    `host:${creds.host}\n` +
+    (cleanRange ? `range:${cleanRange}\n` : '') +
+    `x-amz-content-sha256:${payloadHash}\n` +
+    `x-amz-date:${amzDate}\n`;
+  const signedHeaders = cleanRange
+    ? 'host;range;x-amz-content-sha256;x-amz-date'
+    : 'host;x-amz-content-sha256;x-amz-date';
+  const canonicalRequest = ['GET', canonicalUri, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
+  const signingKey = buildSigV4SigningKey(creds.secretAccessKey, dateStamp, creds.region);
+  const signature = createHmac('sha256', signingKey).update(stringToSign).digest('hex');
+  const authorization = `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  try {
+    const reqHeaders: Record<string, string> = {
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+      Authorization: authorization,
+    };
+    if (cleanRange) {
+      reqHeaders['Range'] = cleanRange;
+    }
+    const response = await fetch(`https://${creds.host}${canonicalUri}`, {
+      method: 'GET',
+      headers: reqHeaders,
+      signal: AbortSignal.timeout(30_000),
+    });
+    if ((!response.ok && response.status !== 206) || !response.body) return null;
+    return {
+      status: response.status,
+      body: response.body,
+      contentType: response.headers.get('content-type') || 'application/octet-stream',
+      contentLength: response.headers.get('content-length'),
+      contentRange: response.headers.get('content-range'),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function getObjectFromS3(
   creds: S3TargetCredentials,
   key: string
@@ -775,6 +840,116 @@ export async function uploadBufferToActiveStorage(params: {
         ? lastErr.message
         : 'Échec de l’envoi vers Backblaze B2.';
   throw new Error(`Stockage Backblaze B2 indisponible (aucun enregistrement local autorisé) : ${detail}`);
+}
+
+export function resolvePublicRedirectUrlForObject(
+  key: string,
+  providerHint?: string | null,
+  expiresInSec = 300
+): string | null {
+  if (!key) return null;
+  const settings = getStorageRuntimeSettings();
+  const order: StorageProviderId[] = [];
+  if (providerHint === 'backblaze_b2' || providerHint === 'cloudflare_r2') {
+    order.push(providerHint);
+  } else {
+    order.push(settings.activeProvider);
+    order.push(settings.activeProvider === 'backblaze_b2' ? 'cloudflare_r2' : 'backblaze_b2');
+  }
+
+  for (const provider of order) {
+    const creds = getProviderCredentials(provider);
+    if (!creds) continue;
+    const directPublic = resolveDirectPublicUrlForKey(creds, key, settings);
+    if (directPublic && !directPublic.includes('/api/v1/media/public/')) {
+      return directPublic;
+    }
+    const safeKey = encodeObjectKey(key);
+    if (!safeKey) continue;
+    const canonicalUri = `/${creds.bucketName}/${safeKey}`;
+    const expires = Math.max(60, Math.min(900, Math.round(expiresInSec)));
+    const { amzDate, dateStamp } = formatAmzDates();
+    const credentialScope = `${dateStamp}/${creds.region}/s3/aws4_request`;
+    const queryParams: Array<[string, string]> = [
+      ['X-Amz-Algorithm', 'AWS4-HMAC-SHA256'],
+      ['X-Amz-Credential', `${creds.accessKeyId}/${credentialScope}`],
+      ['X-Amz-Date', amzDate],
+      ['X-Amz-Expires', String(expires)],
+      ['X-Amz-SignedHeaders', 'host'],
+    ];
+    queryParams.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    const canonicalQueryString = queryParams
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+      .join('&');
+    const canonicalRequest = [
+      'GET',
+      canonicalUri,
+      canonicalQueryString,
+      `host:${creds.host}\n`,
+      'host',
+      'UNSIGNED-PAYLOAD',
+    ].join('\n');
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
+    const signingKey = buildSigV4SigningKey(creds.secretAccessKey, dateStamp, creds.region);
+    const signature = createHmac('sha256', signingKey).update(stringToSign).digest('hex');
+    return `https://${creds.host}${canonicalUri}?${canonicalQueryString}&X-Amz-Signature=${signature}`;
+  }
+  return null;
+}
+
+export async function fetchStreamFromObjectStorage(
+  key: string,
+  providerHint?: string | null,
+  rangeHeader?: string
+): Promise<
+  | {
+      mode: 'stream';
+      status: number;
+      body: ReadableStream<Uint8Array>;
+      contentType: string;
+      contentLength: string | null;
+      contentRange: string | null;
+      provider: StoredAssetProvider;
+    }
+  | {
+      mode: 'buffer';
+      buffer: Buffer;
+      contentType: string;
+      provider: StoredAssetProvider;
+    }
+  | null
+> {
+  if (!key) return null;
+
+  const settings = getStorageRuntimeSettings();
+  const order: StorageProviderId[] = [];
+  if (providerHint === 'backblaze_b2' || providerHint === 'cloudflare_r2') {
+    order.push(providerHint);
+    order.push(providerHint === 'backblaze_b2' ? 'cloudflare_r2' : 'backblaze_b2');
+  } else {
+    order.push(settings.activeProvider);
+    order.push(settings.activeProvider === 'backblaze_b2' ? 'cloudflare_r2' : 'backblaze_b2');
+  }
+
+  for (const provider of order) {
+    const creds = getProviderCredentials(provider);
+    if (!creds) continue;
+    const obj = await getObjectStreamFromS3(creds, key, rangeHeader);
+    if (obj) {
+      return { mode: 'stream', ...obj, provider };
+    }
+  }
+
+  const localBuf = readLocalEphemeralBlob(key);
+  if (localBuf) {
+    return {
+      mode: 'buffer',
+      buffer: localBuf,
+      contentType: 'application/octet-stream',
+      provider: 'local_ephemeral',
+    };
+  }
+  return null;
 }
 
 export async function fetchFromObjectStorage(

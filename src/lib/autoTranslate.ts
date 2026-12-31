@@ -445,7 +445,14 @@ function shouldSkipElement(el: HTMLElement | null): boolean {
   if (!el) return true;
   if (['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE', 'NOSCRIPT'].includes(el.tagName)) return true;
   if (el.closest('[data-no-translate="true"]')) return true;
-  if (el.classList.contains('font-mono')) return true;
+  if (
+    el.classList.contains('font-mono') ||
+    el.classList.contains('tabular-nums') ||
+    el.hasAttribute('data-live-clock') ||
+    el.hasAttribute('data-countdown')
+  ) {
+    return true;
+  }
   return false;
 }
 

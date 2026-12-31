@@ -1,5 +1,6 @@
 import { enqueueOfflineAction } from './pwaManager';
 import { toFrenchErrorMessage } from './errorMessages';
+import { copilotTelemetry } from './copilotTelemetry';
 
 // Bearer token kept strictly in JS memory (never localStorage or sessionStorage)
 let memoryToken: string | null = null;
@@ -33,6 +34,7 @@ export async function apiRequest<T = unknown>(
     offlineQueueable?: boolean;
     offlineLabel?: string;
     noRetry?: boolean;
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
@@ -73,16 +75,29 @@ export async function apiRequest<T = unknown>(
     } as unknown as T;
   }
 
+  const useEtagCache =
+    method === 'GET' &&
+    (path.startsWith('/api/v1/public/') ||
+      path.startsWith('/api/v1/geo/') ||
+      path.startsWith('/api/v1/reference/') ||
+      path.startsWith('/api/v1/community/showcase') ||
+      path.startsWith('/api/v1/creators/') ||
+      path.startsWith('/api/v1/vitrine/'));
+
   let res: Response;
   try {
     res = await fetch(path, {
       method,
       headers,
-      cache: 'no-store',
+      cache: useEtagCache ? 'no-cache' : 'no-store',
       credentials: 'include',
+      signal: options.signal,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
     if (canQueueOffline) {
       await enqueueOfflineAction({
         url: path,
@@ -140,6 +155,9 @@ export async function apiRequest<T = unknown>(
     const rawErr =
       !isHtmlResponse && typeof obj.error === 'string' && obj.error ? obj.error : statusFallback;
     const errMsg = toFrenchErrorMessage(rawErr, statusFallback);
+    if (!path.includes('/advisor/telemetry') && res.status !== 401) {
+      copilotTelemetry.recordError({ code: res.status, message: errMsg, area: path.split('?')[0].slice(0, 60) });
+    }
     throw new ApiError(errMsg, res.status, obj);
   }
 

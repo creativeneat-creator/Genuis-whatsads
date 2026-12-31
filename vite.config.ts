@@ -98,7 +98,7 @@ export default defineConfig(() => {
           clientsClaim: true,
           skipWaiting: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2,json}'],
-          globIgnores: ['**/assets/aistudio/image_*.png', '**/src/assets/images/*.webp', '**/*.txt', '**/*.pdf', '**/*.map'],
+          globIgnores: ['**/assets/aistudio/image_*.png', '**/src/assets/images/**', '**/*.txt', '**/*.pdf', '**/*.map'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
             /^\/api\//,

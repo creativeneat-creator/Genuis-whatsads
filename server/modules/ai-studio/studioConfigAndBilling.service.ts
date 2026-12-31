@@ -13,9 +13,20 @@ import {
   type SupportedCurrencyCode,
 } from '../finance/currencyPricing.service.ts';
 import { getUserPrimaryCurrency, postDoubleEntryTransaction } from '../finance/ledger.service.ts';
-import { deleteFromCloudflareR2, getCloudflareStorageStatus } from '../media/cloudflare.service.ts';
+import {
+  deleteFromCloudflareR2,
+  getBackblazeStorageStatus,
+  getCloudflareStorageStatus,
+  getStorageRuntimeSettings,
+} from '../media/cloudflare.service.ts';
 
 import { isQuickDisposableEmail } from '../security/disposableEmail.service.ts';
+import {
+  DEFAULT_FLUX_BLUEPRINT_MODEL,
+  normalizeFluxBlueprintModel,
+  normalizeFluxBlueprintModelPrices,
+  resolveFluxBlueprintCreditCost,
+} from './studioBlueprintAi.service.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -158,6 +169,13 @@ export interface AiStudioAdminConfig {
   freeCatalogAndAudioEnabled: boolean;
   freeVideoComposeForSubscribers: boolean;
   allowGeminiCopyEnrichment: boolean;
+  allowAiVideoBlueprint: boolean;
+  aiVideoBlueprintCredits: number;
+  aiVideoBlueprintModel: string;
+  aiVideoBlueprintModelPrices: Record<string, number>;
+  aiVideoBlueprintDefaultMode: 'local' | 'ai';
+  allowHdVideoExport: boolean;
+  hdVideoExportExtraCredits: number;
   providerRoutingMode: AiStudioProviderRoutingMode;
   retentionDays: number;
   pureAiVideoEnabled: boolean;
@@ -522,6 +540,13 @@ export const DEFAULT_AI_STUDIO_CONFIG: AiStudioAdminConfig = {
   freeCatalogAndAudioEnabled: true,
   freeVideoComposeForSubscribers: true,
   allowGeminiCopyEnrichment: true,
+  allowAiVideoBlueprint: true,
+  aiVideoBlueprintCredits: 1,
+  aiVideoBlueprintModel: DEFAULT_FLUX_BLUEPRINT_MODEL,
+  aiVideoBlueprintModelPrices: normalizeFluxBlueprintModelPrices(),
+  aiVideoBlueprintDefaultMode: 'local',
+  allowHdVideoExport: true,
+  hdVideoExportExtraCredits: 1,
   providerRoutingMode: 'hybrid_flux_local',
   retentionDays: 30,
   pureAiVideoEnabled: true,
@@ -724,6 +749,13 @@ export function getAiStudioAdminConfig(): AiStudioAdminConfig {
       freeCatalogAndAudioEnabled: Boolean(usagePricing.catalog.isFree && usagePricing.audio.isFree),
       freeVideoComposeForSubscribers: parsed.freeVideoComposeForSubscribers !== false,
       allowGeminiCopyEnrichment: parsed.allowGeminiCopyEnrichment !== false,
+      allowAiVideoBlueprint: parsed.allowAiVideoBlueprint !== false,
+      aiVideoBlueprintCredits: Math.max(0, Math.min(50, Math.round(Number(parsed.aiVideoBlueprintCredits ?? DEFAULT_AI_STUDIO_CONFIG.aiVideoBlueprintCredits)))),
+      aiVideoBlueprintModel: normalizeFluxBlueprintModel(parsed.aiVideoBlueprintModel),
+      aiVideoBlueprintModelPrices: normalizeFluxBlueprintModelPrices(parsed.aiVideoBlueprintModelPrices),
+      aiVideoBlueprintDefaultMode: parsed.aiVideoBlueprintDefaultMode === 'ai' ? 'ai' : 'local',
+      allowHdVideoExport: parsed.allowHdVideoExport !== false,
+      hdVideoExportExtraCredits: Math.max(0, Math.min(20, Math.round(Number(parsed.hdVideoExportExtraCredits ?? DEFAULT_AI_STUDIO_CONFIG.hdVideoExportExtraCredits)))),
       providerRoutingMode: validRouting,
       retentionDays: Math.max(7, Math.min(180, Math.round(Number(parsed.retentionDays ?? 30)))),
       pureAiVideoEnabled: usagePricing.video_pure_ai.enabled,
@@ -813,6 +845,37 @@ export function updateAiStudioAdminConfig(updates: Partial<AiStudioAdminConfig>)
       updates.allowGeminiCopyEnrichment !== undefined
         ? Boolean(updates.allowGeminiCopyEnrichment)
         : current.allowGeminiCopyEnrichment,
+    allowAiVideoBlueprint:
+      updates.allowAiVideoBlueprint !== undefined
+        ? Boolean(updates.allowAiVideoBlueprint)
+        : current.allowAiVideoBlueprint,
+    aiVideoBlueprintCredits:
+      updates.aiVideoBlueprintCredits !== undefined
+        ? Math.max(0, Math.min(50, Math.round(Number(updates.aiVideoBlueprintCredits))))
+        : current.aiVideoBlueprintCredits,
+    aiVideoBlueprintModel:
+      updates.aiVideoBlueprintModel !== undefined
+        ? normalizeFluxBlueprintModel(updates.aiVideoBlueprintModel)
+        : current.aiVideoBlueprintModel,
+    aiVideoBlueprintModelPrices:
+      updates.aiVideoBlueprintModelPrices !== undefined
+        ? normalizeFluxBlueprintModelPrices({
+            ...current.aiVideoBlueprintModelPrices,
+            ...updates.aiVideoBlueprintModelPrices,
+          })
+        : current.aiVideoBlueprintModelPrices,
+    aiVideoBlueprintDefaultMode:
+      updates.aiVideoBlueprintDefaultMode === 'ai' || updates.aiVideoBlueprintDefaultMode === 'local'
+        ? updates.aiVideoBlueprintDefaultMode
+        : current.aiVideoBlueprintDefaultMode,
+    allowHdVideoExport:
+      updates.allowHdVideoExport !== undefined
+        ? Boolean(updates.allowHdVideoExport)
+        : current.allowHdVideoExport,
+    hdVideoExportExtraCredits:
+      updates.hdVideoExportExtraCredits !== undefined
+        ? Math.max(0, Math.min(20, Math.round(Number(updates.hdVideoExportExtraCredits))))
+        : current.hdVideoExportExtraCredits,
     providerRoutingMode: validRouting,
     retentionDays:
       updates.retentionDays !== undefined
@@ -1379,6 +1442,17 @@ export function getFullStudioWalletStatus(userId: string, requestedCurrency?: st
       freeCatalogAndAudioEnabled: cfg.freeCatalogAndAudioEnabled,
       freeVideoComposeForSubscribers: cfg.freeVideoComposeForSubscribers,
       allowGeminiCopyEnrichment: cfg.allowGeminiCopyEnrichment,
+      allowAiVideoBlueprint: cfg.allowAiVideoBlueprint,
+      aiVideoBlueprintCredits: resolveFluxBlueprintCreditCost({
+        model: cfg.aiVideoBlueprintModel,
+        fallbackCredits: cfg.aiVideoBlueprintCredits,
+        modelPrices: cfg.aiVideoBlueprintModelPrices,
+      }),
+      aiVideoBlueprintModel: cfg.aiVideoBlueprintModel,
+      aiVideoBlueprintModelPrices: cfg.aiVideoBlueprintModelPrices,
+      aiVideoBlueprintDefaultMode: cfg.aiVideoBlueprintDefaultMode,
+      allowHdVideoExport: cfg.allowHdVideoExport,
+      hdVideoExportExtraCredits: cfg.hdVideoExportExtraCredits,
       campaignCashbackThresholdXofMinor: cfg.campaignCashbackThresholdXofMinor,
       campaignCashbackCredits: cfg.campaignCashbackCredits,
       retentionDays: cfg.retentionDays,
@@ -2526,7 +2600,10 @@ export async function getProviderHealthStatus(): Promise<{
   geminiConfigured: boolean;
   fluxConfigured: boolean;
   wanConfigured: boolean;
+  backblazeConfigured: boolean;
+  backblazeEnabled: boolean;
   cloudflareConfigured: boolean;
+  activeStorageProvider: string;
   ffmpegReady: boolean;
   imageMagickReady: boolean;
   routingMode: AiStudioProviderRoutingMode;
@@ -2534,7 +2611,9 @@ export async function getProviderHealthStatus(): Promise<{
   const cfg = getAiStudioAdminConfig();
   const geminiKey = process.env.GEMINI_API_KEY?.trim() || '';
   const fluxKey = process.env.FAL_KEY?.trim() || process.env.FLUX_API_KEY?.trim() || '';
+  const b2Status = getBackblazeStorageStatus();
   const cfStatus = getCloudflareStorageStatus();
+  const storageSettings = getStorageRuntimeSettings();
 
   const now = Date.now();
   if (!cachedBinaryHealth || now - cachedBinaryHealth.checkedAt > 30_000) {
@@ -2557,7 +2636,10 @@ export async function getProviderHealthStatus(): Promise<{
     geminiConfigured: Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY'),
     fluxConfigured: Boolean(fluxKey),
     wanConfigured: Boolean(fluxKey),
+    backblazeConfigured: b2Status.configured,
+    backblazeEnabled: storageSettings.b2Enabled,
     cloudflareConfigured: cfStatus.configured,
+    activeStorageProvider: storageSettings.activeProvider,
     ffmpegReady: cachedBinaryHealth.ffmpegReady,
     imageMagickReady: cachedBinaryHealth.imageMagickReady,
     routingMode: cfg.providerRoutingMode,

@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
 
 const execFileAsync = promisify(execFile);
 
@@ -203,6 +204,60 @@ export async function compressImageBuffer(
 
   const defaultQuality = outExt === 'webp' ? 74 : outExt === 'png' ? 86 : 78;
   const quality = clamp(Number(opts.quality ?? defaultQuality), 35, 95);
+
+  // Fast path: 100% in-memory Sharp processing (zero /tmp disk writes, zero subprocess spawn)
+  try {
+    let pipe = sharp(inputBuffer)
+      .rotate()
+      .resize({
+        width: maxWidth,
+        height: maxWidth,
+        fit: 'inside',
+        withoutEnlargement: true,
+      });
+
+    if (outExt === 'webp') {
+      pipe = pipe.webp({ quality, effort: 4, alphaQuality: 85 });
+    } else if (outExt === 'jpg') {
+      pipe = pipe.jpeg({ quality, mozjpeg: true, progressive: true });
+    } else if (outExt === 'png') {
+      pipe = pipe.png({ compressionLevel: 9, palette: false, adaptiveFiltering: true });
+    } else if (outExt === 'avif') {
+      pipe = pipe.avif({ quality: clamp(quality - 12, 30, 85), effort: 4 });
+    } else {
+      pipe = pipe.webp({ quality, effort: 4 });
+    }
+
+    const sharpBuf = await pipe.toBuffer();
+    if (sharpBuf.byteLength > 0) {
+      if (!opts.forceOutput && sharpBuf.byteLength >= originalBytes) {
+        return {
+          buffer: inputBuffer,
+          mimeType: normalizedMime,
+          extension: origExt,
+          resourceType: 'image',
+          originalBytes,
+          compressedBytes: originalBytes,
+          compressed: false,
+          savedPercent: 0,
+          codec: origExt,
+        };
+      }
+      return {
+        buffer: sharpBuf,
+        mimeType: outMime,
+        extension: outExt,
+        resourceType: 'image',
+        originalBytes,
+        compressedBytes: sharpBuf.byteLength,
+        compressed: sharpBuf.byteLength < originalBytes,
+        savedPercent: computeSavedPercent(originalBytes, sharpBuf.byteLength),
+        codec: `sharp_${outExt}`,
+      };
+    }
+  } catch {
+    // Fall back to ImageMagick subprocess if Sharp rejects an exotic input format
+  }
 
   const tmpDir = createTempJobDir();
   try {
@@ -502,6 +557,40 @@ export async function compressPngLosslessForWatermark(
   inputBuffer: Buffer
 ): Promise<MediaOptimizationResult> {
   const originalBytes = inputBuffer.byteLength;
+  try {
+    const sharpPng = await sharp(inputBuffer)
+      .png({ compressionLevel: 9, palette: false, adaptiveFiltering: true })
+      .toBuffer();
+    if (sharpPng.byteLength > 0 && sharpPng.byteLength < originalBytes) {
+      return {
+        buffer: sharpPng,
+        mimeType: 'image/png',
+        extension: 'png',
+        resourceType: 'image',
+        originalBytes,
+        compressedBytes: sharpPng.byteLength,
+        compressed: true,
+        savedPercent: computeSavedPercent(originalBytes, sharpPng.byteLength),
+        codec: 'sharp_png_lossless',
+      };
+    }
+    if (sharpPng.byteLength > 0) {
+      return {
+        buffer: inputBuffer,
+        mimeType: 'image/png',
+        extension: 'png',
+        resourceType: 'image',
+        originalBytes,
+        compressedBytes: originalBytes,
+        compressed: false,
+        savedPercent: 0,
+        codec: 'png_original',
+      };
+    }
+  } catch {
+    // fallback to ImageMagick if needed
+  }
+
   const tmpDir = createTempJobDir();
   try {
     const inFile = path.join(tmpDir, 'input.png');

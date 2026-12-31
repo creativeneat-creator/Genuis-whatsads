@@ -2191,6 +2191,20 @@ export function runMigrations(): void {
     CREATE INDEX IF NOT EXISTS idx_bridge_autopilot_campaign ON bridge_autopilot_proposals(campaign_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_bridge_autopilot_org_status ON bridge_autopilot_proposals(user_id, geniis_organization_id, status, created_at DESC);
 
+    CREATE TABLE IF NOT EXISTS bridge_sso_tickets (
+      id TEXT PRIMARY KEY,
+      ticket_hash TEXT NOT NULL UNIQUE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      client_id TEXT,
+      target_path TEXT NOT NULL DEFAULT '/',
+      used_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bridge_sso_tickets_exp ON bridge_sso_tickets(expires_at, used_at);
+    CREATE INDEX IF NOT EXISTS idx_bridge_sso_tickets_user ON bridge_sso_tickets(user_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS seo_google_trends (
       id TEXT PRIMARY KEY,
       trend_topic TEXT NOT NULL,
@@ -2869,6 +2883,13 @@ export function runMigrations(): void {
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_business_orders_aff_ref ON business_orders(affiliate_ref, status)"); } catch {}
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_business_events_aff_ref ON business_events(affiliate_ref, created_at DESC)"); } catch {}
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_business_events_biz_created ON business_events(business_id, created_at DESC)"); } catch {}
+
+  // Ensure contact_messages tracks updated_at for true delta-pull Supabase sync
+  try {
+    db.exec("ALTER TABLE contact_messages ADD COLUMN updated_at TEXT");
+    db.exec("UPDATE contact_messages SET updated_at = created_at WHERE updated_at IS NULL");
+  } catch {}
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_contact_messages_topic_updated ON contact_messages(topic, updated_at DESC)"); } catch {}
 }
 
 

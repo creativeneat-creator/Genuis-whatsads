@@ -1,15 +1,84 @@
 import { createHash } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
-import { schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { schedulePostgresRowSync } from '../../db/sync.service.ts';
+import { getPgPool, isPgCircuitOpen, pgQuery } from '../../db/postgres.ts';
+import { detectUnifiedLanguage, normalizeUnifiedLang } from '../../../shared/langDetect.ts';
 
 export interface LanguageDetectionResult {
   lang: string;
   confidence: number;
   script: string;
+  codeSwitched?: boolean;
 }
 
 const RAM_TRANSLATION_CACHE = new Map<string, string>();
-const MAX_RAM_CACHE = 12_000;
+const INFLIGHT_TRANSLATIONS = new Map<string, Promise<{ text: string | null; provider: string }>>();
+const PENDING_HIT_COUNTS = new Map<string, number>();
+const PENDING_DIRTY_CACHE_KEYS = new Set<string>();
+const MAX_RAM_CACHE = 4_000;
+const MAX_DB_CACHE_ROWS = 2_500;
+let pendingTranslationSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingTranslationWritesSincePrune = 0;
+let hasDirtyTranslationWrites = false;
+
+// Provider circuit-breaker (quarantine failing providers for 3 minutes to cut tail latency!)
+interface ProviderHealthEntry {
+  consecutiveFailures: number;
+  openUntil: number;
+  successes: number;
+  failures: number;
+  lastErrorAt: string | null;
+}
+const PROVIDER_HEALTH = new Map<string, ProviderHealthEntry>();
+const CB_FAILURE_THRESHOLD = 3;
+const CB_OPEN_MS = 3 * 60_000;
+
+function isProviderHealthy(provider: string): boolean {
+  const entry = PROVIDER_HEALTH.get(provider);
+  if (!entry) return true;
+  if (entry.openUntil > Date.now()) return false;
+  return true;
+}
+
+function recordProviderOutcome(provider: string, ok: boolean): void {
+  const cur: ProviderHealthEntry = PROVIDER_HEALTH.get(provider) || {
+    consecutiveFailures: 0,
+    openUntil: 0,
+    successes: 0,
+    failures: 0,
+    lastErrorAt: null,
+  };
+  if (ok) {
+    cur.consecutiveFailures = 0;
+    cur.openUntil = 0;
+    cur.successes += 1;
+  } else {
+    cur.consecutiveFailures += 1;
+    cur.failures += 1;
+    cur.lastErrorAt = new Date().toISOString();
+    if (cur.consecutiveFailures >= CB_FAILURE_THRESHOLD) {
+      cur.openUntil = Date.now() + CB_OPEN_MS;
+    }
+  }
+  PROVIDER_HEALTH.set(provider, cur);
+}
+
+export function getTranslatorHealthStats(): Array<{
+  provider: string;
+  status: 'ok' | 'degraded' | 'quarantined';
+  successes: number;
+  failures: number;
+  quarantinedUntil: string | null;
+}> {
+  const now = Date.now();
+  return Array.from(PROVIDER_HEALTH.entries()).map(([provider, h]) => ({
+    provider,
+    status: h.openUntil > now ? 'quarantined' : h.consecutiveFailures > 0 ? 'degraded' : 'ok',
+    successes: h.successes,
+    failures: h.failures,
+    quarantinedUntil: h.openUntil > now ? new Date(h.openUntil).toISOString() : null,
+  }));
+}
 
 export const COUNTRY_TO_DEFAULT_LANGUAGE: Record<string, string> = {
   // Francophone Africa, Europe, Americas
@@ -57,15 +126,7 @@ export function resolveDefaultLanguageFromCountry(countryCode?: string | null): 
 }
 
 export function normalizeLangCode(raw?: string | null): string {
-  const clean = String(raw || '').trim();
-  if (!clean) return 'fr';
-  const lower = clean.toLowerCase().replace('_', '-');
-  if (lower === 'zh' || lower === 'zh-cn' || lower === 'zh-hans' || lower === 'zh-sg') return 'zh-CN';
-  if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower === 'zh-hant') return 'zh-TW';
-  if (lower === 'he' || lower === 'iw') return 'he';
-  if (lower === 'jv') return 'id';
-  const base = lower.split('-')[0];
-  return base || 'fr';
+  return normalizeUnifiedLang(raw);
 }
 
 // ============================================================
@@ -108,147 +169,13 @@ const LATIN_TRIGRAMS: Record<string, string[]> = {
 };
 
 export function detectTextLanguage(text: string): LanguageDetectionResult {
-  const clean = String(text || '').trim();
-  if (!clean) {
-    return { lang: 'fr', confidence: 0, script: 'empty' };
-  }
-
-  // Strip URLs, emails, #codes, numbers so they don't bias Latin detection
-  const stripped = clean
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, ' ')
-    .replace(/#[a-z0-9_-]+/gi, ' ')
-    .replace(/\b(WhatsAds|TikTok|YouTube|WhatsApp|Telegram|Instagram|Facebook|FCFA|XOF|USD|EUR|CPV|CPM|CPC|CPL|CPA|CPD|KYC|OTP|MFA)\b/gi, ' ')
-    .trim();
-
-  if (!stripped || /^[\d\s.,:%+\-–—/·•€$()!?]+$/.test(stripped)) {
-    return { lang: 'fr', confidence: 0.1, script: 'numeric' };
-  }
-
-  // Script counting
-  const counts = {
-    han: (stripped.match(/[\u4E00-\u9FFF\u3400-\u4DBF]/g) || []).length,
-    kana: (stripped.match(/[\u3040-\u309F\u30A0-\u30FF]/g) || []).length,
-    hangul: (stripped.match(/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/g) || []).length,
-    arabic: (stripped.match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/g) || []).length,
-    cyrillic: (stripped.match(/[\u0400-\u04FF]/g) || []).length,
-    devanagari: (stripped.match(/[\u0900-\u097F]/g) || []).length,
-    bengali: (stripped.match(/[\u0980-\u09FF]/g) || []).length,
-    tamil: (stripped.match(/[\u0B80-\u0BFF]/g) || []).length,
-    telugu: (stripped.match(/[\u0C00-\u0C7F]/g) || []).length,
-    gujarati: (stripped.match(/[\u0A80-\u0AFF]/g) || []).length,
-    gurmukhi: (stripped.match(/[\u0A00-\u0A7F]/g) || []).length,
-    thai: (stripped.match(/[\u0E00-\u0E7F]/g) || []).length,
-    lao: (stripped.match(/[\u0E80-\u0EFF]/g) || []).length,
-    khmer: (stripped.match(/[\u1780-\u17FF]/g) || []).length,
-    myanmar: (stripped.match(/[\u1000-\u109F]/g) || []).length,
-    hebrew: (stripped.match(/[\u0590-\u05FF]/g) || []).length,
-    greek: (stripped.match(/[\u0370-\u03FF]/g) || []).length,
-    georgian: (stripped.match(/[\u10A0-\u10FF]/g) || []).length,
-    armenian: (stripped.match(/[\u0530-\u058F]/g) || []).length,
-    ethiopic: (stripped.match(/[\u1200-\u137F]/g) || []).length,
-    latin: (stripped.match(/[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/g) || []).length,
+  const r = detectUnifiedLanguage(text);
+  return {
+    lang: r.lang,
+    confidence: r.confidence,
+    script: r.script,
+    codeSwitched: r.codeSwitched,
   };
-
-  if (counts.kana >= 1) return { lang: 'ja', confidence: 0.98, script: 'japanese' };
-  if (counts.hangul >= 1) return { lang: 'ko', confidence: 0.98, script: 'hangul' };
-  if (counts.han >= 1) {
-    const isTrad = TRADITIONAL_HAN_SAMPLE.test(stripped);
-    return { lang: isTrad ? 'zh-TW' : 'zh-CN', confidence: 0.96, script: 'han' };
-  }
-  if (counts.arabic >= 2) {
-    if (/[پچژگ]/.test(stripped)) return { lang: 'fa', confidence: 0.95, script: 'arabic' };
-    if (/[ٹڈڑںےہ]/.test(stripped)) return { lang: 'ur', confidence: 0.93, script: 'arabic' };
-    return { lang: 'ar', confidence: 0.97, script: 'arabic' };
-  }
-  if (counts.cyrillic >= 2) {
-    if (/[іїєґІЇЄҐ]/.test(stripped)) return { lang: 'uk', confidence: 0.96, script: 'cyrillic' };
-    if (/[ђћљњџЂЋЉЊЏ]/.test(stripped)) return { lang: 'sr', confidence: 0.94, script: 'cyrillic' };
-    return { lang: 'ru', confidence: 0.95, script: 'cyrillic' };
-  }
-  if (counts.devanagari >= 2) return { lang: 'hi', confidence: 0.97, script: 'devanagari' };
-  if (counts.bengali >= 2) return { lang: 'bn', confidence: 0.97, script: 'bengali' };
-  if (counts.tamil >= 2) return { lang: 'ta', confidence: 0.97, script: 'tamil' };
-  if (counts.telugu >= 2) return { lang: 'te', confidence: 0.97, script: 'telugu' };
-  if (counts.gujarati >= 2) return { lang: 'gu', confidence: 0.97, script: 'gujarati' };
-  if (counts.gurmukhi >= 2) return { lang: 'pa', confidence: 0.97, script: 'gurmukhi' };
-  if (counts.thai >= 2) return { lang: 'th', confidence: 0.97, script: 'thai' };
-  if (counts.lao >= 2) return { lang: 'lo', confidence: 0.97, script: 'lao' };
-  if (counts.khmer >= 2) return { lang: 'km', confidence: 0.97, script: 'khmer' };
-  if (counts.myanmar >= 2) return { lang: 'my', confidence: 0.97, script: 'myanmar' };
-  if (counts.hebrew >= 2) return { lang: 'he', confidence: 0.97, script: 'hebrew' };
-  if (counts.greek >= 2) return { lang: 'el', confidence: 0.97, script: 'greek' };
-  if (counts.georgian >= 2) return { lang: 'ka', confidence: 0.97, script: 'georgian' };
-  if (counts.armenian >= 2) return { lang: 'hy', confidence: 0.97, script: 'armenian' };
-  if (counts.ethiopic >= 2) return { lang: 'am', confidence: 0.97, script: 'ethiopic' };
-
-  // Level 2: Latin diacritics & stopword + trigram scorer
-  const lower = stripped.toLowerCase();
-  const scores: Record<string, number> = {};
-  const addScore = (lang: string, pts: number) => {
-    scores[lang] = (scores[lang] || 0) + pts;
-  };
-
-  // Unique diacritic signals
-  if (/[ăâđêôơư]/i.test(lower) && /[àáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i.test(lower)) {
-    addScore('vi', 8);
-  }
-  if (/[ğşışİ]/i.test(lower)) addScore('tr', 7);
-  if (/[łśźżąćęń]/i.test(lower)) addScore('pl', 7);
-  if (/[ăîșț]/i.test(lower)) addScore('ro', 7);
-  if (/[řčěů]/i.test(lower)) addScore('cs', 7);
-  if (/[őű]/i.test(lower)) addScore('hu', 7);
-  if (/[ñ¿¡]/i.test(lower)) addScore('es', 6);
-  if (/[ãõ]/i.test(lower)) addScore('pt', 6);
-  if (/[ß]/i.test(lower)) addScore('de', 7);
-  if (/[äöü]/i.test(lower)) addScore('de', 3);
-  if (/[éèêàçùœ]/i.test(lower)) addScore('fr', 2.5);
-  if (/[áéíóú]/i.test(lower)) {
-    addScore('es', 1.2);
-    addScore('pt', 1.0);
-  }
-
-  const words = lower
-    .replace(/[^a-z\u00C0-\u024F\u1E00-\u1EFF\s]/g, ' ')
-    .split(/\s+/)
-    .filter(Boolean);
-
-  for (const [lang, swList] of Object.entries(LATIN_STOPWORDS)) {
-    for (const w of words) {
-      if (swList.includes(w)) {
-        addScore(lang, 3.5);
-      }
-    }
-  }
-
-  for (const [lang, triList] of Object.entries(LATIN_TRIGRAMS)) {
-    for (const tri of triList) {
-      if (lower.includes(tri)) {
-        addScore(lang, 0.8);
-      }
-    }
-  }
-
-  let bestLang = 'fr';
-  let bestScore = 0;
-  let secondScore = 0;
-  for (const [lang, sc] of Object.entries(scores)) {
-    if (sc > bestScore) {
-      secondScore = bestScore;
-      bestScore = sc;
-      bestLang = lang;
-    } else if (sc > secondScore) {
-      secondScore = sc;
-    }
-  }
-
-  if (bestScore < 2.5) {
-    return { lang: 'fr', confidence: 0.35, script: 'latin' };
-  }
-
-  const margin = bestScore - secondScore;
-  const confidence = Math.min(0.95, 0.55 + margin * 0.08 + Math.min(bestScore, 12) * 0.02);
-  return { lang: bestLang, confidence, script: 'latin' };
 }
 
 // ============================================================
@@ -277,8 +204,8 @@ export function protectDynamicTokens(text: string): {
     /`[^`\n]{1,64}`/g,
     /#[A-Z]{2,8}-[A-Z0-9-]+/g,
     /\b\d[\d\s.,]*\s*(?:FCFA|XOF|XAF|USD|EUR|GBP|CAD|NGN|GHS|KES|MAD|CNY|JPY|KRW|INR|BRL)\b/gi,
-    /\b(?:WhatsAds|Genuis Box|TikTok|YouTube|WhatsApp|Telegram|Instagram|Facebook|Mobile Money|Pioneer 100|WebAuthn|Supabase|Cloudflare R2)\b/g,
-    /\b(?:CPV|CPM|CPC|CPL|CPA|CPD|SLA|KYC|OTP|MFA|CAPI|S2S|ROI|ROAS|QR|P1|P2|P3|P4)\b/g,
+    /\b(?:WhatsAds|Genuis Box|Express Checkout|Smart Links|Studio Créa|TikTok|YouTube|WhatsApp|Telegram|Instagram|Facebook|Mobile Money|Pioneer 100|WebAuthn|Backblaze B2)\b/g,
+    /\b(?:CPV|CPM|CPC|CPL|CPA|CPD|SLA|KYC|OTP|MFA|CAPI|S2S|ROI|ROAS|QR|GPS|XP|P1|P2|P3|P4)\b/g,
   ];
 
   for (const pat of patterns) {
@@ -306,9 +233,33 @@ function makeCacheKey(sourceLang: string, targetLang: string, text: string): str
     .digest('hex');
 }
 
+function setRamCache(cacheKey: string, value: string): void {
+  if (RAM_TRANSLATION_CACHE.has(cacheKey)) {
+    RAM_TRANSLATION_CACHE.delete(cacheKey);
+  } else if (RAM_TRANSLATION_CACHE.size >= MAX_RAM_CACHE) {
+    const oldest = RAM_TRANSLATION_CACHE.keys().next().value;
+    if (oldest) RAM_TRANSLATION_CACHE.delete(oldest);
+  }
+  RAM_TRANSLATION_CACHE.set(cacheKey, value);
+}
+
+function bumpPendingHit(cacheKey: string): void {
+  const next = (PENDING_HIT_COUNTS.get(cacheKey) || 0) + 1;
+  if (PENDING_HIT_COUNTS.size < 2000 || PENDING_HIT_COUNTS.has(cacheKey)) {
+    PENDING_HIT_COUNTS.set(cacheKey, next);
+  }
+  scheduleDebouncedTranslationSync();
+}
+
 function readCachedTranslation(cacheKey: string): string | null {
   const ram = RAM_TRANSLATION_CACHE.get(cacheKey);
-  if (ram !== undefined) return ram;
+  if (ram !== undefined) {
+    // LRU touch + batched LFU read hit tracking
+    RAM_TRANSLATION_CACHE.delete(cacheKey);
+    RAM_TRANSLATION_CACHE.set(cacheKey, ram);
+    bumpPendingHit(cacheKey);
+    return ram;
+  }
 
   try {
     const db = getDb();
@@ -316,17 +267,98 @@ function readCachedTranslation(cacheKey: string): string | null {
       .prepare('SELECT translated_text FROM translation_cache WHERE cache_key = ?')
       .get(cacheKey) as { translated_text: string } | undefined;
     if (row?.translated_text) {
-      if (RAM_TRANSLATION_CACHE.size >= MAX_RAM_CACHE) {
-        const oldest = RAM_TRANSLATION_CACHE.keys().next().value;
-        if (oldest) RAM_TRANSLATION_CACHE.delete(oldest);
-      }
-      RAM_TRANSLATION_CACHE.set(cacheKey, row.translated_text);
+      setRamCache(cacheKey, row.translated_text);
+      bumpPendingHit(cacheKey);
       return row.translated_text;
     }
   } catch {
     // non-blocking if DB table not ready
   }
   return null;
+}
+
+function scheduleDebouncedTranslationSync(): void {
+  if (pendingTranslationSyncTimer) return;
+  pendingTranslationSyncTimer = setTimeout(() => {
+    pendingTranslationSyncTimer = null;
+    void (async () => {
+      try {
+        const db = getDb();
+        // 1. Flush batched read hit counts locally ONLY — do NOT touch updated_at or trigger Supabase sync on pure reads!
+        if (PENDING_HIT_COUNTS.size > 0) {
+          const entries = Array.from(PENDING_HIT_COUNTS.entries());
+          PENDING_HIT_COUNTS.clear();
+          const incStmt = db.prepare(
+            'UPDATE translation_cache SET hit_count = hit_count + ? WHERE cache_key = ?'
+          );
+          db.exec('BEGIN');
+          try {
+            for (const [k, delta] of entries) {
+              incStmt.run(delta, k);
+            }
+            db.exec('COMMIT');
+          } catch (txErr) {
+            try {
+              db.exec('ROLLBACK');
+            } catch {}
+            throw txErr;
+          }
+        }
+
+        // 2. Skip Supabase sync completely when no new translations were written (zero egress on read-heavy traffic!)
+        if (!hasDirtyTranslationWrites) {
+          return;
+        }
+        hasDirtyTranslationWrites = false;
+        const dirtyKeys = Array.from(PENDING_DIRTY_CACHE_KEYS);
+        PENDING_DIRTY_CACHE_KEYS.clear();
+
+        // 3. Keep DB cache lean locally AND await Supabase mirror prune BEFORE syncing dirty rows
+        if (pendingTranslationWritesSincePrune >= 25) {
+          pendingTranslationWritesSincePrune = 0;
+          db.prepare(`
+            DELETE FROM translation_cache
+            WHERE cache_key NOT IN (
+              SELECT cache_key FROM translation_cache
+              ORDER BY hit_count DESC, updated_at DESC
+              LIMIT ?
+            )
+          `).run(MAX_DB_CACHE_ROWS);
+
+          if (getPgPool() && !isPgCircuitOpen()) {
+            try {
+              await pgQuery(
+                `DELETE FROM translation_cache
+                 WHERE cache_key NOT IN (
+                   SELECT cache_key FROM translation_cache
+                   ORDER BY hit_count DESC, updated_at DESC
+                   LIMIT $1
+                 )`,
+                [MAX_DB_CACHE_ROWS]
+              );
+            } catch {
+              // non-blocking
+            }
+          }
+        }
+        for (const k of dirtyKeys) {
+          schedulePostgresRowSync('translation_cache', k, 5000);
+        }
+      } catch {}
+    })();
+  }, 60_000);
+  if (typeof pendingTranslationSyncTimer.unref === 'function') {
+    pendingTranslationSyncTimer.unref();
+  }
+}
+
+function isEphemeralOrPiiText(text: string): boolean {
+  return (
+    text.length > 2200 ||
+    /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(text) ||
+    /\+[1-9]\d{6,14}/.test(text) ||
+    /#[A-Z]{2,8}-[A-Z0-9-]+/.test(text)
+  );
 }
 
 function writeCachedTranslation(params: {
@@ -336,13 +368,13 @@ function writeCachedTranslation(params: {
   sourceText: string;
   translatedText: string;
   provider: string;
+  ramOnly?: boolean;
 }): void {
   if (!params.translatedText || !params.sourceText) return;
-  if (RAM_TRANSLATION_CACHE.size >= MAX_RAM_CACHE) {
-    const oldest = RAM_TRANSLATION_CACHE.keys().next().value;
-    if (oldest) RAM_TRANSLATION_CACHE.delete(oldest);
-  }
-  RAM_TRANSLATION_CACHE.set(params.cacheKey, params.translatedText);
+  setRamCache(params.cacheKey, params.translatedText);
+
+  // Skip persisting ephemeral/PII strings to SQLite/Supabase to save disk & egress
+  if (params.ramOnly || isEphemeralOrPiiText(params.sourceText)) return;
 
   try {
     const db = getDb();
@@ -360,13 +392,16 @@ function writeCachedTranslation(params: {
       params.cacheKey,
       normalizeLangCode(params.sourceLang),
       normalizeLangCode(params.targetLang),
-      params.sourceText.slice(0, 4000),
-      params.translatedText.slice(0, 6000),
+      params.sourceText.slice(0, 2200),
+      params.translatedText.slice(0, 3200),
       params.provider,
       now,
       now
     );
-    schedulePostgresTablesSync(['translation_cache'], 5000);
+    pendingTranslationWritesSincePrune += 1;
+    hasDirtyTranslationWrites = true;
+    PENDING_DIRTY_CACHE_KEYS.add(params.cacheKey);
+    scheduleDebouncedTranslationSync();
   } catch {
     // non-blocking
   }
@@ -545,23 +580,24 @@ async function callLingvaFree(text: string, sourceLang: string, targetLang: stri
   const tl = toGoogleLang(targetLang).replace('-', '_');
   const trimmed = text.slice(0, 1800);
 
-  for (const host of LINGVA_MIRRORS) {
-    try {
-      const url = `${host}/api/v1/${encodeURIComponent(sl)}/${encodeURIComponent(tl)}/${encodeURIComponent(trimmed)}`;
-      const res = await fetch(url, {
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(4000),
-      });
-      if (!res.ok) continue;
-      const json = (await res.json()) as { translation?: string };
-      if (json?.translation && json.translation.trim()) {
-        return json.translation.trim();
-      }
-    } catch {
-      // try next free mirror
-    }
+  try {
+    return await Promise.any(
+      LINGVA_MIRRORS.map(async (host) => {
+        const url = `${host}/api/v1/${encodeURIComponent(sl)}/${encodeURIComponent(tl)}/${encodeURIComponent(trimmed)}`;
+        const res = await fetch(url, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(2800),
+        });
+        if (!res.ok) throw new Error('bad status');
+        const json = (await res.json()) as { translation?: string };
+        const out = json?.translation?.trim();
+        if (!out) throw new Error('empty');
+        return out;
+      })
+    );
+  } catch {
+    return null;
   }
-  return null;
 }
 
 async function callLibreTranslateIfConfigured(
@@ -616,47 +652,83 @@ async function callMyMemoryFree(text: string, sourceLang: string, targetLang: st
   }
 }
 
+async function raceProviders(
+  tasks: Array<{ provider: string; run: () => Promise<string | null> }>
+): Promise<{ translated: string; provider: string } | null> {
+  const activeTasks = tasks.filter((t) => isProviderHealthy(t.provider));
+  const pool = activeTasks.length > 0 ? activeTasks : tasks;
+  if (pool.length === 0) return null;
+  try {
+    const wrapped = pool.map(async (t) => {
+      try {
+        const out = await t.run();
+        if (!out || !out.trim()) {
+          recordProviderOutcome(t.provider, false);
+          throw new Error('empty');
+        }
+        recordProviderOutcome(t.provider, true);
+        return { translated: out.trim(), provider: t.provider };
+      } catch (err) {
+        recordProviderOutcome(t.provider, false);
+        throw err;
+      }
+    });
+    return await Promise.any(wrapped);
+  } catch {
+    return null;
+  }
+}
+
 async function runFreeTranslationCascade(
   maskedText: string,
   sourceLang: string,
   targetLang: string
 ): Promise<{ translated: string | null; provider: string }> {
-  try {
-    const libre = await callLibreTranslateIfConfigured(maskedText, sourceLang, targetLang);
-    if (libre) return { translated: libre, provider: 'libretranslate' };
-  } catch {}
+  // Full SHA-256 hash prevents prefix collisions between distinct messages of equal length
+  const flightKey = createHash('sha256')
+    .update(`${sourceLang}|${targetLang}|${maskedText}`)
+    .digest('hex');
+  const inflight = INFLIGHT_TRANSLATIONS.get(flightKey);
+  if (inflight) {
+    const shared = await inflight;
+    return { translated: shared.text, provider: shared.provider };
+  }
 
-  try {
-    const ddg = await callDuckDuckGoFree(maskedText, sourceLang, targetLang);
-    if (ddg) return { translated: ddg, provider: 'duckduckgo_free' };
-  } catch {}
+  const exec = (async (): Promise<{ text: string | null; provider: string }> => {
+    // Wave 1: Hedged parallel race of fastest reliable healthy providers
+    const fastTasks: Array<{ provider: string; run: () => Promise<string | null> }> = [
+      { provider: 'google_gtx_free', run: () => callGoogleFreeWithClient('gtx', maskedText, sourceLang, targetLang) },
+      { provider: 'google_at_free', run: () => callGoogleFreeWithClient('at', maskedText, sourceLang, targetLang) },
+    ];
+    if (process.env.LIBRETRANSLATE_URL?.trim()) {
+      fastTasks.unshift({
+        provider: 'libretranslate',
+        run: () => callLibreTranslateIfConfigured(maskedText, sourceLang, targetLang),
+      });
+    }
 
-  try {
-    const mozhi = await callMozhiFree(maskedText, sourceLang, targetLang);
-    if (mozhi) return { translated: mozhi, provider: 'mozhi_free' };
-  } catch {}
+    const wave1 = await raceProviders(fastTasks);
+    if (wave1) return { text: wave1.translated, provider: wave1.provider };
 
-  try {
-    const atRes = await callGoogleFreeWithClient('at', maskedText, sourceLang, targetLang);
-    if (atRes) return { translated: atRes, provider: 'google_at_free' };
-  } catch {}
+    // Wave 2: Secondary parallel race if Wave 1 providers are rate-limited/quarantined
+    const wave2 = await raceProviders([
+      { provider: 'duckduckgo_free', run: () => callDuckDuckGoFree(maskedText, sourceLang, targetLang) },
+      { provider: 'mozhi_free', run: () => callMozhiFree(maskedText, sourceLang, targetLang) },
+      { provider: 'lingva_free', run: () => callLingvaFree(maskedText, sourceLang, targetLang) },
+      { provider: 'mymemory_free', run: () => callMyMemoryFree(maskedText, sourceLang, targetLang) },
+    ]);
+    if (wave2) return { text: wave2.translated, provider: wave2.provider };
 
-  try {
-    const gtx = await callGoogleFreeWithClient('gtx', maskedText, sourceLang, targetLang);
-    if (gtx) return { translated: gtx, provider: 'google_gtx_free' };
-  } catch {}
+    return { text: null, provider: 'fallback_local' };
+  })();
 
+  INFLIGHT_TRANSLATIONS.set(flightKey, exec);
   try {
-    const lingva = await callLingvaFree(maskedText, sourceLang, targetLang);
-    if (lingva) return { translated: lingva, provider: 'lingva_free' };
-  } catch {}
-
-  try {
-    const mm = await callMyMemoryFree(maskedText, sourceLang, targetLang);
-    if (mm) return { translated: mm, provider: 'mymemory_free' };
-  } catch {}
-
-  return { translated: null, provider: 'fallback_local' };
+    const result = await exec;
+    return { translated: result.text, provider: result.provider };
+  } finally {
+    INFLIGHT_TRANSLATIONS.delete(flightKey);
+  }
 }
 
 function splitLongTextIntoSegments(text: string, maxLen = 820): string[] {
@@ -736,7 +808,12 @@ export async function translateTextFree(params: {
   const targetLang = normalizeLangCode(params.targetLang);
   const sourceLang = params.sourceLang ? normalizeLangCode(params.sourceLang) : 'auto';
 
-  if (!trimmed || /^[\d\s.,:%+\-–—/·•€$()]+$/.test(trimmed)) {
+  if (
+    !trimmed ||
+    /^[\d\s.,:%+\-–—/·•€$()!?@#_]+$/.test(trimmed) ||
+    /^https?:\/\/\S+$/i.test(trimmed) ||
+    /^[a-zA-Z0-9_-]{8,48}$/.test(trimmed)
+  ) {
     return { text: raw, cached: true, provider: 'noop' };
   }
   if (sourceLang !== 'auto' && sourceLang === targetLang) {
@@ -911,52 +988,13 @@ export async function translateBatchFree(params: {
   if (currentChunk.length > 0) chunks.push(currentChunk);
 
   let translatedCount = 0;
-  for (const chunk of chunks) {
-    if (chunk.length === 1) {
-      const item = chunk[0];
-      const single = await translateTextFree({
-        text: item.raw,
-        sourceLang,
-        targetLang,
-        preserveTokens: true,
-      });
-      results[item.idx] = single.text;
-      if (single.text !== item.raw) translatedCount += 1;
-      continue;
-    }
-
-    const joined = chunk.map((c) => c.trimmed).join(BATCH_DELIMITER);
-    const { masked, tokens } = protectDynamicTokens(joined);
-    const cascade = await runFreeTranslationCascade(masked, sourceLang, targetLang);
-
-    if (cascade.translated) {
-      const parts = cascade.translated.split(BATCH_SPLIT_REGEX);
-      if (parts.length === chunk.length) {
-        for (let k = 0; k < chunk.length; k++) {
-          const item = chunk[k];
-          const restored = restoreDynamicTokens(parts[k].trim(), tokens);
-          const finalTrimmed = restored || item.trimmed;
-          writeCachedTranslation({
-            cacheKey: item.cacheKey,
-            sourceLang,
-            targetLang,
-            sourceText: item.trimmed,
-            translatedText: finalTrimmed,
-            provider: cascade.provider,
-          });
-          const ws = item.raw.match(/^(\s*)([\s\S]*?)(\s*)$/);
-          results[item.idx] = ws ? `${ws[1]}${finalTrimmed}${ws[3]}` : finalTrimmed;
-          translatedCount += 1;
-        }
-        continue;
-      }
-    }
-
-    // Fallback: translate items individually (with concurrency cap 4) if delimiter split differed
-    for (let k = 0; k < chunk.length; k += 4) {
-      const slice = chunk.slice(k, k + 4);
-      await Promise.all(
-        slice.map(async (item) => {
+  // Execute chunks in parallel (concurrency cap 3) for ultra-fast multilingual replies
+  for (let c = 0; c < chunks.length; c += 3) {
+    const batchSlice = chunks.slice(c, c + 3);
+    await Promise.all(
+      batchSlice.map(async (chunk) => {
+        if (chunk.length === 1) {
+          const item = chunk[0];
           const single = await translateTextFree({
             text: item.raw,
             sourceLang,
@@ -965,9 +1003,54 @@ export async function translateBatchFree(params: {
           });
           results[item.idx] = single.text;
           if (single.text !== item.raw) translatedCount += 1;
-        })
-      );
-    }
+          return;
+        }
+
+        const joined = chunk.map((cItem) => cItem.trimmed).join(BATCH_DELIMITER);
+        const { masked, tokens } = protectDynamicTokens(joined);
+        const cascade = await runFreeTranslationCascade(masked, sourceLang, targetLang);
+
+        if (cascade.translated) {
+          const parts = cascade.translated.split(BATCH_SPLIT_REGEX);
+          if (parts.length === chunk.length) {
+            for (let k = 0; k < chunk.length; k++) {
+              const item = chunk[k];
+              const restored = restoreDynamicTokens(parts[k].trim(), tokens);
+              const finalTrimmed = restored || item.trimmed;
+              writeCachedTranslation({
+                cacheKey: item.cacheKey,
+                sourceLang,
+                targetLang,
+                sourceText: item.trimmed,
+                translatedText: finalTrimmed,
+                provider: cascade.provider,
+              });
+              const ws = item.raw.match(/^(\s*)([\s\S]*?)(\s*)$/);
+              results[item.idx] = ws ? `${ws[1]}${finalTrimmed}${ws[3]}` : finalTrimmed;
+              translatedCount += 1;
+            }
+            return;
+          }
+        }
+
+        // Fallback: translate items individually (with concurrency cap 4)
+        for (let k = 0; k < chunk.length; k += 4) {
+          const slice = chunk.slice(k, k + 4);
+          await Promise.all(
+            slice.map(async (item) => {
+              const single = await translateTextFree({
+                text: item.raw,
+                sourceLang,
+                targetLang,
+                preserveTokens: true,
+              });
+              results[item.idx] = single.text;
+              if (single.text !== item.raw) translatedCount += 1;
+            })
+          );
+        }
+      })
+    );
   }
 
   return { translations: results, cacheHits, translatedCount };

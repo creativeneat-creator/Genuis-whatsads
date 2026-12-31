@@ -1,10 +1,16 @@
+import { Readable } from 'node:stream';
 import { Router, type Request, type Response } from 'express';
 import { getDb } from '../../db/client.ts';
 import { fetchSingleMediaAssetFromSupabase } from '../../db/supabaseCache.service.ts';
 import { ADMIN_ROLES, extractSessionTokenFromRequest } from '../identity/auth.middleware.ts';
 import { hashToken } from '../identity/auth.service.ts';
 import { fetchFromCloudflareR2 } from './cloudflare.service.ts';
-import { resolveStorageKeyVisibility, type MediaVisibility } from './objectStorage.service.ts';
+import {
+  fetchStreamFromObjectStorage,
+  resolvePublicRedirectUrlForObject,
+  resolveStorageKeyVisibility,
+  type MediaVisibility,
+} from './objectStorage.service.ts';
 
 export interface NormalizedUploadTarget {
   folder: string;
@@ -340,20 +346,53 @@ export async function serveMediaAssetHttpRequest(params: {
     return;
   }
 
+  const isDirectNativeTagRequest =
+    !req.headers.authorization &&
+    (req.headers['sec-fetch-dest'] === 'video' ||
+      req.headers['sec-fetch-dest'] === 'audio' ||
+      Boolean(req.headers.range));
+
+  if (
+    !asset.data_base64 &&
+    asset.public_id &&
+    !isProtectedStudioAsset &&
+    visibility === 'public' &&
+    asset.provider !== 'local_ephemeral' &&
+    isDirectNativeTagRequest &&
+    (Number(asset.size_bytes || 0) > 512 * 1024 || Boolean(req.headers.range))
+  ) {
+    const redirectUrl = resolvePublicRedirectUrlForObject(asset.public_id, asset.provider, 300);
+    if (redirectUrl) {
+      res.setHeader('Cache-Control', 'private, max-age=240');
+      res.redirect(302, redirectUrl);
+      return;
+    }
+  }
+
   let mediaBuf: Buffer | null = null;
   let resolvedMime = asset.mime_type || 'application/octet-stream';
+  let remoteStream: {
+    status: number;
+    body: ReadableStream<Uint8Array>;
+    contentType: string;
+    contentLength: string | null;
+    contentRange: string | null;
+  } | null = null;
 
   if (asset.data_base64) {
     mediaBuf = Buffer.from(asset.data_base64, 'base64');
   } else if (asset.public_id) {
-    const remote = await fetchFromCloudflareR2(asset.public_id, asset.provider);
-    if (remote) {
+    const remote = await fetchStreamFromObjectStorage(asset.public_id, asset.provider, req.headers.range);
+    if (remote?.mode === 'stream') {
+      remoteStream = remote;
+      resolvedMime = asset.mime_type || remote.contentType || 'application/octet-stream';
+    } else if (remote?.mode === 'buffer') {
       mediaBuf = remote.buffer;
       resolvedMime = asset.mime_type || remote.contentType || 'application/octet-stream';
     }
   }
 
-  if (!mediaBuf) {
+  if (!mediaBuf && !remoteStream) {
     res.status(404).json({ error: 'Média introuvable.' });
     return;
   }
@@ -382,14 +421,35 @@ export async function serveMediaAssetHttpRequest(params: {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   } else {
-    const etag = expectedEtag || `"wa-${assetId}-${mediaBuf.length}"`;
-    res.setHeader('ETag', etag);
+    const knownLength = remoteStream?.contentLength ? Number(remoteStream.contentLength) : mediaBuf?.length ?? 0;
+    const etag = expectedEtag || (knownLength > 0 ? `"wa-${assetId}-${knownLength}"` : null);
+    if (etag) res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.setHeader('CDN-Cache-Control', 'public, max-age=31536000');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   }
 
-  const total = mediaBuf.length;
+  if (remoteStream) {
+    if (remoteStream.contentRange) {
+      res.setHeader('Content-Range', remoteStream.contentRange);
+    }
+    if (remoteStream.contentLength) {
+      res.setHeader('Content-Length', remoteStream.contentLength);
+    }
+    res.status(remoteStream.status);
+    const nodeStream = Readable.fromWeb(remoteStream.body as Parameters<typeof Readable.fromWeb>[0]);
+    res.on('close', () => {
+      if (!nodeStream.destroyed) nodeStream.destroy();
+    });
+    nodeStream.on('error', () => {
+      if (!res.headersSent) res.status(502).end();
+      else res.end();
+    });
+    nodeStream.pipe(res);
+    return;
+  }
+
+  const total = mediaBuf!.length;
   const rangeHeader = req.headers.range;
   if (rangeHeader && total > 0) {
     const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
@@ -397,7 +457,7 @@ export async function serveMediaAssetHttpRequest(params: {
       const start = match[1] ? Math.min(total - 1, Number(match[1])) : 0;
       const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
       if (start <= end) {
-        const chunk = mediaBuf.subarray(start, end + 1);
+        const chunk = mediaBuf!.subarray(start, end + 1);
         res.status(206);
         res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
         res.setHeader('Content-Length', String(chunk.length));
@@ -408,7 +468,7 @@ export async function serveMediaAssetHttpRequest(params: {
   }
 
   res.setHeader('Content-Length', String(total));
-  res.send(mediaBuf);
+  res.send(mediaBuf!);
 }
 
 export const publicMediaRouter = Router();

@@ -73,7 +73,7 @@ const AdminPayoutRequestsPanel = lazy(() =>
 const AdminAiStudioPanel = lazy(() =>
   import('./AdminAiStudioPanel.tsx').then((m) => ({ default: m.AdminAiStudioPanel }))
 );
-import { AdminGeniisBridgeCard } from './AdminGeniisBridgeCard.tsx';
+import { AdminBridgeSection } from './AdminBridgeSection.tsx';
 import { formatDateTime, formatMoney, formatCurrencyAmount, formatSmartMoney } from '../lib/formatters.ts';
 import { refreshSiteConfig } from '../lib/siteConfig.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
@@ -6196,7 +6196,7 @@ export function AdminBackOffice({ activeSection = 'finance', onNavigateSection }
             </button>
           </form>
 
-          <AdminGeniisBridgeCard />
+          <AdminBridgeSection />
         </div>
       )}
 

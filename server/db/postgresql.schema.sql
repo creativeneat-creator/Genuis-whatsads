@@ -738,7 +738,8 @@ CREATE TABLE IF NOT EXISTS contact_messages (
   message TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'new',
   ip_hash TEXT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS genuis_analytics_events (
@@ -2043,6 +2044,20 @@ CREATE TABLE IF NOT EXISTS bridge_autopilot_proposals (
 
 CREATE INDEX IF NOT EXISTS idx_bridge_autopilot_campaign ON bridge_autopilot_proposals(campaign_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_bridge_autopilot_org_status ON bridge_autopilot_proposals(user_id, geniis_organization_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS bridge_sso_tickets (
+  id TEXT PRIMARY KEY,
+  ticket_hash TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id TEXT,
+  target_path TEXT NOT NULL DEFAULT '/',
+  used_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_bridge_sso_tickets_exp ON bridge_sso_tickets(expires_at, used_at);
+CREATE INDEX IF NOT EXISTS idx_bridge_sso_tickets_user ON bridge_sso_tickets(user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS seo_google_trends (
   id TEXT PRIMARY KEY,

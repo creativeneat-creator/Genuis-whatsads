@@ -137,7 +137,10 @@ async function initializePersistenceAndSeeds() {
   let restoreConnectionError = false;
   let restoredFromRemote = false;
   if (process.env.DATABASE_URL?.trim()) {
-    const restorePromise = restoreDatabaseFromPostgresIfNeeded();
+    let bootRestoreWindowExpired = false;
+    const restorePromise = restoreDatabaseFromPostgresIfNeeded({
+      shouldAbortDestructiveReset: () => bootRestoreWindowExpired,
+    });
     const restoreRes = await Promise.race([
       restorePromise,
       new Promise<{
@@ -148,18 +151,17 @@ async function initializePersistenceAndSeeds() {
         connectionError: boolean;
         timedOut?: boolean;
       }>((resolve) =>
-        setTimeout(
-          () =>
-            resolve({
-              restored: false,
-              tablesRestored: 0,
-              recordsRestored: 0,
-              reason: 'Démarrage rapide sur le cache local pendant la vérification Supabase.',
-              connectionError: true,
-              timedOut: true,
-            }),
-          4_000
-        )
+        setTimeout(() => {
+          bootRestoreWindowExpired = true;
+          resolve({
+            restored: false,
+            tablesRestored: 0,
+            recordsRestored: 0,
+            reason: 'Démarrage rapide sur le cache local pendant la vérification Supabase.',
+            connectionError: true,
+            timedOut: true,
+          });
+        }, 4_000)
       ),
     ]);
     restoreConnectionError = Boolean(restoreRes.connectionError);
@@ -238,7 +240,7 @@ async function initializePersistenceAndSeeds() {
     try {
       getDb().exec('PRAGMA wal_checkpoint(PASSIVE);');
     } catch {}
-  }, 30 * 1000).unref();
+  }, 60 * 1000).unref();
   if (process.env.DATABASE_URL?.trim() && !restoreConnectionError) {
     if (!restoredFromRemote) {
       syncDatabaseToPostgres().catch((err) => {
@@ -301,7 +303,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
-  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(self)');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(self), camera=(self)');
   if (req.path.startsWith('/bridge/')) {
     res.setHeader(
       'Content-Security-Policy',
@@ -357,14 +359,31 @@ app.get('/src/assets/images/:filename', (req, res, next) => {
   }
   next();
 });
-app.use(
-  express.json({
-    limit: '45mb',
-    verify: (req, _res, buf) => {
-      (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
-    },
-  })
-);
+const LARGE_JSON_PREFIXES = [
+  '/api/v1/campaigns/media',
+  '/api/v1/ai-studio',
+  '/api/v1/worth',
+  '/api/v1/advisor/upload-screenshot',
+  '/api/v1/advisor/admin/upload-knowledge',
+  '/api/v1/seo',
+  '/api/v1/media',
+  '/api/v1/compliance',
+  '/api/v1/publishers',
+  '/api/v1/bridge',
+];
+const saveRawBody = (req: express.Request, _res: express.Response, buf: Buffer) => {
+  (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+};
+const largeJsonParser = express.json({ limit: '45mb', verify: saveRawBody });
+const standardJsonParser = express.json({ limit: '2mb', verify: saveRawBody });
+app.use((req, res, next) => {
+  const pathUrl = req.originalUrl || req.url || '';
+  if (LARGE_JSON_PREFIXES.some((prefix) => pathUrl.startsWith(prefix))) {
+    largeJsonParser(req, res, next);
+  } else {
+    standardJsonParser(req, res, next);
+  }
+});
 
 // Bounded sliding-window rate limiter with periodic expired bucket cleanup
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -519,7 +538,7 @@ app.get('/api/v1/health', (_req, res) => {
     persistentDatabaseCircuitOpen: pgStatus.circuitOpen,
     persistentDatabaseQuotaWarning: pgStatus.quotaOrDiskWarning,
     persistentDatabasePausedUntil: pgStatus.pausedUntil,
-    cartoTilesConfigured: Boolean((process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || '').trim()),
+    cartoTilesConfigured: Boolean((process.env.CARTO_API_KEY || '').trim()),
   });
 });
 
@@ -527,7 +546,7 @@ app.get('/api/v1/health', (_req, res) => {
 const mapTileCache = new Map<string, { buf: Buffer; contentType: string; expiresAt: number }>();
 
 app.get('/api/v1/public/map-tiles/status', (_req, res) => {
-  const hasKey = Boolean((process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || '').trim());
+  const hasKey = Boolean((process.env.CARTO_API_KEY || '').trim());
   res.json({ cartoProxyEnabled: hasKey });
 });
 
@@ -553,7 +572,7 @@ app.get('/api/v1/public/map-tiles/:style/:z/:x/:y.png', async (req, res) => {
     return;
   }
 
-  const cartoKey = (process.env.CARTO_API_KEY || process.env.VITE_CARTO_API_KEY || '').trim();
+  const cartoKey = (process.env.CARTO_API_KEY || '').trim();
   const cacheKey = `${style}:${z}:${x}:${y}:${cartoKey ? 'keyed' : 'anon'}`;
   const now = Date.now();
   const cached = mapTileCache.get(cacheKey);

@@ -404,12 +404,18 @@ export function WorldTrafficMap({
     }
   }, [initialDomainScope]);
 
-  // Ticking real-time HH:MM:SS clock
+  // Ticking real-time HH:MM:SS clock (paused when backgrounded)
   useEffect(() => {
-    const t = window.setInterval(() => {
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       setNowClock(new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-    }, 1000);
-    return () => window.clearInterval(t);
+    };
+    const t = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, []);
 
   const loadTraffic = useCallback(async () => {
@@ -501,10 +507,21 @@ export function WorldTrafficMap({
 
   useEffect(() => {
     if (!autoRefresh) return;
+    const pollMs = 30_000;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadTraffic();
+      }
+    };
     const t = window.setInterval(() => {
-      loadTraffic();
-    }, 10000);
-    return () => window.clearInterval(t);
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void loadTraffic();
+    }, pollMs);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [autoRefresh, loadTraffic]);
 
   // Instant merge when WebSocket pushes a brand-new live tracking event (matching active filters)

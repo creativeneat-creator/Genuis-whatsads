@@ -1886,6 +1886,7 @@ export function PublisherWorkspace({
                 <button
                   key={t.id}
                   type="button"
+                  data-guide-target={`tab-${t.id}`}
                   onClick={() => {
                     if (t.id === 'traffic_map') {
                       setMapDomainScope('all');

@@ -332,6 +332,13 @@ interface StudioWalletPayload {
     freeCatalogAndAudioEnabled: boolean;
     freeVideoComposeForSubscribers: boolean;
     allowGeminiCopyEnrichment?: boolean;
+    allowAiVideoBlueprint?: boolean;
+    aiVideoBlueprintCredits?: number;
+    aiVideoBlueprintModel?: string;
+    aiVideoBlueprintModelPrices?: Record<string, number>;
+    aiVideoBlueprintDefaultMode?: 'local' | 'ai';
+    allowHdVideoExport?: boolean;
+    hdVideoExportExtraCredits?: number;
     providerRoutingMode?: string;
     campaignCashbackThresholdXofMinor: number;
     campaignCashbackCredits: number;
@@ -5569,7 +5576,7 @@ export function AIStudioWorkspace({
                 )}
               </div>
 
-              {/* Réalisateur IA (Blueprint JSON — aperçu instantané 0 Mo serveur) */}
+              {/* Réalisateur IA (Blueprint JSON — choix Gratuit local ou IA FLUX / fal.ai) */}
               <StudioBlueprintDirector
                 sourceDurationSec={editorMeta?.durationSec}
                 aspectRatio={editorRatio}
@@ -5579,6 +5586,17 @@ export function AIStudioWorkspace({
                 badgeText={badgeText}
                 priceTag={priceTag}
                 ctaLabel={ctaLabel}
+                aiConfigOverride={
+                  walletStatus?.policies
+                    ? {
+                        enabled: walletStatus.policies.allowAiVideoBlueprint !== false,
+                        creditsCost: walletStatus.policies.aiVideoBlueprintCredits ?? 1,
+                        model: walletStatus.policies.aiVideoBlueprintModel || 'openai/gpt-4o-mini',
+                        modelPrices: walletStatus.policies.aiVideoBlueprintModelPrices,
+                        defaultMode: walletStatus.policies.aiVideoBlueprintDefaultMode || 'local',
+                      }
+                    : undefined
+                }
                 onApplyBlueprint={(bp, recommendedAudioTrackId) => {
                   setEditorRatio(bp.format.aspectRatio);
                   setEditorFilter(bp.visual.colorFilter);
@@ -5589,6 +5607,7 @@ export function AIStudioWorkspace({
                   setEditorAutoDuck(bp.audio.autoDucking);
                   if (bp.copy.badgeText) setBadgeText(bp.copy.badgeText);
                   if (bp.copy.headline) setHeadline(bp.copy.headline);
+                  if (bp.copy.subtitle) setSubtitle(bp.copy.subtitle);
                   if (bp.copy.ctaLabel) setCtaLabel(bp.copy.ctaLabel);
                   if (recommendedAudioTrackId) setSelectedAudioTrackId(recommendedAudioTrackId);
                   if (editorMeta && bp.timeline.segments.length > 0) {
@@ -5604,13 +5623,18 @@ export function AIStudioWorkspace({
                 }}
               />
 
-              {/* Storyboard Multi-Clips & Sous-titres Karaoké (FFmpeg + overlays SVG) */}
+              {/* Storyboard Multi-Clips & Sous-titres Karaoké ASS (FFmpeg HD + transitions xfade + mixage audio) */}
               <StudioMultiClipStoryboardPanel
                 aspectRatio={editorRatio}
                 colorFilter={editorFilter}
                 accentColor={accentColor}
                 selectedAudioTrackId={selectedAudioTrackId}
                 musicVolume={editorMusVol}
+                originalVolume={editorOrigVol}
+                autoDucking={editorAutoDuck}
+                speed={editorSpeed}
+                allowHdExport={walletStatus?.policies?.allowHdVideoExport !== false}
+                hdExtraCredits={walletStatus?.policies?.hdVideoExportExtraCredits ?? 1}
                 brandName={brandName}
                 headline={headline}
                 subtitle={subtitle}

@@ -1022,6 +1022,7 @@ export function AdvertiserWorkspace({
           </span>
           <button
             type="button"
+            data-guide-target="tab-campaigns"
             onClick={() => setActiveTab('campaigns')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'campaigns'
@@ -1033,6 +1034,7 @@ export function AdvertiserWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-web_ads"
             onClick={() => setActiveTab('web_ads')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'web_ads'
@@ -1048,6 +1050,7 @@ export function AdvertiserWorkspace({
           </span>
           <button
             type="button"
+            data-guide-target="tab-local_commerce"
             onClick={() => setActiveTab('local_commerce')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'local_commerce'
@@ -1059,6 +1062,7 @@ export function AdvertiserWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-smart_links"
             onClick={() => setActiveTab('smart_links')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'smart_links'
@@ -1071,6 +1075,7 @@ export function AdvertiserWorkspace({
           <span aria-hidden="true" className="h-5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5 shrink-0" />
           <button
             type="button"
+            data-guide-target="tab-guide"
             onClick={() => setActiveTab('guide')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'guide'
@@ -1082,6 +1087,7 @@ export function AdvertiserWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-community"
             onClick={() => setActiveTab('community')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'community'
@@ -1093,6 +1099,7 @@ export function AdvertiserWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-tips"
             onClick={() => setActiveTab('tips')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'tips'
@@ -1104,6 +1111,7 @@ export function AdvertiserWorkspace({
           </button>
           <button
             type="button"
+            data-guide-target="tab-profile"
             onClick={() => setActiveTab('profile')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'profile'

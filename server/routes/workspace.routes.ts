@@ -47,7 +47,7 @@ import {
   type LegalVerdictStatus,
 } from '../modules/security/forensicDossier.service.ts';
 import { logAudit } from '../modules/audit/audit.service.ts';
-import { sendNotification } from '../modules/notifications/notifications.service.ts';
+import { broadcastGlobalEvent, sendNotification } from '../modules/notifications/notifications.service.ts';
 import {
   buildGeniisTrafficAnalyticsReport,
   getGeniisAllowedOrigins,
@@ -2231,6 +2231,7 @@ workspaceRouter.put('/admin/settings', authenticateSession, requireRoles('super_
   invalidateSiteSettingsRamCache();
   invalidateDynamicConfigCache(['system_settings', 'pricing_rules', 'countries_compliance']);
   await syncTablesToPostgresNow(['system_settings', 'pricing_rules', 'countries_compliance']);
+  broadcastGlobalEvent('system:config_updated', { scope: 'settings' });
   res.json({ updated: true, fxRates: getAdminFxRates(), geoTruthTelemetry: getAdminGeoTruthTelemetry() });
   } catch (err: unknown) {
     console.error("[WhatsAds API 500]", err);
@@ -3335,6 +3336,7 @@ workspaceRouter.put(
       invalidateSiteSettingsRamCache();
       invalidateDynamicConfigCache(['system_settings', 'pricing_rules', 'countries_compliance']);
       await syncTablesToPostgresNow(['system_settings', 'pricing_rules', 'countries_compliance']);
+      broadcastGlobalEvent('system:config_updated', { scope: 'currency_pricing' });
       res.json({ policy: updated });
     } catch (err: unknown) {
       console.error("[WhatsAds API 500]", err);
@@ -5328,6 +5330,133 @@ workspaceRouter.post('/public/contact', (req, res) => {
   });
 });
 
+interface QueuedAnalyticsRow {
+  id: string;
+  event_type: string;
+  page_path: string;
+  referrer_host: string | null;
+  country_code: string;
+  device_type: string;
+  session_hash: string;
+  created_at: string;
+  city: string | null;
+  region: string | null;
+  os_name: string | null;
+  browser_name: string | null;
+  traffic_source: string | null;
+  duration_ms: number;
+  scroll_depth: number;
+  service_tag: string | null;
+  previous_path: string | null;
+  lcp_ms: number | null;
+  inp_ms: number | null;
+  cls_score: number | null;
+  ttfb_ms: number | null;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  user_role: string | null;
+  visitor_key: string;
+  ip_address: string | null;
+  ip_hash: string | null;
+  user_id: string | null;
+  user_email: string | null;
+  user_name: string | null;
+  action_label: string | null;
+  action_category: string | null;
+  action_target: string | null;
+  metadata_json: string | null;
+  is_returning_client: number;
+  client_visit_count: number;
+}
+
+const analyticsBuffer: QueuedAnalyticsRow[] = [];
+let analyticsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushAnalyticsBufferNow(): void {
+  if (analyticsFlushTimer) {
+    clearTimeout(analyticsFlushTimer);
+    analyticsFlushTimer = null;
+  }
+  if (analyticsBuffer.length === 0) return;
+  const batch = analyticsBuffer.splice(0, 100);
+  try {
+    withTransaction((database) => {
+      const stmt = database.prepare(`
+        INSERT INTO genuis_analytics_events (
+          id, event_type, page_path, referrer_host, country_code, device_type, session_hash, created_at,
+          city, region, os_name, browser_name, traffic_source, duration_ms, scroll_depth,
+          service_tag, previous_path, lcp_ms, inp_ms, cls_score, ttfb_ms,
+          utm_source, utm_medium, utm_campaign, user_role,
+          visitor_key, ip_address, ip_hash, user_id, user_email, user_name,
+          action_label, action_category, action_target, metadata_json, is_returning_client, client_visit_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const r of batch) {
+        stmt.run(
+          r.id,
+          r.event_type,
+          r.page_path,
+          r.referrer_host,
+          r.country_code,
+          r.device_type,
+          r.session_hash,
+          r.created_at,
+          r.city,
+          r.region,
+          r.os_name,
+          r.browser_name,
+          r.traffic_source,
+          r.duration_ms,
+          r.scroll_depth,
+          r.service_tag,
+          r.previous_path,
+          r.lcp_ms,
+          r.inp_ms,
+          r.cls_score,
+          r.ttfb_ms,
+          r.utm_source,
+          r.utm_medium,
+          r.utm_campaign,
+          r.user_role,
+          r.visitor_key,
+          r.ip_address,
+          r.ip_hash,
+          r.user_id,
+          r.user_email,
+          r.user_name,
+          r.action_label,
+          r.action_category,
+          r.action_target,
+          r.metadata_json,
+          r.is_returning_client,
+          r.client_visit_count
+        );
+      }
+    });
+    for (const r of batch) {
+      queueIncrementalPostgresRow('genuis_analytics_events', r as unknown as Record<string, unknown>);
+    }
+  } catch {
+    // Non-blocking telemetry drop under transient lock
+  }
+  if (analyticsBuffer.length > 0 && !analyticsFlushTimer) {
+    analyticsFlushTimer = setTimeout(flushAnalyticsBufferNow, 2_500);
+    if (typeof analyticsFlushTimer.unref === 'function') analyticsFlushTimer.unref();
+  }
+}
+
+function scheduleAnalyticsFlush(): void {
+  if (analyticsBuffer.length >= 25) {
+    flushAnalyticsBufferNow();
+    return;
+  }
+  if (!analyticsFlushTimer) {
+    analyticsFlushTimer = setTimeout(flushAnalyticsBufferNow, 2_500);
+    if (typeof analyticsFlushTimer.unref === 'function') analyticsFlushTimer.unref();
+  }
+}
+
 workspaceRouter.post('/public/analytics/track', (req, res) => {
   const siteCfg = getPublicSiteConfig();
   if (!siteCfg.genuisAnalyticsEnabled) {
@@ -5335,7 +5464,16 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
     return;
   }
 
-  const b = req.body ?? {};
+  const rawBody = req.body ?? {};
+  const rawItems: Array<Record<string, unknown>> = Array.isArray(rawBody.events)
+    ? rawBody.events.filter((x: unknown): x is Record<string, unknown> => Boolean(x && typeof x === 'object')).slice(0, 30)
+    : [rawBody];
+
+  if (rawItems.length === 0) {
+    res.status(201).json({ tracked: true, count: 0 });
+    return;
+  }
+
   const allowedEvents = new Set([
     'pageview',
     'page_leave',
@@ -5351,31 +5489,11 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
     'faq_miss',
     'action',
   ]);
-  const eventType = allowedEvents.has(String(b.eventType)) ? String(b.eventType) : 'pageview';
-  const pagePath = String(b.pagePath || '/').trim().slice(0, 180) || '/';
   const ua = String(req.headers['user-agent'] || '');
-
-  const geoUa = resolveBehavioralGeoAndUa({
-    headers: req.headers,
-    timezone: b.timezone ? String(b.timezone) : null,
-    clientCountry: b.countryCode ? String(b.countryCode) : null,
-    clientCity: b.city ? String(b.city) : null,
-    referrer: typeof b.referrer === 'string' ? b.referrer : null,
-    utmSource: b.utmSource ? String(b.utmSource) : null,
-    pagePath,
-    geniisOrigins: getGeniisAllowedOrigins(),
-  });
-
   const now = new Date().toISOString();
   const dayKey = now.slice(0, 10);
   const clientIp = extractClientIp(req) || 'unknown';
   const ipHash = clientIp !== 'unknown' ? hashToken(clientIp).slice(0, 24) : null;
-
-  const rawVisitorId = typeof b.visitorId === 'string' ? b.visitorId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) : '';
-  const visitorKey = rawVisitorId.length >= 8 ? rawVisitorId : `srv_${hashToken(`${clientIp}:${ua}`).slice(0, 20)}`;
-
-  const rawSessionId = typeof b.visitSessionId === 'string' ? b.visitSessionId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) : '';
-  const sessionHash = rawSessionId.length >= 6 ? rawSessionId : hashToken(`${visitorKey}:${dayKey}`).slice(0, 24);
 
   const db = getDb();
   let resolvedUser: { id: string; email: string; full_name: string; role: string } | undefined;
@@ -5396,120 +5514,95 @@ workspaceRouter.post('/public/analytics/track', (req, res) => {
     resolvedUser = undefined;
   }
 
-  const durationMs = Number.isFinite(Number(b.durationMs)) ? Math.max(0, Math.min(3_600_000, Math.round(Number(b.durationMs)))) : 0;
-  const scrollDepth = Number.isFinite(Number(b.scrollDepth)) ? Math.max(0, Math.min(100, Math.round(Number(b.scrollDepth)))) : 0;
-  const serviceTag = b.serviceTag
-    ? String(b.serviceTag).trim().slice(0, 80)
-    : geoUa.isGeniisOrigin
-    ? 'geniis_bridge'
-    : null;
-  const previousPath = b.previousPath ? String(b.previousPath).trim().slice(0, 180) : null;
-  const lcpMs = Number.isFinite(Number(b.lcpMs)) && Number(b.lcpMs) > 0 ? Math.min(60_000, Math.round(Number(b.lcpMs))) : null;
-  const inpMs = Number.isFinite(Number(b.inpMs)) && Number(b.inpMs) >= 0 ? Math.min(10_000, Math.round(Number(b.inpMs))) : null;
-  const clsScore = Number.isFinite(Number(b.clsScore)) && Number(b.clsScore) >= 0 ? Math.min(10, Number(Number(b.clsScore).toFixed(4))) : null;
-  const ttfbMs = Number.isFinite(Number(b.ttfbMs)) && Number(b.ttfbMs) > 0 ? Math.min(30_000, Math.round(Number(b.ttfbMs))) : null;
-  const utmSource = b.utmSource ? String(b.utmSource).trim().slice(0, 80) : null;
-  const utmMedium = b.utmMedium ? String(b.utmMedium).trim().slice(0, 80) : null;
-  const utmCampaign = b.utmCampaign ? String(b.utmCampaign).trim().slice(0, 80) : null;
-  const userRole = resolvedUser?.role || (b.userRole ? String(b.userRole).trim().slice(0, 40) : null);
-  const actionLabel = b.actionLabel ? String(b.actionLabel).trim().slice(0, 120) : null;
-  const actionCategory = b.actionCategory ? String(b.actionCategory).trim().slice(0, 40) : null;
-  const actionTarget = b.actionTarget ? String(b.actionTarget).trim().slice(0, 120) : null;
-  const metadataJson = b.metadata && typeof b.metadata === 'object' ? JSON.stringify(b.metadata).slice(0, 1200) : null;
-  const isReturningClient = b.isReturning ? 1 : 0;
-  const clientVisitCount = Number.isFinite(Number(b.visitCount)) ? Math.max(1, Math.min(10_000, Math.round(Number(b.visitCount)))) : 1;
-  const eventId = randomUUID();
+  const geniisOrigins = getGeniisAllowedOrigins();
+  for (const b of rawItems) {
+    const eventType = allowedEvents.has(String(b.eventType)) ? String(b.eventType) : 'pageview';
+    const pagePath = String(b.pagePath || '/').trim().slice(0, 180) || '/';
+    const geoUa = resolveBehavioralGeoAndUa({
+      headers: req.headers,
+      timezone: b.timezone ? String(b.timezone) : null,
+      clientCountry: b.countryCode ? String(b.countryCode) : null,
+      clientCity: b.city ? String(b.city) : null,
+      referrer: typeof b.referrer === 'string' ? b.referrer : null,
+      utmSource: b.utmSource ? String(b.utmSource) : null,
+      pagePath,
+      geniisOrigins,
+    });
 
-  db.prepare(`
-    INSERT INTO genuis_analytics_events (
-      id, event_type, page_path, referrer_host, country_code, device_type, session_hash, created_at,
-      city, region, os_name, browser_name, traffic_source, duration_ms, scroll_depth,
-      service_tag, previous_path, lcp_ms, inp_ms, cls_score, ttfb_ms,
-      utm_source, utm_medium, utm_campaign, user_role,
-      visitor_key, ip_address, ip_hash, user_id, user_email, user_name,
-      action_label, action_category, action_target, metadata_json, is_returning_client, client_visit_count
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    eventId,
-    eventType,
-    pagePath,
-    geoUa.referrerHost,
-    geoUa.countryCode,
-    geoUa.deviceType,
-    sessionHash,
-    now,
-    geoUa.city,
-    geoUa.region,
-    geoUa.osName,
-    geoUa.browserName,
-    geoUa.trafficSource,
-    durationMs,
-    scrollDepth,
-    serviceTag,
-    previousPath,
-    lcpMs,
-    inpMs,
-    clsScore,
-    ttfbMs,
-    utmSource,
-    utmMedium,
-    utmCampaign,
-    userRole,
-    visitorKey,
-    clientIp === 'unknown' ? null : clientIp,
-    ipHash,
-    resolvedUser?.id ?? null,
-    resolvedUser?.email ?? null,
-    resolvedUser?.full_name ?? null,
-    actionLabel,
-    actionCategory,
-    actionTarget,
-    metadataJson,
-    isReturningClient,
-    clientVisitCount
-  );
+    const rawVisitorId = typeof b.visitorId === 'string' ? b.visitorId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) : '';
+    const visitorKey = rawVisitorId.length >= 8 ? rawVisitorId : `srv_${hashToken(`${clientIp}:${ua}`).slice(0, 20)}`;
+    const rawSessionId = typeof b.visitSessionId === 'string' ? b.visitSessionId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) : '';
+    const sessionHash = rawSessionId.length >= 6 ? rawSessionId : hashToken(`${visitorKey}:${dayKey}`).slice(0, 24);
 
-  queueIncrementalPostgresRow('genuis_analytics_events', {
-    id: eventId,
-    event_type: eventType,
-    page_path: pagePath,
-    referrer_host: geoUa.referrerHost,
-    country_code: geoUa.countryCode,
-    device_type: geoUa.deviceType,
-    session_hash: sessionHash,
-    created_at: now,
-    city: geoUa.city,
-    region: geoUa.region,
-    os_name: geoUa.osName,
-    browser_name: geoUa.browserName,
-    traffic_source: geoUa.trafficSource,
-    duration_ms: durationMs,
-    scroll_depth: scrollDepth,
-    service_tag: serviceTag,
-    previous_path: previousPath,
-    lcp_ms: lcpMs,
-    inp_ms: inpMs,
-    cls_score: clsScore,
-    ttfb_ms: ttfbMs,
-    utm_source: utmSource,
-    utm_medium: utmMedium,
-    utm_campaign: utmCampaign,
-    user_role: userRole,
-    visitor_key: visitorKey,
-    ip_address: clientIp === 'unknown' ? null : clientIp,
-    ip_hash: ipHash,
-    user_id: resolvedUser?.id ?? null,
-    user_email: resolvedUser?.email ?? null,
-    user_name: resolvedUser?.full_name ?? null,
-    action_label: actionLabel,
-    action_category: actionCategory,
-    action_target: actionTarget,
-    metadata_json: metadataJson,
-    is_returning_client: isReturningClient,
-    client_visit_count: clientVisitCount,
-  });
+    const durationMs = Number.isFinite(Number(b.durationMs)) ? Math.max(0, Math.min(3_600_000, Math.round(Number(b.durationMs)))) : 0;
+    const scrollDepth = Number.isFinite(Number(b.scrollDepth)) ? Math.max(0, Math.min(100, Math.round(Number(b.scrollDepth)))) : 0;
+    const serviceTag = b.serviceTag
+      ? String(b.serviceTag).trim().slice(0, 80)
+      : geoUa.isGeniisOrigin
+      ? 'geniis_bridge'
+      : null;
+    const previousPath = b.previousPath ? String(b.previousPath).trim().slice(0, 180) : null;
+    const lcpMs = Number.isFinite(Number(b.lcpMs)) && Number(b.lcpMs) > 0 ? Math.min(60_000, Math.round(Number(b.lcpMs))) : null;
+    const inpMs = Number.isFinite(Number(b.inpMs)) && Number(b.inpMs) >= 0 ? Math.min(10_000, Math.round(Number(b.inpMs))) : null;
+    const clsScore = Number.isFinite(Number(b.clsScore)) && Number(b.clsScore) >= 0 ? Math.min(10, Number(Number(b.clsScore).toFixed(4))) : null;
+    const ttfbMs = Number.isFinite(Number(b.ttfbMs)) && Number(b.ttfbMs) > 0 ? Math.min(30_000, Math.round(Number(b.ttfbMs))) : null;
+    const utmSource = b.utmSource ? String(b.utmSource).trim().slice(0, 80) : null;
+    const utmMedium = b.utmMedium ? String(b.utmMedium).trim().slice(0, 80) : null;
+    const utmCampaign = b.utmCampaign ? String(b.utmCampaign).trim().slice(0, 80) : null;
+    const userRole = resolvedUser?.role || (b.userRole ? String(b.userRole).trim().slice(0, 40) : null);
+    const actionLabel = b.actionLabel ? String(b.actionLabel).trim().slice(0, 120) : null;
+    const actionCategory = b.actionCategory ? String(b.actionCategory).trim().slice(0, 40) : null;
+    const actionTarget = b.actionTarget ? String(b.actionTarget).trim().slice(0, 120) : null;
+    const metadataJson = b.metadata && typeof b.metadata === 'object' ? JSON.stringify(b.metadata).slice(0, 1200) : null;
+    const isReturningClient = b.isReturning ? 1 : 0;
+    const clientVisitCount = Number.isFinite(Number(b.visitCount)) ? Math.max(1, Math.min(10_000, Math.round(Number(b.visitCount)))) : 1;
 
-  res.status(201).json({ tracked: true });
+    if (analyticsBuffer.length >= 2000) {
+      analyticsBuffer.splice(0, 200);
+    }
+    analyticsBuffer.push({
+      id: randomUUID(),
+      event_type: eventType,
+      page_path: pagePath,
+      referrer_host: geoUa.referrerHost,
+      country_code: geoUa.countryCode,
+      device_type: geoUa.deviceType,
+      session_hash: sessionHash,
+      created_at: now,
+      city: geoUa.city,
+      region: geoUa.region,
+      os_name: geoUa.osName,
+      browser_name: geoUa.browserName,
+      traffic_source: geoUa.trafficSource,
+      duration_ms: durationMs,
+      scroll_depth: scrollDepth,
+      service_tag: serviceTag,
+      previous_path: previousPath,
+      lcp_ms: lcpMs,
+      inp_ms: inpMs,
+      cls_score: clsScore,
+      ttfb_ms: ttfbMs,
+      utm_source: utmSource,
+      utm_medium: utmMedium,
+      utm_campaign: utmCampaign,
+      user_role: userRole,
+      visitor_key: visitorKey,
+      ip_address: clientIp === 'unknown' ? null : clientIp,
+      ip_hash: ipHash,
+      user_id: resolvedUser?.id ?? null,
+      user_email: resolvedUser?.email ?? null,
+      user_name: resolvedUser?.full_name ?? null,
+      action_label: actionLabel,
+      action_category: actionCategory,
+      action_target: actionTarget,
+      metadata_json: metadataJson,
+      is_returning_client: isReturningClient,
+      client_visit_count: clientVisitCount,
+    });
+  }
+
+  scheduleAnalyticsFlush();
+  res.status(201).json({ tracked: true, count: rawItems.length });
 });
 
 // ============================================================
@@ -5551,6 +5644,7 @@ workspaceRouter.put('/admin/site-settings', authenticateSession, requireRoles('s
     invalidateSiteSettingsRamCache();
     invalidateDynamicConfigCache(['system_settings', 'seo_daily_audits']);
     await syncTablesToPostgresNow(['system_settings', 'seo_daily_audits']);
+    broadcastGlobalEvent('system:config_updated', { scope: 'site_settings' });
     res.json({ updated: true, settings: updated });
   } catch (err: unknown) {
     console.error("[WhatsAds API 500]", err);
@@ -5596,6 +5690,7 @@ workspaceRouter.put(
       invalidateSiteSettingsRamCache();
       invalidateDynamicConfigCache(['system_settings']);
       await syncTablesToPostgresNow(['system_settings']);
+      broadcastGlobalEvent('system:config_updated', { scope: 'legal_content' });
       res.json({ updated: true, content: updated });
     } catch (err: unknown) {
       console.error("[WhatsAds API 500]", err);
@@ -6038,6 +6133,7 @@ workspaceRouter.post('/admin/faqs', authenticateSession, requireRoles('super_adm
     });
     invalidateDynamicConfigCache(['faq_items']);
     await syncTablesToPostgresNow(['faq_items']);
+    broadcastGlobalEvent('system:config_updated', { scope: 'faqs' });
     res.status(201).json({ faq: created });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de la création de la question FAQ.' });
@@ -6057,6 +6153,7 @@ workspaceRouter.put('/admin/faqs/:id', authenticateSession, requireRoles('super_
     });
     invalidateDynamicConfigCache(['faq_items']);
     await syncTablesToPostgresNow(['faq_items']);
+    broadcastGlobalEvent('system:config_updated', { scope: 'faqs' });
     res.json({ faq: updated });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible de mettre à jour cette question FAQ.' });
@@ -6072,6 +6169,7 @@ workspaceRouter.delete('/admin/faqs/:id', authenticateSession, requireRoles('sup
     }
     invalidateDynamicConfigCache(['faq_items']);
     await deleteRemotePostgresRow('faq_items', String(req.params.id));
+    broadcastGlobalEvent('system:config_updated', { scope: 'faqs' });
     logAudit({
       actorUserId: req.user!.id,
       actorRole: req.user!.role,

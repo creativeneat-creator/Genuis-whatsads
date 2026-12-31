@@ -5,6 +5,7 @@ import { schedulePostgresTablesSync } from '../db/sync.service.ts';
 import {
   ensureDynamicConfigFreshFromSupabase,
   ensureOperationalTablesFreshFromSupabase,
+  ensureUserSessionFreshFromSupabase,
   invalidatePublicTrustCache,
 } from '../db/supabaseCache.service.ts';
 import {
@@ -52,25 +53,32 @@ import {
   BRIDGE_SUPPORTED_SCOPES,
   GENIIS_BRIDGE_CLIENT_ID,
   buildAdvertiserAndWalletPayload,
+  consumeBridgeSsoTicket,
   createAndDispatchAutopilotProposal,
   decideAutopilotProposal,
   ensureGeniisBridgeClientSeeded,
   getBridgeClientById,
+  getBridgeEnvOverrides,
   getCampaignBridgeStats,
   getGeniisAllowedOrigins,
   isAdvertiserEligibleRole,
+  isBridgeClientSecretValid,
   isValidPkceChallenge,
+  issueBridgeSsoTicket,
   issueBridgeTokenPair,
   listBridgeAutopilotProposals,
   listBridgeOrganizationsSummary,
   parseRequestedScopes,
   predictCampaignWorthDeliverables,
+  resolveEnvWebhookSecret,
+  resolveGenuisSeoBaseUrl,
+  resolveValidatedPostMessageOrigin,
   rotateGeniisBridgeCredentials,
+  sanitizeBridgeSsoTargetPath,
   triggerBridgeWebhookAsync,
   triggerStorefrontBridgeWebhookAsync,
   updateGeniisBridgeRedirectUris,
   validateWebhookCallbackUrl,
-  verifyBridgeClientSecret,
   verifyBridgeJwt,
   verifyInboundGeniisHmacSignature,
   verifyPkceS256,
@@ -535,6 +543,12 @@ bridgeRouter.get('/authorize/context', async (req, res) => {
     }
   }
 
+  const displayModeRaw = String(req.query.display || '').trim().toLowerCase();
+  const postMessageOrigin =
+    displayModeRaw === 'modal' || displayModeRaw === 'popup'
+      ? resolveValidatedPostMessageOrigin(check.redirectUri)
+      : null;
+
   res.json({
     valid: true,
     client: {
@@ -542,6 +556,7 @@ bridgeRouter.get('/authorize/context', async (req, res) => {
       name: check.clientName,
     },
     redirectUri: check.redirectUri,
+    postMessageOrigin,
     state: check.state,
     scopes: check.scopes.map((sc) => ({
       id: sc,
@@ -569,11 +584,26 @@ bridgeRouter.post('/authorize/decision', authenticateSession, async (req: AuthRe
   }
 
   const callbackUrl = new URL(check.redirectUri);
+  const displayModeRaw = String(body.display || '').trim().toLowerCase();
+  const isModalOrPopup = displayModeRaw === 'modal' || displayModeRaw === 'popup';
+  const postMessageOrigin = isModalOrPopup
+    ? resolveValidatedPostMessageOrigin(check.redirectUri)
+    : null;
 
   if (decision === 'deny') {
     callbackUrl.searchParams.set('error', 'access_denied');
     callbackUrl.searchParams.set('state', check.state);
-    res.json({ approved: false, redirectTo: callbackUrl.toString() });
+    res.json({
+      approved: false,
+      redirectTo: callbackUrl.toString(),
+      ...(isModalOrPopup && postMessageOrigin
+        ? {
+            postMessageOrigin,
+            state: check.state,
+            error: 'access_denied',
+          }
+        : {}),
+    });
     return;
   }
 
@@ -615,13 +645,23 @@ bridgeRouter.post('/authorize/decision', authenticateSession, async (req: AuthRe
     action: 'BRIDGE_OAUTH_CONSENT_GRANTED',
     targetType: 'oauth_bridge_client',
     targetId: check.clientId,
-    details: { scopes: check.scopes, redirectUri: check.redirectUri },
+    details: { scopes: check.scopes, redirectUri: check.redirectUri, display: displayModeRaw || 'redirect' },
   });
   schedulePostgresTablesSync(['oauth_bridge_codes', 'audit_logs'], 250);
 
   callbackUrl.searchParams.set('code', authCode);
   callbackUrl.searchParams.set('state', check.state);
-  res.json({ approved: true, redirectTo: callbackUrl.toString() });
+  res.json({
+    approved: true,
+    redirectTo: callbackUrl.toString(),
+    ...(isModalOrPopup && postMessageOrigin
+      ? {
+          postMessageOrigin,
+          state: check.state,
+          code: authCode,
+        }
+      : {}),
+  });
 });
 
 // POST /api/v1/bridge/token (authorization_code with PKCE S256 + refresh_token)
@@ -649,13 +689,7 @@ bridgeRouter.post('/token', async (req, res) => {
     return;
   }
 
-  const envClientSecret = (process.env.GENIIS_OAUTH_CLIENT_SECRET || '').trim();
-  const envBuf = Buffer.from(envClientSecret, 'utf8');
-  const providedBuf = Buffer.from(clientSecret, 'utf8');
-  const secretMatchesEnv =
-    envBuf.length > 0 && envBuf.length === providedBuf.length && timingSafeEqual(envBuf, providedBuf);
-  const secretMatchesDb = verifyBridgeClientSecret(clientSecret, client.clientSecretHash);
-  if (!secretMatchesEnv && !secretMatchesDb) {
+  if (!isBridgeClientSecretValid(clientSecret, client)) {
     res.status(401).json({ error: 'invalid_client', error_description: 'client_secret invalide.' });
     return;
   }
@@ -3135,6 +3169,485 @@ bridgeRouter.post(
 );
 
 // ---------------------------------------------------------------------------
+// 5B) SINGLE-USE SSO HANDOFF & EMBEDDABLE /bridge/workspace CONTEXT
+// ---------------------------------------------------------------------------
+
+const BRIDGE_SSO_COOKIE_MAX_AGE_SEC = 7 * 24 * 60 * 60;
+const ssoConsumeHitsByIp = new Map<string, { count: number; resetAt: number }>();
+
+function checkSsoConsumeRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = ssoConsumeHitsByIp.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    ssoConsumeHitsByIp.set(ip, { count: 1, resetAt: now + 60_000 });
+    if (ssoConsumeHitsByIp.size > 5000) {
+      for (const [k, v] of ssoConsumeHitsByIp) {
+        if (v.resetAt <= now) ssoConsumeHitsByIp.delete(k);
+      }
+    }
+    return true;
+  }
+  if (entry.count >= 25) return false;
+  entry.count += 1;
+  return true;
+}
+
+function isHttpsBridgeReq(req: Request): boolean {
+  if (req.secure) return true;
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (forwardedProto === 'https') return true;
+  const origin = String(req.headers.origin || '').toLowerCase();
+  return origin.startsWith('https://');
+}
+
+function setBridgeSessionCookie(req: Request, res: Response, rawToken: string): void {
+  const attrs = isHttpsBridgeReq(req)
+    ? `Path=/; Max-Age=${BRIDGE_SSO_COOKIE_MAX_AGE_SEC}; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `Path=/; Max-Age=${BRIDGE_SSO_COOKIE_MAX_AGE_SEC}; HttpOnly; SameSite=Lax`;
+  res.setHeader('Set-Cookie', `whatsads_session=${encodeURIComponent(rawToken)}; ${attrs}`);
+}
+
+// POST /api/v1/bridge/sso-ticket (server-to-server from Genuis SEO with Bearer token)
+bridgeRouter.post(
+  '/sso-ticket',
+  authenticateBridgeBearer('campaigns:read'),
+  async (req: BridgeBearerRequest, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const targetPath = sanitizeBridgeSsoTargetPath(body.targetPath);
+      const issued = issueBridgeSsoTicket({
+        userId: req.bridgeAuth!.userId,
+        clientId: req.bridgeAuth!.clientId,
+        targetPath,
+        ttlSeconds: Number(body.ttlSeconds || 60),
+      });
+      const baseUrl = resolvePublicBaseUrl(req);
+      const ssoUrl = `${baseUrl}/api/v1/bridge/sso/consume?ticket=${encodeURIComponent(issued.ticket)}`;
+
+      logAudit({
+        actorUserId: req.bridgeAuth!.userId,
+        actorRole: req.bridgeAuth!.userRole,
+        action: 'BRIDGE_SSO_TICKET_ISSUED',
+        targetType: 'bridge_sso_ticket',
+        targetId: issued.ticketId,
+        details: { clientId: req.bridgeAuth!.clientId, targetPath: issued.targetPath },
+      });
+      schedulePostgresTablesSync(['audit_logs'], 250);
+
+      res.status(201).json({
+        ssoUrl,
+        targetPath: issued.targetPath,
+        expiresAt: issued.expiresAt,
+        ttlSeconds: issued.ttlSeconds,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Impossible de générer le ticket SSO.',
+      });
+    }
+  }
+);
+
+// GET /api/v1/bridge/sso/consume?ticket=... (single-use atomic exchange -> cookie + redirect)
+bridgeRouter.get('/sso/consume', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+
+  const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+  if (!checkSsoConsumeRateLimit(clientIp)) {
+    res.redirect(302, '/?sso=rate_limited');
+    return;
+  }
+
+  const rawTicket = String(req.query.ticket || '').trim();
+  if (!rawTicket) {
+    res.redirect(302, '/?sso=invalid');
+    return;
+  }
+
+  const ticketThrottleKey = `bridge_sso_${hashToken(rawTicket).slice(0, 16)}`;
+  const localTicketExists = Boolean(
+    getDb()
+      .prepare('SELECT 1 FROM bridge_sso_tickets WHERE ticket_hash = ? LIMIT 1')
+      .get(hashToken(rawTicket))
+  );
+  if (!localTicketExists) {
+    await ensureOperationalTablesFreshFromSupabase(
+      ticketThrottleKey,
+      ['bridge_sso_tickets', 'users'],
+      1_000
+    );
+  }
+
+  const result = consumeBridgeSsoTicket({
+    rawTicket,
+    deviceLabel: String(req.headers['user-agent'] || 'Genuis SEO SSO'),
+    ipAddress: clientIp,
+  });
+
+  if (!result.ok) {
+    res.redirect(302, `/?sso=${result.reason === 'expired' ? 'expired' : 'invalid'}`);
+    return;
+  }
+
+  setBridgeSessionCookie(req, res, result.rawSessionToken);
+
+  logAudit({
+    actorUserId: result.userId,
+    actorRole: result.userRole,
+    action: 'BRIDGE_SSO_TICKET_CONSUMED',
+    targetType: 'bridge_sso_ticket',
+    targetId: result.ticketId,
+    details: { clientId: result.clientId, targetPath: result.targetPath },
+  });
+  schedulePostgresTablesSync(['bridge_sso_tickets', 'sessions', 'audit_logs'], 200);
+
+  res.redirect(302, result.targetPath);
+});
+
+// GET /api/v1/bridge/workspace/context (session-auth for /bridge/workspace embed modal)
+bridgeRouter.get('/workspace/context', async (req: Request, res: Response) => {
+  await ensureDynamicConfigFreshFromSupabase();
+  await ensureOperationalTablesFreshFromSupabase('bridge_clients', ['oauth_bridge_clients'], 15_000);
+
+  const orgFilter =
+    typeof req.query.orgId === 'string' && req.query.orgId.trim()
+      ? req.query.orgId.trim().slice(0, 120)
+      : null;
+
+  const allowedOrigins = getGeniisAllowedOrigins();
+  const extracted = extractSessionTokenFromRequest(req);
+  if (!extracted.token) {
+    res.json({
+      authenticated: false,
+      user: null,
+      wallet: null,
+      allowedOrigins,
+      orgId: orgFilter,
+      campaigns: [],
+      statsSummary: {
+        totalCampaigns: 0,
+        activeCampaigns: 0,
+        impressions: 0,
+        worthVerifiedViews: 0,
+        clicks: 0,
+        leadsCaptured: 0,
+        spentMinor: 0,
+        currency: 'XOF',
+      },
+      autopilotProposals: [],
+    });
+    return;
+  }
+
+  const db = getDb();
+  const tokenHash = hashToken(extracted.token);
+  await ensureUserSessionFreshFromSupabase(tokenHash);
+  const sess = db
+    .prepare(`
+      SELECT s.expires_at, s.revoked_at, s.mfa_verified,
+             u.id, u.email, u.full_name, u.role, u.status, u.mfa_enabled,
+             u.email_verified, u.phone_verified, u.country_code, u.preferred_language
+      FROM sessions s
+      JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ?
+    `)
+    .get(tokenHash) as
+    | {
+        expires_at: string;
+        revoked_at: string | null;
+        mfa_verified: number;
+        id: string;
+        email: string;
+        full_name: string;
+        role: string;
+        status: string;
+        mfa_enabled: number;
+        email_verified: number;
+        phone_verified: number;
+        country_code: string;
+        preferred_language: string;
+      }
+    | undefined;
+
+  if (
+    !sess ||
+    sess.revoked_at ||
+    new Date(sess.expires_at).getTime() <= Date.now() ||
+    sess.status !== 'active' ||
+    (sess.mfa_enabled === 1 && sess.mfa_verified !== 1)
+  ) {
+    res.json({
+      authenticated: false,
+      user: null,
+      wallet: null,
+      allowedOrigins,
+      orgId: orgFilter,
+      campaigns: [],
+      statsSummary: {
+        totalCampaigns: 0,
+        activeCampaigns: 0,
+        impressions: 0,
+        worthVerifiedViews: 0,
+        clicks: 0,
+        leadsCaptured: 0,
+        spentMinor: 0,
+        currency: 'XOF',
+      },
+      autopilotProposals: [],
+    });
+    return;
+  }
+
+  const isAdminSession = ADMIN_ROLES.includes(sess.role as UserRole);
+  const isAccountVerified = sess.email_verified === 1 || sess.phone_verified === 1 || isAdminSession;
+  if (!isAccountVerified) {
+    res.json({
+      authenticated: true,
+      verificationRequired: true,
+      user: {
+        id: sess.id,
+        email: sess.email,
+        fullName: sess.full_name,
+        role: sess.role,
+        countryCode: sess.country_code || 'BJ',
+        preferredLanguage: sess.preferred_language || 'fr',
+        advertiserEligible: false,
+      },
+      wallet: null,
+      allowedOrigins,
+      orgId: orgFilter,
+      campaigns: [],
+      statsSummary: {
+        totalCampaigns: 0,
+        activeCampaigns: 0,
+        impressions: 0,
+        worthVerifiedViews: 0,
+        clicks: 0,
+        leadsCaptured: 0,
+        spentMinor: 0,
+        currency: 'XOF',
+      },
+      autopilotProposals: [],
+    });
+    return;
+  }
+
+  const forceFresh = String(req.query.fresh || '').trim() === '1';
+  const tablesToRefresh = forceFresh
+    ? ['campaigns', 'bridge_checkout_intents', 'bridge_autopilot_proposals', 'tracking_events', 'worth_proofs', 'wallets']
+    : ['campaigns', 'bridge_checkout_intents', 'bridge_autopilot_proposals', 'wallets'];
+  await ensureOperationalTablesFreshFromSupabase(
+    `bridge_ws_${sess.id}${forceFresh ? '_fresh' : ''}`,
+    tablesToRefresh,
+    forceFresh ? 5_000 : 20_000
+  );
+
+  const advertiserEligible = isAdvertiserEligibleRole(sess.role);
+  const accountInfo = advertiserEligible ? buildAdvertiserAndWalletPayload(sess.id) : null;
+
+  const rawCampaigns = advertiserEligible
+    ? ((orgFilter
+        ? db
+            .prepare(`
+              SELECT c.id, c.title, c.objective, c.channel_type, c.billing_model,
+                     c.status, c.moderation_status, c.budget_total_minor, c.budget_spent_minor,
+                     c.currency, c.created_at, b.id as intent_id, b.draft_id,
+                     b.geniis_organization_id
+              FROM campaigns c
+              LEFT JOIN bridge_checkout_intents b ON b.campaign_id = c.id
+              WHERE c.advertiser_user_id = ?
+                AND (b.geniis_organization_id = ? OR b.id IS NULL)
+              ORDER BY c.created_at DESC
+              LIMIT 25
+            `)
+            .all(sess.id, orgFilter)
+        : db
+            .prepare(`
+              SELECT c.id, c.title, c.objective, c.channel_type, c.billing_model,
+                     c.status, c.moderation_status, c.budget_total_minor, c.budget_spent_minor,
+                     c.currency, c.created_at, b.id as intent_id, b.draft_id,
+                     b.geniis_organization_id
+              FROM campaigns c
+              LEFT JOIN bridge_checkout_intents b ON b.campaign_id = c.id
+              WHERE c.advertiser_user_id = ?
+              ORDER BY c.created_at DESC
+              LIMIT 25
+            `)
+            .all(sess.id)) as Array<{
+        id: string;
+        title: string;
+        objective: string;
+        channel_type: string;
+        billing_model: string;
+        status: string;
+        moderation_status: string;
+        budget_total_minor: number;
+        budget_spent_minor: number;
+        currency: string;
+        created_at: string;
+        intent_id: string | null;
+        draft_id: string | null;
+        geniis_organization_id: string | null;
+      }>)
+    : [];
+
+  let sumImpressions = 0;
+  let sumWorthViews = 0;
+  let sumClicks = 0;
+  let sumLeads = 0;
+  let sumSpentMinor = 0;
+  let activeCampaigns = 0;
+
+  const campaigns = rawCampaigns.map((c) => {
+    const stats = getCampaignBridgeStats(c.id);
+    if (c.status === 'active' || c.status === 'running') activeCampaigns += 1;
+    const impressions = Number(stats?.impressions || 0);
+    const worthVerifiedViews = Number(stats?.worthVerifiedViews || 0);
+    const clicks = Number(stats?.clicks || 0);
+    const leadsCaptured = Number(stats?.leadsCaptured || 0);
+    const spentMinor = Number(stats?.spentMinor ?? c.budget_spent_minor ?? 0);
+    sumImpressions += impressions;
+    sumWorthViews += worthVerifiedViews;
+    sumClicks += clicks;
+    sumLeads += leadsCaptured;
+    sumSpentMinor += spentMinor;
+    return {
+      id: c.id,
+      title: c.title,
+      objective: c.objective,
+      channelType: c.channel_type,
+      billingModel: c.billing_model,
+      status: c.status,
+      moderationStatus: c.moderation_status,
+      budgetTotalMinor: Number(c.budget_total_minor || 0),
+      budgetSpentMinor: spentMinor,
+      currency: c.currency || accountInfo?.wallet?.currency || 'XOF',
+      createdAt: c.created_at,
+      intentId: c.intent_id,
+      draftId: c.draft_id,
+      geniisOrganizationId: c.geniis_organization_id,
+      stats: {
+        impressions,
+        worthVerifiedViews,
+        clicks,
+        leadsCaptured,
+      },
+    };
+  });
+
+  const autopilotProposals = advertiserEligible
+    ? listBridgeAutopilotProposals({
+        userId: sess.id,
+        geniisOrganizationId: orgFilter,
+        status: 'pending_approval',
+      }).slice(0, 15)
+    : [];
+
+  res.json({
+    authenticated: true,
+    user: {
+      id: sess.id,
+      email: sess.email,
+      fullName: sess.full_name,
+      role: sess.role,
+      countryCode: sess.country_code || 'BJ',
+      preferredLanguage: sess.preferred_language || 'fr',
+      advertiserEligible,
+    },
+    wallet: accountInfo?.wallet || null,
+    allowedOrigins,
+    orgId: orgFilter,
+    campaigns,
+    statsSummary: {
+      totalCampaigns: campaigns.length,
+      activeCampaigns,
+      impressions: sumImpressions,
+      worthVerifiedViews: sumWorthViews,
+      clicks: sumClicks,
+      leadsCaptured: sumLeads,
+      spentMinor: sumSpentMinor,
+      currency: accountInfo?.wallet?.currency || campaigns[0]?.currency || 'XOF',
+    },
+    autopilotProposals,
+  });
+});
+
+// POST /api/v1/bridge/workspace/sso-ticket (session-auth handoff from partitioned iframe cookie to top-level tab)
+bridgeRouter.post(
+  '/workspace/sso-ticket',
+  authenticateSession,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const targetPath = sanitizeBridgeSsoTargetPath(body.targetPath);
+      const issued = issueBridgeSsoTicket({
+        userId: req.user!.id,
+        clientId: GENIIS_BRIDGE_CLIENT_ID,
+        targetPath,
+        ttlSeconds: 60,
+      });
+      logAudit({
+        actorUserId: req.user!.id,
+        actorRole: req.user!.role,
+        action: 'BRIDGE_SSO_TICKET_ISSUED',
+        targetType: 'bridge_sso_ticket',
+        targetId: issued.ticketId,
+        details: { clientId: GENIIS_BRIDGE_CLIENT_ID, targetPath: issued.targetPath, source: 'workspace_modal' },
+      });
+      schedulePostgresTablesSync(['bridge_sso_tickets', 'audit_logs'], 200);
+      const baseUrl = resolvePublicBaseUrl(req);
+      res.status(201).json({
+        ssoUrl: `${baseUrl}/api/v1/bridge/sso/consume?ticket=${encodeURIComponent(issued.ticket)}`,
+        targetPath: issued.targetPath,
+        expiresAt: issued.expiresAt,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Impossible de préparer l’ouverture WhatsAds.',
+      });
+    }
+  }
+);
+
+// POST /api/v1/bridge/workspace/autopilot/:proposalId/decide (session-auth approve/reject inside /bridge/workspace)
+bridgeRouter.post(
+  '/workspace/autopilot/:proposalId/decide',
+  authenticateSession,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      if (!isAdvertiserEligibleRole(req.user!.role)) {
+        res.status(403).json({ error: 'Accès réservé aux comptes Annonceurs et Agences.' });
+        return;
+      }
+      const body = (req.body || {}) as Record<string, unknown>;
+      const decision = String(body.decision || '').trim().toLowerCase();
+      if (decision !== 'approve' && decision !== 'reject') {
+        res.status(400).json({ error: 'Décision invalide (approve ou reject attendu).' });
+        return;
+      }
+      const result = decideAutopilotProposal({
+        proposalId: req.params.proposalId,
+        userId: req.user!.id,
+        decision: decision as 'approve' | 'reject',
+        actorName: req.user!.email || req.user!.id,
+        note: typeof body.note === 'string' ? body.note.slice(0, 300) : undefined,
+      });
+      schedulePostgresTablesSync(['campaigns', 'bridge_autopilot_proposals', 'audit_logs'], 200);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Impossible de traiter cette recommandation.',
+      });
+    }
+  }
+);
+
+// ---------------------------------------------------------------------------
 // 6) SUPER ADMIN GENIIS BRIDGE CONFIGURATION & WEBHOOK AUDIT
 // ---------------------------------------------------------------------------
 
@@ -3144,12 +3657,12 @@ bridgeRouter.get(
   requireRoles('super_admin', 'ops_admin'),
   async (req: AuthRequest, res) => {
     await ensureDynamicConfigFreshFromSupabase();
-    ensureGeniisBridgeClientSeeded();
     await ensureOperationalTablesFreshFromSupabase(
       'bridge_admin_cfg',
       ['oauth_bridge_clients', 'bridge_checkout_intents', 'bridge_webhook_deliveries', 'bridge_autopilot_proposals'],
       10_000
     );
+    ensureGeniisBridgeClientSeeded();
 
     const client = getBridgeClientById(GENIIS_BRIDGE_CLIENT_ID);
     const db = getDb();
@@ -3183,7 +3696,20 @@ bridgeRouter.get(
       .get() as { total: number; pending: number | null; applied: number | null };
 
     const baseUrl = resolvePublicBaseUrl(req);
+    const allowedOrigins = getGeniisAllowedOrigins();
+    const genuisSeoAppUrl = resolveGenuisSeoBaseUrl();
+    const envOverrides = getBridgeEnvOverrides();
     res.json({
+      baseUrl,
+      allowedOrigins,
+      genuisSeoAppUrl,
+      envOverrides: {
+        clientSecretRotated: Boolean(envOverrides.clientSecretRotated),
+        webhookSecretRotated: Boolean(envOverrides.webhookSecretRotated),
+        redirectUrisManaged: Boolean(envOverrides.redirectUrisManaged),
+        envClientSecretSet: Boolean((process.env.GENIIS_OAUTH_CLIENT_SECRET || '').trim()),
+        envWebhookSecretSet: Boolean(resolveEnvWebhookSecret()),
+      },
       client: client
         ? {
             clientId: client.clientId,
@@ -3209,7 +3735,18 @@ bridgeRouter.get(
         organizations: `${baseUrl}/api/v1/bridge/geniis/organizations`,
         autopilotCheck: `${baseUrl}/api/v1/bridge/geniis/campaigns/:campaignId/autopilot-check`,
         autopilotProposals: `${baseUrl}/api/v1/bridge/geniis/autopilot/proposals`,
+      },
+      genuisSeoEndpoints: {
+        workspaceEmbedUrl: `${baseUrl}/bridge/workspace`,
+        authorizePopupUrl: `${baseUrl}/bridge/authorize?display=popup`,
+        ssoTicket: `${baseUrl}/api/v1/bridge/sso-ticket`,
+        ssoConsume: `${baseUrl}/api/v1/bridge/sso/consume`,
+        workspaceContext: `${baseUrl}/api/v1/bridge/workspace/context`,
+        workspaceSsoTicket: `${baseUrl}/api/v1/bridge/workspace/sso-ticket`,
         retargetFromSeo: `${baseUrl}/api/v1/bridge/geniis/retarget-from-seo`,
+        seoHandshakeVerify: `${baseUrl}/api/v1/bridge/seo-handshake/verify`,
+        canonicalAssetsList: `${baseUrl}/api/v1/bridge/assets`,
+        canonicalAssetsEvents: `${baseUrl}/api/v1/bridge/assets/events`,
       },
       autopilotSummary: {
         total: Number(autopilotCountRow?.total || 0),
@@ -3251,7 +3788,7 @@ bridgeRouter.post(
       }
 
       try {
-        schedulePostgresTablesSync(['oauth_bridge_clients', 'audit_logs'], 200);
+        schedulePostgresTablesSync(['oauth_bridge_clients', 'system_settings', 'audit_logs'], 200);
       } catch (syncErr) {
         console.warn('[bridge] schedulePostgresTablesSync failed:', syncErr);
       }

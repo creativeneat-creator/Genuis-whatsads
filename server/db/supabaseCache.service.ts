@@ -122,7 +122,7 @@ const OPERATIONAL_VERSION_EXPR: Record<string, { pk: string; versionExpr: string
   disputes: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(resolved_at)::text, '') || '|' || COUNT(*)::text` },
   fraud_alerts: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
   support_tickets: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
-  contact_messages: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
+  contact_messages: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
   referrals: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text` },
   brand_safety_rules: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COUNT(*)::text`, reconcileDeletions: true },
   webhook_events: { pk: 'id', versionExpr: `COALESCE(MAX(received_at)::text, '') || '|' || COALESCE(MAX(processed_at)::text, '') || '|' || COUNT(*)::text` },
@@ -156,6 +156,7 @@ const OPERATIONAL_VERSION_EXPR: Record<string, { pk: string; versionExpr: string
   bridge_checkout_intents: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
   bridge_webhook_deliveries: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(delivered_at)::text, '') || '|' || COUNT(*)::text` },
   bridge_autopilot_proposals: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
+  bridge_sso_tickets: { pk: 'id', versionExpr: `COALESCE(MAX(created_at)::text, '') || '|' || COALESCE(MAX(used_at)::text, '') || '|' || COUNT(*)::text` },
   canonical_assets: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
   asset_mappings: { pk: 'id', versionExpr: `COALESCE(MAX(updated_at)::text, '') || '|' || COUNT(*)::text` },
   asset_integration_events: { pk: 'id', versionExpr: `COALESCE(MAX(occurred_at)::text, '') || '|' || COALESCE(MAX(delivered_at)::text, '') || '|' || COUNT(*)::text` },
@@ -230,19 +231,23 @@ const BOOLEAN_COLS_BY_TABLE: Record<string, Set<string>> = {
   platform_feature_flags: new Set(['enabled']),
 };
 
-const CONFIG_TTL_MS = 25_000;
+const CONFIG_TTL_MS = 30_000;
 const GEO_TTL_MS = 60_000;
 const CREATOR_TTL_MS = 20_000;
 const MARKETPLACE_TTL_MS = 30_000;
 const TRUST_CACHE_TTL_MS = 60_000;
-const SESSION_CACHE_TTL_MS = 15_000;
-const INVENTORY_CACHE_TTL_MS = 15_000;
+const SESSION_CACHE_TTL_MS = 45_000;
+const INVENTORY_CACHE_TTL_MS = 60_000;
 
 let lastConfigCheckAt = 0;
 let lastGeoCheckAt = 0;
 let lastMarketplaceCheckAt = 0;
 let lastKnownGeoVersion: string | null = null;
 const DELTA_TS_COL_BY_TABLE: Record<string, string> = {
+  faq_items: 'updated_at',
+  pricing_rules: 'updated_at',
+  advertiser_payment_methods: 'updated_at',
+  tips_and_tricks: 'updated_at',
   users: 'updated_at',
   consents: 'recorded_at',
   oauth_accounts: 'created_at',
@@ -250,13 +255,18 @@ const DELTA_TS_COL_BY_TABLE: Record<string, string> = {
   webauthn_challenges: 'created_at',
   notification_preferences: 'updated_at',
   organizations: 'created_at',
+  organization_members: 'created_at',
+  agency_clients: 'updated_at',
   advertiser_profiles: 'updated_at',
   publisher_profiles: 'updated_at',
+  publisher_channels: 'created_at',
   reputation_history: 'computed_at',
   media_assets: 'created_at',
+  campaign_drafts: 'updated_at',
   campaigns: 'updated_at',
   campaign_ab_variants: 'updated_at',
   worth_campaign_profiles: 'updated_at',
+  worth_challenges: 'COALESCE(used_at, created_at)',
   forecasts: 'created_at',
   reservations: 'updated_at',
   worth_policy_versions: 'created_at',
@@ -273,22 +283,32 @@ const DELTA_TS_COL_BY_TABLE: Record<string, string> = {
   worth_decisions: 'decided_at',
   worth_cases: 'updated_at',
   worth_audit_logs: 'created_at',
+  tiktok_connected_accounts: 'updated_at',
   tiktok_video_associations: 'updated_at',
   tiktok_metric_snapshots: 'captured_at',
   tiktok_fraud_signals: 'created_at',
   tiktok_attribution_events: 'created_at',
   youtube_action_protections: 'updated_at',
   tracking_links: 'created_at',
+  conversion_postback_configs: 'updated_at',
   wallets: 'updated_at',
   ledger_transactions: 'created_at',
   ledger_entries: 'created_at',
+  payments: 'COALESCE(confirmed_at, created_at)',
   payouts: 'updated_at',
   invoices: 'issued_at',
   agency_invoices: 'created_at',
+  disputes: 'COALESCE(resolved_at, created_at)',
   fraud_alerts: 'created_at',
   support_tickets: 'updated_at',
-  contact_messages: 'created_at',
+  contact_messages: 'COALESCE(updated_at, created_at)',
   referrals: 'created_at',
+  brand_safety_rules: 'created_at',
+  webhook_events: 'COALESCE(processed_at, received_at)',
+  seo_keywords_radar: 'COALESCE(last_checked_at, created_at)',
+  seo_competitors: 'COALESCE(last_crawled_at, created_at)',
+  seo_google_trends: 'COALESCE(detected_at, created_at)',
+  legal_forensic_incidents: 'COALESCE(judged_at, occurred_at)',
   legal_user_dossiers: 'updated_at',
   community_profiles: 'updated_at',
   community_challenges: 'created_at',
@@ -301,36 +321,50 @@ const DELTA_TS_COL_BY_TABLE: Record<string, string> = {
   ga4_comparison_snapshots: 'created_at',
   ai_studio_wallets: 'updated_at',
   ai_studio_transactions: 'created_at',
-  ai_studio_jobs: 'created_at',
-  sessions: 'created_at',
-  otp_challenges: 'created_at',
-  notifications: 'created_at',
+  ai_studio_jobs: 'COALESCE(completed_at, created_at)',
+  ai_studio_assets: 'COALESCE(purged_at, created_at)',
+  ai_studio_audio_tracks: 'created_at',
+  ai_studio_custom_backdrops: 'created_at',
+  sessions: 'COALESCE(revoked_at, created_at)',
+  otp_challenges: 'COALESCE(verified_at, created_at)',
+  notifications: 'COALESCE(read_at, created_at)',
   seo_daily_audits: 'created_at',
   seo_bot_crawl_logs: 'created_at',
   genuis_analytics_events: 'created_at',
-  oauth_bridge_codes: 'created_at',
-  oauth_bridge_tokens: 'created_at',
+  oauth_bridge_clients: 'updated_at',
+  oauth_bridge_codes: 'COALESCE(consumed_at, created_at)',
+  oauth_bridge_tokens: 'COALESCE(revoked_at, created_at)',
   bridge_checkout_intents: 'updated_at',
-  bridge_webhook_deliveries: 'created_at',
+  bridge_webhook_deliveries: 'COALESCE(delivered_at, created_at)',
   bridge_autopilot_proposals: 'updated_at',
+  bridge_sso_tickets: 'COALESCE(used_at, created_at)',
   canonical_assets: 'updated_at',
   asset_mappings: 'updated_at',
-  asset_integration_events: 'occurred_at',
+  asset_integration_events: 'COALESCE(delivered_at, occurred_at)',
   daily_traffic_rollups: 'updated_at',
+  businesses: 'updated_at',
+  business_products: 'updated_at',
   business_orders: 'updated_at',
   business_events: 'created_at',
+  campaign_creative_links: 'created_at',
   websites: 'updated_at',
+  web_placements: 'updated_at',
   web_campaigns: 'updated_at',
   web_deals: 'updated_at',
   web_ad_events: 'created_at',
   web_revenue_policies: 'updated_at',
-  web_placement_suggestions: 'created_at',
-  ad_seo_guard_alerts: 'created_at',
-  web_score_contestations: 'created_at',
+  web_placement_suggestions: 'COALESCE(decided_at, created_at)',
+  ad_seo_guard_alerts: 'COALESCE(resolved_at, created_at)',
+  web_score_contestations: 'COALESCE(resolved_at, created_at)',
   sdk_apps: 'updated_at',
   sdk_app_events: 'created_at',
+  smart_links: 'updated_at',
   smart_link_events: 'created_at',
 };
+
+function formatDeltaTsExpr(exprOrCol: string): string {
+  return exprOrCol.includes('(') ? exprOrCol : `"${exprOrCol}"`;
+}
 
 const CAPPED_COLD_EVENT_TABLES = new Set([
   'web_ad_events',
@@ -348,10 +382,28 @@ function extractCountFromVersion(version: string): number {
   return Number.isFinite(last) ? last : 0;
 }
 
+function extractMaxTsMsFromVersion(version: string): number | null {
+  const parts = String(version || '').split('|');
+  let maxMs: number | null = null;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const raw = parts[i]?.trim();
+    if (!raw) continue;
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms) && (maxMs === null || ms > maxMs)) {
+      maxMs = ms;
+    }
+  }
+  return maxMs;
+}
+
 const lastKnownVersions = new Map<string, string>();
+const lastKnownConfigCount = new Map<string, number>();
+const lastConfigSyncAtByTable = new Map<string, number>();
+const lastConfigRemoteTsByTable = new Map<string, number>();
 const lastKnownOpVersions = new Map<string, string>();
 const lastKnownOpCount = new Map<string, number>();
 const lastOpSyncAtByTable = new Map<string, number>();
+const lastOpRemoteTsByTable = new Map<string, number>();
 const opScopeTimestamps = new Map<string, number>();
 let inFlightConfigRefresh: Promise<void> | null = null;
 let inFlightGeoRefresh: Promise<void> | null = null;
@@ -362,6 +414,8 @@ let inFlightTrustRefresh: Promise<Omit<PublicTrustCacheSnapshot, 'expiresAt'>> |
 const creatorCacheTimestamps = new Map<string, number>();
 const sessionFreshCache = new Map<string, { userId: string; cachedAt: number }>();
 const userIdentifierLookupCache = new Map<string, number>();
+const advisorThreadCacheTimestamps = new Map<string, number>();
+const inFlightAdvisorThreads = new Map<string, Promise<void>>();
 
 interface PublicTrustCacheSnapshot {
   ledgerBalanced: boolean;
@@ -629,6 +683,32 @@ function upsertRemoteRowsIntoSqlite(
   }
 }
 
+function reconcilePrimaryKeysWithSqlite(
+  tableName: string,
+  pkCol: string,
+  remotePks: Array<string | number>
+): void {
+  const db = getDb();
+  const safeName = tableName.replace(/"/g, '""');
+  const remoteSet = new Set(remotePks.map((x) => String(x)));
+  withTransaction((database) => {
+    database.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      const localIds = database.prepare(`SELECT "${pkCol}" AS pk FROM "${safeName}"`).all() as Array<{
+        pk: string | number;
+      }>;
+      const delStmt = database.prepare(`DELETE FROM "${safeName}" WHERE "${pkCol}" = ?`);
+      for (const lr of localIds) {
+        if (!remoteSet.has(String(lr.pk))) {
+          delStmt.run(lr.pk);
+        }
+      }
+    } finally {
+      database.exec('PRAGMA foreign_keys = ON;');
+    }
+  });
+}
+
 async function probeRemoteDynamicVersions(): Promise<Record<string, string> | null> {
   if (!getPgPool() || isPgCircuitOpen()) return null;
 
@@ -722,18 +802,56 @@ export async function ensureDynamicConfigFreshFromSupabase(force = false): Promi
       for (const spec of staleTables) {
         const remoteVer = remoteVersions[spec.name] || '|0';
         const isEmpty = remoteVer.endsWith('|0');
+        const remoteCount = extractCountFromVersion(remoteVer);
+        const prevVer = lastKnownVersions.get(spec.name);
+        const prevCount = lastKnownConfigCount.get(spec.name);
+        const prevSyncAt = lastConfigSyncAtByTable.get(spec.name);
+        const deltaTsCol = DELTA_TS_COL_BY_TABLE[spec.name];
+
         if (isEmpty && !spec.reconcileDeletions) {
           lastKnownVersions.set(spec.name, remoteVer);
           continue;
         }
         try {
-          const remoteRes = isEmpty
-            ? { rows: [] }
-            : await pgQuery<Record<string, unknown>>(`SELECT * FROM "${spec.name}"`);
-          if (remoteRes.rows.length > 0 || spec.reconcileDeletions) {
-            upsertRemoteRowsIntoSqlite(spec.name, spec.pk, remoteRes.rows, spec.reconcileDeletions);
+          if (isEmpty) {
+            upsertRemoteRowsIntoSqlite(spec.name, spec.pk, [], true);
+          } else {
+            const canDelta = Boolean(!force && deltaTsCol && prevVer && (lastConfigRemoteTsByTable.has(spec.name) || prevSyncAt));
+            if (canDelta && deltaTsCol) {
+              const anchorMs = lastConfigRemoteTsByTable.get(spec.name) ?? prevSyncAt!;
+              const sinceIso = new Date(anchorMs - 5_000).toISOString();
+              const remoteRes = await pgQuery<Record<string, unknown>>(
+                `SELECT * FROM "${spec.name}" WHERE ${formatDeltaTsExpr(deltaTsCol)} >= $1`,
+                [sinceIso]
+              );
+              if (remoteRes.rows.length > 0) {
+                upsertRemoteRowsIntoSqlite(spec.name, spec.pk, remoteRes.rows, false);
+              }
+              const mayHaveDeletions =
+                spec.reconcileDeletions &&
+                (prevCount === undefined || remoteCount <= prevCount || remoteRes.rows.length !== remoteCount - prevCount);
+              if (mayHaveDeletions) {
+                const pkRes = await pgQuery<{ pk: string | number }>(`SELECT "${spec.pk}" AS pk FROM "${spec.name}"`);
+                reconcilePrimaryKeysWithSqlite(
+                  spec.name,
+                  spec.pk,
+                  pkRes.rows.map((r) => r.pk)
+                );
+              }
+            } else {
+              const remoteRes = await pgQuery<Record<string, unknown>>(`SELECT * FROM "${spec.name}"`);
+              if (remoteRes.rows.length > 0 || spec.reconcileDeletions) {
+                upsertRemoteRowsIntoSqlite(spec.name, spec.pk, remoteRes.rows, spec.reconcileDeletions);
+              }
+            }
           }
           lastKnownVersions.set(spec.name, remoteVer);
+          lastKnownConfigCount.set(spec.name, remoteCount);
+          lastConfigSyncAtByTable.set(spec.name, Date.now());
+          const remoteTsMs = extractMaxTsMsFromVersion(remoteVer);
+          if (remoteTsMs !== null) {
+            lastConfigRemoteTsByTable.set(spec.name, remoteTsMs);
+          }
         } catch (err) {
           console.warn(
             `[WhatsAds Supabase Cache] Table pull skipped (${spec.name}):`,
@@ -877,7 +995,8 @@ export async function ensureUserSessionFreshFromSupabase(tokenHash: string): Pro
       session_row: Record<string, unknown> | null;
       user_row: Record<string, unknown> | null;
     }>(
-      `SELECT row_to_json(s.*) AS session_row, row_to_json(u.*) AS user_row
+      `SELECT row_to_json(s.*) AS session_row,
+              (to_jsonb(u.*) - 'advisor_memory_json' - 'geo_matrix_prefs_json') AS user_row
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = $1
@@ -1045,9 +1164,8 @@ export async function ensureOperationalTablesFreshFromSupabase(
               deltaTsCol &&
               prevVer &&
               prevCount !== undefined &&
-              remoteCount >= prevCount &&
               prevSyncAt &&
-              !spec.reconcileDeletions
+              (lastOpRemoteTsByTable.has(tableName) || prevSyncAt)
           );
 
           if (!isEmpty) {
@@ -1080,16 +1198,35 @@ export async function ensureOperationalTablesFreshFromSupabase(
                 .join(', ');
             }
 
-            if (useDeltaQuery && deltaTsCol && prevSyncAt) {
-              const sinceIso = new Date(prevSyncAt - 90_000).toISOString();
+            if (useDeltaQuery && deltaTsCol) {
+              const anchorMs = lastOpRemoteTsByTable.get(tableName) ?? prevSyncAt!;
+              const sinceIso = new Date(anchorMs - 5_000).toISOString();
               const res = await pgQuery<Record<string, unknown>>(
-                `SELECT ${selectClause} FROM "${tableName}" WHERE "${deltaTsCol}" >= $1`,
+                `SELECT ${selectClause} FROM "${tableName}" WHERE ${formatDeltaTsExpr(deltaTsCol)} >= $1`,
                 [sinceIso]
               );
               rows = res.rows;
             } else if (CAPPED_COLD_EVENT_TABLES.has(tableName) && deltaTsCol) {
               const res = await pgQuery<Record<string, unknown>>(
-                `SELECT ${selectClause} FROM "${tableName}" ORDER BY "${deltaTsCol}" DESC LIMIT 3000`
+                `SELECT ${selectClause} FROM "${tableName}" ORDER BY ${formatDeltaTsExpr(deltaTsCol)} DESC LIMIT 3000`
+              );
+              rows = res.rows;
+            } else if (tableName === 'support_tickets') {
+              const cutoff14d = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+              const res = await pgQuery<Record<string, unknown>>(
+                `SELECT ${selectClause} FROM "support_tickets"
+                 WHERE status != 'closed' OR COALESCE(updated_at, created_at) >= $1
+                 ORDER BY updated_at DESC LIMIT 400`,
+                [cutoff14d]
+              );
+              rows = res.rows;
+            } else if (tableName === 'contact_messages') {
+              const cutoff14d = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+              const res = await pgQuery<Record<string, unknown>>(
+                `SELECT ${selectClause} FROM "contact_messages"
+                 WHERE status != 'closed' OR COALESCE(updated_at, created_at) >= $1
+                 ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 400`,
+                [cutoff14d]
               );
               rows = res.rows;
             } else {
@@ -1101,9 +1238,25 @@ export async function ensureOperationalTablesFreshFromSupabase(
           if (rows.length > 0 || (spec.reconcileDeletions && !useDeltaQuery)) {
             upsertRemoteRowsIntoSqlite(tableName, spec.pk, rows, Boolean(spec.reconcileDeletions && !useDeltaQuery));
           }
+          if (!isEmpty && spec.reconcileDeletions && useDeltaQuery) {
+            const mayHaveDeletions =
+              prevCount === undefined || remoteCount <= prevCount || rows.length !== remoteCount - prevCount;
+            if (mayHaveDeletions) {
+              const pkRes = await pgQuery<{ pk: string | number }>(`SELECT "${spec.pk}" AS pk FROM "${tableName}"`);
+              reconcilePrimaryKeysWithSqlite(
+                tableName,
+                spec.pk,
+                pkRes.rows.map((r) => r.pk)
+              );
+            }
+          }
           lastKnownOpVersions.set(tableName, remoteVer);
           lastKnownOpCount.set(tableName, remoteCount);
           lastOpSyncAtByTable.set(tableName, Date.now());
+          const remoteTsMs = extractMaxTsMsFromVersion(remoteVer);
+          if (remoteTsMs !== null) {
+            lastOpRemoteTsByTable.set(tableName, remoteTsMs);
+          }
           if (tableName === 'publisher_profiles' || tableName === 'publisher_channels') {
             creatorCacheTimestamps.clear();
           }
@@ -1152,6 +1305,85 @@ export async function fetchSingleMediaAssetFromSupabase(assetId: string): Promis
     // non-blocking
   }
   return false;
+}
+
+export function invalidateAdvisorConversationCache(userId?: string): void {
+  if (!userId) return;
+  advisorThreadCacheTimestamps.delete(`visitor:${userId}`);
+  advisorThreadCacheTimestamps.delete(`user:${userId}`);
+}
+
+/**
+ * Targeted single-tenant Supabase lookup for active advisor conversations + cross-container user memory.
+ * Replaces multi-tenant table scans on support_tickets / contact_messages / users during chat traffic.
+ */
+export async function ensureAdvisorConversationFreshFromSupabase(params: {
+  userId: string;
+  isVisitor: boolean;
+  ttlMs?: number;
+}): Promise<void> {
+  if (!getPgPool() || isPgCircuitOpen() || !params.userId) return;
+  const ttlMs = params.ttlMs ?? 20_000;
+  const key = `${params.isVisitor ? 'visitor' : 'user'}:${params.userId}`;
+  const now = Date.now();
+  const cachedAt = advisorThreadCacheTimestamps.get(key) || 0;
+  if (ttlMs > 0 && now - cachedAt < ttlMs) return;
+
+  const existing = inFlightAdvisorThreads.get(key);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      if (params.isVisitor) {
+        const visitorEmail = `${params.userId}@visitor.whatsads.local`;
+        const res = await pgQuery<Record<string, unknown>>(
+          `SELECT * FROM contact_messages
+           WHERE email = $1 AND topic = 'advisor_visitor_chat' AND status != 'closed'
+           ORDER BY created_at DESC LIMIT 1`,
+          [visitorEmail]
+        );
+        if (res.rows.length > 0) {
+          upsertRemoteRowsIntoSqlite('contact_messages', 'id', res.rows, false);
+        }
+      } else {
+        const memHash = `advisor_user_memory:${params.userId}`;
+        const [ticketRes, memRes] = await Promise.all([
+          pgQuery<Record<string, unknown>>(
+            `SELECT * FROM support_tickets
+             WHERE user_id = $1 AND is_live_chat = 1 AND status IN ('open', 'in_progress')
+             ORDER BY created_at DESC LIMIT 1`,
+            [params.userId]
+          ),
+          pgQuery<Record<string, unknown>>(
+            'SELECT * FROM ai_cache_logs WHERE prompt_hash = $1 LIMIT 1',
+            [memHash]
+          ).catch(() => ({ rows: [] })),
+        ]);
+        if (ticketRes.rows.length > 0) {
+          upsertRemoteRowsIntoSqlite('support_tickets', 'id', ticketRes.rows, false);
+        }
+        if (memRes.rows.length > 0) {
+          upsertRemoteRowsIntoSqlite('ai_cache_logs', 'prompt_hash', memRes.rows, false);
+        }
+      }
+      if (advisorThreadCacheTimestamps.size > 1500) {
+        advisorThreadCacheTimestamps.clear();
+      }
+      advisorThreadCacheTimestamps.set(key, Date.now());
+    } catch (err) {
+      if (!isPgCircuitBreakerError(err)) {
+        console.warn(
+          `[WhatsAds Supabase Cache] Advisor thread refresh skipped (${key}):`,
+          err instanceof Error ? err.message : err
+        );
+      }
+    } finally {
+      inFlightAdvisorThreads.delete(key);
+    }
+  })();
+
+  inFlightAdvisorThreads.set(key, task);
+  return task;
 }
 
 /**
@@ -1487,19 +1719,48 @@ export async function queryDatabaseInventoryFromSupabase<
 
   try {
     const tableNames = localInventory.tables.map((t) => t.name);
-    // Run in 1 roundtrip query
-    const [countsRes, runsRes] = await Promise.all([
-      pgQuery<{ tbl: string; exact: string | number }>(
-        tableNames
-          .map((name) => `SELECT '${name.replace(/'/g, "''")}' AS tbl, COUNT(*)::bigint AS exact FROM "${name.replace(/"/g, '""')}"`)
-          .join(' UNION ALL ')
-      ),
+    const coldStatsTables = new Set([
+      'tracking_events',
+      'web_ad_events',
+      'smart_link_events',
+      'sdk_app_events',
+      'business_events',
+      'asset_integration_events',
+      'seo_bot_crawl_logs',
+      'genuis_analytics_events',
+      'audit_logs',
+      'worth_audit_logs',
+      'legal_forensic_incidents',
+      'webhook_events',
+      'ai_cache_logs',
+      'translation_cache',
+    ]);
+    const exactCountTables = tableNames.filter((n) => !coldStatsTables.has(n));
+    const coldNames = tableNames.filter((n) => coldStatsTables.has(n));
+
+    const [exactCountsRes, statsCountsRes, runsRes] = await Promise.all([
+      exactCountTables.length > 0
+        ? pgQuery<{ tbl: string; exact: string | number }>(
+            exactCountTables
+              .map((name) => `SELECT '${name.replace(/'/g, "''")}' AS tbl, COUNT(*)::bigint AS exact FROM "${name.replace(/"/g, '""')}"`)
+              .join(' UNION ALL ')
+          )
+        : Promise.resolve({ rows: [] as Array<{ tbl: string; exact: string | number }> }),
+      coldNames.length > 0
+        ? pgQuery<{ tbl: string; approx: string | number }>(
+            `SELECT relname AS tbl, COALESCE(n_live_tup, 0)::bigint AS approx FROM pg_stat_user_tables WHERE schemaname = 'public' AND relname = ANY($1::text[])`,
+            [coldNames]
+          )
+        : Promise.resolve({ rows: [] as Array<{ tbl: string; approx: string | number }> }),
       pgQuery<Record<string, unknown>>('SELECT * FROM data_sync_runs ORDER BY started_at DESC LIMIT 15'),
     ]);
 
     const countsByTable: Record<string, number> = {};
-    for (const r of countsRes.rows) {
+    for (const r of exactCountsRes.rows) {
       countsByTable[String(r.tbl)] = Number(r.exact || 0);
+    }
+    for (const r of statsCountsRes.rows) {
+      countsByTable[String(r.tbl)] = Math.max(0, Number(r.approx || 0));
     }
 
     cachedInventoryOverlay = {

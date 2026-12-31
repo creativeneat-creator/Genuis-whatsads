@@ -160,3 +160,15 @@ export function broadcastToAdminSockets(eventType: string, data: unknown): void 
     broadcastToUsers(rows.map((r) => r.id), eventType, data);
   } catch {}
 }
+
+export function broadcastGlobalEvent(eventType: string, data: unknown): void {
+  if (userSockets.size === 0) return;
+  const payload = JSON.stringify({ type: eventType, data });
+  for (const sockets of userSockets.values()) {
+    for (const sock of sockets) {
+      if (sock.readyState === 1) {
+        sock.send(payload);
+      }
+    }
+  }
+}

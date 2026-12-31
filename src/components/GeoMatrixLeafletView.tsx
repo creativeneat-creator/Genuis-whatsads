@@ -200,8 +200,7 @@ export function GeoMatrixLeafletView({
     const map = mapInstanceRef.current;
     if (!map) return;
 
-    const viteCartoKey = String(import.meta.env.VITE_CARTO_API_KEY || '').trim();
-    if (!viteCartoKey && serverCartoProxyEnabled === null) {
+    if (serverCartoProxyEnabled === null) {
       return;
     }
 
@@ -217,13 +216,6 @@ export function GeoMatrixLeafletView({
         tileStyle === 'streets'
           ? '/api/v1/public/map-tiles/voyager/{z}/{x}/{y}.png'
           : '/api/v1/public/map-tiles/dark_all/{z}/{x}/{y}.png';
-      attribution = '&copy; OpenStreetMap &copy; CARTO';
-    } else if (viteCartoKey) {
-      const keyParam = `?key=${encodeURIComponent(viteCartoKey)}`;
-      url =
-        tileStyle === 'streets'
-          ? `https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png${keyParam}`
-          : `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png${keyParam}`;
       attribution = '&copy; OpenStreetMap &copy; CARTO';
     } else {
       url =

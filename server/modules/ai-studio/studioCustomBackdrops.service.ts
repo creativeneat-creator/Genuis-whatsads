@@ -87,11 +87,50 @@ interface CustomBackdropRow {
 }
 
 const BACKDROP_LOCAL_CACHE_DIR = path.join(os.tmpdir(), 'whatsads-custom-backdrops');
+const BACKDROP_CACHE_MAX_FILES = 60;
+const BACKDROP_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 function ensureCacheDir(): void {
   if (!fs.existsSync(BACKDROP_LOCAL_CACHE_DIR)) {
     fs.mkdirSync(BACKDROP_LOCAL_CACHE_DIR, { recursive: true });
   }
+}
+
+export function cleanupBackdropLocalCache(
+  maxFiles = BACKDROP_CACHE_MAX_FILES,
+  maxAgeMs = BACKDROP_CACHE_TTL_MS
+): number {
+  let removed = 0;
+  try {
+    if (!fs.existsSync(BACKDROP_LOCAL_CACHE_DIR)) return 0;
+    const now = Date.now();
+    const cutoff = now - maxAgeMs;
+    const entries: Array<{ fullPath: string; mtimeMs: number }> = [];
+    for (const name of fs.readdirSync(BACKDROP_LOCAL_CACHE_DIR)) {
+      const fullPath = path.join(BACKDROP_LOCAL_CACHE_DIR, name);
+      try {
+        const st = fs.statSync(fullPath);
+        if (!st.isFile()) continue;
+        if (st.mtimeMs < cutoff) {
+          fs.rmSync(fullPath, { force: true });
+          removed += 1;
+        } else {
+          entries.push({ fullPath, mtimeMs: st.mtimeMs });
+        }
+      } catch {}
+    }
+    if (entries.length > maxFiles) {
+      entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      const excess = entries.length - maxFiles;
+      for (let i = 0; i < excess; i += 1) {
+        try {
+          fs.rmSync(entries[i].fullPath, { force: true });
+          removed += 1;
+        } catch {}
+      }
+    }
+  } catch {}
+  return removed;
 }
 
 function sanitizeHex(raw: string | undefined, fallback: string): string {
@@ -124,8 +163,10 @@ function parseSceneMetaJson(raw: string | null | undefined): StudioDecomposedSce
       optimizedBytes: typeof parsed.optimizedBytes === 'number' ? parsed.optimizedBytes : undefined,
       cleanPlateGenerated: Boolean(parsed.cleanPlateGenerated),
       ...(parsed.hasAlphaBackdrop ? { hasAlphaBackdrop: true } : {}),
-      ...(typeof parsed.shadowLayerDataUrl === 'string' && parsed.shadowLayerDataUrl.startsWith('data:image/')
-        ? { shadowLayerDataUrl: parsed.shadowLayerDataUrl.slice(0, 750_000) }
+      ...(typeof parsed.shadowLayerDataUrl === 'string' &&
+      parsed.shadowLayerDataUrl.startsWith('data:image/') &&
+      parsed.shadowLayerDataUrl.length <= 160_000
+        ? { shadowLayerDataUrl: parsed.shadowLayerDataUrl }
         : {}),
       ...(Array.isArray(parsed.extractedBgColors)
         ? {
@@ -160,8 +201,10 @@ export function sanitizeSceneMetaInput(
     optimizedBytes: optimizedBytes ?? (typeof obj.optimizedBytes === 'number' ? obj.optimizedBytes : undefined),
     cleanPlateGenerated: Boolean(obj.cleanPlateGenerated),
     ...(obj.hasAlphaBackdrop === true ? { hasAlphaBackdrop: true } : {}),
-    ...(typeof obj.shadowLayerDataUrl === 'string' && obj.shadowLayerDataUrl.startsWith('data:image/')
-      ? { shadowLayerDataUrl: obj.shadowLayerDataUrl.slice(0, 750_000) }
+    ...(typeof obj.shadowLayerDataUrl === 'string' &&
+    obj.shadowLayerDataUrl.startsWith('data:image/') &&
+    obj.shadowLayerDataUrl.length <= 160_000
+      ? { shadowLayerDataUrl: obj.shadowLayerDataUrl }
       : {}),
     ...(Array.isArray(obj.extractedBgColors)
       ? {
@@ -273,6 +316,7 @@ export async function resolveCustomBackdropBuffer(
   if (!buf) return null;
   try {
     fs.writeFileSync(cachedPath, buf);
+    cleanupBackdropLocalCache();
   } catch {}
   return { buffer: buf, mimeType: row.mime_type || 'image/jpeg', shadowLayerDataUrl };
 }

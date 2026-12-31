@@ -20,8 +20,14 @@ import {
   Cloud,
   Download,
   Globe,
+  Zap,
+  XCircle,
+  ThumbsUp,
+  ThumbsDown,
+  Languages,
 } from 'lucide-react';
-import { apiRequest } from '../lib/api.ts';
+import { apiRequest, getAuthToken } from '../lib/api.ts';
+import { getFastLangMeta } from '../lib/liveLangDetect.ts';
 import { uploadMediaFile } from '../lib/mediaUpload.ts';
 import { playHumanHandoffChime, playMessageSentChime } from '../lib/advisorAudioChime.ts';
 
@@ -49,11 +55,24 @@ interface ChatMessage {
   content: string;
   createdAt: string;
   agentName?: string;
+  attachmentUrl?: string;
   detectedLang?: string;
   replyLang?: string;
   translatedForAdmin?: string;
   originalContent?: string;
   targetLang?: string;
+}
+
+function isSafeMediaUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 interface KnowledgeDoc {
@@ -80,6 +99,10 @@ export function AdminAdvisorSupervisionPanel() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [searchFilter, setSearchFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'urgent' | 'in_progress'>('all');
+  const [langFilter, setLangFilter] = useState<string>('all');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [userTypingChatId, setUserTypingChatId] = useState<string | null>(null);
+  const [translatingFaq, setTranslatingFaq] = useState<number | null>(null);
 
   // Knowledge state
   const [knowledgeList, setKnowledgeList] = useState<KnowledgeDoc[]>([]);
@@ -98,18 +121,58 @@ export function AdminAdvisorSupervisionPanel() {
   const [isUploading, setIsUploading] = useState(false);
   const [isParsingFile, setIsParsingFile] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const [insights, setInsights] = useState<{
+    frictionByScreen: Array<{ screen: string; count: number; errors: number; rageClicks: number; gpsStarts: number }>;
+    unansweredQuestions: Array<{ question: string; role: string; screen: string; at: string }>;
+    totalEventsTracked: number;
+    feedbackUp?: number;
+    feedbackDown?: number;
+  } | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
+  const [cacheStats, setCacheStats] = useState<{
+    contextHits: number;
+    inbox304: number;
+    session304: number;
+    skeletonHits: number;
+    kbHits?: number;
+    intentHits?: number;
+    translatorHealth?: Array<{ provider: string; failures: number; open: boolean }>;
+  } | null>(null);
   const [isRecording, setIsRecording] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const knowledgeFormRef = useRef<HTMLDivElement>(null);
+  const knowledgeContentRef = useRef<HTMLTextAreaElement>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const listEtagRef = useRef<string | null>(null);
+  const detailEtagsRef = useRef<Record<string, string>>({});
+  const adminTypingTimerRef = useRef<number | null>(null);
+  const lastAdminTypingEmitRef = useRef(0);
 
-  const loadChatDetail = useCallback(async (id: string) => {
+  const loadChatDetail = useCallback(async (id: string, force = false) => {
     setSelectedChatId(id);
     try {
-      const res = await apiRequest<{
+      const token = getAuthToken();
+      const headers: Record<string, string> = { 'X-Requested-With': 'WhatsAds-SPA' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const cachedEtag = !force ? detailEtagsRef.current[id] : undefined;
+      if (cachedEtag) headers['If-None-Match'] = cachedEtag;
+
+      const resp = await fetch(`/api/v1/advisor/admin/conversation/${encodeURIComponent(id)}`, {
+        method: 'GET',
+        headers,
+        credentials: 'include',
+      });
+      if (resp.status === 304) return;
+      if (!resp.ok) {
+        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || `HTTP ${resp.status}`);
+      }
+      const nextEtag = resp.headers.get('etag');
+      if (nextEtag) detailEtagsRef.current[id] = nextEtag;
+      const res = (await resp.json()) as {
         conversation: {
           id: string;
           userId: string;
@@ -124,7 +187,7 @@ export function AdminAdvisorSupervisionPanel() {
           messages: ChatMessage[];
           updatedAt: string;
         };
-      }>(`/api/v1/advisor/admin/conversation/${id}`);
+      };
 
       if (res?.conversation) {
         setSelectedChatMessages(res.conversation.messages || []);
@@ -150,16 +213,64 @@ export function AdminAdvisorSupervisionPanel() {
           prev.map((c) => (c.id === id ? { ...c, unreadAdmin: false } : c))
         );
       }
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Impossible de charger la conversation.');
+    }
+  }, []);
+
+  const fetchCacheStats = useCallback(async () => {
+    try {
+      const res = await apiRequest<{
+        contextHits: number;
+        inbox304: number;
+        session304: number;
+        skeletonHits: number;
+        kbHits?: number;
+        intentHits?: number;
+        translatorHealth?: Array<{ provider: string; failures: number; open: boolean }>;
+      }>('/api/v1/advisor/admin/cache-stats');
+      if (res) setCacheStats(res);
     } catch {}
   }, []);
 
+  const fetchInsights = useCallback(async () => {
+    try {
+      const res = await apiRequest<{
+        frictionByScreen: Array<{ screen: string; count: number; errors: number; rageClicks: number; gpsStarts: number }>;
+        unansweredQuestions: Array<{ question: string; role: string; screen: string; at: string }>;
+        totalEventsTracked: number;
+        feedbackUp?: number;
+        feedbackDown?: number;
+      }>('/api/v1/advisor/admin/insights');
+      if (res) setInsights(res);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Erreur lors du chargement du radar.');
+    }
+  }, []);
+
   const fetchConversations = useCallback(
-    async (silent = false) => {
+    async (silent = false, force = false) => {
       if (!silent) setLoading(true);
       try {
-        const res = await apiRequest<{ conversations: ConversationSummary[] }>(
-          '/api/v1/advisor/admin/conversations'
-        );
+        const token = getAuthToken();
+        const headers: Record<string, string> = { 'X-Requested-With': 'WhatsAds-SPA' };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        if (!force && listEtagRef.current) headers['If-None-Match'] = listEtagRef.current;
+
+        const resp = await fetch('/api/v1/advisor/admin/conversations', {
+          method: 'GET',
+          headers,
+          credentials: 'include',
+        });
+        if (resp.status === 304) return;
+        if (!resp.ok) {
+          const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errData.error || `HTTP ${resp.status}`);
+        }
+        const nextEtag = resp.headers.get('etag');
+        if (nextEtag) listEtagRef.current = nextEtag;
+        const res = (await resp.json()) as { conversations: ConversationSummary[] };
+
         if (res?.conversations) {
           const hasUrgent = res.conversations.some((c) => c.requiresHuman && c.unreadAdmin);
           if (hasUrgent && soundEnabled && !silent) {
@@ -171,7 +282,10 @@ export function AdminAdvisorSupervisionPanel() {
             void loadChatDetail(res.conversations[0].id);
           }
         }
-      } catch {
+      } catch (err) {
+        if (!silent) {
+          setPanelError(err instanceof Error ? err.message : 'Erreur lors du chargement des discussions.');
+        }
       } finally {
         if (!silent) setLoading(false);
       }
@@ -183,22 +297,40 @@ export function AdminAdvisorSupervisionPanel() {
     try {
       const res = await apiRequest<{ items: KnowledgeDoc[] }>('/api/v1/advisor/admin/knowledge');
       if (res?.items) setKnowledgeList(res.items);
-    } catch {}
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Impossible de charger la base de connaissances.');
+    }
   }, []);
 
   useEffect(() => {
     void fetchConversations();
     void fetchKnowledge();
+    void fetchCacheStats();
+  }, [fetchConversations, fetchKnowledge, fetchCacheStats]);
 
+  // Auto-refresh Radar & Cache Stats whenever switching to Knowledge tab
+  useEffect(() => {
+    if (activeTab === 'knowledge') {
+      void fetchCacheStats();
+      void fetchInsights();
+    }
+  }, [activeTab, fetchCacheStats, fetchInsights]);
+
+  const lastWsRefreshAtRef = useRef<number>(0);
+
+  // WebSocket-first low-egress safety polling (60s fallback, paused when hidden, on Knowledge tab, or right after WS push)
+  useEffect(() => {
+    if (activeTab !== 'chats') return;
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (Date.now() - lastWsRefreshAtRef.current < 25_000) return;
       void fetchConversations(true);
       if (selectedChatId) {
         void loadChatDetail(selectedChatId);
       }
-    }, 8000);
-
+    }, 60_000);
     return () => clearInterval(interval);
-  }, [selectedChatId, fetchConversations, loadChatDetail, fetchKnowledge]);
+  }, [activeTab, selectedChatId, fetchConversations, loadChatDetail]);
 
   // Listen to real-time WebSocket advisor events for immediate UI + sound reaction
   useEffect(() => {
@@ -206,15 +338,32 @@ export function AdminAdvisorSupervisionPanel() {
       const custom = e as CustomEvent<{ type?: string; data?: Record<string, unknown> }>;
       const evt = custom.detail;
       if (!evt?.type) return;
+      lastWsRefreshAtRef.current = Date.now();
 
-      if (evt.type === 'advisor:human_requested' || evt.type === 'advisor:user_message') {
+      if (evt.type === 'advisor:typing' && evt.data?.senderRole === 'user') {
+        const tId = typeof evt.data.ticketId === 'string' ? evt.data.ticketId : null;
+        if (tId) {
+          setUserTypingChatId(tId);
+          if (adminTypingTimerRef.current) window.clearTimeout(adminTypingTimerRef.current);
+          adminTypingTimerRef.current = window.setTimeout(() => setUserTypingChatId(null), 3200);
+        }
+        return;
+      }
+
+      if (
+        evt.type === 'advisor:human_requested' ||
+        evt.type === 'advisor:user_message' ||
+        evt.type === 'advisor:ticket_closed'
+      ) {
         if (soundEnabled && evt.type === 'advisor:human_requested') {
           playHumanHandoffChime();
         }
-        void fetchConversations(true);
+        listEtagRef.current = null;
+        void fetchConversations(true, true);
         const eventTicketId = typeof evt.data?.ticketId === 'string' ? evt.data.ticketId : null;
         if (selectedChatId && eventTicketId === selectedChatId) {
-          void loadChatDetail(selectedChatId);
+          delete detailEtagsRef.current[selectedChatId];
+          void loadChatDetail(selectedChatId, true);
         }
       }
     };
@@ -228,6 +377,7 @@ export function AdminAdvisorSupervisionPanel() {
 
   const handleTakeOver = async () => {
     if (!selectedChatId) return;
+    setPanelError(null);
     try {
       const res = await apiRequest<{ ok: boolean; messages: ChatMessage[] }>(
         '/api/v1/advisor/admin/take-over',
@@ -241,13 +391,18 @@ export function AdminAdvisorSupervisionPanel() {
         setSelectedChatDetails((prev) =>
           prev ? { ...prev, requiresHuman: true, assignedAgentId: 'me', status: 'in_progress' } : null
         );
-        void fetchConversations(true);
+        delete detailEtagsRef.current[selectedChatId];
+        listEtagRef.current = null;
+        void fetchConversations(true, true);
       }
-    } catch {}
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Impossible de prendre la main sur cette discussion.');
+    }
   };
 
   const handleReleaseToBot = async () => {
     if (!selectedChatId) return;
+    setPanelError(null);
     try {
       const res = await apiRequest<{ ok: boolean; messages: ChatMessage[] }>(
         '/api/v1/advisor/admin/release-to-bot',
@@ -261,13 +416,18 @@ export function AdminAdvisorSupervisionPanel() {
         setSelectedChatDetails((prev) =>
           prev ? { ...prev, requiresHuman: false, assignedAgentId: null, status: 'open' } : null
         );
-        void fetchConversations(true);
+        delete detailEtagsRef.current[selectedChatId];
+        listEtagRef.current = null;
+        void fetchConversations(true, true);
       }
-    } catch {}
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Impossible de rendre la main au bot.');
+    }
   };
 
   const handleSendReply = async () => {
     if (!selectedChatId || !replyText.trim()) return;
+    setPanelError(null);
     setSending(true);
     try {
       const res = await apiRequest<{ ok: boolean; messages: ChatMessage[] }>(
@@ -281,15 +441,121 @@ export function AdminAdvisorSupervisionPanel() {
         setSelectedChatMessages(res.messages);
         setReplyText('');
         if (soundEnabled) playMessageSentChime();
-        void fetchConversations(true);
+        delete detailEtagsRef.current[selectedChatId];
+        listEtagRef.current = null;
+        void fetchConversations(true, true);
       }
-    } catch {
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : "Échec de l'envoi de votre réponse.");
     } finally {
       setSending(false);
     }
   };
 
-  // Handle Document (PDF, Word, Excel, TXT, MD, CSV; >= 1 Mo routed to Cloudflare R2) and Audio Compression
+  const handleCloseTicket = async (id: string) => {
+    setPanelError(null);
+    try {
+      await apiRequest('/api/v1/advisor/admin/close-ticket', {
+        method: 'POST',
+        body: { ticketId: id },
+      });
+      setSelectedChatDetails((prev) =>
+        prev && prev.id === id ? { ...prev, status: 'closed', requiresHuman: false, assignedAgentId: null } : prev
+      );
+      delete detailEtagsRef.current[id];
+      listEtagRef.current = null;
+      void fetchConversations(true, true);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Impossible de clôturer cette conversation.');
+    }
+  };
+
+  const handleDeleteConversation = async (id: string) => {
+    setPanelError(null);
+    try {
+      await apiRequest(`/api/v1/advisor/admin/conversation/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      setConfirmDeleteId(null);
+      if (selectedChatId === id) {
+        setSelectedChatId(null);
+        setSelectedChatDetails(null);
+        setSelectedChatMessages([]);
+      }
+      delete detailEtagsRef.current[id];
+      listEtagRef.current = null;
+      void fetchConversations(true, true);
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Impossible de supprimer cette conversation.');
+    }
+  };
+
+  const emitAdminTyping = () => {
+    if (!selectedChatId || !selectedChatDetails?.assignedAgentId) return;
+    const now = Date.now();
+    if (now - lastAdminTypingEmitRef.current < 2000) return;
+    lastAdminTypingEmitRef.current = now;
+    void apiRequest('/api/v1/advisor/typing', {
+      method: 'POST',
+      body: { ticketId: selectedChatId, targetUserId: selectedChatDetails.userId },
+    }).catch(() => {});
+  };
+
+  const handleDiscardUpload = () => {
+    const orphanUrl = audioFileUrl || docFileUrl;
+    if (orphanUrl) {
+      void apiRequest('/api/v1/advisor/admin/discard-upload', {
+        method: 'POST',
+        body: { fileUrl: orphanUrl },
+      }).catch(() => {});
+    }
+    setUploadFileName('');
+    setKnowledgeContent('');
+    setAudioFileUrl(null);
+    setAudioSavedPercent(0);
+    setDocFileUrl(null);
+    setDocSizeBytes(0);
+    setDocHeavyCloudflare(false);
+  };
+
+  const handleTranslateFaqQuestion = async (idx: number, rawQuestion: string) => {
+    setTranslatingFaq(idx);
+    try {
+      const res = await apiRequest<{ ok: boolean; translatedText?: string }>(
+        '/api/v1/advisor/translate-snippet',
+        {
+          method: 'POST',
+          body: { text: rawQuestion, targetLang: 'fr', sourceLang: 'auto' },
+        }
+      );
+      if (res?.translatedText) {
+        setKnowledgeTitle(res.translatedText.slice(0, 120));
+      }
+    } catch {} finally {
+      setTranslatingFaq(null);
+    }
+  };
+
+  const QUICK_REPLY_MACROS: Array<{ label: string; text: string }> = [
+    {
+      label: 'Salutation',
+      text: 'Bonjour ! Merci de nous avoir contactés. Je prends immédiatement en charge votre demande.',
+    },
+    {
+      label: 'Demande capture',
+      text: 'Pour vous aider plus rapidement, pouvez-vous joindre une capture d’écran du message affiché ?',
+    },
+    {
+      label: 'Confirmation retrait',
+      text: 'Votre demande de retrait a bien été vérifiée. Le versement Mobile Money est en cours de traitement.',
+    },
+    {
+      label: 'Transfert technique',
+      text: 'Je transmets votre dossier à notre équipe technique prioritaire et je reviens vers vous très vite.',
+    },
+  ];
+
+  // Handle Document (PDF via Ghostscript, Word, Excel, TXT, MD, CSV -> ALL compressed & routed to Backblaze B2) and Audio Compression
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -312,7 +578,7 @@ export function AdminAdvisorSupervisionPanel() {
 
     setKnowledgeTitle(file.name.replace(/\.[^/.]+$/, ''));
 
-    // 1. Audio files -> Compress in browser + FFmpeg server -> Cloudflare R2
+    // 1. Audio files -> Compress in browser + FFmpeg server -> Backblaze B2
     if (['mp3', 'wav', 'm4a', 'ogg', 'webm', 'aac', 'flac'].includes(ext) || file.type.startsWith('audio/')) {
       setKnowledgeDocType('audio_note');
       setIsParsingFile(true);
@@ -331,52 +597,46 @@ export function AdminAdvisorSupervisionPanel() {
       return;
     }
 
-    // 2. Binary documents (PDF, Word, Excel) OR ANY heavy document (>= 1 Mo, including TXT/MD/CSV) -> Server parse + Cloudflare R2 offload
-    if (['pdf', 'docx', 'doc', 'xlsx', 'xls'].includes(ext) || isHeavyDoc) {
-      if (ext === 'pdf') setKnowledgeDocType('file_pdf');
-      else if (ext === 'docx' || ext === 'doc') setKnowledgeDocType('file_word');
-      else if (['xlsx', 'xls', 'csv'].includes(ext)) setKnowledgeDocType('file_excel');
-      else setKnowledgeDocType('text');
+    // 2. ALL documents (PDF, Word, Excel, TXT, MD, CSV) -> Server parse + Backblaze B2 (zero local storage)
+    if (ext === 'pdf') setKnowledgeDocType('file_pdf');
+    else if (ext === 'docx' || ext === 'doc') setKnowledgeDocType('file_word');
+    else if (['xlsx', 'xls', 'csv'].includes(ext)) setKnowledgeDocType('file_excel');
+    else setKnowledgeDocType('text');
 
-      setIsParsingFile(true);
-      try {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Impossible de lire le document.'));
-          reader.readAsDataURL(file);
-        });
-        const parsed = await apiRequest<{
-          ok: boolean;
-          extractedText: string;
-          sizeBytes?: number;
-          heavyDocumentOffloadedToCloudflare?: boolean;
-          fileUrl?: string | null;
-        }>('/api/v1/advisor/admin/parse-document', {
-          method: 'POST',
-          body: { filename: file.name, fileBase64: dataUrl, mimeType: file.type || undefined },
-        });
-        setKnowledgeContent(parsed.extractedText || '');
-        if (parsed.sizeBytes) setDocSizeBytes(parsed.sizeBytes);
-        if (parsed.heavyDocumentOffloadedToCloudflare && parsed.fileUrl) {
-          setDocFileUrl(parsed.fileUrl);
-          setDocHeavyCloudflare(true);
-        }
-      } catch (err: unknown) {
-        setPanelError(err instanceof Error ? err.message : 'Extraction du document impossible.');
-      } finally {
-        setIsParsingFile(false);
+    setIsParsingFile(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Impossible de lire le document.'));
+        reader.readAsDataURL(file);
+      });
+      const parsed = await apiRequest<{
+        ok: boolean;
+        extractedText: string;
+        sizeBytes?: number;
+        heavyDocumentOffloadedToCloudflare?: boolean;
+        fileUrl?: string | null;
+        warning?: string;
+      }>('/api/v1/advisor/admin/parse-document', {
+        method: 'POST',
+        body: { filename: file.name, fileBase64: dataUrl, mimeType: file.type || undefined },
+      });
+      setKnowledgeContent(parsed.extractedText || '');
+      if (parsed.sizeBytes) setDocSizeBytes(parsed.sizeBytes);
+      if (parsed.heavyDocumentOffloadedToCloudflare && parsed.fileUrl) {
+        setDocFileUrl(parsed.fileUrl);
+        setDocHeavyCloudflare(true);
       }
-      return;
+      if (parsed.warning) {
+        setPanelError(parsed.warning);
+      }
+    } catch (err: unknown) {
+      setPanelError(err instanceof Error ? err.message : 'Extraction du document impossible.');
+    } finally {
+      setIsParsingFile(false);
     }
-
-    // 3. Lightweight plain text / Markdown / CSV (< 1 Mo)
-    setKnowledgeDocType(ext === 'csv' ? 'file_excel' : 'text');
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      setKnowledgeContent(String(event.target?.result || '').slice(0, 50000));
-    };
-    reader.readAsText(file);
+    void isHeavyDoc;
   };
 
   const handleAddKnowledge = async (e: React.FormEvent) => {
@@ -402,7 +662,7 @@ export function AdminAdvisorSupervisionPanel() {
 
       setUploadSuccess(
         docHeavyCloudflare
-          ? 'Document lourd stocké sur Cloudflare R2 et indexé dans la mémoire du Conseiller !'
+          ? 'Document optimisé, stocké sur Backblaze B2 et indexé dans la mémoire du Conseiller !'
           : 'Connaissance indexée avec succès dans la mémoire du Conseiller !'
       );
       setKnowledgeTitle('');
@@ -424,10 +684,13 @@ export function AdminAdvisorSupervisionPanel() {
   };
 
   const handleDeleteKnowledge = async (id: string) => {
+    setPanelError(null);
     try {
       await apiRequest(`/api/v1/advisor/admin/knowledge/${id}`, { method: 'DELETE' });
       void fetchKnowledge();
-    } catch {}
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Suppression de la connaissance impossible.');
+    }
   };
 
   // Voice Note Recording with immediate compression & Cloudflare upload
@@ -496,6 +759,7 @@ export function AdminAdvisorSupervisionPanel() {
   const filteredConversations = conversations.filter((c) => {
     if (statusFilter === 'urgent' && !c.requiresHuman) return false;
     if (statusFilter === 'in_progress' && c.status !== 'in_progress') return false;
+    if (langFilter !== 'all' && (c.clientLang || 'fr').toLowerCase() !== langFilter) return false;
     if (!searchFilter.trim()) return true;
     const q = searchFilter.toLowerCase();
     return (
@@ -505,6 +769,9 @@ export function AdminAdvisorSupervisionPanel() {
       c.lastMessageSnippet.toLowerCase().includes(q)
     );
   });
+
+  const openBreakers = (cacheStats?.translatorHealth || []).filter((h) => h.open).length;
+  const degradedBreakers = (cacheStats?.translatorHealth || []).filter((h) => !h.open && h.failures > 0).length;
 
   const urgentCount = conversations.filter((c) => c.requiresHuman && c.unreadAdmin).length;
 
@@ -519,7 +786,7 @@ export function AdminAdvisorSupervisionPanel() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-xl font-bold text-white tracking-tight">
-                Conseiller WhatsAds Intégré (Sans API externe) &amp; Relais Humain
+                Concierge 360° Multilingue en direct &amp; Relais Humain
               </h2>
               {urgentCount > 0 && (
                 <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 animate-pulse">
@@ -527,9 +794,33 @@ export function AdminAdvisorSupervisionPanel() {
                   {urgentCount} appel(s) urgent(s)
                 </span>
               )}
+              {cacheStats && (
+                <>
+                  <span
+                    title="Optimisation mémoire vive (économie egress Supabase & disque)"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30"
+                  >
+                    <Zap className="h-3 w-3" />
+                    Cache: {cacheStats.contextHits + cacheStats.skeletonHits + (cacheStats.kbHits || 0) + (cacheStats.intentHits || 0)} hits · {cacheStats.inbox304 + cacheStats.session304} × 304
+                  </span>
+                  <span
+                    title="Santé des fournisseurs de traduction gratuits (circuit-breaker)"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                      openBreakers > 0
+                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                        : degradedBreakers > 0
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                    }`}
+                  >
+                    <Globe className="h-3 w-3" />
+                    Traducteur: {openBreakers > 0 ? `${openBreakers} en pause` : degradedBreakers > 0 ? 'Dégradé' : 'Sain'}
+                  </span>
+                </>
+              )}
             </div>
             <p className="text-xs text-slate-400">
-              Moteur interne 100 % local : supervision en direct, relais support humain et enrichissement du cerveau (PDF, Word, Excel, Audio compressé)
+              Concierge 360° : supervision multilingue en direct, relais support humain, mémoire cache basse consommation, radar des frictions et enrichissement (PDF, Word, Excel, TXT, Audio → Backblaze B2)
             </p>
           </div>
         </div>
@@ -584,6 +875,23 @@ export function AdminAdvisorSupervisionPanel() {
         </div>
       </div>
 
+      {/* Global Admin Error Banner (visible on both tabs) */}
+      {panelError && activeTab === 'chats' && (
+        <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-rose-200 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{panelError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPanelError(null)}
+            className="text-rose-300 hover:text-white font-bold px-2 py-0.5"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+
       {/* TAB 1 : CHATS EN DIRECT & RELAIS */}
       {activeTab === 'chats' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-[720px]">
@@ -600,7 +908,7 @@ export function AdminAdvisorSupervisionPanel() {
                 />
               </div>
 
-              <div className="flex items-center gap-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
                 <button
                   onClick={() => setStatusFilter('all')}
                   className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
@@ -620,7 +928,7 @@ export function AdminAdvisorSupervisionPanel() {
                   }`}
                 >
                   <AlertTriangle className="h-3 w-3" />
-                  Appels Humains ({conversations.filter((c) => c.requiresHuman).length})
+                  Appels ({conversations.filter((c) => c.requiresHuman).length})
                 </button>
                 <button
                   onClick={() => setStatusFilter('in_progress')}
@@ -633,8 +941,22 @@ export function AdminAdvisorSupervisionPanel() {
                   Pris en main
                 </button>
 
+                <select
+                  aria-label="Filtrer par langue"
+                  value={langFilter}
+                  onChange={(e) => setLangFilter(e.target.value)}
+                  className="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-[10px] font-bold text-slate-200 focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="all">Toutes langues</option>
+                  {['fr', 'en', 'es', 'de', 'pt', 'it', 'ar', 'sw'].map((lg) => (
+                    <option key={lg} value={lg}>
+                      {lg.toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+
                 <button
-                  onClick={() => fetchConversations()}
+                  onClick={() => fetchConversations(false, true)}
                   className="ml-auto p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
                   title="Rafraîchir"
                 >
@@ -669,13 +991,21 @@ export function AdminAdvisorSupervisionPanel() {
                             {c.userName.slice(0, 2).toUpperCase()}
                           </div>
                           <div>
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-semibold text-xs text-white truncate max-w-[130px]">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-xs text-white truncate max-w-[125px]">
                                 {c.userName}
                               </span>
                               <span className="text-[10px] px-1.5 py-0.2 rounded font-medium bg-slate-700 text-slate-300 uppercase">
                                 {c.roleContext}
                               </span>
+                              {c.clientLang && (
+                                <span
+                                  className="text-[10px] px-1.5 py-0.2 rounded font-semibold bg-indigo-500/20 text-indigo-200 border border-indigo-500/30"
+                                  title={getFastLangMeta(c.clientLang).label}
+                                >
+                                  {getFastLangMeta(c.clientLang).flag} {c.clientLang}
+                                </span>
+                              )}
                             </div>
                             <span className="text-[10px] text-slate-400 truncate block max-w-[150px]">
                               {c.userEmail}
@@ -723,12 +1053,36 @@ export function AdminAdvisorSupervisionPanel() {
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-semibold uppercase">
                         {selectedChatDetails.roleContext}
                       </span>
-                      {selectedChatDetails.clientLang && selectedChatDetails.clientLang !== 'fr' && (
-                        <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-200 border border-indigo-500/40 font-semibold">
-                          <Globe className="h-3 w-3" />
-                          Langue client : {selectedChatDetails.clientLang}
-                        </span>
-                      )}
+                      {(() => {
+                        const activeLang = selectedChatDetails.clientLang || 'fr';
+                        const langMeta = getFastLangMeta(activeLang);
+                        const translatedCount = selectedChatMessages.filter((m) => Boolean(m.translatedForAdmin)).length;
+                        return (
+                          <>
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-semibold ${
+                                activeLang !== 'fr'
+                                  ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40'
+                                  : 'bg-slate-800 text-slate-300 border-slate-700'
+                              }`}
+                              title={`Langue active du client : ${langMeta.label}`}
+                            >
+                              <span>{langMeta.flag}</span>
+                              <span className="uppercase">{activeLang}</span>
+                              <span className="text-slate-300/80 font-normal">({langMeta.label})</span>
+                            </span>
+                            {translatedCount > 0 && (
+                              <span
+                                className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold"
+                                title="Messages traduits automatiquement pour le support"
+                              >
+                                <Languages className="h-3 w-3" />
+                                {translatedCount} trad. auto
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
                       {selectedChatDetails.requiresHuman && (
                         <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold animate-pulse">
                           🚨 Relais Humain Demandé
@@ -740,11 +1094,11 @@ export function AdminAdvisorSupervisionPanel() {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
                     {!selectedChatDetails.assignedAgentId ? (
                       <button
                         onClick={handleTakeOver}
-                        className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md flex items-center gap-1.5 transition-all"
+                        className="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md flex items-center gap-1.5 transition-all"
                       >
                         <UserCheck className="h-4 w-4" />
                         Prendre la main
@@ -752,10 +1106,50 @@ export function AdminAdvisorSupervisionPanel() {
                     ) : (
                       <button
                         onClick={handleReleaseToBot}
-                        className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5 transition-all"
+                        className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5 transition-all"
                       >
                         <Bot className="h-4 w-4" />
-                        Rendre la main au Bot
+                        Rendre au Bot
+                      </button>
+                    )}
+
+                    {selectedChatDetails.status !== 'closed' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCloseTicket(selectedChatDetails.id)}
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-amber-600/25 text-slate-300 hover:text-amber-300 border border-slate-700 transition-colors"
+                        title="Clôturer la conversation"
+                      >
+                        <XCircle className="h-4 w-4" />
+                      </button>
+                    )}
+
+                    {confirmDeleteId === selectedChatDetails.id ? (
+                      <div className="inline-flex items-center gap-1 bg-rose-500/15 border border-rose-500/40 rounded-xl px-2 py-1 text-[10px]">
+                        <span className="text-rose-200 font-bold">Supprimer ?</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteConversation(selectedChatDetails.id)}
+                          className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold"
+                        >
+                          Oui
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-1.5 py-0.5 rounded bg-slate-700 text-slate-200"
+                        >
+                          Non
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(selectedChatDetails.id)}
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600/25 text-slate-400 hover:text-rose-300 border border-slate-700 transition-colors"
+                        title="Supprimer (spam / obsolète)"
+                      >
+                        <Trash2 className="h-4 w-4" />
                       </button>
                     )}
                   </div>
@@ -802,6 +1196,21 @@ export function AdminAdvisorSupervisionPanel() {
                               : 'bg-slate-800/90 text-slate-200 border border-slate-700 rounded-tl-none'
                           }`}
                         >
+                          {isSafeMediaUrl(msg.attachmentUrl) && msg.attachmentUrl && (
+                            <a
+                              href={msg.attachmentUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block mb-2 overflow-hidden rounded-xl border border-white/15 bg-slate-950/40"
+                            >
+                              <img
+                                src={msg.attachmentUrl}
+                                alt="Capture jointe par l'utilisateur"
+                                className="max-h-48 w-full object-cover hover:opacity-90 transition-opacity"
+                                loading="lazy"
+                              />
+                            </a>
+                          )}
                           {isUser && msg.translatedForAdmin ? (
                             <>
                               <p className="whitespace-pre-wrap font-medium">{msg.translatedForAdmin}</p>
@@ -835,8 +1244,29 @@ export function AdminAdvisorSupervisionPanel() {
                       </div>
                     );
                   })}
+                  {userTypingChatId === selectedChatDetails.id && (
+                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-950/40 border border-emerald-500/30 max-w-[200px] text-[11px] text-emerald-300">
+                      <User className="h-3.5 w-3.5" />
+                      <span>L’utilisateur écrit…</span>
+                    </div>
+                  )}
                   <div ref={chatBottomRef} />
                 </div>
+
+                {selectedChatDetails.assignedAgentId && (
+                  <div className="pb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    {QUICK_REPLY_MACROS.map((macro) => (
+                      <button
+                        key={macro.label}
+                        type="button"
+                        onClick={() => setReplyText(macro.text)}
+                        className="whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-800 hover:bg-emerald-600/25 border border-slate-700 hover:border-emerald-500/40 text-[10px] font-semibold text-slate-300 hover:text-emerald-200 shrink-0 transition-colors"
+                      >
+                        {macro.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <div className="pt-3 border-t border-slate-800 flex items-center gap-2">
                   <input
@@ -849,7 +1279,10 @@ export function AdminAdvisorSupervisionPanel() {
                         : 'Cliquez sur "Prendre la main" pour répondre en tant qu’administrateur'
                     }
                     value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
+                    onChange={(e) => {
+                      setReplyText(e.target.value);
+                      emitAdminTyping();
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
@@ -880,7 +1313,7 @@ export function AdminAdvisorSupervisionPanel() {
       {/* TAB 2 : NOURRIR LE CERVEAU */}
       {activeTab === 'knowledge' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-5">
+          <div ref={knowledgeFormRef} className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-5">
             <div>
               <div className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5 text-emerald-400" />
@@ -982,16 +1415,8 @@ export function AdminAdvisorSupervisionPanel() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setUploadFileName('');
-                        setKnowledgeContent('');
-                        setAudioFileUrl(null);
-                        setAudioSavedPercent(0);
-                        setDocFileUrl(null);
-                        setDocSizeBytes(0);
-                        setDocHeavyCloudflare(false);
-                      }}
-                      className="text-slate-400 hover:text-white shrink-0"
+                      onClick={handleDiscardUpload}
+                      className="text-slate-400 hover:text-rose-300 shrink-0"
                     >
                       Retirer
                     </button>
@@ -1000,7 +1425,7 @@ export function AdminAdvisorSupervisionPanel() {
                     <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-300 text-[11px]">
                       <span className="inline-flex items-center gap-1.5 font-medium">
                         <Cloud className="h-3.5 w-3.5" />
-                        Document ≥ 1 Mo stocké sur Cloudflare R2
+                        Document optimisé & stocké sur Backblaze B2
                       </span>
                       <a
                         href={docFileUrl}
@@ -1037,6 +1462,7 @@ export function AdminAdvisorSupervisionPanel() {
                   Contenu détaillé / Texte extrait / Résumé audio
                 </label>
                 <textarea
+                  ref={knowledgeContentRef}
                   rows={6}
                   placeholder="Expliquez ici la règle, ou importez un PDF / Word / Excel / Audio..."
                   value={knowledgeContent}
@@ -1130,7 +1556,7 @@ export function AdminAdvisorSupervisionPanel() {
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-300 hover:text-white text-[11px] font-medium transition-colors"
                         >
                           <Cloud className="h-3.5 w-3.5" />
-                          <span>Cloudflare R2 (Document lourd)</span>
+                          <span>Backblaze B2 (Document)</span>
                           <Download className="h-3 w-3 ml-1" />
                         </a>
                       </div>
@@ -1148,6 +1574,103 @@ export function AdminAdvisorSupervisionPanel() {
                 ))
               )}
             </div>
+          </div>
+
+          {/* Radar des Frictions & Besoins (Admin only, FULL WIDTH) */}
+          <div className="lg:col-span-12 bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-3 shadow-xl">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-sm font-bold text-white">Radar des Frictions & Questions sans réponse</h3>
+                <p className="text-[11px] text-slate-400">
+                  Détecte les écrans où les utilisateurs bloquent, lancent le GPS Visuel ou posent une question nouvelle.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void fetchCacheStats();
+                  void fetchInsights();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white transition-colors"
+              >
+                Actualiser le Radar
+              </button>
+            </div>
+            {insights ? (
+              <div className="space-y-4 pt-2">
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
+                    <ThumbsUp className="w-3.5 h-3.5" />
+                    {insights.feedbackUp || 0} utile(s)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 font-bold">
+                    <ThumbsDown className="w-3.5 h-3.5" />
+                    {insights.feedbackDown || 0} à améliorer
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+                    <h4 className="text-xs font-bold text-emerald-300">Écrans les plus sollicités ({insights.totalEventsTracked} événements)</h4>
+                    {insights.frictionByScreen.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">Aucune friction signalée pour le moment.</p>
+                    ) : (
+                      insights.frictionByScreen.map((row) => (
+                        <div key={row.screen} className="flex items-center justify-between text-[11px] text-slate-300 border-b border-slate-800/60 pb-1">
+                          <span className="font-semibold text-white truncate">{row.screen}</span>
+                          <span className="text-slate-400 shrink-0">
+                            {row.count} act. · {row.gpsStarts} GPS · {row.rageClicks} bloc.
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+                    <h4 className="text-xs font-bold text-amber-300">Questions sans réponse ({insights.unansweredQuestions.length})</h4>
+                    {insights.unansweredQuestions.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">Toutes les questions récentes ont trouvé réponse.</p>
+                    ) : (
+                      insights.unansweredQuestions.slice(0, 8).map((q, i) => (
+                        <div key={i} className="flex items-center justify-between gap-2 text-[11px] border-b border-slate-800/60 pb-1.5">
+                          <div className="min-w-0">
+                            <p className="text-slate-200 truncate">{q.question}</p>
+                            <p className="text-[10px] text-slate-500">{q.role} · {q.screen}</p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={translatingFaq === i}
+                              onClick={() => {
+                                setKnowledgeTags(`radar,${q.screen}`);
+                                void handleTranslateFaqQuestion(i, q.question);
+                                knowledgeFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              }}
+                              className="p-1 rounded bg-slate-800 hover:bg-indigo-600 text-indigo-300 hover:text-white disabled:opacity-50"
+                              title="Traduire en FR & pré-remplir"
+                            >
+                              <Languages className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setKnowledgeTitle(q.question.slice(0, 80));
+                                setKnowledgeTags(`radar,${q.screen}`);
+                                knowledgeFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                window.setTimeout(() => knowledgeContentRef.current?.focus(), 350);
+                              }}
+                              className="px-2 py-1 rounded bg-slate-800 hover:bg-emerald-600 text-[10px] font-bold text-emerald-300 hover:text-white"
+                            >
+                              Pré-remplir FAQ
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500">Cliquez sur « Actualiser le Radar » pour charger les données en direct.</p>
+            )}
           </div>
         </div>
       )}

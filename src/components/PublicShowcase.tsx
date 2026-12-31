@@ -529,6 +529,7 @@ export function PublicShowcase({
 
   useEffect(() => {
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       setActiveHeroIdx((prev) => (prev + 1) % HERO_ENTREPRENEURS.length);
     }, 6000);
     return () => clearInterval(timer);
@@ -536,6 +537,7 @@ export function PublicShowcase({
 
   useEffect(() => {
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const container = solutionRowRef.current;
       if (!container || container.scrollWidth <= container.clientWidth) return;
       if (Date.now() < solutionPauseUntilRef.current) return;
@@ -992,58 +994,67 @@ export function PublicShowcase({
   const simHasSocialGoalsChannel = ['youtube', 'tiktok', 'instagram', 'facebook', 'telegram', 'whatsapp_channel'].includes(simChannel);
 
   useEffect(() => {
-    apiRequest<typeof advSimResult>('/api/v1/campaigns/simulate/advertiser', {
-      method: 'POST',
-      body: {
-        budgetMinor: Math.round(advBudget * simMinorFactor),
-        unitPriceMinor: Number((advUnitPrice * simMinorFactor).toFixed(4)),
-        productSalePriceMinor: Math.round(advSalePrice * simMinorFactor),
-        marginPercent: advMargin,
-        conversionRatePercent: advConvRate,
-        leadRatePercent: 8,
-        billingModel: simBillingModel,
-        channelType: simChannel,
-        countryCode: simCountry,
-        targetCountries: simTargetCountries,
-        billingCurrency,
-        billingCountryCode: pricing.countryCode || 'BJ',
-        interests: simInterests,
-        category: simCategory,
-        language: simLanguage,
-        languages: simLanguages,
-        ageBracket: simAgeBracket,
-        city: simCity,
-        objective: simObjective,
-        creativeFormat: simCreativeFormat,
-        durationDays: simDurationDays,
-        autoRenew24h: simDurationDays > 1 ? simAutoRenew24h : false,
-        isFlashBrief: simIsFlashBrief,
-        isLocalBusiness: simIsLocalBusiness,
-        isLiveCampaign: simIsLiveCampaign,
-        retargetingEnabled: simRetargetingEnabled,
-        abEnabled: simAbEnabled,
-        worthSchedulePreset: simWorthSchedule,
-        maxBillableViewsCap: simMaxBillableViewsCap ? Number(simMaxBillableViewsCap) : undefined,
-        ecomPlatform: simEcomPlatform,
-        youtubePack: simChannel === 'youtube' ? simYtPack : undefined,
-        youtubeActionType: simChannel === 'youtube' ? simYtActionType : undefined,
-        targetViews: simHasSocialGoalsChannel ? simTargetViews : 0,
-        targetSubscribers: simChannel === 'youtube' ? simTargetFollowers : undefined,
-        targetFollowers: simHasSocialGoalsChannel ? simTargetFollowers : 0,
-        targetLikes: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetLikes : 0,
-        targetComments: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetComments : 0,
-        tiktokBioLink: simChannel === 'tiktok' ? simTiktokBioLink : undefined,
-        tiktokQrOverlay: simChannel === 'tiktok' ? simTiktokQrOverlay : undefined,
-        webBrandSafety: simChannel === 'web_partner' ? simWebBrandSafety : undefined,
-        webSmartLinkEnabled: simChannel === 'web_partner' ? simWebSmartLinkEnabled : undefined,
-        webSdkEnabled: simChannel === 'web_partner' ? simWebSdkEnabled : undefined,
-        syncGoalsToBudget: simHasSocialGoalsChannel ? simSyncGoalsToBudget : false,
-      },
-    })
-      .then(setAdvSimResult)
-      .catch((err) => {
-        console.warn('[PublicShowcase] Advertiser simulation error:', err);
-      });
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      apiRequest<typeof advSimResult>('/api/v1/campaigns/simulate/advertiser', {
+        method: 'POST',
+        signal: controller.signal,
+        body: {
+          budgetMinor: Math.round(advBudget * simMinorFactor),
+          unitPriceMinor: Number((advUnitPrice * simMinorFactor).toFixed(4)),
+          productSalePriceMinor: Math.round(advSalePrice * simMinorFactor),
+          marginPercent: advMargin,
+          conversionRatePercent: advConvRate,
+          leadRatePercent: 8,
+          billingModel: simBillingModel,
+          channelType: simChannel,
+          countryCode: simCountry,
+          targetCountries: simTargetCountries,
+          billingCurrency,
+          billingCountryCode: pricing.countryCode || 'BJ',
+          interests: simInterests,
+          category: simCategory,
+          language: simLanguage,
+          languages: simLanguages,
+          ageBracket: simAgeBracket,
+          city: simCity,
+          objective: simObjective,
+          creativeFormat: simCreativeFormat,
+          durationDays: simDurationDays,
+          autoRenew24h: simDurationDays > 1 ? simAutoRenew24h : false,
+          isFlashBrief: simIsFlashBrief,
+          isLocalBusiness: simIsLocalBusiness,
+          isLiveCampaign: simIsLiveCampaign,
+          retargetingEnabled: simRetargetingEnabled,
+          abEnabled: simAbEnabled,
+          worthSchedulePreset: simWorthSchedule,
+          maxBillableViewsCap: simMaxBillableViewsCap ? Number(simMaxBillableViewsCap) : undefined,
+          ecomPlatform: simEcomPlatform,
+          youtubePack: simChannel === 'youtube' ? simYtPack : undefined,
+          youtubeActionType: simChannel === 'youtube' ? simYtActionType : undefined,
+          targetViews: simHasSocialGoalsChannel ? simTargetViews : 0,
+          targetSubscribers: simChannel === 'youtube' ? simTargetFollowers : undefined,
+          targetFollowers: simHasSocialGoalsChannel ? simTargetFollowers : 0,
+          targetLikes: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetLikes : 0,
+          targetComments: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetComments : 0,
+          tiktokBioLink: simChannel === 'tiktok' ? simTiktokBioLink : undefined,
+          tiktokQrOverlay: simChannel === 'tiktok' ? simTiktokQrOverlay : undefined,
+          webBrandSafety: simChannel === 'web_partner' ? simWebBrandSafety : undefined,
+          webSmartLinkEnabled: simChannel === 'web_partner' ? simWebSmartLinkEnabled : undefined,
+          webSdkEnabled: simChannel === 'web_partner' ? simWebSdkEnabled : undefined,
+          syncGoalsToBudget: simHasSocialGoalsChannel ? simSyncGoalsToBudget : false,
+        },
+      })
+        .then(setAdvSimResult)
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          console.warn('[PublicShowcase] Advertiser simulation error:', err);
+        });
+    }, 280);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [
     advBudget,
     advUnitPrice,
@@ -1091,50 +1102,59 @@ export function PublicShowcase({
   ]);
 
   useEffect(() => {
-    apiRequest<typeof pubSimResult>('/api/v1/campaigns/simulate/publisher', {
-      method: 'POST',
-      body: {
-        declaredAudience: pubAudience,
-        campaignsPerMonth: pubCampaigns,
-        unitRateMinor: Number((pubRate * simMinorFactor).toFixed(4)),
-        billingModel: simBillingModel,
-        channelType: simChannel,
-        countryCode: pricing.countryCode || simCountry,
-        interests: simInterests,
-        category: simCategory,
-        language: simLanguage,
-        ageBracket: simAgeBracket,
-        city: simCity,
-        objective: simObjective,
-        creativeFormat: simCreativeFormat,
-        durationDays: simDurationDays,
-        autoRenew24h: simDurationDays > 1 ? simAutoRenew24h : false,
-        isFlashBrief: simIsFlashBrief,
-        isLocalBusiness: simIsLocalBusiness,
-        isLiveCampaign: simIsLiveCampaign,
-        retargetingEnabled: simRetargetingEnabled,
-        abEnabled: simAbEnabled,
-        worthSchedulePreset: simWorthSchedule,
-        maxBillableViewsCap: simMaxBillableViewsCap ? Number(simMaxBillableViewsCap) : undefined,
-        ecomPlatform: simEcomPlatform,
-        youtubePack: simChannel === 'youtube' ? simYtPack : undefined,
-        youtubeActionType: simChannel === 'youtube' ? simYtActionType : undefined,
-        targetViews: simHasSocialGoalsChannel ? simTargetViews : 0,
-        targetSubscribers: simChannel === 'youtube' ? simTargetFollowers : undefined,
-        targetFollowers: simHasSocialGoalsChannel ? simTargetFollowers : 0,
-        targetLikes: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetLikes : 0,
-        targetComments: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetComments : 0,
-        tiktokBioLink: simChannel === 'tiktok' ? simTiktokBioLink : undefined,
-        tiktokQrOverlay: simChannel === 'tiktok' ? simTiktokQrOverlay : undefined,
-        webBrandSafety: simChannel === 'web_partner' ? simWebBrandSafety : undefined,
-        webSmartLinkEnabled: simChannel === 'web_partner' ? simWebSmartLinkEnabled : undefined,
-        webSdkEnabled: simChannel === 'web_partner' ? simWebSdkEnabled : undefined,
-      },
-    })
-      .then(setPubSimResult)
-      .catch((err) => {
-        console.warn('[PublicShowcase] Publisher simulation error:', err);
-      });
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      apiRequest<typeof pubSimResult>('/api/v1/campaigns/simulate/publisher', {
+        method: 'POST',
+        signal: controller.signal,
+        body: {
+          declaredAudience: pubAudience,
+          campaignsPerMonth: pubCampaigns,
+          unitRateMinor: Number((pubRate * simMinorFactor).toFixed(4)),
+          billingModel: simBillingModel,
+          channelType: simChannel,
+          countryCode: pricing.countryCode || simCountry,
+          interests: simInterests,
+          category: simCategory,
+          language: simLanguage,
+          ageBracket: simAgeBracket,
+          city: simCity,
+          objective: simObjective,
+          creativeFormat: simCreativeFormat,
+          durationDays: simDurationDays,
+          autoRenew24h: simDurationDays > 1 ? simAutoRenew24h : false,
+          isFlashBrief: simIsFlashBrief,
+          isLocalBusiness: simIsLocalBusiness,
+          isLiveCampaign: simIsLiveCampaign,
+          retargetingEnabled: simRetargetingEnabled,
+          abEnabled: simAbEnabled,
+          worthSchedulePreset: simWorthSchedule,
+          maxBillableViewsCap: simMaxBillableViewsCap ? Number(simMaxBillableViewsCap) : undefined,
+          ecomPlatform: simEcomPlatform,
+          youtubePack: simChannel === 'youtube' ? simYtPack : undefined,
+          youtubeActionType: simChannel === 'youtube' ? simYtActionType : undefined,
+          targetViews: simHasSocialGoalsChannel ? simTargetViews : 0,
+          targetSubscribers: simChannel === 'youtube' ? simTargetFollowers : undefined,
+          targetFollowers: simHasSocialGoalsChannel ? simTargetFollowers : 0,
+          targetLikes: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetLikes : 0,
+          targetComments: ['youtube', 'tiktok', 'instagram', 'facebook'].includes(simChannel) ? simTargetComments : 0,
+          tiktokBioLink: simChannel === 'tiktok' ? simTiktokBioLink : undefined,
+          tiktokQrOverlay: simChannel === 'tiktok' ? simTiktokQrOverlay : undefined,
+          webBrandSafety: simChannel === 'web_partner' ? simWebBrandSafety : undefined,
+          webSmartLinkEnabled: simChannel === 'web_partner' ? simWebSmartLinkEnabled : undefined,
+          webSdkEnabled: simChannel === 'web_partner' ? simWebSdkEnabled : undefined,
+        },
+      })
+        .then(setPubSimResult)
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          console.warn('[PublicShowcase] Publisher simulation error:', err);
+        });
+    }, 280);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [
     pubAudience,
     pubCampaigns,

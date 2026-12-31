@@ -65,6 +65,21 @@ function applyDatabasePragmas(database: DatabaseSync): void {
   database.exec('PRAGMA synchronous = NORMAL;');
   database.exec('PRAGMA foreign_keys = ON;');
   database.exec('PRAGMA busy_timeout = 10000;');
+  database.exec('PRAGMA journal_size_limit = 8388608;');
+  try {
+    const row = database.prepare('PRAGMA auto_vacuum;').get() as { auto_vacuum?: number } | undefined;
+    if (Number(row?.auto_vacuum ?? 0) !== 2) {
+      database.exec('PRAGMA auto_vacuum = INCREMENTAL;');
+      // Only takes effect cleanly on an existing DB after a VACUUM (runs once if not yet incremental)
+      database.exec('VACUUM;');
+    } else {
+      database.exec('PRAGMA auto_vacuum = INCREMENTAL;');
+    }
+  } catch {
+    try {
+      database.exec('PRAGMA auto_vacuum = INCREMENTAL;');
+    } catch {}
+  }
 }
 
 function openDatabaseWithSelfHealing(targetPath: string): DatabaseSync {
@@ -113,6 +128,27 @@ function openDatabaseWithSelfHealing(targetPath: string): DatabaseSync {
 }
 
 db = openDatabaseWithSelfHealing(DB_PATH);
+
+export function cleanupCorruptedDatabaseBackups(maxAgeMs = 7 * 86_400_000): number {
+  let removed = 0;
+  try {
+    const dir = path.dirname(DB_PATH);
+    const prefix = `${path.basename(DB_PATH)}.corrupted.`;
+    const cutoff = Date.now() - Math.max(86_400_000, maxAgeMs);
+    for (const entry of fs.readdirSync(dir)) {
+      if (!entry.startsWith(prefix)) continue;
+      const fullPath = path.join(dir, entry);
+      try {
+        const st = fs.statSync(fullPath);
+        if (st.isFile() && st.mtimeMs < cutoff) {
+          fs.rmSync(fullPath, { force: true });
+          removed += 1;
+        }
+      } catch {}
+    }
+  } catch {}
+  return removed;
+}
 
 export function repairDatabaseIfMalformed(): boolean {
   const ok = runFullDatabaseRepair(db, txDepth === 0);

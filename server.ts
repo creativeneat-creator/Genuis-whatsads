@@ -14,6 +14,7 @@ process.on('unhandledRejection', (reason) => {
 
 import express from 'express';
 import compression from 'compression';
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -23,9 +24,11 @@ import { seedReferenceData } from './server/db/seed.ts';
 import { seedTemporaryTestAccounts, purgeAutomatedTestArtifacts } from './server/modules/identity/testAccounts.seed.ts';
 import {
   deleteRemoteAutomatedTestArtifacts,
+  ensurePerformanceIndexesInPostgres,
   flushPostgresSyncNow,
   restoreDatabaseFromPostgresIfNeeded,
   runAutomatedRetentionMaintenance,
+  schedulePostgresRowSync,
   schedulePostgresTablesSync,
   syncDatabaseToPostgres,
   syncReferenceAggregates,
@@ -180,7 +183,9 @@ async function initializePersistenceAndSeeds() {
     }
   }
   seedReferenceData();
-  seedTemporaryTestAccounts();
+  if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_DEMO_ACCOUNTS === '1') {
+    seedTemporaryTestAccounts();
+  }
   const autoPurgeRes = purgeAutomatedTestArtifacts({ onlyIfNotAlreadyPurged: true });
   if (
     !autoPurgeRes.skipped &&
@@ -243,10 +248,13 @@ async function initializePersistenceAndSeeds() {
   }, 60 * 1000).unref();
   if (process.env.DATABASE_URL?.trim() && !restoreConnectionError) {
     if (!restoredFromRemote) {
-      syncDatabaseToPostgres().catch((err) => {
-        console.warn('Startup PostgreSQL/Supabase sync deferred:', err instanceof Error ? err.message : err);
-      });
+      syncDatabaseToPostgres()
+        .then(() => ensurePerformanceIndexesInPostgres())
+        .catch((err) => {
+          console.warn('Startup PostgreSQL/Supabase sync deferred:', err instanceof Error ? err.message : err);
+        });
     } else {
+      void ensurePerformanceIndexesInPostgres().catch(() => {});
       const startupDirty: string[] = [];
       if (startupAgg.walletsEnsured > 0) startupDirty.push('wallets');
       if (startupAgg.notificationPrefsEnsured > 0) startupDirty.push('notification_preferences');
@@ -371,14 +379,18 @@ const LARGE_JSON_PREFIXES = [
   '/api/v1/publishers',
   '/api/v1/bridge',
 ];
+const WEBHOOK_RAW_BODY_PREFIXES = ['/api/v1/webhooks', '/api/v1/payments/webhook', '/api/v1/bridge/webhooks'];
 const saveRawBody = (req: express.Request, _res: express.Response, buf: Buffer) => {
   (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
 };
-const largeJsonParser = express.json({ limit: '45mb', verify: saveRawBody });
-const standardJsonParser = express.json({ limit: '2mb', verify: saveRawBody });
+const largeJsonParser = express.json({ limit: '45mb' });
+const standardJsonParser = express.json({ limit: '2mb' });
+const webhookJsonParser = express.json({ limit: '2mb', verify: saveRawBody });
 app.use((req, res, next) => {
   const pathUrl = req.originalUrl || req.url || '';
-  if (LARGE_JSON_PREFIXES.some((prefix) => pathUrl.startsWith(prefix))) {
+  if (WEBHOOK_RAW_BODY_PREFIXES.some((prefix) => pathUrl.startsWith(prefix))) {
+    webhookJsonParser(req, res, next);
+  } else if (LARGE_JSON_PREFIXES.some((prefix) => pathUrl.startsWith(prefix))) {
     largeJsonParser(req, res, next);
   } else {
     standardJsonParser(req, res, next);
@@ -517,12 +529,12 @@ app.get('/api/v1/health', (_req, res) => {
   const r2Status = getCloudflareR2StorageStatus();
   const b2Status = getBackblazeStorageStatus();
   const activeMediaProvider =
-    storageSettings.activeProvider === 'backblaze_b2' && b2Status.configured
-      ? 'backblaze_b2'
-      : r2Status.configured
+    storageSettings.activeProvider === 'cloudflare_r2' && storageSettings.r2Enabled && r2Status.configured
       ? 'cloudflare_r2'
-      : b2Status.configured
+      : storageSettings.b2Enabled && b2Status.configured
       ? 'backblaze_b2'
+      : storageSettings.r2Enabled && r2Status.configured
+      ? 'cloudflare_r2'
       : 'local_ephemeral';
 
   res.json({
@@ -544,6 +556,9 @@ app.get('/api/v1/health', (_req, res) => {
 
 // Geo-Matrix CARTO / OSM Map Tiles Proxy (keeps CARTO_API_KEY strictly server-side)
 const mapTileCache = new Map<string, { buf: Buffer; contentType: string; expiresAt: number }>();
+const MAX_MAP_TILE_CACHE_ENTRIES = 400;
+const MAX_MAP_TILE_CACHE_BYTES = 24 * 1024 * 1024;
+let mapTileCacheBytes = 0;
 
 app.get('/api/v1/public/map-tiles/status', (_req, res) => {
   const hasKey = Boolean((process.env.CARTO_API_KEY || '').trim());
@@ -609,11 +624,23 @@ app.get('/api/v1/public/map-tiles/:style/:z/:x/:y.png', async (req, res) => {
     const buf = Buffer.from(arrayBuf);
     const contentType = upstream.headers.get('content-type') || 'image/png';
 
-    if (mapTileCache.size >= 400) {
+    const existingTile = mapTileCache.get(cacheKey);
+    if (existingTile) {
+      mapTileCacheBytes = Math.max(0, mapTileCacheBytes - existingTile.buf.byteLength);
+      mapTileCache.delete(cacheKey);
+    }
+    while (
+      mapTileCache.size >= MAX_MAP_TILE_CACHE_ENTRIES ||
+      (mapTileCacheBytes + buf.byteLength > MAX_MAP_TILE_CACHE_BYTES && mapTileCache.size > 0)
+    ) {
       const oldestKey = mapTileCache.keys().next().value;
-      if (oldestKey) mapTileCache.delete(oldestKey);
+      if (!oldestKey) break;
+      const oldEntry = mapTileCache.get(oldestKey);
+      if (oldEntry) mapTileCacheBytes = Math.max(0, mapTileCacheBytes - oldEntry.buf.byteLength);
+      mapTileCache.delete(oldestKey);
     }
     mapTileCache.set(cacheKey, { buf, contentType, expiresAt: now + 15 * 60 * 1000 });
+    mapTileCacheBytes += buf.byteLength;
 
     res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -639,7 +666,7 @@ function resolveOrMintVisitorCookie(req: express.Request, res: express.Response)
   const cookies = parseCookieHeader(req.headers.cookie);
   const existingVid = verifySignedVisitorCookie(cookies['__wa_vid']);
   if (existingVid) return existingVid;
-  const freshVid = crypto.randomUUID().replace(/-/g, '');
+  const freshVid = randomUUID().replace(/-/g, '');
   const signed = signVisitorCookieId(freshVid);
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   res.cookie('__wa_vid', signed, {
@@ -650,6 +677,22 @@ function resolveOrMintVisitorCookie(req: express.Request, res: express.Response)
     secure: isHttps,
   });
   return freshVid;
+}
+
+// Coalesce high-frequency public tracking table syncs (at most once per 30s) to slash Supabase egress & MVCC bloat
+const queuedPublicSyncTables = new Set<string>();
+let publicSyncFlushTimer: ReturnType<typeof setTimeout> | null = null;
+function queueCoalescedPublicTablesSync(tables: string[], delayMs = 30_000): void {
+  for (const t of tables) queuedPublicSyncTables.add(t);
+  if (publicSyncFlushTimer) return;
+  publicSyncFlushTimer = setTimeout(() => {
+    publicSyncFlushTimer = null;
+    if (queuedPublicSyncTables.size === 0) return;
+    const batch = Array.from(queuedPublicSyncTables);
+    queuedPublicSyncTables.clear();
+    schedulePostgresTablesSync(batch, 500);
+  }, delayMs);
+  publicSyncFlushTimer.unref?.();
 }
 
 // 3. Tracking WhatsAds Redirect Endpoint (/t/:code) with CGNAT-safe device handshake & preview bot filtering
@@ -717,8 +760,10 @@ app.get('/t/:code', rateLimit(90, 60_000), async (req, res) => {
 
       const safeRedirect = sanitizeTrackingRedirectUrl(result.destinationUrl);
       if (!result.deduplicated) {
-        schedulePostgresTablesSync([
-          'tracking_events',
+        if (result.eventId) {
+          schedulePostgresRowSync('tracking_events', result.eventId, 3_000);
+        }
+        queueCoalescedPublicTablesSync([
           'tracking_links',
           'campaigns',
           'reservations',
@@ -818,8 +863,10 @@ app.post('/t/:code/go', rateLimit(90, 60_000), async (req, res) => {
 
     const safeRedirect = sanitizeTrackingRedirectUrl(result.destinationUrl);
     if (!result.deduplicated) {
-      schedulePostgresTablesSync([
-        'tracking_events',
+      if (result.eventId) {
+        schedulePostgresRowSync('tracking_events', result.eventId, 3_000);
+      }
+      queueCoalescedPublicTablesSync([
         'tracking_links',
         'campaigns',
         'reservations',
@@ -862,11 +909,11 @@ app.get('/i/:code.gif', rateLimit(120, 60_000), async (req, res) => {
       countryCode: detectedCountry,
     });
     if (!result.deduplicated) {
-      schedulePostgresTablesSync([
-        'tracking_events',
+      if (result.eventId) {
+        schedulePostgresRowSync('tracking_events', result.eventId, 5_000);
+      }
+      queueCoalescedPublicTablesSync([
         'tracking_links',
-        'campaigns',
-        'reservations',
         'wallets',
         'ledger_transactions',
         'ledger_entries',
@@ -910,8 +957,8 @@ app.get('/c/:token', rateLimit(40, 60_000), async (req, res, next) => {
       return;
     }
 
-    schedulePostgresTablesSync([
-      'publisher_profiles',
+    schedulePostgresRowSync('publisher_profiles', pub.id, 3_000);
+    queueCoalescedPublicTablesSync([
       'reputation_history',
       'worth_fraud_relations',
       'legal_forensic_incidents',
@@ -956,7 +1003,7 @@ app.get('/cw/:token', rateLimit(60, 60_000), async (req, res) => {
       res.status(404).send('<html><body style="font-family:sans-serif;padding:32px;text-align:center;"><h2>Sonde de calibrage site Web introuvable.</h2></body></html>');
       return;
     }
-    schedulePostgresTablesSync(['websites']);
+    // Row-level sync for 'websites' is already scheduled inside recordWebsiteCalibrationProbe()
     if (req.query.format === 'json') {
       res.json({
         ok: true,
@@ -1545,6 +1592,10 @@ async function startServer() {
     app.use('/src/assets', express.static(path.join(distDir, 'src/assets'), { maxAge: '7d' }));
     app.use(express.static(distDir, { index: false, maxAge: '1h' }));
     app.get('*', async (req, res) => {
+      if (!isSpaHtmlCandidate(req)) {
+        res.status(404).end();
+        return;
+      }
       if (!cachedProdHtml) {
         res.status(404).send('Build frontend introuvable.');
         return;

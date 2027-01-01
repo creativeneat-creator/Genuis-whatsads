@@ -2712,4 +2712,30 @@ ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS ip_address TEXT;
 ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS evidence_sha256 TEXT;
 ALTER TABLE sdk_app_events ADD COLUMN IF NOT EXISTS is_bot_flagged INTEGER NOT NULL DEFAULT 0;
 
-
+-- Performance & retention indexes (added by full A-Z audit)
+CREATE INDEX IF NOT EXISTS idx_tracking_events_created_at ON tracking_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_tracking_events_link_id ON tracking_events(tracking_link_id);
+CREATE INDEX IF NOT EXISTS idx_tracking_events_event_type ON tracking_events(event_type);
+CREATE INDEX IF NOT EXISTS idx_ledger_tx_created_at ON ledger_transactions(created_at);
+CREATE INDEX IF NOT EXISTS idx_ledger_tx_ref_id ON ledger_transactions(reference_id);
+CREATE INDEX IF NOT EXISTS idx_ledger_entries_created_at ON ledger_entries(created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_legal_forensics_created_at ON legal_forensic_incidents(created_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_created_at ON notifications(created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_studio_jobs_created_at ON ai_studio_jobs(created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_studio_jobs_status ON ai_studio_jobs(status);
+CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_created_at ON ai_studio_assets(created_at);
+CREATE INDEX IF NOT EXISTS idx_media_assets_created_at ON media_assets(created_at);
+CREATE INDEX IF NOT EXISTS idx_media_assets_provider ON media_assets(provider);
+CREATE INDEX IF NOT EXISTS idx_media_assets_public_id ON media_assets(public_id);
+CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_user_id ON webauthn_challenges(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_tracking_links_campaign_id ON tracking_links(campaign_id);
+CREATE INDEX IF NOT EXISTS idx_tracking_links_publisher_id ON tracking_links(publisher_id);
+CREATE INDEX IF NOT EXISTS idx_fraud_alerts_created_at ON fraud_alerts(created_at);
+CREATE INDEX IF NOT EXISTS idx_fraud_alerts_status ON fraud_alerts(status);
+CREATE INDEX IF NOT EXISTS idx_reservations_publisher_id ON reservations(publisher_id);
+CREATE INDEX IF NOT EXISTS idx_reservations_status ON reservations(status);
+CREATE INDEX IF NOT EXISTS idx_reservations_updated_at ON reservations(updated_at);
+CREATE INDEX IF NOT EXISTS idx_campaigns_updated_at ON campaigns(updated_at);

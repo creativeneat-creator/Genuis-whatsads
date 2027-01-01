@@ -374,6 +374,18 @@ const CAPPED_COLD_EVENT_TABLES = new Set([
   'asset_integration_events',
   'seo_bot_crawl_logs',
   'genuis_analytics_events',
+  'tracking_events',
+  'audit_logs',
+  'legal_forensic_incidents',
+  'worth_proofs',
+  'worth_proof_analysis',
+  'worth_audit_logs',
+  'ledger_entries',
+  'ledger_transactions',
+  'notifications',
+  'ai_studio_jobs',
+  'webhook_events',
+  'reputation_history',
 ]);
 
 function extractCountFromVersion(version: string): number {
@@ -878,6 +890,10 @@ export async function recordPushedTablesVersionFromPg(tableNames: string[]): Pro
       for (const spec of relevantConfig) {
         if (versions[spec.name]) {
           lastKnownVersions.set(spec.name, versions[spec.name]);
+          const remoteTsMs = extractMaxTsMsFromVersion(versions[spec.name]);
+          if (remoteTsMs !== null) {
+            lastConfigRemoteTsByTable.set(spec.name, remoteTsMs);
+          }
         }
       }
       lastConfigCheckAt = Date.now();
@@ -899,6 +915,10 @@ export async function recordPushedTablesVersionFromPg(tableNames: string[]): Pro
           lastKnownOpVersions.set(t, ver);
           lastKnownOpCount.set(t, extractCountFromVersion(ver));
           lastOpSyncAtByTable.set(t, syncedNow);
+          const remoteTsMs = extractMaxTsMsFromVersion(ver);
+          if (remoteTsMs !== null) {
+            lastOpRemoteTsByTable.set(t, remoteTsMs);
+          }
         }
       }
     } catch {
@@ -1056,41 +1076,47 @@ export async function ensureUserByIdentifierFreshFromSupabase(identifier: {
 
   try {
     let userRes;
+    const slimUserCols = `(to_jsonb(u.*) - 'advisor_memory_json' - 'geo_matrix_prefs_json') AS user_row`;
     if (cleanId) {
-      userRes = await pgQuery<Record<string, unknown>>('SELECT * FROM users WHERE id = $1 LIMIT 1', [cleanId]);
+      userRes = await pgQuery<{ user_row: Record<string, unknown> }>(
+        `SELECT ${slimUserCols} FROM users u WHERE u.id = $1 LIMIT 1`,
+        [cleanId]
+      );
     } else if (cleanEmail && cleanPhone) {
-      userRes = await pgQuery<Record<string, unknown>>(
-        'SELECT * FROM users WHERE LOWER(email) = $1 OR phone = $2 LIMIT 1',
+      userRes = await pgQuery<{ user_row: Record<string, unknown> }>(
+        `SELECT ${slimUserCols} FROM users u WHERE LOWER(u.email) = $1 OR u.phone = $2 LIMIT 1`,
         [cleanEmail, cleanPhone]
       );
     } else if (cleanEmail) {
-      userRes = await pgQuery<Record<string, unknown>>(
-        'SELECT * FROM users WHERE LOWER(email) = $1 LIMIT 1',
+      userRes = await pgQuery<{ user_row: Record<string, unknown> }>(
+        `SELECT ${slimUserCols} FROM users u WHERE LOWER(u.email) = $1 LIMIT 1`,
         [cleanEmail]
       );
     } else {
-      userRes = await pgQuery<Record<string, unknown>>(
-        'SELECT * FROM users WHERE phone = $1 LIMIT 1',
+      userRes = await pgQuery<{ user_row: Record<string, unknown> }>(
+        `SELECT ${slimUserCols} FROM users u WHERE u.phone = $1 LIMIT 1`,
         [cleanPhone]
       );
     }
 
     if (userRes.rows.length > 0) {
-      const userRow = userRes.rows[0];
-      const userId = String(userRow.id || '');
-      upsertRemoteRowsIntoSqlite('users', 'id', [userRow], false);
+      const userRow = userRes.rows[0].user_row;
+      if (userRow) {
+        const userId = String(userRow.id || '');
+        upsertRemoteRowsIntoSqlite('users', 'id', [userRow], false);
 
-      if (userId) {
-        const [advRes, pubRes, webauthnRes, oauthRes] = await Promise.all([
-          pgQuery<Record<string, unknown>>('SELECT * FROM advertiser_profiles WHERE user_id = $1', [userId]).catch(() => ({ rows: [] })),
-          pgQuery<Record<string, unknown>>('SELECT * FROM publisher_profiles WHERE user_id = $1', [userId]).catch(() => ({ rows: [] })),
-          pgQuery<Record<string, unknown>>('SELECT * FROM webauthn_credentials WHERE user_id = $1', [userId]).catch(() => ({ rows: [] })),
-          pgQuery<Record<string, unknown>>('SELECT * FROM oauth_accounts WHERE user_id = $1', [userId]).catch(() => ({ rows: [] })),
-        ]);
-        if (advRes.rows.length > 0) upsertRemoteRowsIntoSqlite('advertiser_profiles', 'id', advRes.rows, false);
-        if (pubRes.rows.length > 0) upsertRemoteRowsIntoSqlite('publisher_profiles', 'id', pubRes.rows, false);
-        if (webauthnRes.rows.length > 0) upsertRemoteRowsIntoSqlite('webauthn_credentials', 'id', webauthnRes.rows, false);
-        if (oauthRes.rows.length > 0) upsertRemoteRowsIntoSqlite('oauth_accounts', 'id', oauthRes.rows, false);
+        if (userId) {
+          const [advRes, pubRes, webauthnRes, oauthRes] = await Promise.all([
+            pgQuery<Record<string, unknown>>('SELECT * FROM advertiser_profiles WHERE user_id = $1', [userId]).catch(() => ({ rows: [] })),
+            pgQuery<Record<string, unknown>>('SELECT * FROM publisher_profiles WHERE user_id = $1', [userId]).catch(() => ({ rows: [] })),
+            pgQuery<Record<string, unknown>>('SELECT * FROM webauthn_credentials WHERE user_id = $1', [userId]).catch(() => ({ rows: [] })),
+            pgQuery<Record<string, unknown>>('SELECT * FROM oauth_accounts WHERE user_id = $1', [userId]).catch(() => ({ rows: [] })),
+          ]);
+          if (advRes.rows.length > 0) upsertRemoteRowsIntoSqlite('advertiser_profiles', 'id', advRes.rows, false);
+          if (pubRes.rows.length > 0) upsertRemoteRowsIntoSqlite('publisher_profiles', 'id', pubRes.rows, false);
+          if (webauthnRes.rows.length > 0) upsertRemoteRowsIntoSqlite('webauthn_credentials', 'id', webauthnRes.rows, false);
+          if (oauthRes.rows.length > 0) upsertRemoteRowsIntoSqlite('oauth_accounts', 'id', oauthRes.rows, false);
+        }
       }
     }
 
@@ -1173,6 +1199,7 @@ export async function ensureOperationalTablesFreshFromSupabase(
             if (
               tableName === 'media_assets' ||
               tableName === 'ai_studio_assets' ||
+              tableName === 'ai_studio_jobs' ||
               tableName === 'ai_studio_audio_tracks' ||
               tableName === 'ai_studio_custom_backdrops' ||
               tableName === 'tracking_links'
@@ -1182,10 +1209,18 @@ export async function ensureOperationalTablesFreshFromSupabase(
               selectClause = localCols
                 .map((c) => {
                   if (tableName === 'media_assets' && c.name === 'data_base64') {
-                    return `CASE WHEN provider IN ('backblaze_b2', 'cloudflare_r2', 'local_ephemeral') THEN NULL ELSE "data_base64" END AS "data_base64"`;
+                    return `NULL AS "data_base64"`;
                   }
-                  if (tableName === 'ai_studio_assets' && (c.name === 'preview_data_base64' || c.name === 'clean_data_base64')) {
+                  if (
+                    tableName === 'ai_studio_assets' &&
+                    (c.name === 'preview_data_base64' ||
+                      c.name === 'clean_data_base64' ||
+                      c.name === 'thumbnail_preview_base64')
+                  ) {
                     return `NULL AS "${c.name}"`;
+                  }
+                  if (tableName === 'ai_studio_jobs' && c.name === 'result_json') {
+                    return `CASE WHEN "result_json" LIKE '%"data:image/%' THEN regexp_replace("result_json", '"thumbnailPreviewDataUrl":"data:image/[^"]*"', '"thumbnailPreviewDataUrl":null', 'g') ELSE "result_json" END AS "result_json"`;
                   }
                   if ((tableName === 'ai_studio_audio_tracks' || tableName === 'ai_studio_custom_backdrops') && c.name === 'data_base64') {
                     return `NULL AS "data_base64"`;
@@ -1416,9 +1451,13 @@ export async function refreshPublicCreatorFromSupabaseIfNeeded(slugOrId: string)
     const publisherId = String(profileRow.id || '');
 
     if (userId) {
-      const userRes = await pgQuery<Record<string, unknown>>('SELECT * FROM users WHERE id = $1 LIMIT 1', [userId]);
-      if (userRes.rows.length > 0) {
-        upsertRemoteRowsIntoSqlite('users', 'id', userRes.rows, false);
+      const userRes = await pgQuery<{ user_row: Record<string, unknown> }>(
+        `SELECT (to_jsonb(u.*) - 'advisor_memory_json' - 'geo_matrix_prefs_json' - 'password_hash' - 'mfa_secret_enc' - 'mfa_recovery_codes_hash') AS user_row
+         FROM users u WHERE u.id = $1 LIMIT 1`,
+        [userId]
+      );
+      if (userRes.rows[0]?.user_row) {
+        upsertRemoteRowsIntoSqlite('users', 'id', [userRes.rows[0].user_row], false);
       }
     }
 

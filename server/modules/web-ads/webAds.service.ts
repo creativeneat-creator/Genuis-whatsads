@@ -6,6 +6,7 @@ import { getDb, withTransaction } from '../../db/client.ts';
 import {
   deleteRemotePostgresRow,
   queueIncrementalPostgresRow,
+  schedulePostgresRowSync,
   schedulePostgresTablesSync,
 } from '../../db/sync.service.ts';
 import {
@@ -4109,7 +4110,7 @@ export function recordWebsiteCalibrationProbe(params: {
           updated_at = ?
       WHERE id = ?
     `).run(now, JSON.stringify(districts), JSON.stringify(badges), now, String(row.id));
-    schedulePostgresTablesSync(['websites'], 600);
+    schedulePostgresRowSync('websites', String(row.id), 1500);
   }
 
   return {

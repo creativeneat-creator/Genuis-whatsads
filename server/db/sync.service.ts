@@ -1138,6 +1138,11 @@ export function schedulePostgresTablesSync(tables: string[], delayMs = 450): voi
   }
 }
 
+function stripInlineJobThumbnailDataUrls(raw: unknown): unknown {
+  if (typeof raw !== 'string' || !raw.includes('data:image/')) return raw;
+  return raw.replace(/"thumbnailPreviewDataUrl":"data:image\/[^"]*"/g, '"thumbnailPreviewDataUrl":null');
+}
+
 function stripBloatColumnsForPostgres(
   tableName: string,
   orig: Record<string, unknown>,
@@ -1147,6 +1152,9 @@ function stripBloatColumnsForPostgres(
   if (tableName === 'ai_studio_assets') {
     row.preview_data_base64 = null;
     row.clean_data_base64 = null;
+    row.thumbnail_preview_base64 = null;
+  } else if (tableName === 'ai_studio_jobs') {
+    row.result_json = stripInlineJobThumbnailDataUrls(row.result_json);
   } else if (tableName === 'ai_studio_audio_tracks' || tableName === 'ai_studio_custom_backdrops') {
     row.data_base64 = null;
   } else if (tableName === 'tracking_links') {
@@ -1401,14 +1409,14 @@ async function runScheduledSyncBatch(): Promise<void> {
   ) {
     resyncRequestedWhileActive = false;
     if (fullOperationalSyncPending) {
-      schedulePostgresAutoSync(250);
+      schedulePostgresAutoSync(1500);
     } else if (pendingDirtyTables.size > 0) {
-      schedulePostgresAutoSync(250, Array.from(pendingDirtyTables));
+      schedulePostgresAutoSync(1000, Array.from(pendingDirtyTables));
     } else {
       autoSyncTimer = setTimeout(() => {
         autoSyncTimer = null;
         void runScheduledSyncBatch();
-      }, 250);
+      }, 1000);
       if (typeof autoSyncTimer.unref === 'function') autoSyncTimer.unref();
     }
   }
@@ -1660,10 +1668,18 @@ export async function restoreDatabaseFromPostgresIfNeeded(options?: {
           const selectColsSql = meta.colNames
             .map((c) => {
               if (tableName === 'media_assets' && c === 'data_base64') {
-                return `CASE WHEN provider IN ('backblaze_b2', 'cloudflare_r2', 'local_ephemeral') THEN NULL ELSE "data_base64" END AS "data_base64"`;
+                return `NULL AS "data_base64"`;
               }
-              if (tableName === 'ai_studio_assets' && (c === 'preview_data_base64' || c === 'clean_data_base64')) {
+              if (
+                tableName === 'ai_studio_assets' &&
+                (c === 'preview_data_base64' ||
+                  c === 'clean_data_base64' ||
+                  c === 'thumbnail_preview_base64')
+              ) {
                 return `NULL AS "${c}"`;
+              }
+              if (tableName === 'ai_studio_jobs' && c === 'result_json') {
+                return `CASE WHEN "result_json" LIKE '%"data:image/%' THEN regexp_replace("result_json", '"thumbnailPreviewDataUrl":"data:image/[^"]*"', '"thumbnailPreviewDataUrl":null', 'g') ELSE "result_json" END AS "result_json"`;
               }
               if ((tableName === 'ai_studio_audio_tracks' || tableName === 'ai_studio_custom_backdrops') && c === 'data_base64') {
                 return `NULL AS "data_base64"`;
@@ -2055,28 +2071,8 @@ async function reconcileAndUpsertTablesToPostgres(
 
     const zeroBase64InSupabase = getStorageRuntimeSettings().zeroBase64InSupabase;
     const rows = rawRows.map((orig) => {
-      const row: Record<string, unknown> = { ...orig };
-      // Zero-Bloat & Zero-Egress Protection: never store binary blobs or regenerable QR data URLs inside Supabase Postgres
-      if (tableName === 'ai_studio_assets') {
-        row.preview_data_base64 = null;
-        row.clean_data_base64 = null;
-      } else if (tableName === 'ai_studio_audio_tracks' || tableName === 'ai_studio_custom_backdrops') {
-        row.data_base64 = null;
-      } else if (tableName === 'tracking_links') {
-        row.qr_data_url = null;
-      } else if (tableName === 'media_assets') {
-        if (
-          zeroBase64InSupabase ||
-          row.provider === 'backblaze_b2' ||
-          row.provider === 'cloudflare_r2' ||
-          row.provider === 'local_ephemeral'
-        ) {
-          row.data_base64 = null;
-        }
-        if (typeof row.thumbnail_url === 'string' && row.thumbnail_url.startsWith('data:') && row.thumbnail_url.length > 4096) {
-          row.thumbnail_url = row.resource_type === 'image' ? row.secure_url : null;
-        }
-      }
+      // Zero-Bloat & Zero-Egress Protection: never store binary blobs, thumbnails, inline job data URLs, or regenerable QR data URLs inside Supabase Postgres
+      const row: Record<string, unknown> = stripBloatColumnsForPostgres(tableName, orig, zeroBase64InSupabase);
       for (const col of meta.colNames) {
         if (USER_FK_COLS.has(col)) {
           row[col] = remapVal(userIdRemap, row[col]);
@@ -2924,7 +2920,7 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
   // First offload any lingering SQLite base64 blobs to local_media_blobs so nothing breaks locally
   const legacyMediaRows = db
     .prepare(
-      `SELECT id, owner_user_id, public_id, secure_url, data_base64, resource_type
+      `SELECT id, owner_user_id, public_id, secure_url, data_base64, resource_type, mime_type
        FROM media_assets
        WHERE data_base64 IS NOT NULL AND LENGTH(data_base64) > 0`
     )
@@ -2935,6 +2931,7 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
     secure_url: string;
     data_base64: string;
     resource_type: string;
+    mime_type: string | null;
   }>;
 
   for (const row of legacyMediaRows) {
@@ -2943,10 +2940,14 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
       const buf = Buffer.from(clean, 'base64');
       if (buf.byteLength === 0) continue;
       const key = row.public_id || `whatsads/users/${row.owner_user_id}/${row.id}`;
+      const inferredMime =
+        (row.mime_type && row.mime_type.trim()) ||
+        (row.data_base64.startsWith('data:') ? row.data_base64.slice(5).split(';')[0] : '') ||
+        (row.resource_type === 'video' ? 'video/mp4' : row.resource_type === 'audio' ? 'audio/mpeg' : 'image/webp');
       const up = await uploadBufferToActiveStorage({
         key,
         buffer: buf,
-        contentType: 'application/octet-stream',
+        contentType: inferredMime,
       });
       if (!up.uploaded) continue;
       const nextUrl =
@@ -2970,13 +2971,14 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
 
   const studioRows = db
     .prepare(
-      `SELECT id, r2_preview_key, r2_clean_key, preview_data_base64, clean_data_base64
+      `SELECT id, mime_type, r2_preview_key, r2_clean_key, preview_data_base64, clean_data_base64
        FROM ai_studio_assets
        WHERE (preview_data_base64 IS NOT NULL AND LENGTH(preview_data_base64) > 0)
           OR (clean_data_base64 IS NOT NULL AND LENGTH(clean_data_base64) > 0)`
     )
     .all() as Array<{
     id: string;
+    mime_type: string | null;
     r2_preview_key: string | null;
     r2_clean_key: string | null;
     preview_data_base64: string | null;
@@ -2985,11 +2987,12 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
   for (const row of studioRows) {
     try {
       let ok = true;
+      const studioMime = (row.mime_type && row.mime_type.trim()) || 'image/webp';
       if (row.preview_data_base64 && row.r2_preview_key) {
         const clean = row.preview_data_base64.includes(',') ? row.preview_data_base64.split(',')[1] : row.preview_data_base64;
         const buf = Buffer.from(clean, 'base64');
         if (buf.byteLength > 0) {
-          const up = await uploadBufferToActiveStorage({ key: row.r2_preview_key, buffer: buf, contentType: 'application/octet-stream' });
+          const up = await uploadBufferToActiveStorage({ key: row.r2_preview_key, buffer: buf, contentType: studioMime });
           ok = ok && up.uploaded;
         }
       }
@@ -2997,7 +3000,7 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
         const clean = row.clean_data_base64.includes(',') ? row.clean_data_base64.split(',')[1] : row.clean_data_base64;
         const buf = Buffer.from(clean, 'base64');
         if (buf.byteLength > 0) {
-          const up = await uploadBufferToActiveStorage({ key: row.r2_clean_key, buffer: buf, contentType: 'application/octet-stream' });
+          const up = await uploadBufferToActiveStorage({ key: row.r2_clean_key, buffer: buf, contentType: studioMime });
           ok = ok && up.uploaded;
         }
       }
@@ -3054,7 +3057,7 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
     );
     sqliteScrubbedRows += Number(
       database
-        .prepare(`UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE COALESCE(storage_purged, 0) = 1 AND thumbnail_preview_base64 IS NOT NULL`)
+        .prepare(`UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE thumbnail_preview_base64 IS NOT NULL`)
         .run().changes
     );
     sqliteScrubbedRows += Number(
@@ -3162,9 +3165,16 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
       pgScrubbedRows += r6.rowCount || 0;
 
       const r6b = await activeClient.query(
-        `UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE COALESCE(storage_purged, FALSE) = TRUE AND thumbnail_preview_base64 IS NOT NULL`
+        `UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE thumbnail_preview_base64 IS NOT NULL`
       );
       pgScrubbedRows += r6b.rowCount || 0;
+
+      const r6bJobs = await activeClient.query(
+        `UPDATE ai_studio_jobs
+         SET result_json = regexp_replace(result_json, '"thumbnailPreviewDataUrl":"data:image/[^"]*"', '"thumbnailPreviewDataUrl":null', 'g')
+         WHERE result_json LIKE '%"data:image/%'`
+      );
+      pgScrubbedRows += r6bJobs.rowCount || 0;
 
       const r6c = await activeClient.query(
         `DELETE FROM webhook_events WHERE signature_valid = FALSE AND received_at < NOW() - INTERVAL '7 days'`
@@ -3224,13 +3234,19 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
     }
   }, 2);
 
-  // Run VACUUM FULL strictly outside transaction blocks to physically shrink Supabase relation files
+  // Run non-blocking VACUUM (ANALYZE) by default; VACUUM FULL only if explicitly opted in
   const vacuumTargets = [
     'media_assets',
     'ai_studio_assets',
+    'ai_studio_jobs',
     'ai_studio_audio_tracks',
     'ai_studio_custom_backdrops',
     'tracking_links',
+    'tracking_events',
+    'ledger_entries',
+    'audit_logs',
+    'worth_audit_logs',
+    'notifications',
     'data_sync_runs',
     'sessions',
     'otp_challenges',
@@ -3249,13 +3265,13 @@ export async function purgeSupabaseBloatAndVacuum(options?: {
     );
   }
 
-  const doVacuumFull = options?.vacuumFull !== false;
+  const doVacuumFull = options?.vacuumFull === true;
   const vacClient = await pool.connect();
   try {
     for (const tbl of vacuumTargets) {
       const safe = tbl.replace(/"/g, '""');
       try {
-        await vacClient.query(doVacuumFull ? `VACUUM FULL "${safe}"` : `VACUUM "${safe}"`);
+        await vacClient.query(doVacuumFull ? `VACUUM FULL "${safe}"` : `VACUUM (ANALYZE) "${safe}"`);
         vacuumedTables.push(tbl);
       } catch {
         try {
@@ -3307,7 +3323,7 @@ export async function runAutomatedRetentionMaintenance(): Promise<{ sqliteDelete
   const hourAgoIso = new Date(nowMs - 3_600_000).toISOString();
   const dayAgoIso = new Date(nowMs - 86_400_000).toISOString();
   const twoDaysAgoIso = new Date(nowMs - 2 * 86_400_000).toISOString();
-  const dayAgoEpoch = Math.floor(nowMs / 1000) - 86_400;
+  const dayAgoEpoch = nowMs - 86_400_000; // webauthn_challenges.expires_at is stored in milliseconds (Date.now())
   const weekAgoIso = new Date(nowMs - 7 * 86_400_000).toISOString();
   const cacheCutoffIso = new Date(nowMs - 14 * 86_400_000).toISOString();
   const coldCutoffIso = new Date(nowMs - 30 * 86_400_000).toISOString();
@@ -3318,7 +3334,7 @@ export async function runAutomatedRetentionMaintenance(): Promise<{ sqliteDelete
   withTransaction((database) => {
     sqliteDeleted += Number(
       database
-        .prepare(`UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE COALESCE(storage_purged, 0) = 1 AND thumbnail_preview_base64 IS NOT NULL`)
+        .prepare(`UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE thumbnail_preview_base64 IS NOT NULL`)
         .run().changes
     );
     sqliteDeleted += Number(database.prepare(`DELETE FROM sessions WHERE expires_at < ?`).run(dayAgoIso).changes);
@@ -3379,12 +3395,34 @@ export async function runAutomatedRetentionMaintenance(): Promise<{ sqliteDelete
     );
   });
 
-  // Prune orphaned /tmp media/video/backdrop work directories & old corrupted DB snapshots
+  // Prune orphaned /tmp media/video/audio/PDF/vector/backdrop work directories & old corrupted DB snapshots
+  const ORPHAN_TMP_PREFIXES = [
+    'whatsads-media-',
+    'whatsads-video-editor',
+    'whatsads-sb-',
+    'whatsads-wm-',
+    'whatsads-vidwm-',
+    'whatsads-studio-',
+    'whatsads-audio-',
+    'whatsads-lyria-',
+    'whatsads-aud-up-',
+    'whatsads-vid25d-',
+    'whatsads-story-',
+    'whatsads-var-',
+    'whatsads-tts-',
+    'whatsads-vo-up-',
+    'whatsads-remix-',
+    'whatsads-wan-src-',
+    'whatsads-wan-',
+    'whatsads-vedit-',
+    'wa_vec_',
+    'wa-pdf-',
+  ];
   try {
     const tmpRoot = os.tmpdir();
     const tmpCutoff = nowMs - 6 * 3_600_000;
     for (const name of fs.readdirSync(tmpRoot)) {
-      if (!name.startsWith('whatsads-media-') && !name.startsWith('whatsads-video-editor')) continue;
+      if (!ORPHAN_TMP_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
       const fullPath = path.join(tmpRoot, name);
       try {
         const st = fs.statSync(fullPath);
@@ -3397,61 +3435,113 @@ export async function runAutomatedRetentionMaintenance(): Promise<{ sqliteDelete
   cleanupBackdropLocalCache();
   cleanupCorruptedDatabaseBackups();
 
-  if (sqliteDeleted > 0) {
-    try {
-      db.exec('PRAGMA incremental_vacuum(400);');
-    } catch {}
-    try {
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    } catch {
-      checkpointLocalDatabaseWal();
-    }
+  // Always reclaim freed SQLite pages and truncate WAL file so local disk stays compact
+  try {
+    db.exec('PRAGMA incremental_vacuum(400);');
+  } catch {}
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    checkpointLocalDatabaseWal();
   }
 
   let pgDeleted = 0;
   const pool = getPgPool();
   if (!pool) return { sqliteDeleted, pgDeleted };
 
+  // Run retention SQL in small batches of 3 to avoid saturating the max:8 PG connection pool
+  const pgRetentionTasks: Array<() => Promise<{ rowCount: number | null }>> = [
+    () => pgQuery(`UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE thumbnail_preview_base64 IS NOT NULL`),
+    () => pgQuery(`UPDATE ai_studio_jobs SET result_json = regexp_replace(result_json, '"thumbnailPreviewDataUrl":"data:image/[^"]*"', '"thumbnailPreviewDataUrl":null', 'g') WHERE result_json LIKE '%"data:image/%'`),
+    () => pgQuery(`DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '1 day'`),
+    () => pgQuery(`DELETE FROM otp_challenges WHERE expires_at < NOW() - INTERVAL '1 day'`),
+    () => pgQuery(`DELETE FROM webauthn_challenges WHERE expires_at < $1`, [dayAgoEpoch]),
+    () => pgQuery(`DELETE FROM worth_challenges WHERE expires_at < NOW() - INTERVAL '2 days'`),
+    () => pgQuery(`DELETE FROM oauth_bridge_codes WHERE expires_at < NOW() - INTERVAL '1 day'`),
+    () => pgQuery(`DELETE FROM bridge_sso_tickets WHERE expires_at < NOW() - INTERVAL '1 hour' OR (used_at IS NOT NULL AND used_at < NOW() - INTERVAL '1 hour')`),
+    () => pgQuery(`DELETE FROM oauth_bridge_tokens WHERE (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days') OR (refresh_expires_at IS NOT NULL AND refresh_expires_at < NOW() - INTERVAL '7 days') OR (refresh_expires_at IS NULL AND expires_at < NOW() - INTERVAL '7 days')`),
+    () => pgQuery(`DELETE FROM translation_cache WHERE updated_at < NOW() - INTERVAL '14 days'`),
+    () => pgQuery(`DELETE FROM ai_cache_logs WHERE created_at < NOW() - INTERVAL '14 days'`),
+    () => pgQuery(`DELETE FROM webhook_events WHERE signature_valid = FALSE AND received_at < NOW() - INTERVAL '7 days'`),
+    () => pgQuery(`DELETE FROM webhook_events WHERE received_at < NOW() - INTERVAL '30 days'`),
+    () => pgQuery(`DELETE FROM seo_bot_crawl_logs WHERE created_at < NOW() - INTERVAL '14 days'`),
+    () => pgQuery(`DELETE FROM genuis_analytics_events WHERE created_at < NOW() - INTERVAL '30 days'`),
+    () => pgQuery(`DELETE FROM asset_integration_events WHERE delivery_status = 'delivered' AND occurred_at < NOW() - INTERVAL '30 days'`),
+    () => pgQuery(`DELETE FROM web_ad_events WHERE created_at < NOW() - INTERVAL '60 days'`),
+    () => pgQuery(`DELETE FROM smart_link_events WHERE created_at < NOW() - INTERVAL '60 days'`),
+    () => pgQuery(`DELETE FROM sdk_app_events WHERE created_at < NOW() - INTERVAL '60 days'`),
+    () => pgQuery(`DELETE FROM business_events WHERE created_at < NOW() - INTERVAL '60 days'`),
+    () => pgQuery(`DELETE FROM tracking_events WHERE created_at < NOW() - INTERVAL '90 days' AND id NOT IN (SELECT tracking_event_id FROM disputes WHERE tracking_event_id IS NOT NULL)`),
+    () => pgQuery(`DELETE FROM audit_logs WHERE created_at < NOW() - INTERVAL '90 days'`),
+    () => pgQuery(`DELETE FROM worth_audit_logs WHERE created_at < NOW() - INTERVAL '90 days'`),
+    () => pgQuery(`DELETE FROM notifications WHERE read_at IS NOT NULL AND read_at < NOW() - INTERVAL '30 days'`),
+    () => pgQuery(`DELETE FROM reputation_history WHERE computed_at < NOW() - INTERVAL '90 days'`),
+    () => pgQuery(`DELETE FROM forecasts WHERE created_at < NOW() - INTERVAL '60 days'`),
+    () => pgQuery(`DELETE FROM tiktok_metric_snapshots WHERE captured_at < NOW() - INTERVAL '60 days'`),
+    () => pgQuery(`DELETE FROM ai_studio_jobs WHERE status IN ('completed', 'failed') AND created_at < NOW() - INTERVAL '30 days'`),
+    () => pgQuery(`DELETE FROM legal_forensic_incidents WHERE legal_status IN ('recorded', 'dismissed') AND created_at < NOW() - INTERVAL '60 days'`),
+    () => pgQuery(`DELETE FROM data_sync_runs WHERE id NOT IN (SELECT id FROM data_sync_runs ORDER BY started_at DESC LIMIT 30)`),
+  ];
+
   try {
-    const r = await Promise.allSettled([
-      pgQuery(`UPDATE ai_studio_assets SET thumbnail_preview_base64 = NULL WHERE COALESCE(storage_purged, FALSE) = TRUE AND thumbnail_preview_base64 IS NOT NULL`),
-      pgQuery(`DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '1 day'`),
-      pgQuery(`DELETE FROM otp_challenges WHERE expires_at < NOW() - INTERVAL '1 day'`),
-      pgQuery(`DELETE FROM webauthn_challenges WHERE expires_at < $1`, [dayAgoEpoch]),
-      pgQuery(`DELETE FROM worth_challenges WHERE expires_at < NOW() - INTERVAL '2 days'`),
-      pgQuery(`DELETE FROM oauth_bridge_codes WHERE expires_at < NOW() - INTERVAL '1 day'`),
-      pgQuery(`DELETE FROM bridge_sso_tickets WHERE expires_at < NOW() - INTERVAL '1 hour' OR (used_at IS NOT NULL AND used_at < NOW() - INTERVAL '1 hour')`),
-      pgQuery(`DELETE FROM oauth_bridge_tokens WHERE (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '7 days') OR (refresh_expires_at IS NOT NULL AND refresh_expires_at < NOW() - INTERVAL '7 days') OR (refresh_expires_at IS NULL AND expires_at < NOW() - INTERVAL '7 days')`),
-      pgQuery(`DELETE FROM translation_cache WHERE updated_at < NOW() - INTERVAL '14 days'`),
-      pgQuery(`DELETE FROM ai_cache_logs WHERE created_at < NOW() - INTERVAL '14 days'`),
-      pgQuery(`DELETE FROM webhook_events WHERE signature_valid = FALSE AND received_at < NOW() - INTERVAL '7 days'`),
-      pgQuery(`DELETE FROM webhook_events WHERE received_at < NOW() - INTERVAL '30 days'`),
-      pgQuery(`DELETE FROM seo_bot_crawl_logs WHERE created_at < NOW() - INTERVAL '14 days'`),
-      pgQuery(`DELETE FROM genuis_analytics_events WHERE created_at < NOW() - INTERVAL '30 days'`),
-      pgQuery(`DELETE FROM asset_integration_events WHERE delivery_status = 'delivered' AND occurred_at < NOW() - INTERVAL '30 days'`),
-      pgQuery(`DELETE FROM web_ad_events WHERE created_at < NOW() - INTERVAL '60 days'`),
-      pgQuery(`DELETE FROM smart_link_events WHERE created_at < NOW() - INTERVAL '60 days'`),
-      pgQuery(`DELETE FROM sdk_app_events WHERE created_at < NOW() - INTERVAL '60 days'`),
-      pgQuery(`DELETE FROM business_events WHERE created_at < NOW() - INTERVAL '60 days'`),
-      pgQuery(`DELETE FROM tracking_events WHERE created_at < NOW() - INTERVAL '90 days' AND id NOT IN (SELECT tracking_event_id FROM disputes WHERE tracking_event_id IS NOT NULL)`),
-      pgQuery(`DELETE FROM audit_logs WHERE created_at < NOW() - INTERVAL '90 days'`),
-      pgQuery(`DELETE FROM worth_audit_logs WHERE created_at < NOW() - INTERVAL '90 days'`),
-      pgQuery(`DELETE FROM notifications WHERE read_at IS NOT NULL AND read_at < NOW() - INTERVAL '30 days'`),
-      pgQuery(`DELETE FROM reputation_history WHERE computed_at < NOW() - INTERVAL '90 days'`),
-      pgQuery(`DELETE FROM forecasts WHERE created_at < NOW() - INTERVAL '60 days'`),
-      pgQuery(`DELETE FROM tiktok_metric_snapshots WHERE captured_at < NOW() - INTERVAL '60 days'`),
-      pgQuery(`DELETE FROM ai_studio_jobs WHERE status IN ('completed', 'failed') AND created_at < NOW() - INTERVAL '30 days'`),
-      pgQuery(`DELETE FROM legal_forensic_incidents WHERE legal_status IN ('recorded', 'dismissed') AND created_at < NOW() - INTERVAL '60 days'`),
-      pgQuery(`DELETE FROM data_sync_runs WHERE id NOT IN (SELECT id FROM data_sync_runs ORDER BY started_at DESC LIMIT 30)`),
-    ]);
-    for (const item of r) {
-      if (item.status === 'fulfilled') pgDeleted += item.value.rowCount || 0;
+    for (let i = 0; i < pgRetentionTasks.length; i += 3) {
+      const slice = pgRetentionTasks.slice(i, i + 3).map((fn) => fn());
+      const settled = await Promise.allSettled(slice);
+      for (const item of settled) {
+        if (item.status === 'fulfilled') pgDeleted += item.value.rowCount || 0;
+      }
     }
   } catch {
     // Non-fatal if Supabase is paused or over quota
   }
 
   return { sqliteDeleted, pgDeleted };
+}
+
+let pgIndexesBootstrapped = false;
+
+export async function ensurePerformanceIndexesInPostgres(): Promise<void> {
+  if (pgIndexesBootstrapped) return;
+  const pool = getPgPool();
+  if (!pool || isPgCircuitOpen()) return;
+  pgIndexesBootstrapped = true;
+
+  const statements = [
+    `CREATE INDEX IF NOT EXISTS idx_tracking_events_created_at ON tracking_events(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_tracking_events_link_id ON tracking_events(tracking_link_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_tracking_events_event_type ON tracking_events(event_type)`,
+    `CREATE INDEX IF NOT EXISTS idx_ledger_tx_created_at ON ledger_transactions(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_ledger_tx_ref_id ON ledger_transactions(reference_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_ledger_entries_created_at ON ledger_entries(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_legal_forensics_created_at ON legal_forensic_incidents(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_notifications_created_at ON notifications(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_ai_studio_jobs_created_at ON ai_studio_jobs(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_ai_studio_jobs_status ON ai_studio_jobs(status)`,
+    `CREATE INDEX IF NOT EXISTS idx_ai_studio_assets_created_at ON ai_studio_assets(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_media_assets_created_at ON media_assets(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_media_assets_provider ON media_assets(provider)`,
+    `CREATE INDEX IF NOT EXISTS idx_media_assets_public_id ON media_assets(public_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_user_id ON webauthn_challenges(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_tracking_links_campaign_id ON tracking_links(campaign_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_tracking_links_publisher_id ON tracking_links(publisher_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_fraud_alerts_created_at ON fraud_alerts(created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_fraud_alerts_status ON fraud_alerts(status)`,
+    `CREATE INDEX IF NOT EXISTS idx_reservations_publisher_id ON reservations(publisher_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_reservations_status ON reservations(status)`,
+    `CREATE INDEX IF NOT EXISTS idx_reservations_updated_at ON reservations(updated_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_campaigns_updated_at ON campaigns(updated_at)`,
+  ];
+
+  for (const sql of statements) {
+    try {
+      await pgQuery(sql);
+    } catch {
+      // Non-blocking if a table or permission isn't available yet
+    }
+  }
 }
 
 

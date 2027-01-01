@@ -1296,7 +1296,7 @@ aiStudioRouter.post('/generate', authenticateSession, async (req: AuthRequest, r
         });
       } catch (txErr) {
         if (uploadedR2Key) {
-          await deleteFromCloudflareR2(uploadedR2Key).catch(() => {});
+          await deleteFromCloudflareR2(uploadedR2Key, uploadedProvider).catch(() => {});
         }
         throw txErr;
       }
@@ -2904,7 +2904,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
               `${sourceTitle} + ${audioTitle} (${modeLabel})`,
               providerUsed,
               billingRes.totalChargedUnits,
-              JSON.stringify({ video: payload }),
+              JSON.stringify({ video: { ...payload, thumbnailPreviewDataUrl: null } }),
               now,
               now
             );
@@ -2919,7 +2919,7 @@ aiStudioRouter.post('/compose-video', authenticateSession, async (req: AuthReque
                   result_json = ?,
                   completed_at = ?
               WHERE id = ?
-            `).run(providerUsed, billingRes.totalChargedUnits, JSON.stringify({ video: payload }), now, videoJobId);
+            `).run(providerUsed, billingRes.totalChargedUnits, JSON.stringify({ video: { ...payload, thumbnailPreviewDataUrl: null } }), now, videoJobId);
           }
 
           txDb.prepare(`
@@ -5841,7 +5841,7 @@ aiStudioRouter.post('/video-editor/render', authenticateSession, async (req: Aut
           targetRatio,
           cleanTitle,
           billingRes.totalChargedUnits,
-          JSON.stringify({ video: outPayload }),
+          JSON.stringify({ video: { ...outPayload, thumbnailPreviewDataUrl: null } }),
           now,
           now
         );
@@ -6276,7 +6276,7 @@ aiStudioRouter.post('/video-editor/storyboard-render', authenticateSession, asyn
           targetRatio,
           cleanTitle,
           billingRes.totalChargedUnits,
-          JSON.stringify({ video: outPayload, clipCount: rendered.clipCount, captionCount: rendered.captionCount, quality, transition }),
+          JSON.stringify({ video: { ...outPayload, thumbnailPreviewDataUrl: null }, clipCount: rendered.clipCount, captionCount: rendered.captionCount, quality, transition }),
           now,
           now
         );
@@ -6851,7 +6851,7 @@ aiStudioRouter.post('/video-editor/export-pack', authenticateSession, async (req
               p.jobPlan.aspectRatio,
               p.cleanTitle,
               unitCost,
-              JSON.stringify({ packId, packMode, variantId: p.jobPlan.variantId, quality, transition, video: videoPayload }),
+              JSON.stringify({ packId, packMode, variantId: p.jobPlan.variantId, quality, transition, video: { ...videoPayload, thumbnailPreviewDataUrl: null } }),
               now,
               now
             );

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { getDb, withTransaction } from '../../db/client.ts';
 import { invalidateDynamicConfigCache } from '../../db/supabaseCache.service.ts';
-import { deleteRemotePostgresRow, schedulePostgresTablesSync } from '../../db/sync.service.ts';
+import { deleteRemotePostgresRow, schedulePostgresRowSync, schedulePostgresTablesSync } from '../../db/sync.service.ts';
 import { ensureUserWallet } from '../identity/auth.service.ts';
 import {
   convertCurrencyMinor,
@@ -2909,15 +2909,16 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
   const staleDraftCutoffIso = new Date(Date.now() - staleDraftDays * 24 * 60 * 60 * 1000).toISOString();
 
   const expiredBatchStmt = db.prepare(
-    `SELECT id, campaign_id, draft_id, status, unlocked_media_asset_id, r2_preview_key, r2_clean_key
+    `SELECT id, campaign_id, draft_id, status, unlocked_media_asset_id, r2_preview_key, r2_clean_key, created_at
      FROM ai_studio_assets
      WHERE COALESCE(storage_purged, 0) = 0
        AND (
          (expires_at IS NOT NULL AND expires_at <= ?)
          OR (expires_at IS NULL AND created_at <= ?)
        )
-     ORDER BY created_at ASC
-     LIMIT 300 OFFSET ?`
+       AND (created_at > ? OR (created_at = ? AND id > ?))
+     ORDER BY created_at ASC, id ASC
+     LIMIT 300`
   );
 
   const checkActiveCampaignByIdStmt = db.prepare(`
@@ -2951,10 +2952,11 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
   let purgedAssets = 0;
   let purgedMediaBlobs = 0;
   let purgedR2Objects = 0;
-  let scanOffset = 0;
+  let cursorCreatedAt = '';
+  let cursorId = '';
 
   while (true) {
-    const batchRows = expiredBatchStmt.all(nowIso, fallbackCutoffIso, scanOffset) as Array<{
+    const batchRows = expiredBatchStmt.all(nowIso, fallbackCutoffIso, cursorCreatedAt, cursorCreatedAt, cursorId) as Array<{
       id: string;
       campaign_id: string | null;
       draft_id: string | null;
@@ -2962,14 +2964,17 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
       unlocked_media_asset_id: string | null;
       r2_preview_key: string | null;
       r2_clean_key: string | null;
+      created_at: string;
     }>;
 
     if (batchRows.length === 0) break;
+    const lastRow = batchRows[batchRows.length - 1];
+    cursorCreatedAt = String(lastRow.created_at || '');
+    cursorId = String(lastRow.id || '');
 
-    const r2KeysToDelete = new Set<string>();
+    const objectKeysToDelete = new Map<string, string | null>();
     const mediaIdsToDelete: string[] = [];
     const rowsToPurge: Array<(typeof batchRows)[number]> = [];
-    let skippedCount = 0;
 
     for (const row of batchRows) {
       const assetPattern = `%${row.id}%`;
@@ -2987,36 +2992,33 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
       );
 
       if (usedInActiveCampaign || usedInDraft) {
-        // Preserve watermarked preview, metadata, and media_assets while active campaign/recent draft uses this asset
-        skippedCount += 1;
         continue;
       }
 
       rowsToPurge.push(row);
-      if (row.r2_preview_key) r2KeysToDelete.add(row.r2_preview_key);
-      if (row.r2_clean_key) r2KeysToDelete.add(row.r2_clean_key);
-
+      let providerHint: string | null = null;
       if (row.unlocked_media_asset_id) {
         const mediaRow = getMediaRowStmt.get(row.unlocked_media_asset_id) as
           | { id: string; provider: string; public_id: string }
           | undefined;
         if (mediaRow) {
+          providerHint = mediaRow.provider || null;
           if (mediaRow.public_id) {
-            await deleteFromCloudflareR2(mediaRow.public_id, mediaRow.provider).catch(() => false);
+            objectKeysToDelete.set(mediaRow.public_id, providerHint);
           }
           mediaIdsToDelete.push(mediaRow.id);
         }
       }
+      if (row.r2_preview_key && !objectKeysToDelete.has(row.r2_preview_key)) {
+        objectKeysToDelete.set(row.r2_preview_key, providerHint);
+      }
+      if (row.r2_clean_key && !objectKeysToDelete.has(row.r2_clean_key)) {
+        objectKeysToDelete.set(row.r2_clean_key, providerHint);
+      }
     }
 
     if (rowsToPurge.length > 0) {
-      // 1. Delete expired objects from Cloudflare R2 storage
-      for (const r2Key of r2KeysToDelete) {
-        const deleted = await deleteFromCloudflareR2(r2Key);
-        if (deleted) purgedR2Objects += 1;
-      }
-
-      // 2. Clear blobs + references on ai_studio_assets (preserving tiny JPEG thumbnail_preview_base64) and delete unused media_assets rows
+      // 1. Commit DB purge FIRST so a DB rollback never leaves broken URLs pointing to deleted B2/R2 objects
       withTransaction((database) => {
         const markPurgedStmt = database.prepare(`
           UPDATE ai_studio_assets
@@ -3024,6 +3026,7 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
               purged_at = ?,
               clean_data_base64 = NULL,
               preview_data_base64 = NULL,
+              thumbnail_preview_base64 = NULL,
               r2_preview_key = NULL,
               r2_clean_key = NULL,
               unlocked_url = NULL
@@ -3043,14 +3046,21 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
         }
       });
 
-      // 3. Remove deleted media_assets records from Supabase PostgreSQL to keep DB clean & slim
+      // 2. Delete expired objects from active object storage (Backblaze B2 / Cloudflare R2) with provider hint
+      for (const [key, providerHint] of objectKeysToDelete.entries()) {
+        const deleted = await deleteFromCloudflareR2(key, providerHint).catch(() => false);
+        if (deleted) purgedR2Objects += 1;
+      }
+
+      // 3. Remove deleted media_assets & sync ONLY purged ai_studio_assets rows in Supabase PostgreSQL
       for (const mediaId of mediaIdsToDelete) {
         await deleteRemotePostgresRow('media_assets', mediaId).catch(() => {});
       }
+      for (const row of rowsToPurge) {
+        schedulePostgresRowSync('ai_studio_assets', row.id, 1500);
+      }
     }
 
-    // Advance OFFSET only by skipped (still storage_purged = 0) rows so next batch scans remaining unpurged expired assets
-    scanOffset += skippedCount;
     if (batchRows.length < 300) break;
   }
 
@@ -3072,13 +3082,6 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
   }>;
 
   if (expiredMediaRows.length > 0) {
-    for (const mRow of expiredMediaRows) {
-      if (mRow.public_id) {
-        const deleted = await deleteFromCloudflareR2(mRow.public_id, mRow.provider).catch(() => false);
-        if (deleted) purgedR2Objects += 1;
-      }
-    }
-
     withTransaction((database) => {
       const purgeMediaRowStmt = database.prepare(`
         UPDATE media_assets
@@ -3093,12 +3096,15 @@ export async function purgeExpiredAiStudioMediaFiles(): Promise<{
       }
     });
 
-    schedulePostgresTablesSync(['media_assets'], 500);
+    for (const mRow of expiredMediaRows) {
+      if (mRow.public_id) {
+        const deleted = await deleteFromCloudflareR2(mRow.public_id, mRow.provider).catch(() => false);
+        if (deleted) purgedR2Objects += 1;
+      }
+      schedulePostgresRowSync('media_assets', mRow.id, 1500);
+    }
   }
 
-  if (purgedAssets > 0) {
-    schedulePostgresTablesSync(['ai_studio_assets'], 500);
-  }
   return { purgedAssets, purgedMediaBlobs, purgedR2Objects };
 }
 
